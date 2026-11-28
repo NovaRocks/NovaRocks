@@ -317,10 +317,24 @@ impl BulkBuildGraph {
         Ok(self.0.state()?.phase)
     }
 
+    #[cfg(test)]
     pub(crate) fn claim(&self, work: &DirectWork<'_>) -> ExecutionResult<Claim> {
-        self.0.latch(self.claim_inner(work))
+        self.claim_with_delivery(work, None)
     }
-    fn claim_inner(&self, work: &DirectWork<'_>) -> ExecutionResult<Claim> {
+
+    pub(crate) fn claim_with_delivery(
+        &self,
+        work: &DirectWork<'_>,
+        account: Option<&Account>,
+    ) -> ExecutionResult<Claim> {
+        self.0.latch(self.claim_inner(work, account))
+    }
+
+    fn claim_inner(
+        &self,
+        work: &DirectWork<'_>,
+        account: Option<&Account>,
+    ) -> ExecutionResult<Claim> {
         self.0.check(work)?;
         let (lease, seed) = {
             let mut state = self.0.state()?;
@@ -438,7 +452,7 @@ impl BulkBuildGraph {
                         .assignments
                         .as_mut()
                         .ok_or_else(|| invariant(ValueViolation::RowTransaction))
-                        .and_then(|directory| directory.claim(ordinal, range, work));
+                        .and_then(|directory| directory.claim(ordinal, range, work, account));
                     if let Err(cause) = result {
                         self.0.phases.latch(cause.clone());
                         self.0.domain.latch(cause.clone());
@@ -1053,22 +1067,28 @@ struct AssignmentDirectory {
     _slots_storage: ValueTypeStorageLifetime,
     _runs_storage: ValueTypeStorageLifetime,
 }
-// A reallocation is paired to its real new creator. Old backing is released
-// inside reserve before its original hold is replaced, including post-control
-// failure. An unchanged allocation retains its original creator.
+// The graph mutex protects the directory from another claim until the new
+// backing is committed. Keep the old elements and their creator on refusal.
 fn grow_directory<T>(
     values: &mut Vec<T>,
     storage: &mut ValueTypeStorageLifetime,
     work: &DirectWork<'_>,
+    account: Option<&Account>,
 ) -> ExecutionResult<()> {
-    let before = values.capacity();
-    let result = super::reserve_push(values, work.owner, &|| {
-        work.control.checkpoint(0).map_err(ExecutionFailure::from)
-    });
-    if values.capacity() != before {
-        *storage = work.owner.storage_lifetime();
+    work.control.checkpoint(0)?;
+    let growth = super::push_growth(values)?;
+    if growth.requested_backing.is_none() {
+        work.control.checkpoint(0)?;
+        return Ok(());
     }
-    result
+    let mut delivery = StepDelivery::prepare(account)?;
+    let mut replacement = delivery.run(|| vector(work.owner, growth.requested_capacity))?;
+    work.control.checkpoint(0)?;
+    delivery.publish()?;
+    replacement.append(values);
+    *values = replacement;
+    *storage = work.owner.storage_lifetime();
+    Ok(())
 }
 impl AssignmentDirectory {
     fn new(runs: usize, work: &DirectWork<'_>) -> ExecutionResult<Self> {
@@ -1097,6 +1117,7 @@ impl AssignmentDirectory {
         ordinal: usize,
         range: &InputRange,
         work: &DirectWork<'_>,
+        account: Option<&Account>,
     ) -> ExecutionResult<()> {
         if ordinal != self.slots.len() || !range.occurrences.start.is_multiple_of(INPUT_RANGE_ROWS)
         {
@@ -1110,7 +1131,7 @@ impl AssignmentDirectory {
             if range.occurrences.start != 0 {
                 return Err(invariant(ValueViolation::Bounds));
             }
-            grow_directory(&mut run.pages, &mut run._storage, work)?;
+            grow_directory(&mut run.pages, &mut run._storage, work, account)?;
             run.pages.push(AssignmentPageIndex {
                 id: range.page,
                 first: ordinal,
@@ -1124,7 +1145,7 @@ impl AssignmentDirectory {
         if page.id != range.page || range.occurrences.start / INPUT_RANGE_ROWS != page.ranges {
             return Err(invariant(ValueViolation::RowTransaction));
         }
-        grow_directory(&mut self.slots, &mut self._slots_storage, work)?;
+        grow_directory(&mut self.slots, &mut self._slots_storage, work, account)?;
         self.slots.push(None);
         page.ranges = page.ranges.checked_add(1).ok_or_else(arithmetic)?;
         Ok(())

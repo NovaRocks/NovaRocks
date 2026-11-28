@@ -80,6 +80,36 @@ fn work<'a>(
         control,
     }
 }
+
+#[test]
+fn stopped_work_does_not_replace_assignment_directory_backing() {
+    use novarocks_failure_contract::FailureClass;
+    use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority};
+    use std::num::NonZeroU64;
+
+    let mut config = AuthorityConfig::new(128 * 1024, 64 * 1024, 64 * 1024);
+    config.max_accounts = 32;
+    config.metadata_budget_bytes = 16 * 1024;
+    config.max_active_owners = 4;
+    let authority = MemoryAuthority::new(config).unwrap();
+    let account = authority
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(4096).unwrap())
+        .unwrap();
+    account.retire_after_owner_exit().unwrap();
+
+    let (owner, tracker) = fixture();
+    let work = work(owner.as_ref(), &tracker, &Control);
+    let mut slots = vec![7_usize; 64];
+    let mut storage = owner.storage_lifetime();
+    let pointer = slots.as_ptr();
+    let capacity = slots.capacity();
+    let cause = grow_directory(&mut slots, &mut storage, &work, Some(&account)).unwrap_err();
+    assert_eq!(cause.failure_fact().class(), FailureClass::Control);
+    assert_eq!(slots.as_ptr(), pointer);
+    assert_eq!(slots.capacity(), capacity);
+    assert_eq!(slots, vec![7; 64]);
+}
+
 type ExpectedPages = Vec<(CapturedPageId, Vec<(usize, Option<i64>)>)>;
 fn input(purpose: IndexPurpose, ports: &DirectWork<'_>) -> (CompleteInput, ExpectedPages) {
     let spec = KeySpec::new(

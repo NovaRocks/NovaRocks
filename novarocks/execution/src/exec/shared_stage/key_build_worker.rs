@@ -131,7 +131,7 @@ impl KeyBuildWorker {
         }
         // Even when every worker retains a route, K may issue an eager merge
         // using the same actual position. Never gate claim on retained.len().
-        let pending = match graph.claim(work)? {
+        let pending = match graph.claim_with_delivery(work, account)? {
             BulkClaim::Step(task) => {
                 #[cfg(test)]
                 self.claims.push(task.phase_name_for_test());
