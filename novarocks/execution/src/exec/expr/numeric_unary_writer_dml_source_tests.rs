@@ -23,7 +23,7 @@ use novarocks_connector_iceberg_functions::{
 use novarocks_functions::{
     AggregateBindingSelection, EngineFunctionCatalog, EngineFunctionCatalogBuilder,
     FunctionArgument, FunctionBindingRequest, FunctionBindingSelection, FunctionKind,
-    FunctionResultType,
+    FunctionResultType, PureEngineFunctionCatalog,
 };
 use novarocks_physical_plan::{EdgeKind, NodeKind, PipelineDopDomain, PlanVersionId};
 use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
@@ -48,6 +48,26 @@ use novarocks_sql::planning::dml::{
 };
 use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType};
 use novarocks_types::schema::ColumnDef;
+use std::sync::Arc;
+
+fn writer_function_catalogues() -> (EngineFunctionCatalog, Arc<PureEngineFunctionCatalog>) {
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    novarocks_functions::builtin::catalogue::contribute_builtin_functions(&mut builder).unwrap();
+    builder
+        .register(iceberg_theta_registration().unwrap().definition().clone())
+        .unwrap();
+    let metadata = builder.seal_bound().unwrap();
+    let mut installed = EngineFunctionCatalogBuilder::new();
+    for definition in metadata.definitions() {
+        if definition.pure_definition_exclusion().is_none() {
+            installed.register(definition.clone()).unwrap();
+        }
+    }
+    let sealed = installed
+        .seal_checked_pure(metadata.checked_pure_installations())
+        .unwrap();
+    (metadata, Arc::new(sealed))
+}
 
 fn source(
     with_statistics: bool,
@@ -57,12 +77,7 @@ fn source(
     novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
     EngineFunctionCatalog,
 ) {
-    let mut functions = EngineFunctionCatalogBuilder::new();
-    novarocks_functions::builtin::catalogue::contribute_builtin_functions(&mut functions).unwrap();
-    functions
-        .register(iceberg_theta_registration().unwrap().definition().clone())
-        .unwrap();
-    let functions = functions.seal_bound().unwrap();
+    let (functions, installed) = writer_function_catalogues();
     let catalog = PlannerMemoryCatalog::default();
     let catalog = SqlPlannerTableSnapshot::new(&catalog);
     let settings = SessionOptimizerSettings {
@@ -86,7 +101,7 @@ fn source(
         SqlPlanningEnvironment::Distributed,
         &catalog,
         &functions,
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        installed,
         None,
         super::test_support::constant_policy(),
         control.clone(),
@@ -365,12 +380,7 @@ fn wide_collect_true_source() -> (
     use novarocks_plan_codec::physical_package_v2::CONSTANT_POLICY_FIXTURE;
     use novarocks_sql::planning::dml::begin_final_connector_write_plan;
 
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    novarocks_functions::builtin::catalogue::contribute_builtin_functions(&mut builder).unwrap();
-    builder
-        .register(iceberg_theta_registration().unwrap().definition().clone())
-        .unwrap();
-    let functions = builder.seal_bound().unwrap();
+    let (functions, installed) = writer_function_catalogues();
     let catalog = PlannerMemoryCatalog::default();
     let catalog = SqlPlannerTableSnapshot::new(&catalog);
     let settings = SessionOptimizerSettings {
@@ -410,7 +420,7 @@ fn wide_collect_true_source() -> (
         SqlPlanningEnvironment::Distributed,
         &catalog,
         &functions,
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        installed,
         None,
         CONSTANT_POLICY_FIXTURE.into(),
         control.clone(),

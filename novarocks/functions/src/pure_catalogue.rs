@@ -2292,7 +2292,7 @@ impl<O: PureFunctionMetadataOwner> InstalledPureOwner for ControlOwner<O> {
         control
             .checkpoint(CompilePhase::FunctionSpecialization, 0)
             .map_err(FunctionSpecializationFailure::Control)?;
-        Ok(prepared_control_draft(call, effects, control)?)
+        prepared_control_draft(call, effects, control)
     }
 
     fn prepare_checked(

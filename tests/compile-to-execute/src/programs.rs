@@ -715,13 +715,13 @@ fn approx_distinct_final_local_compiler_refuses_a_nonconstant_frozen_accuracy() 
     let cause: &(dyn Error + 'static) = &error;
     let owner_failure = std::iter::successors(Some(cause), |&cause| cause.source())
         .find_map(|cause| cause.downcast_ref::<FunctionSpecializationFailure>());
-    let Some(FunctionSpecializationFailure::Kernel(KernelFailure::InvalidProgram(detail))) =
+    let Some(FunctionSpecializationFailure::Binding(FunctionBindingError::InvalidBinding(detail))) =
         owner_failure
     else {
-        panic!("expected the original phase-qualification failure, got {error:?}");
+        panic!("expected a typed phase-qualification failure, got {error:?}");
     };
     assert_eq!(
-        detail.message(),
+        detail.as_ref(),
         "approx_distinct stages require fixed legal accuracy"
     );
 }
