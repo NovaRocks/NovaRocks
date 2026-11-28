@@ -80,10 +80,10 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(query_concurrency::scenarios());
     scenarios.extend(query_output::scenarios());
     scenarios.extend(memory_attribution::scenarios());
-    scenarios.push(Box::new(listing::CatalogListing));
+    scenarios.push(Box::new(listing::CatalogListing::default()));
     scenarios.push(Box::new(listing_real_rest::RealRestListing::default()));
-    scenarios.push(Box::new(listing::CatalogListingCancellation));
-    scenarios.push(Box::new(listing::ObjectStoreListingBoundary));
+    scenarios.push(Box::new(listing::CatalogListingCancellation::default()));
+    scenarios.push(Box::new(listing::ObjectStoreListingBoundary::default()));
     scenarios.extend(result_delivery_progress::scenarios());
     scenarios.extend(result_delivery_concurrency::scenarios());
     scenarios.extend(result_delivery_deadline::scenarios());

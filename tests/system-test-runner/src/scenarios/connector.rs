@@ -6,15 +6,18 @@ mod connector_control_plan;
 
 pub(super) use connector_control_plan::with_cleanup;
 
+use super::mv_uea7::{install_static_catalogs, require_preconfigured_catalog};
+
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::isolated_iceberg_rest::{
-    IsolatedIcebergRestFixture, IsolatedS3Identity,
+    IsolatedIcebergRestEndpoints, IsolatedIcebergRestFixture, IsolatedS3Identity,
 };
 use novarocks_cluster_harness::loopback_s3::{
     LoopbackS3Config, LoopbackS3Fixture, LoopbackS3Object, LoopbackS3Request,
 };
+use novarocks_cluster_harness::preconfigured_catalog::PreconfiguredCatalog;
 use novarocks_cluster_harness::vended_rest_catalog::{
     VendedMutationRequest, VendedRefreshBehavior, VendedRefreshTarget, VendedReplacementAnswer,
     VendedResponseReplacement, VendedRestCatalogConfig, VendedRestCatalogFixture,
@@ -25,6 +28,10 @@ use novarocks_cluster_harness::{
     QueryExecutionResourceSnapshot, TestClusterOwner,
 };
 use novarocks_secret::SecretValue;
+use novarocks_spi::connector::{
+    CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
+    CredentialConsumerRole, StaticCredentialReference,
+};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -41,6 +48,11 @@ const CONNECTOR_READER_OPEN: &str =
 /// retired chain emits and which a production query no longer reaches.
 const PARTICIPATION_ABORT_APPLIED: &str =
     novarocks_failpoint::observation_marker::PARTICIPATION_ABORT_APPLIED;
+const VENDED_READ_WRITE_CATALOG: &str = "vended_rest_catalog";
+const VENDED_WRITE_OUTCOME_CATALOG: &str = "vended_write_outcome_catalog";
+const VENDED_REFRESH_CATALOG: &str = "vended_refresh_catalog";
+const VENDED_FAULT_CATALOG: &str = "cad2_vended_catalog";
+const VENDED_FAULT_SETUP_CATALOG: &str = "cad2_setup_catalog";
 const VENDED_METADATA_CREDENTIAL_NAME: &str = "vended-rest-metadata";
 const VENDED_METADATA_CREDENTIAL_GENERATION: &str = "v1";
 const VENDED_METADATA_ACCESS_KEY_ENV: &str = "NOVAROCKS_VENDED_METADATA_ACCESS_KEY_ID";
@@ -1457,6 +1469,7 @@ impl Scenario for VendedRestReadWritePem {
         if fixture.is_some() {
             bail!("vended REST fixture was initialized more than once");
         }
+        let catalog = connector_vended_catalog(VENDED_READ_WRITE_CATALOG, proxy.uri(), &endpoints)?;
         *fixture = Some(VendedRestSystemFixture { rest, proxy });
 
         let mut config = connector_control_plan::launch_config();
@@ -1465,6 +1478,7 @@ impl Scenario for VendedRestReadWritePem {
         // scenario must therefore exercise the native TLS branch, never the
         // default authenticated h2c fixture.
         config.native_trust_fixture = NativeTrustFixture::pem_ip();
+        install_static_catalogs(scenario_root, &mut config, &[catalog])?;
         Ok(config)
     }
 
@@ -1492,35 +1506,15 @@ impl Scenario for VendedRestReadWritePem {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let baseline = resource_baseline(context)?;
-        let (proxy_uri, warehouse) = {
-            let fixture = self
-                .fixture
-                .lock()
-                .map_err(|_| anyhow::anyhow!("vended REST fixture lock poisoned"))?;
-            let fixture = fixture.as_ref().ok_or_else(|| {
-                anyhow::anyhow!("vended REST fixture is missing after cluster launch")
-            })?;
-            (
-                fixture.proxy.uri().to_string(),
-                fixture.rest.endpoints().rest_warehouse.clone(),
-            )
-        };
         let (user, port) = sql_endpoint(context);
         let mut control = SqlSession::new(&user, port, context.deadline())?;
         (|| -> Result<()> {
-            const CATALOG: &str = "vended_rest_catalog";
+            const CATALOG: &str = VENDED_READ_WRITE_CATALOG;
             const DATABASE: &str = "vended_rest_db";
             const TABLE: &str = "vended_rest_data";
             const CTAS: &str = "vended_rest_ctas";
-            context.action("create REST catalog with an explicit vended data binding");
-            control
-            .execute(format!(
-                "CREATE CATALOG {CATALOG} USING iceberg WITH (\"iceberg.catalog.type\" = 'rest',\"uri\" = '{proxy_uri}',\"iceberg.catalog.warehouse\" = '{warehouse}',\"aws.s3.endpoint\" = '{}',\"aws.s3.region\" = 'us-east-1',\"aws.s3.enable_path_style_access\" = 'true',\"credential.object-store-metadata.consumer-role\" = 'frontend',\"credential.object-store-metadata.mode\" = 'static',\"credential.object-store-metadata.name\" = '{VENDED_METADATA_CREDENTIAL_NAME}',\"credential.object-store-metadata.generation\" = '{VENDED_METADATA_CREDENTIAL_GENERATION}',\"credential.object-store-data.consumer-role\" = 'backend',\"credential.object-store-data.mode\" = 'vended',\"credential.data-credential-vending.consumer-role\" = 'backend',\"credential.data-credential-vending.mode\" = 'static',\"credential.data-credential-vending.name\" = '{VENDED_EXECUTION_CREDENTIAL_NAME}',\"credential.data-credential-vending.generation\" = '{VENDED_EXECUTION_CREDENTIAL_GENERATION}')",
-                catalog_sql_text(&self.vended_minio_endpoint()?),
-                proxy_uri = catalog_sql_text(&proxy_uri),
-                warehouse = catalog_sql_text(&warehouse)
-            )).map(|_| ())
-            .context("create vended REST catalog")?;
+            require_preconfigured_catalog(&mut control, CATALOG, context.deadline())?;
+            context.action("observe the preconfigured vended REST catalog");
             context.action("write three vended REST data files through the native 1FE+3BE path");
             // Three committed files give the three-backend read enough independent
             // work to prove that every Backend uses the vended data-plane lease.
@@ -1614,15 +1608,6 @@ impl Scenario for VendedRestReadWritePem {
 }
 
 impl VendedRestReadWritePem {
-    fn vended_minio_endpoint(&self) -> Result<String> {
-        self.fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("vended REST fixture lock poisoned"))?
-            .as_ref()
-            .map(|fixture| fixture.rest.endpoints().minio_endpoint.clone())
-            .ok_or_else(|| anyhow::anyhow!("vended REST fixture is missing"))
-    }
-
     fn vended_proxy_audit(
         &self,
     ) -> Result<novarocks_cluster_harness::vended_rest_catalog::VendedRestCatalogAudit> {
@@ -1710,32 +1695,27 @@ impl Scenario for VendedRestWriteOutcomePem {
         if fixture.is_some() {
             bail!("vended write-outcome fixture was initialized more than once");
         }
+        let catalog =
+            connector_vended_catalog(VENDED_WRITE_OUTCOME_CATALOG, proxy.uri(), &endpoints)?;
         *fixture = Some(VendedRestSystemFixture { rest, proxy });
 
         let mut config = connector_control_plan::launch_config();
         configure_vended_metadata_access(&mut config, metadata_identity);
         config.native_trust_fixture = NativeTrustFixture::pem_ip();
+        install_static_catalogs(scenario_root, &mut config, &[catalog])?;
         Ok(config)
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let baseline = resource_baseline(context)?;
-        let (proxy_uri, warehouse, minio_endpoint) = self.fixture_endpoints()?;
         let (user, port) = sql_endpoint(context);
         let mut control = SqlSession::new(&user, port, context.deadline())?;
         (|| -> Result<()> {
-            const CATALOG: &str = "vended_write_outcome_catalog";
+            const CATALOG: &str = VENDED_WRITE_OUTCOME_CATALOG;
             const DATABASE: &str = "vended_write_outcome_db";
             const TABLE: &str = "vended_write_outcome_data";
-            control
-            .execute(format!(
-                "CREATE CATALOG {CATALOG} USING iceberg WITH (\"iceberg.catalog.type\" = 'rest',\"uri\" = '{proxy_uri}',\"iceberg.catalog.warehouse\" = '{warehouse}',\"aws.s3.endpoint\" = '{minio_endpoint}',\"aws.s3.region\" = 'us-east-1',\"aws.s3.enable_path_style_access\" = 'true',\"credential.object-store-metadata.consumer-role\" = 'frontend',\"credential.object-store-metadata.mode\" = 'static',\"credential.object-store-metadata.name\" = '{VENDED_METADATA_CREDENTIAL_NAME}',\"credential.object-store-metadata.generation\" = '{VENDED_METADATA_CREDENTIAL_GENERATION}',\"credential.object-store-data.consumer-role\" = 'backend',\"credential.object-store-data.mode\" = 'vended',\"credential.data-credential-vending.consumer-role\" = 'backend',\"credential.data-credential-vending.mode\" = 'static',\"credential.data-credential-vending.name\" = '{VENDED_EXECUTION_CREDENTIAL_NAME}',\"credential.data-credential-vending.generation\" = '{VENDED_EXECUTION_CREDENTIAL_GENERATION}')",
-                proxy_uri = catalog_sql_text(&proxy_uri),
-                warehouse = catalog_sql_text(&warehouse),
-                minio_endpoint = catalog_sql_text(&minio_endpoint)
-            )).map(|_| ())
-            .context("create response-loss REST vended catalog")?;
+            require_preconfigured_catalog(&mut control, CATALOG, context.deadline())?;
 
             let (done_tx, done) = mpsc::sync_channel(1);
             let query_user = user.clone();
@@ -1857,21 +1837,6 @@ impl Scenario for VendedRestWriteOutcomePem {
 }
 
 impl VendedRestWriteOutcomePem {
-    fn fixture_endpoints(&self) -> Result<(String, String, String)> {
-        let fixture = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("vended write-outcome fixture lock poisoned"))?;
-        let fixture = fixture
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("vended write-outcome fixture is missing"))?;
-        Ok((
-            fixture.proxy.uri().to_owned(),
-            fixture.rest.endpoints().rest_warehouse.clone(),
-            fixture.rest.endpoints().minio_endpoint.clone(),
-        ))
-    }
-
     fn vended_proxy_audit(
         &self,
     ) -> Result<novarocks_cluster_harness::vended_rest_catalog::VendedRestCatalogAudit> {
@@ -2029,38 +1994,32 @@ impl Scenario for VendedRestPostPublishAnswerPem {
         if fixture.is_some() {
             bail!("post-publish answer fixture was initialized more than once");
         }
+        let catalog = connector_vended_catalog(POST_PUBLISH_CATALOG, proxy.uri(), &endpoints)?;
         *fixture = Some(VendedRestSystemFixture { rest, proxy });
 
         let mut config = connector_launch_config();
         configure_vended_metadata_access(&mut config, metadata_identity);
         config.native_trust_fixture = NativeTrustFixture::pem_ip();
+        install_static_catalogs(scenario_root, &mut config, &[catalog])?;
         Ok(config)
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let baseline = resource_baseline(context)?;
-        let endpoints = self.fixture_endpoints()?;
+        let rest_uri = self.downstream_rest_uri()?;
         let (user, port) = sql_endpoint(context);
         let mut control = {
             context.remaining("connect post-publish answer control session")?;
             SqlSession::new(&user, port, context.deadline())
         }?;
-        context.action("create a vended REST catalog behind the post-publish answer proxy");
-        control
-            .execute(format!(
-                "CREATE CATALOG {POST_PUBLISH_CATALOG} USING iceberg WITH (\"iceberg.catalog.type\" = 'rest',\"uri\" = '{}',\"iceberg.catalog.warehouse\" = '{}',\"aws.s3.endpoint\" = '{}',\"aws.s3.region\" = 'us-east-1',\"aws.s3.enable_path_style_access\" = 'true',\"credential.object-store-metadata.consumer-role\" = 'frontend',\"credential.object-store-metadata.mode\" = 'static',\"credential.object-store-metadata.name\" = '{VENDED_METADATA_CREDENTIAL_NAME}',\"credential.object-store-metadata.generation\" = '{VENDED_METADATA_CREDENTIAL_GENERATION}',\"credential.object-store-data.consumer-role\" = 'backend',\"credential.object-store-data.mode\" = 'vended',\"credential.data-credential-vending.consumer-role\" = 'backend',\"credential.data-credential-vending.mode\" = 'static',\"credential.data-credential-vending.name\" = '{VENDED_EXECUTION_CREDENTIAL_NAME}',\"credential.data-credential-vending.generation\" = '{VENDED_EXECUTION_CREDENTIAL_GENERATION}')",
-                catalog_sql_text(&endpoints.proxy_uri),
-                catalog_sql_text(&endpoints.warehouse),
-                catalog_sql_text(&endpoints.minio_endpoint)
-            )).map(|_| ())
-            .context("create post-publish answer REST vended catalog")?;
+        require_preconfigured_catalog(&mut control, POST_PUBLISH_CATALOG, context.deadline())?;
         match self.case {
             PostPublishAnswerCase::InsertNotFound | PostPublishAnswerCase::InsertBadRequest => {
-                self.run_insert(context, &mut control, &user, port, &endpoints.rest_uri)?
+                self.run_insert(context, &mut control, &user, port, &rest_uri)?
             }
             PostPublishAnswerCase::CreateDatabaseNotFound => {
-                self.run_create_database(context, &user, port, &endpoints.rest_uri)?
+                self.run_create_database(context, &user, port, &rest_uri)?
             }
         }
         await_resource_convergence(context, &baseline, self.case.name())?;
@@ -2080,16 +2039,6 @@ impl Scenario for VendedRestPostPublishAnswerPem {
         rest.shutdown()
             .context("shutdown isolated post-publish answer REST fixture")
     }
-}
-
-/// Non-secret endpoints of one post-publish answer fixture.
-struct PostPublishEndpoints {
-    proxy_uri: String,
-    warehouse: String,
-    minio_endpoint: String,
-    /// The fixture's own REST Catalog, never the proxy: the independent oracle
-    /// for what the catalog actually holds.
-    rest_uri: String,
 }
 
 impl VendedRestPostPublishAnswerPem {
@@ -2250,21 +2199,16 @@ impl VendedRestPostPublishAnswerPem {
         Ok(())
     }
 
-    fn fixture_endpoints(&self) -> Result<PostPublishEndpoints> {
+    /// Direct REST endpoint for the independent post-publish oracle.
+    fn downstream_rest_uri(&self) -> Result<String> {
         let fixture = self
             .fixture
             .lock()
             .map_err(|_| anyhow::anyhow!("post-publish answer fixture lock poisoned"))?;
         let fixture = fixture
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("post-publish answer fixture is missing"))?;
-        let endpoints = fixture.rest.endpoints();
-        Ok(PostPublishEndpoints {
-            proxy_uri: fixture.proxy.uri().to_owned(),
-            warehouse: endpoints.rest_warehouse.clone(),
-            minio_endpoint: endpoints.minio_endpoint.clone(),
-            rest_uri: endpoints.rest_uri.clone(),
-        })
+            .context("post-publish answer fixture is missing")?;
+        Ok(fixture.rest.endpoints().rest_uri.clone())
     }
 
     fn vended_proxy_audit(
@@ -2385,6 +2329,7 @@ impl Scenario for VendedRestRefreshPem {
         if fixture.is_some() {
             bail!("vended refresh REST fixture was initialized more than once");
         }
+        let catalog = connector_vended_catalog(VENDED_REFRESH_CATALOG, proxy.uri(), &endpoints)?;
         *fixture = Some(VendedRestSystemFixture { rest, proxy });
 
         let mut config = connector_launch_config();
@@ -2392,6 +2337,7 @@ impl Scenario for VendedRestRefreshPem {
         config.child_environment = CrossProcessChildEnvironment::default();
         configure_vended_metadata_access(&mut config, metadata_identity);
         config.native_trust_fixture = NativeTrustFixture::pem_ip();
+        install_static_catalogs(scenario_root, &mut config, &[catalog])?;
         Ok(config)
     }
 
@@ -2461,7 +2407,7 @@ impl Scenario for VendedRestRefreshPem {
         require_three_backends(context)?;
         let storage_inputs = self.control_inputs()?;
         let baseline = resource_baseline(context)?;
-        let (proxy_uri, warehouse, minio_endpoint) = {
+        let (proxy_uri, warehouse) = {
             let fixture = self
                 .fixture
                 .lock()
@@ -2472,7 +2418,6 @@ impl Scenario for VendedRestRefreshPem {
             (
                 fixture.proxy.uri().to_string(),
                 fixture.rest.endpoints().rest_warehouse.clone(),
-                fixture.rest.endpoints().minio_endpoint.clone(),
             )
         };
         let (user, port) = sql_endpoint(context);
@@ -2481,18 +2426,10 @@ impl Scenario for VendedRestRefreshPem {
             SqlSession::new(&user, port, context.deadline())
         }?;
 
-        const CATALOG: &str = "vended_refresh_catalog";
+        const CATALOG: &str = VENDED_REFRESH_CATALOG;
         const DATABASE: &str = "vended_refresh_db";
         const TABLE: &str = "vended_refresh_data";
-        context.action("create short-TTL REST catalog with a vended data binding");
-        control
-            .execute(format!(
-                "CREATE CATALOG {CATALOG} USING iceberg WITH (\"iceberg.catalog.type\" = 'rest',\"uri\" = '{proxy_uri}',\"iceberg.catalog.warehouse\" = '{warehouse}',\"aws.s3.endpoint\" = '{minio_endpoint}',\"aws.s3.region\" = 'us-east-1',\"aws.s3.enable_path_style_access\" = 'true',\"credential.object-store-metadata.consumer-role\" = 'frontend',\"credential.object-store-metadata.mode\" = 'static',\"credential.object-store-metadata.name\" = '{VENDED_METADATA_CREDENTIAL_NAME}',\"credential.object-store-metadata.generation\" = '{VENDED_METADATA_CREDENTIAL_GENERATION}',\"credential.object-store-data.consumer-role\" = 'backend',\"credential.object-store-data.mode\" = 'vended',\"credential.data-credential-vending.consumer-role\" = 'backend',\"credential.data-credential-vending.mode\" = 'static',\"credential.data-credential-vending.name\" = '{VENDED_EXECUTION_CREDENTIAL_NAME}',\"credential.data-credential-vending.generation\" = '{VENDED_EXECUTION_CREDENTIAL_GENERATION}')",
-                proxy_uri = catalog_sql_text(&proxy_uri),
-                warehouse = catalog_sql_text(&warehouse),
-                minio_endpoint = catalog_sql_text(&minio_endpoint)
-            )).map(|_| ())
-            .context("create short-TTL vended REST catalog")?;
+        require_preconfigured_catalog(&mut control, CATALOG, context.deadline())?;
         context.action("write three independent vended data files for the 1FE+3BE long read");
         for range in ["1, 100000", "100001, 200000", "200001, 300000"] {
             control
@@ -2762,9 +2699,15 @@ enum VendedCredentialFault {
     Unreachable,
 }
 
+struct VendedFaultFixture {
+    rest: IsolatedIcebergRestFixture,
+    proxy: VendedRestCatalogFixture,
+    target_proxy: Option<VendedRestCatalogFixture>,
+}
+
 struct VendedCredentialFaultPem {
     kind: VendedCredentialFault,
-    fixture: Mutex<Option<VendedRestSystemFixture>>,
+    fixture: Mutex<Option<VendedFaultFixture>>,
     controls: Mutex<Option<storage_control_plan::Inputs>>,
     unreachable: Mutex<Option<storage_control_plan::UnreachableEndpoint>>,
 }
@@ -2787,10 +2730,7 @@ impl VendedCredentialFaultPem {
             .context("Storage consumer plan was not prepared before launch")
     }
 
-    fn with_fixture<T>(
-        &self,
-        action: impl FnOnce(&VendedRestSystemFixture) -> Result<T>,
-    ) -> Result<T> {
+    fn with_fixture<T>(&self, action: impl FnOnce(&VendedFaultFixture) -> Result<T>) -> Result<T> {
         let slot = self
             .fixture
             .lock()
@@ -2845,8 +2785,8 @@ impl Scenario for VendedCredentialFaultPem {
         let identities = rest
             .provision_vended_s3_identities()
             .context("provision credential fault S3 identities")?;
-        let proxy = VendedRestCatalogFixture::start(VendedRestCatalogConfig {
-            downstream: endpoints.rest_uri,
+        let proxy_config = VendedRestCatalogConfig {
+            downstream: endpoints.rest_uri.clone(),
             scope_prefix: format!("{}/", endpoints.rest_warehouse.trim_end_matches('/')),
             initial: VendedS3Credential::new(
                 identities.initial.access_key_id,
@@ -2863,7 +2803,29 @@ impl Scenario for VendedCredentialFaultPem {
             refresh_behavior: Default::default(),
             table_commit_response_behavior: Default::default(),
             hold_first_table_commit_response: false,
-        })?;
+        };
+        let proxy = VendedRestCatalogFixture::start(proxy_config.clone())?;
+        let (reservation, target_proxy) = if matches!(self.kind, VendedCredentialFault::Unreachable)
+        {
+            let reservation = storage_control_plan::UnreachableEndpoint::prepare()?;
+            let target_proxy = VendedRestCatalogFixture::start(proxy_config)?;
+            target_proxy.advertise_unreachable_refresh_endpoint(reservation.endpoint.clone())?;
+            (Some(reservation), Some(target_proxy))
+        } else {
+            (None, None)
+        };
+        let catalogs = if let Some(target) = &target_proxy {
+            vec![
+                connector_vended_catalog(VENDED_FAULT_SETUP_CATALOG, proxy.uri(), &endpoints)?,
+                connector_vended_catalog(VENDED_FAULT_CATALOG, target.uri(), &endpoints)?,
+            ]
+        } else {
+            vec![connector_vended_catalog(
+                VENDED_FAULT_CATALOG,
+                proxy.uri(),
+                &endpoints,
+            )?]
+        };
         let mut slot = self
             .fixture
             .lock()
@@ -2872,15 +2834,19 @@ impl Scenario for VendedCredentialFaultPem {
             slot.is_none(),
             "vended credential fault fixture initialized twice"
         );
-        *slot = Some(VendedRestSystemFixture { rest, proxy });
+        *slot = Some(VendedFaultFixture {
+            rest,
+            proxy,
+            target_proxy,
+        });
 
-        if matches!(self.kind, VendedCredentialFault::Unreachable) {
+        if let Some(reservation) = reservation {
             let mut endpoint = self
                 .unreachable
                 .lock()
                 .map_err(|_| anyhow::anyhow!("unreachable endpoint input lock poisoned"))?;
             ensure!(endpoint.is_none(), "unreachable endpoint prepared twice");
-            *endpoint = Some(storage_control_plan::UnreachableEndpoint::prepare()?);
+            *endpoint = Some(reservation);
         }
 
         let mut config = connector_launch_config();
@@ -2888,6 +2854,7 @@ impl Scenario for VendedCredentialFaultPem {
         config.child_environment = CrossProcessChildEnvironment::default();
         configure_vended_metadata_access(&mut config, metadata_identity);
         config.native_trust_fixture = NativeTrustFixture::pem_ip();
+        install_static_catalogs(scenario_root, &mut config, &catalogs)?;
         Ok(config)
     }
 
@@ -2926,7 +2893,7 @@ impl Scenario for VendedCredentialFaultPem {
                 .clone();
         }
         let authority = storage_control_plan::AuthorityIntent {
-            catalog: "cad2_vended_catalog".into(),
+            catalog: VENDED_FAULT_CATALOG.into(),
             scope,
             endpoint,
             close: matches!(self.kind, VendedCredentialFault::LateClose),
@@ -2972,11 +2939,9 @@ impl Scenario for VendedCredentialFaultPem {
         require_three_backends(context)?;
         let storage_inputs = self.control_inputs()?;
         let baseline = resource_baseline(context)?;
-        let (proxy_uri, warehouse, minio_endpoint, scope) = self.with_fixture(|fixture| {
+        let (proxy_uri, scope) = self.with_fixture(|fixture| {
             Ok((
                 fixture.proxy.uri().to_string(),
-                fixture.rest.endpoints().rest_warehouse.clone(),
-                fixture.rest.endpoints().minio_endpoint.clone(),
                 format!(
                     "{}/",
                     fixture
@@ -2992,26 +2957,15 @@ impl Scenario for VendedCredentialFaultPem {
             context.remaining("connect credential fault control session")?;
             SqlSession::new(&user, port, context.deadline())
         }?;
-        const CATALOG: &str = "cad2_vended_catalog";
+        const CATALOG: &str = VENDED_FAULT_CATALOG;
         const DATABASE: &str = "cad2_vended_db";
         const TABLE: &str = "cad2_vended_data";
-        let catalog_sql = |catalog: &str| {
-            format!(
-                "CREATE CATALOG {catalog} USING iceberg WITH (\"iceberg.catalog.type\" = 'rest',\"uri\" = '{proxy_uri}',\"iceberg.catalog.warehouse\" = '{warehouse}',\"aws.s3.endpoint\" = '{minio_endpoint}',\"aws.s3.region\" = 'us-east-1',\"aws.s3.enable_path_style_access\" = 'true',\"credential.object-store-metadata.consumer-role\" = 'frontend',\"credential.object-store-metadata.mode\" = 'static',\"credential.object-store-metadata.name\" = '{VENDED_METADATA_CREDENTIAL_NAME}',\"credential.object-store-metadata.generation\" = '{VENDED_METADATA_CREDENTIAL_GENERATION}',\"credential.object-store-data.consumer-role\" = 'backend',\"credential.object-store-data.mode\" = 'vended',\"credential.data-credential-vending.consumer-role\" = 'backend',\"credential.data-credential-vending.mode\" = 'static',\"credential.data-credential-vending.name\" = '{VENDED_EXECUTION_CREDENTIAL_NAME}',\"credential.data-credential-vending.generation\" = '{VENDED_EXECUTION_CREDENTIAL_GENERATION}')",
-                proxy_uri = catalog_sql_text(&proxy_uri),
-                warehouse = catalog_sql_text(&warehouse),
-                minio_endpoint = catalog_sql_text(&minio_endpoint)
-            )
-        };
         let setup_catalog = if matches!(self.kind, VendedCredentialFault::Unreachable) {
-            "cad2_setup_catalog"
+            VENDED_FAULT_SETUP_CATALOG
         } else {
             CATALOG
         };
-        control
-            .execute(catalog_sql(setup_catalog))
-            .map(|_| ())
-            .context("create CAD-2 vended catalog")?;
+        require_preconfigured_catalog(&mut control, setup_catalog, context.deadline())?;
         control
             .execute(format!(
                 "INSERT INTO {setup_catalog}.{DATABASE}.{TABLE} SELECT sequential_number FROM TABLE(sequence(1, 1000))"
@@ -3033,15 +2987,7 @@ impl Scenario for VendedCredentialFaultPem {
                 endpoint == storage_inputs.intent.endpoint,
                 "runtime endpoint differs from frozen Storage intent"
             );
-            self.with_fixture(|fixture| {
-                fixture
-                    .proxy
-                    .advertise_unreachable_refresh_endpoint(endpoint.clone())
-            })?;
-            control
-                .execute(catalog_sql(CATALOG))
-                .map(|_| ())
-                .context("create target catalog with unreachable acquisition endpoint")?;
+            require_preconfigured_catalog(&mut control, CATALOG, context.deadline())?;
             context.action(format!(
                 "target catalog announces an unavailable loopback endpoint {endpoint}"
             ));
@@ -3068,7 +3014,17 @@ impl Scenario for VendedCredentialFaultPem {
                 "BE[0] authority {} uses the target catalog generation {}",
                 identity.key, identity.version
             ));
-            let after = self.with_fixture(|fixture| Ok(fixture.proxy.audit()))?;
+            let (after, target) = self.with_fixture(|fixture| {
+                let target = fixture
+                    .target_proxy
+                    .as_ref()
+                    .context("unreachable catalog has no independent REST origin")?;
+                Ok((fixture.proxy.audit(), target.audit()))
+            })?;
+            ensure!(
+                target.table_loads > 0 && target.refreshes == 0,
+                "the target REST origin must announce credentials without accepting a refresh: {target:?}"
+            );
             ensure!(
                 after.refreshes == before.refreshes,
                 "connect-refusal case unexpectedly reached the working fixture endpoint: before={before:?}, after={after:?}"
@@ -3322,9 +3278,15 @@ impl Scenario for VendedCredentialFaultPem {
             .lock()
             .map_err(|_| anyhow::anyhow!("vended credential fault fixture lock poisoned"))?
             .take();
-        let Some(VendedRestSystemFixture { mut rest, proxy }) = fixture else {
+        let Some(VendedFaultFixture {
+            mut rest,
+            proxy,
+            target_proxy,
+        }) = fixture
+        else {
             return Ok(());
         };
+        drop(target_proxy);
         drop(proxy);
         rest.shutdown()
             .context("shutdown CAD-2 vended credential fault fixture")
@@ -4541,6 +4503,70 @@ operator_buffer_chunks = 1
         },
         ..Default::default()
     }
+}
+
+pub(super) fn preconfigured_vended_catalog(
+    name: &str,
+    proxy_uri: &str,
+    endpoints: &IsolatedIcebergRestEndpoints,
+    metadata: (&str, &str),
+    execution: (&str, &str),
+) -> Result<PreconfiguredCatalog> {
+    let metadata = StaticCredentialReference::try_new(metadata.0, metadata.1)?;
+    let execution = StaticCredentialReference::try_new(execution.0, execution.1)?;
+    let bindings = vec![
+        CatalogCredentialBinding::try_new(
+            CatalogCredentialPurpose::ObjectStoreMetadata,
+            CredentialConsumerRole::Frontend,
+            CatalogCredentialMode::Static(metadata),
+        )?,
+        CatalogCredentialBinding::try_new(
+            CatalogCredentialPurpose::ObjectStoreData,
+            CredentialConsumerRole::Backend,
+            CatalogCredentialMode::Vended,
+        )?,
+        CatalogCredentialBinding::try_new(
+            CatalogCredentialPurpose::DataCredentialVending,
+            CredentialConsumerRole::Backend,
+            CatalogCredentialMode::Static(execution),
+        )?,
+    ];
+    PreconfiguredCatalog::new(
+        name,
+        "iceberg",
+        BTreeMap::from([
+            ("iceberg.catalog.type".into(), "rest".into()),
+            ("uri".into(), proxy_uri.into()),
+            (
+                "iceberg.catalog.warehouse".into(),
+                endpoints.rest_warehouse.clone(),
+            ),
+            ("aws.s3.endpoint".into(), endpoints.minio_endpoint.clone()),
+            ("aws.s3.region".into(), "us-east-1".into()),
+            ("aws.s3.enable_path_style_access".into(), "true".into()),
+        ]),
+        bindings,
+    )
+}
+
+fn connector_vended_catalog(
+    name: &str,
+    proxy_uri: &str,
+    endpoints: &IsolatedIcebergRestEndpoints,
+) -> Result<PreconfiguredCatalog> {
+    preconfigured_vended_catalog(
+        name,
+        proxy_uri,
+        endpoints,
+        (
+            VENDED_METADATA_CREDENTIAL_NAME,
+            VENDED_METADATA_CREDENTIAL_GENERATION,
+        ),
+        (
+            VENDED_EXECUTION_CREDENTIAL_NAME,
+            VENDED_EXECUTION_CREDENTIAL_GENERATION,
+        ),
+    )
 }
 
 fn configure_vended_metadata_access(
