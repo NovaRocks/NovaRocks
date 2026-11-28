@@ -197,10 +197,6 @@ impl ExchangeSenderGroup {
         )
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "binding validates the exact original Task and all its route owners"
-    )]
     pub(crate) fn bind_with_work(
         self: &Arc<Self>,
         control: Arc<RuntimeErrorState>,

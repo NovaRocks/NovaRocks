@@ -101,6 +101,45 @@ fn ordinary_commitment_does_not_consume_shared_funding_and_prefund_refusal_is_lo
 }
 
 #[test]
+fn shared_pressure_refuses_new_funding_but_preserves_work_publication() {
+    let authority = common::authority(65_536);
+    let work = governed(&authority, 4_096);
+    let domain = work.create_domain(1_024).unwrap();
+    let root = authority.root();
+    let shared_commitment = root.committed_bytes();
+    let work_commitment = work.work_committed_bytes().unwrap();
+
+    let mut capacity = authority.take_capacity_writer().unwrap();
+    capacity.set_capacity(0).unwrap();
+    assert!(authority.snapshot().root.growth_frozen);
+    assert!(matches!(
+        work.create_domain(512),
+        Err(CapacityError::ShortageCandidate(refusal))
+            if refusal.constraint_account == root.id()
+                && refusal.constraint_kind == ConstraintKind::GrowthFrozen
+    ));
+    assert_eq!(work.work_terminal_failure(), None);
+    domain.activate(1_024, 0).unwrap().finish();
+
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(512, 8).unwrap();
+    let mut group = work.prepare_delivery_group().unwrap();
+    let backing = group.scope(|| unsafe { allocator.alloc(layout) }).unwrap();
+    assert!(!backing.is_null());
+    let prepared = group.seal();
+    let live = prepared.live_bytes();
+    assert!(live > 0);
+    assert_eq!(
+        work.publish_delivery(PreparedPublication::new([prepared])),
+        Ok(work_commitment + live)
+    );
+    assert_eq!(root.committed_bytes(), shared_commitment);
+
+    unsafe { allocator.dealloc(backing, layout) };
+    assert_eq!(work.work_committed_bytes(), Some(work_commitment));
+}
+
+#[test]
 fn actual_funded_overrun_is_retained_and_release_does_not_reopen_the_work() {
     let authority = common::authority(65_536);
     let work = governed(&authority, 2_048 + OWNER_METADATA_BYTES);
