@@ -350,7 +350,7 @@ fn prepared_execution_checks_actual_bound_values_after_unknown_description() {
             super::fixtures::session(SqlSemanticSettings::default(), false),
             &control,
         );
-        SqlCompiler::start(request.try_into_completion().unwrap(), &control)?.into_complete()
+        SqlCompiler::start(request.try_into_completion()?, &control)?.into_complete()
     };
     let complete = run("BIGINT '7'").unwrap().into_plan();
     let result = complete.original_public_result_declaration().unwrap();
