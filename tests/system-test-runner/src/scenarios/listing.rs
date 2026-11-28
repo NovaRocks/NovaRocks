@@ -781,7 +781,7 @@ impl Scenario for CatalogListingCancellation {
         })?;
         // The remote HTTP handler can outlive its cancelled client future.
         // Drain that fixture handler before resetting provider observations.
-        await_fixture(&fixture, timeout, |audit| {
+        await_fixture(fixture, timeout, |audit| {
             audit.active_listing_requests == 0
         })?;
         fixture.set_mode(ListingMode::Delayed)?;
@@ -813,7 +813,7 @@ impl Scenario for CatalogListingCancellation {
                 };
                 let phase = (|| -> Result<()> {
                     // Actual SDK traffic proves this original query reached listing.
-                    await_fixture(&fixture, timeout, |audit| {
+                    await_fixture(fixture, timeout, |audit| {
                         audit.active_listing_requests == 1
                     })?;
                     cancel.delete(deadline)?;
@@ -854,7 +854,7 @@ impl Scenario for CatalogListingCancellation {
             );
             Ok(json!({"error":error.to_string(),"provider":fixture.snapshot()?}))
         })?;
-        await_fixture(&fixture, timeout, |audit| {
+        await_fixture(fixture, timeout, |audit| {
             audit.active_listing_requests == 0
         })?;
         fixture.set_mode(ListingMode::Delayed)?;
