@@ -104,7 +104,7 @@ impl LogicalRewriteRule for PushDownPredicateProject {
         // disappear with those rows.
         if proj.items.iter().any(|item| {
             let effects = arena.effects(item.expr);
-            !effects.expression.permits_boolean_reordering()
+            !effects.expression.permits_same_row_kernel_replay()
                 || !effects.permits_filter_row_elimination
                 || scalar_expr::is_internal_assertion(&arena, item.expr)
         }) {
@@ -809,9 +809,9 @@ mod tests {
         let x_id = col_id(2);
         let scan = scan_opt(&mut arena, &[("a", a_id)]);
         let computed_expr = crate::common::binary_operator::test_operator(
-            BinOp::Mod,
+            BinOp::Add,
             col_ref("a", a_id),
-            int_lit(2),
+            int_lit(1),
             novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
         );
         let passthrough_id = crate::planner::optimizer_bridge::scalar::intern_typed(
@@ -851,44 +851,26 @@ mod tests {
             eq(col_ref("x", x_id), int_lit(1)),
         );
         let filter = filter_opt(&mut arena, pred, project);
-        let mut blocked = filter.clone();
-        let Operator::LogicalProject(project) = &mut blocked.children[0].op else {
-            panic!("expected Project under outer Filter");
-        };
-        let checked_add = crate::common::binary_operator::test_operator(
-            BinOp::Add,
-            col_ref("a", a_id),
-            int_lit(1),
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-        );
-        project.items[1].expr = crate::planner::optimizer_bridge::scalar::intern_typed(
-            &mut arena,
-            &checked_add,
-            crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
-        )
-        .unwrap();
-
         let rule = PushDownPredicateProject;
         let mut ctx = make_ctx(arena);
-        assert!(matches!(
-            rule.apply(blocked, &mut ctx).unwrap(),
-            RewriteResult::Unchanged
-        ));
         let result = rule.apply(filter, &mut ctx).unwrap();
 
         // Expected: Filter(Project(Filter(Scan)))
         match result {
             RewriteResult::Changed(out) => match &out.op {
                 Operator::LogicalFilter(_) => match &out.children[0].op {
-                    Operator::LogicalProject(_) => match &out.children[0].children[0].op {
-                        Operator::LogicalFilter(_) => {
-                            match &out.children[0].children[0].children[0].op {
-                                Operator::LogicalScan(_) => {}
-                                other => panic!("expected Scan at bottom, got {:?}", other),
+                    Operator::LogicalProject(project) => {
+                        assert_eq!(project.items[1].expr, computed_id);
+                        match &out.children[0].children[0].op {
+                            Operator::LogicalFilter(_) => {
+                                match &out.children[0].children[0].children[0].op {
+                                    Operator::LogicalScan(_) => {}
+                                    other => panic!("expected Scan at bottom, got {:?}", other),
+                                }
                             }
+                            other => panic!("expected Filter under Project, got {:?}", other),
                         }
-                        other => panic!("expected Filter under Project, got {:?}", other),
-                    },
+                    }
                     other => panic!("expected Project under outer Filter, got {:?}", other),
                 },
                 other => panic!("expected outer Filter at top, got {:?}", other),

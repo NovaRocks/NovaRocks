@@ -121,7 +121,7 @@ impl LogicalRewriteRule for PushDownPredicateAggregate {
         let mut arena = arena_rc.borrow_mut();
         if agg.group_by.iter().any(|&key| {
             let effects = arena.effects(key);
-            !effects.expression.permits_boolean_reordering()
+            !effects.expression.permits_same_row_kernel_replay()
                 || !effects.permits_filter_row_elimination
         }) {
             return Ok(RewriteResult::Unchanged);

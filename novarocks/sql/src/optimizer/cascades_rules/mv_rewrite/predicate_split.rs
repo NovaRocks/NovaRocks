@@ -372,18 +372,7 @@ pub(crate) fn check_containment(
 ) -> Result<Option<ContainmentResult>, SqlCompileError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
     let result = (|| {
-        let mut prefix_len = 0;
-        for &conjunct in query_conjuncts {
-            work.step()?;
-            if !query_arena.effects(conjunct).can_skip_for_earlier_filter() {
-                break;
-            }
-            prefix_len += 1;
-        }
-        // The materialized view filters before compensation. Only the source
-        // prefix can prove which rows it may discard before required effects.
-        let (prefix, _) = query_conjuncts.split_at(prefix_len);
-        let Some(q) = classify(query_arena, prefix, query_base_names, &mut work)? else {
+        let Some(q) = classify(query_arena, query_conjuncts, query_base_names, &mut work)? else {
             return Ok(None);
         };
         let Some(m) = classify(mv_arena, mv_conjuncts, mv_base_names, &mut work)? else {
@@ -412,7 +401,7 @@ pub(crate) fn check_containment(
                 .is_some_and(|(mv_range, _)| mv_range == q_range);
             work.step()?;
             work.flush()?;
-            if equal {
+            if !equal {
                 for original in originals {
                     owed.insert(*original);
                     work.step()?;
@@ -600,7 +589,7 @@ mod tests {
                 .unwrap()
             })
             .collect();
-        super::check_containment(
+        super::check_ordered_containment(
             &query_ids,
             &query_arena,
             &mv_ids,

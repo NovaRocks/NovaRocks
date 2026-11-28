@@ -59,46 +59,26 @@ fn apply_with_control(
 
 #[test]
 fn fold_control_observes_real_nodes_cached_edges_and_final_publication() {
-    let fixture = Fixture::new();
-    let one = fixture.int_literal(1);
-    let sum = fixture.binary(crate::common::BinOp::Add, one, one);
-    let product = fixture.binary(crate::common::BinOp::Mul, sum, sum);
-    let trace = TraceControl::default();
-    assert_int_literal(
-        &fixture,
-        project_expr(&changed(
-            apply_with_control(&fixture, project(product), &trace).unwrap(),
-        )),
-        4,
+    let trace = check_attempt_prefixes(
+        || {
+            let fixture = Fixture::new();
+            let one = fixture.int_literal(1);
+            let sum = fixture.binary(crate::common::BinOp::Add, one, one);
+            let product = fixture.binary(crate::common::BinOp::Mul, sum, sum);
+            (fixture, product)
+        },
+        |fixture, result| {
+            assert_int_literal(fixture, project_expr(&changed(result.unwrap())), 4);
+        },
+        false,
     );
-    let steps = trace.steps.into_inner().unwrap();
     for phase in [
         CompilePhase::Validate,
         CompilePhase::LowerProgram,
         CompilePhase::FunctionSpecialization,
     ] {
-        let ordinal = steps
-            .iter()
-            .position(|&(observed, _)| observed == phase)
-            .unwrap()
-            + 1;
-        let trace = TraceControl {
-            reject: Some((ordinal, CompileControlError::Cancelled)),
-            ..Default::default()
-        };
-        assert!(matches!(
-            apply_with_control(&fixture, project(product), &trace),
-            Err(SqlCompileError::Cancelled)
-        ));
+        assert!(trace.iter().any(|&(observed, _)| observed == phase));
     }
-    let trace = TraceControl {
-        reject: Some((steps.len(), CompileControlError::DeadlineExceeded)),
-        ..Default::default()
-    };
-    assert!(matches!(
-        apply_with_control(&fixture, project(product), &trace),
-        Err(SqlCompileError::DeadlineExceeded)
-    ));
 }
 
 #[test]

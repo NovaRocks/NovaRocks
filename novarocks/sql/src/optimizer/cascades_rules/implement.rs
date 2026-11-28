@@ -587,7 +587,9 @@ fn ordinary_hash_condition(
     let effects = arena.effects(condition);
     // Hash changes physical pair traversal. Stateful work or invocation Data
     // needs a separate pair-domain proof, even if the equality is total.
-    if !effects.expression.permits_boolean_reordering() || !effects.permits_filter_row_elimination {
+    if !effects.expression.permits_same_row_kernel_replay()
+        || !effects.permits_filter_row_elimination
+    {
         return Ok(None);
     }
 

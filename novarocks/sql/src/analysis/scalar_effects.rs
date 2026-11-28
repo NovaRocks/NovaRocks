@@ -237,7 +237,7 @@ pub(crate) fn call_effects(
         expression: call.own_effects,
         permits_filter_row_elimination: !has_internal_assertion
             && (call.permits_filter_row_elimination
-                || call.own_effects.permits_boolean_reordering()),
+                || call.own_effects.permits_same_row_kernel_replay()),
         has_internal_assertion,
     }
 }

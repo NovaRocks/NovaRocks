@@ -60,13 +60,20 @@ fn list_type(item_type: DataType) -> DataType {
 
 /// Create a scan group whose logical_props report the given output columns.
 fn mk_scan_group(memo: &mut Memo, col_names: &[&str]) -> usize {
-    let output_columns: Vec<OutputColumn> = col_names
+    let columns: Vec<_> = col_names
         .iter()
-        .map(|name| OutputColumn {
+        .map(|name| (*name, DataType::Int32))
+        .collect();
+    mk_typed_scan_group(memo, &columns)
+}
+
+fn mk_typed_scan_group(memo: &mut Memo, columns: &[(&str, DataType)]) -> usize {
+    let output_columns: Vec<OutputColumn> = columns
+        .iter()
+        .map(|(name, data_type)| OutputColumn {
             column_id: test_col_id(name),
             name: (*name).into(),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
-
+            value_type: novarocks_type_contract::FunctionValueType::new(data_type.clone(), false),
             is_internal: false,
         })
         .collect();
@@ -273,9 +280,9 @@ fn null_safe_join_pair_stays_hash_join_key() {
 }
 
 #[test]
-fn mixed_integer_eq_pair_keeps_raw_hash_key_for_distribution() {
+fn mixed_integer_eq_pair_preserves_the_selected_conversion_for_distribution() {
     let mut memo = Memo::new();
-    let left_group = mk_scan_group(&mut memo, &["a_id"]);
+    let left_group = mk_typed_scan_group(&mut memo, &[("a_id", DataType::Int64)]);
     let right_group = mk_scan_group(&mut memo, &["b_id"]);
 
     let condition = bin(
@@ -309,14 +316,25 @@ fn mixed_integer_eq_pair_keeps_raw_hash_key_for_distribution() {
     let left_key = mat(&memo, phys.condition.keys()[0].left);
     let right_key = mat(&memo, phys.condition.keys()[0].right);
     assert_eq!(left_key.value_type.data_type().clone(), DataType::Int64);
-    assert_eq!(right_key.value_type.data_type().clone(), DataType::Int32);
-    assert!(
-        matches!(left_key.kind, ExprKind::ColumnRef { .. }),
-        "optimizer hash key should keep raw column refs so distribution can enforce both sides"
+    assert_eq!(right_key.value_type.data_type().clone(), DataType::Int64);
+    assert_col_id(&left_key, test_col_id("a_id"), "original BIGINT side");
+    let ExprKind::Cast { expr: source, .. } = &right_key.kind else {
+        panic!("hash key must keep the analyzer's INTEGER to BIGINT conversion");
+    };
+    assert_eq!(source.value_type.data_type(), &DataType::Int32);
+    assert_col_id(source, test_col_id("b_id"), "original INTEGER side");
+    let distribution = phys.derive_required_alternatives(
+        &memo.scalars,
+        &crate::optimizer::property::PhysicalPropertySet::any(),
+        2,
     );
-    assert!(
-        matches!(right_key.kind, ExprKind::ColumnRef { .. }),
-        "optimizer hash key should keep raw column refs so distribution can enforce both sides"
+    use crate::optimizer::derive::PropertyAlternativeKind::{BroadcastJoin, SingletonJoin};
+    assert_eq!(
+        distribution
+            .iter()
+            .map(|item| &item.kind)
+            .collect::<Vec<_>>(),
+        [&BroadcastJoin, &SingletonJoin]
     );
     assert!(
         phys.condition.residual().is_none(),
@@ -325,20 +343,21 @@ fn mixed_integer_eq_pair_keeps_raw_hash_key_for_distribution() {
 }
 
 #[test]
-fn cross_type_array_pair_has_no_hash_join_alternative() {
+fn structural_array_pair_has_no_hash_join_alternative() {
     for comparison in [BinOp::Eq, BinOp::EqForNull] {
-        assert_cross_type_array_pair_has_no_hash_join_alternative(comparison);
+        assert_structural_array_pair_has_no_hash_join_alternative(comparison);
     }
 }
 
-fn assert_cross_type_array_pair_has_no_hash_join_alternative(comparison: BinOp) {
+fn assert_structural_array_pair_has_no_hash_join_alternative(comparison: BinOp) {
     let mut memo = Memo::new();
-    let left_group = mk_scan_group(&mut memo, &["a_arr"]);
-    let right_group = mk_scan_group(&mut memo, &["b_arr"]);
+    let array_type = list_type(DataType::Int64);
+    let left_group = mk_typed_scan_group(&mut memo, &[("a_arr", array_type.clone())]);
+    let right_group = mk_typed_scan_group(&mut memo, &[("b_arr", array_type.clone())]);
     let condition = bin(
-        col_typed("a_arr", list_type(DataType::Utf8)),
+        col_typed("a_arr", array_type.clone()),
         comparison,
-        col_typed("b_arr", list_type(DataType::Int64)),
+        col_typed("b_arr", array_type),
     );
     let join_mexpr = logical_join_expr(
         &mut memo,
@@ -356,7 +375,7 @@ fn assert_cross_type_array_pair_has_no_hash_join_alternative(comparison: BinOp) 
         .unwrap();
     assert!(
         hash_alternatives.is_empty(),
-        "cross-type complex equality must not become a raw hash key"
+        "structural equality must not become a raw hash key"
     );
 
     let nested_alternatives = JoinToNestLoop
@@ -523,18 +542,7 @@ fn int(value: i64) -> TypedExpr {
 }
 
 fn checked_divide(left: TypedExpr, right: TypedExpr) -> TypedExpr {
-    use novarocks_type_contract::{ArithmeticOperator, arithmetic_result_value_type_with_op};
-    let value_type = arithmetic_result_value_type_with_op(
-        &left.value_type,
-        &right.value_type,
-        ArithmeticOperator::Divide,
-    )
-    .unwrap()
-    .with_nullable(true)
-    .unwrap();
-    let mut division = bin(left, BinOp::Div, right);
-    division.value_type = value_type;
-    division
+    bin(left, BinOp::Div, right)
 }
 
 #[test]
@@ -543,8 +551,7 @@ fn only_source_order_safe_equalities_become_hash_keys() {
     let left_group = mk_scan_group(&mut memo, &["a_id", "a_name"]);
     let right_group = mk_scan_group(&mut memo, &["b_id"]);
     let divide = checked_divide(int(12), col("a_name"));
-    let mut checked = bin(divide, BinOp::Eq, col("b_id"));
-    checked.value_type = checked.value_type.with_nullable(true).unwrap();
+    let checked = bin(divide, BinOp::Eq, col("b_id"));
     let first_key = bin(col("a_id"), BinOp::Eq, col("b_id"));
     let later_key = bin(col("a_name"), BinOp::Eq, col("b_id"));
     let total_residual = bin(col("a_id"), BinOp::Gt, int(0));
@@ -664,8 +671,7 @@ fn join_commutativity_preserves_required_pair_evaluation_order() {
     assert_eq!(commuted.children, [right, left]);
 
     let divide = checked_divide(int(12), col("a_id"));
-    let mut checked = bin(divide, BinOp::Gt, int(3));
-    checked.value_type = checked.value_type.with_nullable(true).unwrap();
+    let checked = bin(divide, BinOp::Gt, int(3));
     let checked_id = intern_typed(&mut memo.scalars, &checked, control).unwrap();
     let checked_effects = memo.scalars.effects(checked_id);
     assert!(checked_effects.permits_filter_row_elimination);

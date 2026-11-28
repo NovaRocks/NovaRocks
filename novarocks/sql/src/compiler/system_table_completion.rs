@@ -208,7 +208,7 @@ fn collect_filter_prefix(
     let fact = effects.typed(expression)?;
     if !(fact.can_skip_for_earlier_filter()
         || fact.permits_filter_row_elimination
-            && fact.expression.permits_boolean_reordering()
+            && fact.expression.permits_same_row_kernel_replay()
             && total_literal_like(expression, effects, work)?)
     {
         return Ok(false);
