@@ -709,7 +709,7 @@ impl FinalizeWorker {
                 let worker =
                     self.projections[lane].get_or_insert_with(|| ProjectionWorker::new(work));
                 let before = worker.key_work_facts();
-                let result = worker.step(&slot.build, turn, work);
+                let result = worker.step_with_delivery(&slot.build, turn, work, account);
                 let after = worker.key_work_facts();
                 self.key_calls = self
                     .key_calls

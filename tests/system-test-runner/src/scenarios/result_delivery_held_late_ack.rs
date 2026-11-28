@@ -59,6 +59,9 @@ use std::{
 };
 use tokio::runtime::Runtime;
 
+#[path = "result_delivery_work_witness.rs"]
+mod work_witness;
+
 const NAME: &str = "result-delivery/held-response-late-ack";
 const SQL: &str = "SELECT rpad('', 1048576, 'x') AS payload FROM TABLE(sequence(1, 1))";
 const HEALTH_SQL: &str = "SELECT SUM(sequential_number) AS total FROM TABLE(sequence(1, 100))";
@@ -189,8 +192,15 @@ impl Scenario for HeldLateAck {
 struct Facts {
     samples: Vec<Value>,
     actor: Option<HeldObservation>,
-    root: Option<Value>,
+    root: Option<TaskIdentity>,
     target_source: Option<Value>,
+    root_backend: Option<usize>,
+    late_work_completion: Option<work_witness::Completion>,
+    work_retirement_at_scope_exit: Option<work_witness::Retirement>,
+    memory_baseline: Vec<work_witness::ProcessMemory>,
+    memory_held_open: Option<work_witness::ProcessMemory>,
+    memory_sealed_held: Option<work_witness::ProcessMemory>,
+    memory_after_exit: Option<work_witness::ProcessMemory>,
     closed_acks: Vec<Value>,
     original_prelaunch: Option<Instant>,
     health_before_tasks_created: Option<[u64; 3]>,
@@ -528,6 +538,11 @@ fn run_owned(
     let origin = deadline - WHOLE;
     let primary = (|| -> Result<()> {
         runtime.block_on(await_idle(context, deadline, "held-before"))?;
+        for index in 0..3 {
+            facts
+                .memory_baseline
+                .push(work_witness::observe_process_memory(context, index)?);
+        }
         let frontend = context
             .handle()
             .original_root_observation_frontend_identity(deadline)?;
@@ -583,7 +598,8 @@ fn run_owned(
             target.root == installed.root && target.frontend == frontend,
             "held target differs from original FE Installed and independent role facts"
         );
-        facts.root = Some(identity(target.root));
+        facts.root = Some(target.root);
+        facts.root_backend = Some(target.root_backend_index);
         facts.target_source = Some(observer.source_evidence(&target)?);
         loop {
             check(phase)?;
@@ -641,6 +657,12 @@ fn run_owned(
             false,
             "W2_repeat",
         )?;
+        facts.late_work_completion = Some(work_witness::observe_completion(
+            context,
+            target.root_backend_index,
+            target.root,
+            phase,
+        )?);
         let read = request(target.root, false)?;
         let wire = encode_read(&read);
         let (reply, _) = probe_owned(context, target.root_backend_index, &wire, 0, phase)?;
@@ -677,6 +699,10 @@ fn run_owned(
             "held_open",
         )?;
         facts.actor = Some(runtime.block_on(actor.as_mut().unwrap().observe_held())?);
+        facts.memory_held_open = Some(work_witness::observe_process_memory(
+            context,
+            target.root_backend_index,
+        )?);
         check(phase)?;
         let uri = live
             .lock()
@@ -708,6 +734,10 @@ fn run_owned(
             true,
             "sealed_held",
         )?;
+        facts.memory_sealed_held = Some(work_witness::observe_process_memory(
+            context,
+            target.root_backend_index,
+        )?);
         for label in ["ACK1_first", "ACK1_repeat"] {
             let ack = request(target.root, true)?;
             let (reply, _) = probe_owned(
@@ -870,6 +900,17 @@ fn run_owned(
     }
     if let Err(error) = runtime.block_on(await_idle(context, deadline, "held-after")) {
         retain_secondary(&mut errors[5], error);
+    } else if let Some(index) = facts.root_backend {
+        match work_witness::observe_process_memory(context, index) {
+            Ok(memory) => facts.memory_after_exit = Some(memory),
+            Err(error) => retain_secondary(&mut errors[5], error),
+        }
+        if let (Some(root), Some(completion)) = (facts.root, &facts.late_work_completion) {
+            match work_witness::observe_retirement(context, index, root, completion, deadline) {
+                Ok(retirement) => facts.work_retirement_at_scope_exit = retirement,
+                Err(error) => retain_secondary(&mut errors[5], error),
+            }
+        }
     }
     if let Some(statement) = statement.as_ref()
         && let Err(error) = context
@@ -888,8 +929,8 @@ fn run_owned(
     {
         retain_secondary(&mut errors[11], error);
     }
-    let receipt = json!({"schema_version":2,"status":if errors.iter().all(Option::is_none){"COMPONENT_AND_SCENE_ASSERTIONS_PASSED_PENDING_RUNNER_ROLE_EVIDENCE"}else{"FAILED"},
-        "native_acceptance":false,"original_roles":original_roles,"selected_root":facts.root,
+    let receipt = json!({"schema_version":3,"status":if errors.iter().all(Option::is_none){"COMPONENT_AND_SCENE_ASSERTIONS_PASSED_PENDING_RUNNER_ROLE_EVIDENCE"}else{"FAILED"},
+        "native_acceptance":false,"original_roles":original_roles,"selected_root":facts.root.map(identity),
         "independent_target_source":facts.target_source,"closed_acks":facts.closed_acks,
         "effective_launch_config_sha256":context.effective_launch_config_evidence().artifact_sha256(),
         "health_before_tasks_created":facts.health_before_tasks_created,"health_after_tasks_created":facts.health_after_tasks_created,
@@ -901,6 +942,9 @@ fn run_owned(
         "expected_server_error_actual_source_retained":facts.expected_server_err_retained,"expected_connection_joinerror_retained":facts.expected_connection_cancel_retained,
         "root_samples":facts.samples,"original_trino_terminal":facts.trino_terminal,"original_trino_pages":facts.trino_pages,
         "ordinary_trino_health":facts.health,"proxy_before_shutdown":proxy_before.as_ref().ok(),"proxy_after_shutdown":proxy,
+        "async_root_completion":facts.late_work_completion,
+        "work_retirement_at_scope_exit":facts.work_retirement_at_scope_exit,
+        "selected_backend_process_memory":{"before":facts.root_backend.and_then(|index|facts.memory_baseline.get(index)),"held_open":facts.memory_held_open,"sealed_held":facts.memory_sealed_held,"after_original_exits":facts.memory_after_exit},
         "failed_source_slots":errors.each_ref().map(Option::is_some),
         "failure_facts":errors.each_ref().map(|error|error.as_ref().map(error_fact)),"raw_error_formatter_invoked":false,
         "scope":"Context-owned unique Root encoded replay delivery and metadata holders with zero retained reservations; proxy copy is separate; excludes allocator deallocation, final Arc alias and full Closing pool"});

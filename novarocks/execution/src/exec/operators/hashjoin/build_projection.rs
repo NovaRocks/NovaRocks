@@ -37,6 +37,7 @@ use crate::{
     },
 };
 use novarocks_functions::KernelFailure;
+use novarocks_memory::Account;
 use novarocks_type_contract::ValueTypeStorageLifetime;
 use std::{
     num::NonZeroUsize,
@@ -379,13 +380,24 @@ impl ProjectionWorker {
         self.keys.release_retired();
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn step(
         &mut self,
         build: &ProjectionBuild,
         turn: &mut TurnWork,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<ProjectionStep> {
-        let result = self.step_inner(build, turn, work);
+        self.step_with_delivery(build, turn, work, None)
+    }
+
+    pub(crate) fn step_with_delivery(
+        &mut self,
+        build: &ProjectionBuild,
+        turn: &mut TurnWork,
+        work: &BulkWork<'_>,
+        account: Option<&Account>,
+    ) -> ExecutionResult<ProjectionStep> {
+        let result = self.step_inner(build, turn, work, account);
         if let Err(cause) = &result
             && matches!(
                 cause.cause(),
@@ -413,6 +425,7 @@ impl ProjectionWorker {
         build: &ProjectionBuild,
         turn: &mut TurnWork,
         work: &BulkWork<'_>,
+        account: Option<&Account>,
     ) -> ExecutionResult<ProjectionStep> {
         work.control.checkpoint(0)?;
         let (graph, csr) = {
@@ -442,7 +455,13 @@ impl ProjectionWorker {
             }
         };
         if let Some(graph) = graph {
-            return match self.keys.step(&graph, &build.changed, turn, work)? {
+            return match self.keys.step_with_delivery(
+                &graph,
+                &build.changed,
+                turn,
+                work,
+                account,
+            )? {
                 KeyWorkerStep::Finished => build.keys_ready(&graph, work),
                 KeyWorkerStep::Progressed => Ok(ProjectionStep::Progressed),
                 KeyWorkerStep::Blocked => Ok(ProjectionStep::Blocked),

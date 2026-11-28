@@ -163,7 +163,7 @@ fn task(graph: &BulkBuildGraph, ports: &DirectWork<'_>) -> BulkBuildStep {
         _ => panic!("a real task is ready"),
     }
 }
-fn finish(mut task: BulkBuildStep, ports: &DirectWork<'_>) -> Completion {
+fn finish(mut task: BulkBuildStep, ports: &DirectWork<'_>) -> Completion<'static> {
     while !task.advance(17, ports).unwrap().is_done() {}
     task.finish().unwrap()
 }

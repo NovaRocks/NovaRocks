@@ -34,7 +34,8 @@ use std::time::Instant;
 use arrow::record_batch::RecordBatch;
 use novarocks_spi::connector::write_stack::{
     ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
-    ConnectorWriteExecution, ConnectorWriteExecutionFactory, ConnectorWriterPhysicalContext,
+    ConnectorPreparedWriterFinish, ConnectorWriteExecution, ConnectorWriteExecutionFactory,
+    ConnectorWriterPhysicalContext,
 };
 use novarocks_spi::connector::{
     CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind,
@@ -212,6 +213,22 @@ enum WriterLifecycle {
 impl WriterLifecycle {
     fn can_abort(self) -> bool {
         matches!(self, Self::Live | Self::Finishing | Self::Aborting)
+    }
+}
+
+struct IcebergPreparedWriterFinish<'a> {
+    lifecycle: &'a mut WriterLifecycle,
+    fragments: &'a mut Vec<ConnectorCommitFragment>,
+}
+
+impl ConnectorPreparedWriterFinish for IcebergPreparedWriterFinish<'_> {
+    fn fragments(&self) -> &[ConnectorCommitFragment] {
+        self.fragments.as_slice()
+    }
+
+    fn seal(self: Box<Self>) -> Vec<ConnectorCommitFragment> {
+        *self.lifecycle = WriterLifecycle::Sealed;
+        std::mem::take(self.fragments)
     }
 }
 
@@ -499,7 +516,9 @@ impl ConnectorBatchWriter for IcebergDataStackWriter {
         write.and(charge)
     }
 
-    async fn finish(&mut self) -> Result<Vec<ConnectorCommitFragment>, ConnectorError> {
+    async fn prepare_finish(
+        &mut self,
+    ) -> Result<Box<dyn ConnectorPreparedWriterFinish + '_>, ConnectorError> {
         ensure_live(self.lifecycle, &self.request_context, "data")?;
         self.lifecycle = WriterLifecycle::Finishing;
         let staged = self.writer.finish().await.map_err(stage_data_error);
@@ -507,8 +526,10 @@ impl ConnectorBatchWriter for IcebergDataStackWriter {
         let staged = staged?;
         charge?;
         self.record(staged)?;
-        self.lifecycle = WriterLifecycle::Sealed;
-        Ok(std::mem::take(&mut self.fragments))
+        Ok(Box::new(IcebergPreparedWriterFinish {
+            lifecycle: &mut self.lifecycle,
+            fragments: &mut self.fragments,
+        }))
     }
 
     async fn abort(&mut self) -> Result<(), ConnectorError> {
@@ -651,10 +672,15 @@ impl ConnectorBatchWriter for IcebergEqualityDeleteStackWriter {
         Ok(())
     }
 
-    async fn finish(&mut self) -> Result<Vec<ConnectorCommitFragment>, ConnectorError> {
+    async fn prepare_finish(
+        &mut self,
+    ) -> Result<Box<dyn ConnectorPreparedWriterFinish + '_>, ConnectorError> {
         ensure_live(self.lifecycle, &self.request_context, "equality-delete")?;
-        self.lifecycle = WriterLifecycle::Sealed;
-        Ok(std::mem::take(&mut self.fragments))
+        self.lifecycle = WriterLifecycle::Finishing;
+        Ok(Box::new(IcebergPreparedWriterFinish {
+            lifecycle: &mut self.lifecycle,
+            fragments: &mut self.fragments,
+        }))
     }
 
     async fn abort(&mut self) -> Result<(), ConnectorError> {

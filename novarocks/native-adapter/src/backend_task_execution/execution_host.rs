@@ -1193,6 +1193,9 @@ impl NativeTaskExecutionHost {
                     ))
                 })?
         {
+            if let Some(root) = &root_session {
+                root.bind_task_protocol_observer(Arc::clone(&observer));
+            }
             context = context.with_task_protocol_test_observer(observer);
         }
         if let Some(session) = root_session {

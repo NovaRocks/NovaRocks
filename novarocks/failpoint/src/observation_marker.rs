@@ -131,6 +131,7 @@ marker_registry! {
     MV_PROJECTOR_PHASE => ("NOVAROCKS_MV_PROJECTOR_PHASE", MaterializedView, FaultInjection, ["action", "phase", "publication_id"]),
     MV_RECOVERY_PHASE => ("NOVAROCKS_MV_RECOVERY_PHASE", MaterializedView, FaultInjection, ["phase", "token"]),
     PREPARED_FAILURE_EXIT_RELEASED => ("NOVAROCKS_PREPARED_FAILURE_EXIT_RELEASED", Task, FaultInjection, ["backend", "execution_id", "reason", "stage", "task", "token"]),
+    ROOT_ASYNC_WORK_COMPLETED => ("NOVAROCKS_ROOT_ASYNC_WORK_COMPLETED", Task, Observation(TaskProtocol), ["account", "after_committed", "after_consumed", "after_positions", "after_produced", "backend", "before_committed", "before_consumed", "before_offered", "before_positions", "before_produced", "end_sequence", "execution_id", "input_sealed", "limit", "stage", "task"]),
     POSITION_SHARD_DRIVER_FINISHED => ("NOVAROCKS_POSITION_SHARD_DRIVER_FINISHED", Task, Observation(TaskProtocol), ["driver_id", "emitted_rows", "execution_id", "task_key"]),
     POSITION_SHARD_DRIVER_OPENED => ("NOVAROCKS_POSITION_SHARD_DRIVER_OPENED", Task, Observation(TaskProtocol), ["driver_id", "execution_id", "task_key"]),
     REGEXP_SEARCH_PROGRESS => ("NOVAROCKS_REGEXP_SEARCH_PROGRESS", Task, Observation(TaskProtocol), ["execution_id", "offset", "task_key"]),

@@ -24,6 +24,7 @@
 #[cfg(test)]
 use crate::exec::pipeline::operator::ExitProgress;
 use crate::exec::pipeline::operator::{ExitFailure, ExitObservation, FinishWatch};
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -999,6 +1000,7 @@ enum WriterPhase {
     Join,
     MapOwner,
     MapInput,
+    MapOutput,
 }
 impl WriterPhase {
     fn required(self) -> bool {
@@ -1015,8 +1017,8 @@ impl WriterPhase {
     }
 }
 // Closed author phases, with independent poll/construction and Drop disposal.
-// MapOwner/MapInput are cleanup-only destructors, separate from Required Map.
-const WRITER_PANIC_CELLS: usize = 20;
+// Mapper and value destruction are cleanup-only, separate from Required Map.
+const WRITER_PANIC_CELLS: usize = 22;
 #[derive(Clone, Copy)]
 #[repr(usize)]
 enum WriterNotification {
@@ -1024,8 +1026,9 @@ enum WriterNotification {
     Cleanup,
     Health,
     Readiness,
+    ProviderSeal,
 }
-const WRITER_NOTIFICATIONS: usize = 4;
+const WRITER_NOTIFICATIONS: usize = 5;
 fn panic_detail(payload: &(dyn std::any::Any + Send)) -> BoundedDetail {
     BoundedDetail::truncating(
         payload
@@ -1050,7 +1053,8 @@ impl<O> WriterShared<O> {
             6 => WriterPhase::Publish,
             7 => WriterPhase::Join,
             8 => WriterPhase::MapOwner,
-            _ => WriterPhase::MapInput,
+            9 => WriterPhase::MapInput,
+            _ => WriterPhase::MapOutput,
         }
     }
     fn cleanup(&self, failure: &ExecutionFailure, signal: &RuntimeErrorState) {
@@ -1319,6 +1323,12 @@ async fn supervise_actor<O: Send + 'static>(mut frame: WriterActorFrame<O>) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ReadyDelivery {
+    Settle,
+    KeepPrepared,
+}
+
 async fn await_supervised<
     T,
     F: std::future::Future<Output = Result<T, novarocks_spi::connector::ConnectorError>>,
@@ -1328,13 +1338,13 @@ async fn await_supervised<
     signal: &RuntimeErrorState,
     phase: WriterPhase,
     cancel_open: bool,
-    account: Option<&novarocks_memory::Account>,
+    delivery: &mut ActorProducerDelivery<'_>,
+    ready_delivery: ReadyDelivery,
 ) -> AwaitResult<ExecutionResult<T>> {
     shared.phase(phase);
     if cancel_open && shared.abort_requested.load(Ordering::Acquire) {
         return AwaitResult::Aborted;
     }
-    let mut delivery = ActorProducerDelivery::new(account);
     let future =
         match delivery.run(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(construct))) {
             Ok(Ok(future)) => future,
@@ -1433,7 +1443,8 @@ async fn await_supervised<
         std::ptr::write(&mut outcome, std::mem::ManuallyDrop::new(None));
     }
     let outcome = observed;
-    if matches!(&outcome, Some(Ok(Ok(_))))
+    if matches!(ready_delivery, ReadyDelivery::Settle)
+        && matches!(&outcome, Some(Ok(Ok(_))))
         && let Err(error) = delivery.publish()
     {
         // A returned Open writer stays in original custody. The actor's first
@@ -1470,7 +1481,18 @@ async fn await_lifecycle<
     phase: WriterPhase,
     account: Option<&novarocks_memory::Account>,
 ) -> Result<ExecutionResult<T>, ExecutionFailure> {
-    match await_supervised(construct, shared, signal, phase, false, account).await {
+    let mut delivery = ActorProducerDelivery::new(account);
+    match await_supervised(
+        construct,
+        shared,
+        signal,
+        phase,
+        false,
+        &mut delivery,
+        ReadyDelivery::Settle,
+    )
+    .await
+    {
         AwaitResult::Completed(value) => Ok(value),
         AwaitResult::Panicked(error) => Err(error),
         AwaitResult::Aborted => unreachable!("only an open future is cancel-safe"),
@@ -1555,6 +1577,133 @@ async fn fail_with_abort<O: Send>(
     }
 }
 
+enum GovernedWriterFinish<O> {
+    Sealed {
+        output: ManuallyDrop<O>,
+        fragments: ManuallyDrop<Vec<ConnectorCommitFragment>>,
+    },
+    Unsealed(Option<ManuallyDrop<O>>),
+}
+
+fn dispose_finish_value<T, O>(
+    value: ManuallyDrop<T>,
+    phase: WriterPhase,
+    shared: &WriterShared<O>,
+    signal: &RuntimeErrorState,
+) -> bool {
+    shared.phase(phase);
+    if let Err(payload) = drop_owned_writer_value(value) {
+        let failure = shared.caught_panic(phase, true, payload, signal);
+        shared.unknown(&failure, signal);
+        shared.dispose_panic(phase, true, signal);
+        false
+    } else {
+        true
+    }
+}
+
+fn may_seal_writer<O>(shared: &WriterShared<O>) -> bool {
+    !shared.abort_requested.load(Ordering::Acquire)
+        && !shared.unresolved.load(Ordering::Acquire)
+        && shared.error.lock().unwrap().is_none()
+}
+
+async fn prepare_governed_writer_finish<O: Send>(
+    writer: &mut dyn ConnectorBatchWriter,
+    shared: &WriterShared<O>,
+    signal: &RuntimeErrorState,
+    account: &novarocks_memory::Account,
+    accepted_rows: u64,
+    mapper: &mut Option<ManuallyDrop<FinishMapper<O>>>,
+) -> GovernedWriterFinish<O> {
+    let mut delivery = ActorProducerDelivery::new(Some(account));
+    let prepared = match await_supervised(
+        move || writer.prepare_finish(),
+        shared,
+        signal,
+        WriterPhase::Finish,
+        false,
+        &mut delivery,
+        ReadyDelivery::KeepPrepared,
+    )
+    .await
+    {
+        AwaitResult::Completed(Ok(prepared)) => prepared,
+        AwaitResult::Completed(Err(error)) | AwaitResult::Panicked(error) => {
+            shared.set_error(error, signal);
+            return GovernedWriterFinish::Unsealed(None);
+        }
+        AwaitResult::Aborted => unreachable!("only an open future is cancel-safe"),
+    };
+    let prepared = ManuallyDrop::new(prepared);
+    let mut output = None;
+    if may_seal_writer(shared) {
+        shared.phase(WriterPhase::Map);
+        let mapped = delivery.run(|| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                mapper.as_mut().expect("one original finish mapper")(
+                    accepted_rows,
+                    prepared.fragments(),
+                )
+            }))
+        });
+        match mapped {
+            Ok(Ok(Ok(mapped))) => output = Some(ManuallyDrop::new(mapped)),
+            Ok(Ok(Err(error))) | Err(error) => shared.set_error(error, signal),
+            Ok(Err(payload)) => {
+                shared.caught_panic(WriterPhase::Map, false, payload, signal);
+                shared.dispose_panic(WriterPhase::Map, false, signal);
+            }
+        }
+        if !shared.unresolved.load(Ordering::Acquire) {
+            dispose_finish_value(
+                mapper.take().expect("one original finish mapper"),
+                WriterPhase::MapOwner,
+                shared,
+                signal,
+            );
+        }
+        if output.is_some() && may_seal_writer(shared) {
+            // The final Provider poll and mapper use the same unpublished
+            // group. Poll scratch and mapper captures have left. The actual
+            // inventory and encoded output coexist at the Work decision.
+            match delivery.publish() {
+                Ok(()) => {
+                    shared.phase(WriterPhase::Finish);
+                    let sealed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        ManuallyDrop::into_inner(prepared).seal()
+                    }));
+                    match sealed {
+                        Ok(fragments) => {
+                            return GovernedWriterFinish::Sealed {
+                                output: output.take().expect("authorized mapper output"),
+                                fragments: ManuallyDrop::new(fragments),
+                            };
+                        }
+                        Err(payload) => {
+                            let failure =
+                                shared.caught_panic(WriterPhase::Finish, false, payload, signal);
+                            shared.unknown(&failure, signal);
+                            shared.dispose_panic(WriterPhase::Finish, false, signal);
+                            // An unwind cannot prove which side of the actual
+                            // seal still owns deletion authority.
+                            std::future::pending::<()>().await;
+                            unreachable!()
+                        }
+                    }
+                }
+                Err(error) => shared.set_error(error, signal),
+            }
+        }
+    }
+    // End the original inventory borrow. Its writer still owns deletion and
+    // returns to the original Abort path, including after a Work refusal.
+    if !dispose_finish_value(prepared, WriterPhase::MapInput, shared, signal) {
+        std::future::pending::<()>().await;
+    }
+    GovernedWriterFinish::Unsealed(output)
+}
+
 fn checked_accepted_rows(current: u64, rows: usize) -> ExecutionResult<u64> {
     let incoming = u64::try_from(rows).map_err(|_| WriterFailure::AcceptedRowsOverflow {
         current,
@@ -1583,13 +1732,15 @@ async fn run_writer_actor<O: Send + 'static>(
         finish_mapper,
     } = start;
     let execution_ref = execution.as_ref();
+    let mut delivery = ActorProducerDelivery::new(account.as_ref());
     let writer = match await_supervised(
         move || execution_ref.open_writer(request),
         shared.as_ref(),
         &runtime_error,
         WriterPhase::Open,
         true,
-        account.as_ref(),
+        &mut delivery,
+        ReadyDelivery::Settle,
     )
     .await
     {
@@ -1613,6 +1764,7 @@ async fn run_writer_actor<O: Send + 'static>(
             return None;
         }
     };
+    drop(delivery);
     let mut writer = ProviderWriter {
         writer,
         shared: shared.clone(),
@@ -1740,21 +1892,72 @@ async fn run_writer_actor<O: Send + 'static>(
                 }
             }
             WriterCommand::Finish => {
-                // Successful Provider finish revokes local deletion authority.
-                // Check Work while the original writer can still abort its
-                // staged artifacts through its existing cleanup obligation.
-                if let Err(error) =
-                    StepDelivery::prepare(account.as_ref()).and_then(StepDelivery::publish)
-                {
-                    fail_with_abort(
+                if let Some(account) = account.as_ref() {
+                    let mut mapper = Some(ManuallyDrop::new(
+                        finish_mapper.take().expect("one original finish mapper"),
+                    ));
+                    match prepare_governed_writer_finish(
                         writer.as_mut(),
-                        error,
                         shared.as_ref(),
-                        config,
                         &runtime_error,
+                        account,
+                        accepted_rows,
+                        &mut mapper,
                     )
-                    .await;
-                    return None;
+                    .await
+                    {
+                        GovernedWriterFinish::Sealed { output, fragments } => {
+                            let count = fragments.len();
+                            shared.notify(
+                                WriterNotification::ProviderSeal,
+                                &runtime_error,
+                                &mut || writer.as_mut().observe_sealed_finish(count),
+                            );
+                            if !shared.unresolved.load(Ordering::Acquire) {
+                                dispose_finish_value(
+                                    fragments,
+                                    WriterPhase::MapInput,
+                                    shared.as_ref(),
+                                    &runtime_error,
+                                );
+                            }
+                            if shared.unresolved.load(Ordering::Acquire) {
+                                std::future::pending::<()>().await;
+                            }
+                            return Some(ManuallyDrop::into_inner(output));
+                        }
+                        GovernedWriterFinish::Unsealed(mut output) => {
+                            let _ = abort_writer(
+                                writer.as_mut(),
+                                config.abort_timeout,
+                                shared.as_ref(),
+                                &runtime_error,
+                            )
+                            .await;
+                            if let Some(mapper) = mapper.take() {
+                                dispose_finish_value(
+                                    mapper,
+                                    WriterPhase::MapOwner,
+                                    shared.as_ref(),
+                                    &runtime_error,
+                                );
+                            }
+                            if !shared.unresolved.load(Ordering::Acquire)
+                                && let Some(output) = output.take()
+                            {
+                                dispose_finish_value(
+                                    output,
+                                    WriterPhase::MapOutput,
+                                    shared.as_ref(),
+                                    &runtime_error,
+                                );
+                            }
+                            if shared.unresolved.load(Ordering::Acquire) {
+                                std::future::pending::<()>().await;
+                            }
+                            return None;
+                        }
+                    }
                 }
                 let writer_call = writer.as_mut();
                 let fragments = match await_lifecycle(
@@ -2570,6 +2773,238 @@ pub(crate) mod tests {
             )
             .expect("bind async writer");
         (owner, error, tracker, runtime)
+    }
+
+    #[test]
+    fn governed_writer_maps_and_checks_original_backing_before_preseal_commit() {
+        use novarocks_failure_contract::FailureProjection;
+        use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
+        use novarocks_spi::connector::write_stack::ConnectorPreparedWriterFinish;
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::ptr::NonNull;
+        use std::sync::atomic::AtomicU64;
+
+        struct Backing {
+            allocator: Arc<AttributingAllocator<System>>,
+            pointer: NonNull<u8>,
+            layout: Layout,
+        }
+        // SAFETY: Backing uniquely owns the original block. It exposes no
+        // reference to those bytes and releases them once from any thread.
+        unsafe impl Send for Backing {}
+        impl Backing {
+            fn new(allocator: Arc<AttributingAllocator<System>>, layout: Layout) -> Self {
+                // SAFETY: the exact valid Layout is retained until release.
+                let pointer = NonNull::new(unsafe { allocator.alloc(layout) }).unwrap();
+                Self {
+                    allocator,
+                    pointer,
+                    layout,
+                }
+            }
+
+            fn grow(&mut self) {
+                let new_layout =
+                    Layout::from_size_align(2 * self.layout.size(), self.layout.align()).unwrap();
+                // SAFETY: the previous block is still uniquely owned. A
+                // successful realloc replaces the pointer and exact layout.
+                let grown = unsafe {
+                    self.allocator
+                        .realloc(self.pointer.as_ptr(), self.layout, new_layout.size())
+                };
+                self.pointer = NonNull::new(grown).unwrap();
+                self.layout = new_layout;
+            }
+        }
+        impl Drop for Backing {
+            fn drop(&mut self) {
+                // SAFETY: this exactly matches the successful allocation.
+                unsafe { self.allocator.dealloc(self.pointer.as_ptr(), self.layout) };
+            }
+        }
+
+        #[derive(Default)]
+        struct Events {
+            prepared: AtomicUsize,
+            mapped: AtomicUsize,
+            sealed: AtomicUsize,
+            observed: AtomicUsize,
+            aborted: AtomicUsize,
+            encoded_live_bytes: AtomicU64,
+        }
+        struct Writer {
+            events: Arc<Events>,
+            allocator: Arc<AttributingAllocator<System>>,
+            layout: Layout,
+            work: novarocks_memory::Account,
+            backing: Option<Backing>,
+            fragments: Vec<ConnectorCommitFragment>,
+        }
+        struct Prepared<'a>(&'a mut Writer);
+        impl ConnectorPreparedWriterFinish for Prepared<'_> {
+            fn fragments(&self) -> &[ConnectorCommitFragment] {
+                &self.0.fragments
+            }
+            fn seal(self: Box<Self>) -> Vec<ConnectorCommitFragment> {
+                let writer = self.0;
+                assert_eq!(
+                    writer.work.work_committed_bytes(),
+                    Some(writer.allocator.snapshot().live_bytes)
+                );
+                assert_eq!(writer.events.mapped.load(Ordering::SeqCst), 1);
+                assert_eq!(writer.events.sealed.fetch_add(1, Ordering::SeqCst), 0);
+                std::mem::take(&mut writer.fragments)
+            }
+        }
+        #[async_trait::async_trait]
+        impl ConnectorBatchWriter for Writer {
+            async fn append(&mut self, batch: RecordBatch) -> Result<(), ConnectorError> {
+                assert_eq!(batch.num_rows(), 1);
+                assert!(self.backing.is_none());
+                self.backing = Some(Backing::new(self.allocator.clone(), self.layout));
+                Ok(())
+            }
+            async fn finish(&mut self) -> Result<Vec<ConnectorCommitFragment>, ConnectorError> {
+                panic!("a governed writer cannot use the legacy seal path")
+            }
+            async fn prepare_finish(
+                &mut self,
+            ) -> Result<Box<dyn ConnectorPreparedWriterFinish + '_>, ConnectorError> {
+                let backing = self
+                    .backing
+                    .as_mut()
+                    .expect("original retained Append backing");
+                assert_eq!(
+                    self.work.work_committed_bytes(),
+                    Some(self.allocator.snapshot().live_bytes)
+                );
+                backing.grow();
+                self.fragments.push(
+                    crate::exec::operators::table_writer::tests::commit_fragment(
+                        b"original fragment".to_vec(),
+                    ),
+                );
+                self.events.prepared.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(Prepared(self)))
+            }
+            fn observe_sealed_finish(&self, fragments: usize) {
+                assert_eq!(fragments, 1);
+                assert_eq!(self.events.sealed.load(Ordering::SeqCst), 1);
+                self.events.observed.fetch_add(1, Ordering::SeqCst);
+            }
+            async fn abort(&mut self) -> Result<(), ConnectorError> {
+                assert_eq!(self.events.sealed.load(Ordering::SeqCst), 0);
+                assert_eq!(self.fragments.len(), 1);
+                self.fragments.clear();
+                self.backing.take().expect("original unsealed backing");
+                self.events.aborted.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        struct Provider {
+            catalog: CatalogHandle,
+            writer: Mutex<Option<Writer>>,
+        }
+        #[async_trait::async_trait]
+        impl ConnectorWriteExecution for Provider {
+            fn catalog_handle(&self) -> &CatalogHandle {
+                &self.catalog
+            }
+            async fn open_writer(
+                &self,
+                _: ConnectorOpenWriterRequest,
+            ) -> Result<Box<dyn ConnectorBatchWriter>, ConnectorError> {
+                Ok(Box::new(self.writer.lock().unwrap().take().unwrap()))
+            }
+        }
+
+        let layout = Layout::from_size_align(1024, 8).unwrap();
+        let charge = (layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64;
+        for (limit, accepted) in [(4 * charge, true), (2 * charge + charge / 2, false)] {
+            let runtime = runtime();
+            let work = runtime
+                .memory_authority()
+                .create_governed_work(
+                    novarocks_memory::ExternalRef::NONE,
+                    std::num::NonZeroU64::new(limit).unwrap(),
+                )
+                .unwrap();
+            let allocated = Arc::new(AttributingAllocator::new(System));
+            let events = Arc::new(Events::default());
+            let provider = Arc::new(Provider {
+                catalog: catalog_handle(),
+                writer: Mutex::new(Some(Writer {
+                    events: events.clone(),
+                    allocator: allocated.clone(),
+                    layout,
+                    work: work.clone(),
+                    backing: None,
+                    fragments: Vec::new(),
+                })),
+            });
+            let mapper_events = events.clone();
+            let mapper_allocator = allocated.clone();
+            let mut owner = AsyncWriterOwner::new_dormant(
+                provider,
+                request(),
+                AsyncWriterQueueConfig::default(),
+                Box::new(move |rows, fragments| {
+                    assert_eq!((rows, fragments.len()), (1, 1));
+                    assert_eq!(mapper_events.prepared.load(Ordering::SeqCst), 1);
+                    assert_eq!(mapper_events.sealed.load(Ordering::SeqCst), 0);
+                    mapper_events.mapped.fetch_add(1, Ordering::SeqCst);
+                    let encoded = Backing::new(mapper_allocator.clone(), layout);
+                    mapper_events
+                        .encoded_live_bytes
+                        .store(mapper_allocator.snapshot().live_bytes, Ordering::SeqCst);
+                    Ok(encoded)
+                }),
+            );
+            let signal = Arc::new(RuntimeErrorState::default());
+            owner
+                .bind_with_delivery(
+                    runtime.services().sink_io().clone(),
+                    signal.clone(),
+                    None,
+                    Some(&work),
+                )
+                .unwrap();
+            owner.enqueue(batch(1), layout.size()).unwrap();
+            owner.request_finish().unwrap();
+            wait_until(|| owner.is_done());
+            assert_eq!(events.mapped.load(Ordering::SeqCst), 1);
+            assert_eq!(events.sealed.load(Ordering::SeqCst), usize::from(accepted));
+            assert_eq!(
+                events.observed.load(Ordering::SeqCst),
+                usize::from(accepted)
+            );
+            assert_eq!(
+                events.aborted.load(Ordering::SeqCst),
+                usize::from(!accepted)
+            );
+            if accepted {
+                let output = owner.take_output().expect("authorized encoded backing");
+                assert_eq!(work.work_committed_bytes(), Some(charge));
+                assert!(signal.error().is_none());
+                drop(output);
+            } else {
+                assert!(owner.take_output().is_none());
+                let refusal = work.work_terminal_failure().unwrap();
+                assert!(matches!(
+                    &refusal,
+                    novarocks_memory::CapacityError::QueryLimit(facts)
+                    if facts.committed == events.encoded_live_bytes.load(Ordering::SeqCst)
+                        && facts.limit == limit
+                ));
+                let original = novarocks_memory_failure::WorkPublicationFailure(refusal.into());
+                assert_eq!(
+                    signal.error().unwrap().failure_fact(),
+                    original.failure_fact()
+                );
+            }
+            assert_eq!(work.work_committed_bytes(), Some(0));
+            assert_eq!(allocated.snapshot().live_bytes, 0);
+        }
     }
 
     #[test]

@@ -283,7 +283,12 @@ impl HashState {
             }));
         }
     }
-    pub(super) fn complete(&mut self, phase: Phase, output: HashOutput) -> ExecutionResult<()> {
+    pub(super) fn complete(
+        &mut self,
+        phase: Phase,
+        output: HashOutput,
+        delivery: Option<StepDelivery<'_>>,
+    ) -> ExecutionResult<()> {
         let missing = || invariant(ValueViolation::RowTransaction);
         match (phase, output) {
             (
@@ -319,6 +324,9 @@ impl HashState {
                 let part = self.partitions.get_mut(p).ok_or_else(missing)?;
                 if !part.busy || part.accumulator.is_some() {
                     return Err(missing());
+                }
+                if let Some(delivery) = delivery {
+                    delivery.publish()?;
                 }
                 part.accumulator = Some(accumulator);
                 part.busy = false;

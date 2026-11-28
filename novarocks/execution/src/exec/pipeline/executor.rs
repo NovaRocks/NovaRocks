@@ -605,6 +605,33 @@ fn prepare_pipeline_execution_from_graph(
             backend_num,
         )
     });
+    if let Some(account) = runtime_state.query_delivery_account() {
+        let slots = graph
+            .pipelines
+            .iter()
+            .try_fold(0usize, |total, pipeline| {
+                total.checked_add(pipeline.dop.max(1) as usize)
+            })
+            .ok_or_else(|| {
+                crate::exec::fragment::error::program_binding_failure(
+                    crate::exec::fragment::error::FragmentBindingErrorKind::MissingAssignment,
+                    "pipeline driver inventory overflows address space",
+                )
+            })?;
+        let scheduler = ctx.event_scheduler();
+        let mut delivery = super::driver_step::StepDelivery::prepare(Some(account))?;
+        delivery.run(|| {
+            scheduler.reserve_driver_slots(slots).map_err(|source| {
+                ExecutionFailure::from_domain(
+                    novarocks_functions::allocation_failure::AllocationRefusal::new(
+                        "reserve Task scheduler storage",
+                        source,
+                    ),
+                )
+            })
+        })?;
+        delivery.publish()?;
+    }
     let mut sink = Some(sink);
 
     // Collect all drivers

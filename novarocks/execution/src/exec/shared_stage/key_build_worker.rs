@@ -28,6 +28,7 @@ use crate::{
     },
     runtime::{observable::Observable, task::ExecutionResult},
 };
+use novarocks_memory::Account;
 use novarocks_type_contract::ValueTypeStorageLifetime;
 
 struct Retained {
@@ -83,6 +84,7 @@ impl KeyBuildWorker {
     pub(crate) fn retained(&self) -> usize {
         self.retained.len()
     }
+    #[cfg(test)]
     pub(crate) fn step(
         &mut self,
         graph: &BulkBuildGraph,
@@ -90,7 +92,18 @@ impl KeyBuildWorker {
         turn: &mut TurnWork,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<KeyWorkerStep> {
-        self.step_inner(graph, changed, turn, work)
+        self.step_with_delivery(graph, changed, turn, work, None)
+    }
+
+    pub(crate) fn step_with_delivery(
+        &mut self,
+        graph: &BulkBuildGraph,
+        changed: &Observable,
+        turn: &mut TurnWork,
+        work: &BulkWork<'_>,
+        account: Option<&Account>,
+    ) -> ExecutionResult<KeyWorkerStep> {
+        self.step_inner(graph, changed, turn, work, account)
             .map_err(|cause| {
                 let cause = graph.fail(cause);
                 changed.notify_observers();
@@ -103,6 +116,7 @@ impl KeyBuildWorker {
         changed: &Observable,
         turn: &mut TurnWork,
         work: &BulkWork<'_>,
+        account: Option<&Account>,
     ) -> ExecutionResult<KeyWorkerStep> {
         work.control.checkpoint(0)?;
         if !turn.try_consume(1) {
@@ -146,14 +160,16 @@ impl KeyBuildWorker {
             let index = self.next % self.retained.len();
             self.next = (index + 1) % self.retained.len();
             self.advance_calls = self.advance_calls.saturating_add(1);
-            let advanced = self.retained[index].task.advance(1, work)?;
+            let (advanced, delivery) = self.retained[index]
+                .task
+                .advance_for_publication(1, work, account)?;
             if matches!(advanced, StepAdvance::Done | StepAdvance::Progressed) {
                 self.progress_steps = self.progress_steps.saturating_add(1);
             }
             match advanced {
                 StepAdvance::Done => {
                     let retained = self.retained.swap_remove(index);
-                    let mut completion = retained.task.finish()?;
+                    let mut completion = retained.task.finish_with_delivery(delivery)?;
                     graph.complete(&mut completion, work)?;
                     for task in &mut self.retained {
                         task.blocked = false;

@@ -35,7 +35,7 @@ use crate::exec::pipeline::operator::OperatorLifecycle;
 #[cfg(test)]
 use crate::runtime::task::ExecutionResult;
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, TryReserveError, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread;
@@ -348,6 +348,7 @@ impl EventDispatcherQueues {
 
 struct EventDispatcherState {
     queues: Mutex<EventDispatcherQueues>,
+    queue_observation: Option<novarocks_memory::lane::LaneShards>,
     wake_cv: Condvar,
     shutdown: AtomicBool,
     next_scheduler_id: AtomicU64,
@@ -356,6 +357,13 @@ struct EventDispatcherState {
 }
 
 impl EventDispatcherState {
+    fn observe_queue<T>(&self, work: impl FnOnce() -> T) -> T {
+        match &self.queue_observation {
+            Some(owner) => owner.run_service(work),
+            None => work(),
+        }
+    }
+
     fn register(self: &Arc<Self>, scheduler: &Arc<EventScheduler>) -> DispatcherRegistration {
         let id = self
             .next_scheduler_id
@@ -363,7 +371,7 @@ impl EventDispatcherState {
             .wrapping_add(1);
         let mut queues = self.queues.lock().expect("event dispatcher queue lock");
         if !self.shutdown.load(Ordering::Acquire) {
-            queues.registered.insert(id, Arc::downgrade(scheduler));
+            self.observe_queue(|| queues.registered.insert(id, Arc::downgrade(scheduler)));
         }
         DispatcherRegistration {
             id,
@@ -377,7 +385,7 @@ impl EventDispatcherState {
             return;
         }
         let mut queues = self.queues.lock().expect("event dispatcher queue lock");
-        if queues.enqueue(scheduler_id, scheduler) {
+        if self.observe_queue(|| queues.enqueue(scheduler_id, scheduler)) {
             self.wake_cv.notify_one();
         }
     }
@@ -447,13 +455,21 @@ pub(crate) struct EventDispatcher {
 }
 
 impl EventDispatcher {
+    #[cfg(test)]
+    pub(crate) fn new() -> Self {
+        Self::with_queue_observation(None)
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "Process event-dispatcher construction and owned worker lifecycle; see ADR-0218."
     )]
-    pub(crate) fn new() -> Self {
+    pub(crate) fn with_queue_observation(
+        queue_observation: Option<novarocks_memory::lane::LaneShards>,
+    ) -> Self {
         let state = Arc::new(EventDispatcherState {
             queues: Mutex::new(EventDispatcherQueues::new()),
+            queue_observation,
             wake_cv: Condvar::new(),
             shutdown: AtomicBool::new(false),
             next_scheduler_id: AtomicU64::new(0),
@@ -574,16 +590,18 @@ fn run_dispatcher(state: Arc<EventDispatcherState>) {
         let progressed = scheduler.dispatch_one();
         let (deadline_generation, deadline) = scheduler.deadline_snapshot();
         let mut queues = state.queues.lock().expect("event dispatcher queue lock");
-        queues.update_deadline(
-            ready.scheduler_id,
-            Arc::downgrade(&scheduler),
-            deadline_generation,
-            deadline,
-        );
-        if progressed {
-            queues.enqueue(ready.scheduler_id, Arc::downgrade(&scheduler));
-            state.wake_cv.notify_one();
-        }
+        state.observe_queue(|| {
+            queues.update_deadline(
+                ready.scheduler_id,
+                Arc::downgrade(&scheduler),
+                deadline_generation,
+                deadline,
+            );
+            if progressed {
+                queues.enqueue(ready.scheduler_id, Arc::downgrade(&scheduler));
+                state.wake_cv.notify_one();
+            }
+        });
     }
 }
 
@@ -623,6 +641,21 @@ impl EventScheduler {
             #[cfg(test)]
             dispatch_invocations: AtomicU64::new(0),
         }
+    }
+
+    /// Each installed DriverKey can own one pending wake, block and deadline.
+    /// Reserve their backing while the original Task is still being prepared.
+    /// A later notification can run in another Work's allocator scope.
+    pub(crate) fn reserve_driver_slots(&self, count: usize) -> Result<(), TryReserveError> {
+        let mut blocked = self.blocked.lock().expect("event scheduler blocked lock");
+        let mut reschedule = self
+            .reschedule_queue
+            .lock()
+            .expect("event scheduler queue lock");
+        blocked.try_reserve(count)?;
+        reschedule.queue.try_reserve_exact(count)?;
+        reschedule.pending.try_reserve(count)?;
+        reschedule.deadlines.try_reserve(count)
     }
 
     pub(crate) fn attach_executor(
@@ -1375,6 +1408,26 @@ mod tests {
     use crate::exec::pipeline::task_context::TaskContext;
     use crate::runtime::runtime_state::RuntimeState;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn reserved_task_wake_storage_covers_every_driver_key() {
+        let scheduler = EventScheduler::new();
+        let driver_count = 64;
+        scheduler.reserve_driver_slots(driver_count).unwrap();
+        let capacity = {
+            let state = scheduler.reschedule_queue.lock().unwrap();
+            (state.queue.capacity(), state.pending.capacity())
+        };
+        for driver_id in 0..driver_count {
+            let key = DriverKey::new(Some((1, 2)), driver_id as i32);
+            scheduler.enqueue(key);
+            scheduler.enqueue(key);
+        }
+        let state = scheduler.reschedule_queue.lock().unwrap();
+        assert_eq!(state.queue.len(), driver_count);
+        assert_eq!(state.pending.len(), driver_count);
+        assert_eq!((state.queue.capacity(), state.pending.capacity()), capacity);
+    }
 
     #[cfg(novarocks_dev_controls)]
     #[test]

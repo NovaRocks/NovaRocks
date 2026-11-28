@@ -355,7 +355,10 @@ impl FinalizeWorker {
             }
             Phase::WaitingForKeyWorkers => Ok((None, None)),
             Phase::Keys { graph, .. } => {
-                let next = match self.keys.step(&graph, &changed, turn, work)? {
+                let next = match self
+                    .keys
+                    .step_with_delivery(&graph, &changed, turn, work, account)?
+                {
                     KeyWorkerStep::Finished => {
                         drop(graph);
                         self.keys_finished = true;

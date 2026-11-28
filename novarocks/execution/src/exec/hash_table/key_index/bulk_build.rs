@@ -35,11 +35,15 @@ use super::{
 use crate::{
     exec::{
         phased_work::{PhasedRangeWork, RangeObligation},
-        pipeline::operator::{ConstructionFailure, InputConstructionOwner},
+        pipeline::{
+            driver_step::StepDelivery,
+            operator::{ConstructionFailure, InputConstructionOwner},
+        },
     },
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
 use novarocks_functions::{AggregateStateAllocator, KernelEvaluationControl};
+use novarocks_memory::Account;
 use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
 use novarocks_value_arrays::ValueViolation;
 use std::{
@@ -501,14 +505,14 @@ impl BulkBuildGraph {
     /// `complete` invocation. Output and lease are not separately constructible.
     pub(crate) fn complete(
         &self,
-        completion: &mut Completion,
+        completion: &mut Completion<'_>,
         work: &DirectWork<'_>,
     ) -> ExecutionResult<()> {
         self.0.latch(self.complete_inner(completion, work))
     }
     fn complete_inner(
         &self,
-        completion: &mut Completion,
+        completion: &mut Completion<'_>,
         work: &DirectWork<'_>,
     ) -> ExecutionResult<()> {
         self.0.check(work)?;
@@ -525,6 +529,12 @@ impl BulkBuildGraph {
                 return Err(invariant(ValueViolation::RowTransaction));
             }
             self.0.phases.validate(&lease.token)?;
+            let delivery = completion.delivery.take();
+            if delivery.is_some()
+                && !matches!(&output, Output::Hash(hash::HashOutput::Merged { .. }))
+            {
+                return Err(invariant(ValueViolation::RowTransaction));
+            }
             match (state.phase, output) {
                 (
                     Phase::HashRoute
@@ -540,7 +550,7 @@ impl BulkBuildGraph {
                         .hash
                         .as_mut()
                         .ok_or_else(|| invariant(ValueViolation::Layout))?
-                        .complete(phase, output)?;
+                        .complete(phase, output, delivery)?;
                 }
                 (Phase::Init | Phase::Mark | Phase::Fill | Phase::Null, Output::Unit) => {}
                 (Phase::Count, Output::Counted(counted)) => {
@@ -786,8 +796,9 @@ pub(crate) struct BulkBuildStep {
     // Actual cursor/output fields drop before an abandoned lease.
     obligation: Option<BulkStepObligation>,
 }
-pub(crate) struct Completion {
+pub(crate) struct Completion<'a> {
     value: Option<(Output, BulkStepObligation)>,
+    delivery: Option<StepDelivery<'a>>,
 }
 impl BulkBuildStep {
     #[cfg(test)]
@@ -814,6 +825,34 @@ impl BulkBuildStep {
             origin.domain.latch(cause.clone());
         }
         result
+    }
+
+    /// A merge hands its mutable reference directory to the next worker. Its
+    /// growth cannot stay provisional until this driver's enclosing turn ends.
+    pub(crate) fn advance_for_publication<'a>(
+        &mut self,
+        quota: usize,
+        work: &DirectWork<'_>,
+        account: Option<&'a Account>,
+    ) -> ExecutionResult<(StepAdvance, Option<StepDelivery<'a>>)> {
+        if let Some(account) = account
+            && quota != 0
+            && matches!(
+                &self.body,
+                Some(Body::Hash(Some(hash::HashBody::Merge { .. })))
+            )
+        {
+            self.obligation
+                .as_ref()
+                .expect("unconsumed merge")
+                .shared
+                .check(work)?;
+            let mut delivery = StepDelivery::prepare(Some(account))?;
+            let advanced = delivery.run(|| self.advance(quota, work))?;
+            debug_assert_eq!(advanced, StepAdvance::Done);
+            return Ok((advanced, Some(delivery)));
+        }
+        self.advance(quota, work).map(|advanced| (advanced, None))
     }
     fn advance_inner(
         &mut self,
@@ -878,7 +917,15 @@ impl BulkBuildStep {
             StepAdvance::Progressed
         })
     }
-    pub(crate) fn finish(mut self) -> ExecutionResult<Completion> {
+    #[cfg(test)]
+    pub(crate) fn finish(self) -> ExecutionResult<Completion<'static>> {
+        self.finish_with_delivery(None)
+    }
+
+    pub(crate) fn finish_with_delivery<'a>(
+        mut self,
+        delivery: Option<StepDelivery<'a>>,
+    ) -> ExecutionResult<Completion<'a>> {
         let lease = self.obligation.as_ref().expect("unconsumed task");
         lease.shared.domain.check_failure()?;
         let Some(output) = self.output.take() else {
@@ -889,6 +936,7 @@ impl BulkBuildStep {
         };
         Ok(Completion {
             value: Some((output, self.obligation.take().expect("unconsumed task"))),
+            delivery,
         })
     }
 }

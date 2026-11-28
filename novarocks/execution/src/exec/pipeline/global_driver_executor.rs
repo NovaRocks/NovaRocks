@@ -629,7 +629,9 @@ impl ExecutorShared {
         Self::with_queue_observation(None)
     }
 
-    fn with_queue_observation(queue_observation: Option<novarocks_memory::lane::LaneShards>) -> Self {
+    fn with_queue_observation(
+        queue_observation: Option<novarocks_memory::lane::LaneShards>,
+    ) -> Self {
         Self {
             queue: Mutex::new(VecDeque::new()),
             queue_observation,
@@ -647,7 +649,9 @@ impl ExecutorShared {
             return;
         }
         if let Some(observation) = &self.queue_observation {
-            observation.explicit_owner().reserve_deque(queue, additional);
+            observation
+                .explicit_owner()
+                .reserve_deque(queue, additional);
         } else {
             queue.reserve(additional);
         }
@@ -740,8 +744,10 @@ impl GlobalDriverExecutor {
         // The existing bounded cleanup owner exists before any prepared Task
         // can be accepted. Rejection never performs the first thread spawn.
         let _ = rejected_driver_reaper();
-        let shared = Arc::new(ExecutorShared::with_queue_observation(queue_observation));
-        let event_dispatcher = EventDispatcher::new();
+        let shared = Arc::new(ExecutorShared::with_queue_observation(
+            queue_observation.clone(),
+        ));
+        let event_dispatcher = EventDispatcher::with_queue_observation(queue_observation);
 
         let mut workers = Vec::with_capacity(num_threads);
         for index in 0..num_threads {

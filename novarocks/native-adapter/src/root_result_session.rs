@@ -20,10 +20,15 @@
 use novarocks_execution::runtime::task::{ExecutionFailure, ExecutionResult};
 use std::alloc::Layout;
 use std::mem::ManuallyDrop;
+#[cfg(novarocks_dev_controls)]
+use std::sync::OnceLock;
 #[cfg(test)]
 use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+
+#[cfg(novarocks_dev_controls)]
+use novarocks_execution::runtime::exchange::TestEventObserver;
 
 #[cfg(test)]
 use novarocks_execution::exec::chunk::Chunk;
@@ -562,6 +567,8 @@ struct RootSessionState {
     // Actual producer work owns this capability through its real exit. Late
     // metadata/output aliases see None and cannot retain or report to a Task.
     failure_reporter: Mutex<Option<RootFailureReporter>>,
+    #[cfg(novarocks_dev_controls)]
+    task_protocol_observer: OnceLock<Arc<dyn TestEventObserver>>,
     #[cfg(test)]
     terminal_observations: Mutex<Vec<&'static str>>,
     #[cfg(test)]
@@ -585,6 +592,64 @@ pub struct NativeRootResultSession {
 struct NativeRootWork {
     shared: Arc<RootSessionState>,
     observation: LaneShards,
+}
+
+/// Read-only evidence captured in the same original CPU turn as End. The
+/// driver has sealed input; this sample grants neither bytes nor a wake.
+#[cfg(novarocks_dev_controls)]
+struct RootAsyncCompletion<'a> {
+    observer: &'a dyn TestEventObserver,
+    work: &'a novarocks_memory::Account,
+    task: novarocks_execution_contract::TaskIdentity,
+    stream: novarocks_execution_contract::ordered_retained_stream::RetainedStreamSnapshot,
+    before_committed: u64,
+}
+
+#[cfg(novarocks_dev_controls)]
+impl RootAsyncCompletion<'_> {
+    fn emit(
+        self,
+        stream: novarocks_execution_contract::ordered_retained_stream::RetainedStreamSnapshot,
+        after_committed: u64,
+    ) {
+        use std::fmt::Write;
+
+        struct Line {
+            bytes: [u8; 512],
+            len: usize,
+        }
+        impl Write for Line {
+            fn write_str(&mut self, value: &str) -> std::fmt::Result {
+                let end = self.len + value.len();
+                self.bytes
+                    .get_mut(self.len..end)
+                    .ok_or(std::fmt::Error)?
+                    .copy_from_slice(value.as_bytes());
+                self.len = end;
+                Ok(())
+            }
+        }
+        let (Some(end), Some(limit)) = (stream.end_sequence, self.work.work_limit_bytes()) else {
+            return;
+        };
+        let mut line = Line {
+            bytes: [0; 512],
+            len: 0,
+        };
+        let execution = self.task.query_execution_id();
+        let query = execution.query_id();
+        if write!(line,
+            "{} execution_id={}:{}:{} stage={} task={} backend={} account={} input_sealed=true limit={} before_committed={} after_committed={} before_produced={} after_produced={} before_offered={} before_consumed={} after_consumed={} before_positions={} after_positions={} end_sequence={}",
+            novarocks_failpoint::observation_marker::ROOT_ASYNC_WORK_COMPLETED,
+            query.high(), query.low(), execution.attempt_id().get(), self.task.stage_id().get(),
+            self.task.task_id().get(), self.task.backend_process_id(), self.work.id().get(),
+            limit, self.before_committed, after_committed, self.stream.produced_through,
+            stream.produced_through, self.stream.offered_through, self.stream.consumed_through,
+            stream.consumed_through, self.stream.data_positions, stream.data_positions, end,
+        ).is_ok() {
+            self.observer.observe(std::str::from_utf8(&line.bytes[..line.len]).expect("formatting preserved UTF-8"));
+        }
+    }
 }
 
 // Four distinct input phases allow independent data holders to exit even if
@@ -790,6 +855,8 @@ impl NativeRootResultSession {
                 }),
                 wake: wake.clone(),
                 failure_reporter: Mutex::new(Some(failure_reporter)),
+                #[cfg(novarocks_dev_controls)]
+                task_protocol_observer: OnceLock::new(),
                 #[cfg(test)]
                 terminal_observations: Mutex::new(Vec::new()),
                 #[cfg(test)]
@@ -848,6 +915,10 @@ impl NativeRootResultSession {
     }
     pub fn channel(&self) -> &Arc<RootResultChannel> {
         &self.shared.channel
+    }
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn bind_task_protocol_observer(&self, observer: Arc<dyn TestEventObserver>) {
+        let _ = self.shared.task_protocol_observer.set(observer);
     }
     /// Observe the pool's receipt without registering another watch owner.
     /// Synchronous callbacks must never wait for their own running CPU job.
@@ -1637,7 +1708,8 @@ impl RootProducerJob for NativeRootWork {
             }
         }
         let mut state = self.shared.state();
-        state.completed |= self.shared.channel.snapshot().end_sequence.is_some();
+        let before = self.shared.channel.snapshot();
+        state.completed |= before.end_sequence.is_some();
         if state.completed {
             assert!(
                 state.input.is_none() && state.builder.is_none(),
@@ -1645,6 +1717,21 @@ impl RootProducerJob for NativeRootWork {
             );
             return RootProducerTurn::Complete;
         }
+        #[cfg(novarocks_dev_controls)]
+        let completion_observation = (|| {
+            if !state.sealed || state.failed.is_some() {
+                return None;
+            }
+            let observer = self.shared.task_protocol_observer.get()?;
+            let work = self.shared.channel.work_account()?;
+            Some(RootAsyncCompletion {
+                observer: observer.as_ref(),
+                work,
+                task: self.shared.spec().task,
+                stream: before,
+                before_committed: work.work_committed_bytes()?,
+            })
+        })();
         let turn = match self.shared.advance(&mut state) {
             Ok(turn) => turn,
             Err(source) => {
@@ -1657,9 +1744,20 @@ impl RootProducerJob for NativeRootWork {
                 RootProducerTurn::Complete
             }
         };
-        state.completed |=
-            turn_has_published_end(turn, self.shared.channel.snapshot().end_sequence);
+        let after = self.shared.channel.snapshot();
+        let published_end = turn_has_published_end(turn, after.end_sequence);
+        state.completed |= published_end;
+        #[cfg(novarocks_dev_controls)]
+        let completion_observation = completion_observation
+            .filter(|_| published_end)
+            .and_then(|sample| Some((sample.work.work_committed_bytes()?, sample)));
         drop(state);
+        #[cfg(novarocks_dev_controls)]
+        if let Some((committed, sample)) = completion_observation
+            && sample.observer.is_active()
+        {
+            sample.emit(after, committed);
+        }
         if self
             .shared
             .retire_failure_source(FailureRecordKind::Primary)

@@ -663,6 +663,14 @@ impl OperatorLifecycle for TableWriterOperator {
         if let Some(partial) = self.partial_aggregate.as_mut() {
             partial.activate(state)?;
         }
+        if state.query_delivery_account().is_some() {
+            // The finish actor settles actual encoded backing in the original
+            // Work before the Provider releases deletion authority.
+            self.result_tracker
+                .lock()
+                .expect("table writer result tracker lock")
+                .take();
+        }
         let result = state
             .sink_io_executor()
             .map_err(crate::runtime::task::ExecutionFailure::from)

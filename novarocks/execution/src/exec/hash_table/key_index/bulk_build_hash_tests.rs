@@ -110,7 +110,7 @@ fn bytes_input(
 )]
 enum Step {
     Retained(BulkBuildStep),
-    Complete(Completion),
+    Complete(Completion<'static>),
 }
 /// At most two real workers advance at once. Retained route data may coexist
 /// with merge leases, but do not create extra CPU positions or a second graph.
@@ -495,6 +495,94 @@ fn full_frontier_stops_route_data_without_stopping_eager_merge_progress() {
     let mut complete = next_route.finish().unwrap();
     graph.complete(&mut complete, &ports).unwrap();
     assert!(drive(&graph, &ports, None).0.is_some());
+}
+
+#[test]
+fn refused_merge_delivery_never_reopens_the_committed_frontier_slot() {
+    use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+    use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
+    use novarocks_memory::{AuthorityConfig, CapacityError, ExternalRef, MemoryAuthority};
+    use std::{
+        alloc::{GlobalAlloc, Layout, System},
+        num::NonZeroU64,
+    };
+
+    let (owner, tracker) = fixture();
+    let ports = work(owner.as_ref(), &tracker, &Control);
+    let (input, _) = bytes_input(
+        IndexPurpose::KeyIds,
+        NullPolicy::Equal,
+        true,
+        2,
+        80,
+        false,
+        &ports,
+    );
+    let graph = BulkBuildGraph::begin(
+        input,
+        NonZeroUsize::new(2).unwrap(),
+        NonZeroUsize::new(1).unwrap(),
+        &ports,
+    )
+    .unwrap();
+    let mut routes = [task(&graph, &ports), task(&graph, &ports)];
+    for route in &mut routes {
+        assert_eq!(route.advance(256, &ports).unwrap(), StepAdvance::Progressed);
+    }
+    let mut merge = task(&graph, &ports);
+    assert!(matches!(graph.claim(&ports).unwrap(), Claim::Pending));
+
+    let mut config = AuthorityConfig::new(128 * 1024, 64 * 1024, 64 * 1024);
+    config.max_accounts = 32;
+    config.metadata_budget_bytes = 16 * 1024;
+    config.max_active_owners = 4;
+    let authority = MemoryAuthority::new(config).unwrap();
+    let limit = ATTRIBUTION_THRESHOLD_BYTES as u64;
+    let account = authority
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
+        .unwrap();
+    let (advanced, delivery) = merge
+        .advance_for_publication(1, &ports, Some(&account))
+        .unwrap();
+    assert_eq!(advanced, StepAdvance::Done);
+    let mut delivery = delivery.expect("the original merge carries its own publication group");
+    assert!(matches!(graph.claim(&ports).unwrap(), Claim::Pending));
+
+    // Exercise the same prepared group with allocator-backed growth even
+    // when the unit test process uses the default allocator for its Vecs.
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(ATTRIBUTION_THRESHOLD_BYTES * 2, 8).unwrap();
+    let backing = delivery
+        .run(|| {
+            // SAFETY: the checked layout is retained through the matching deallocation below.
+            Ok(unsafe { allocator.alloc(layout) })
+        })
+        .unwrap();
+    assert!(!backing.is_null());
+    let mut completion = merge.finish_with_delivery(Some(delivery)).unwrap();
+    let result = graph.complete(&mut completion, &ports);
+    // SAFETY: the test still owns the original pointer and exact layout.
+    unsafe { allocator.dealloc(backing, layout) };
+
+    let cause = error(result);
+    assert_eq!(cause.failure_fact().class(), FailureClass::Resource);
+    assert!(
+        matches!(account.work_terminal_failure(), Some(CapacityError::QueryLimit(refusal))
+        if refusal.limit == limit && refusal.committed > limit)
+    );
+    assert_eq!(account.work_committed_bytes(), Some(0));
+    assert!(error(graph.claim(&ports)).same_occurrence(&cause));
+    assert_eq!(
+        graph
+            .0
+            .state()
+            .unwrap()
+            .hash
+            .as_ref()
+            .unwrap()
+            .frontier_counts(),
+        (0, 1, 1)
+    );
 }
 
 #[test]

@@ -27,7 +27,7 @@ use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 use novarocks_spi::connector::write_stack::{
     ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
-    ConnectorPositionShardSource, ConnectorWriterPhysicalContext,
+    ConnectorPositionShardSource, ConnectorPreparedWriterFinish, ConnectorWriterPhysicalContext,
 };
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorExecutionResources, ConnectorOperationControl,
@@ -61,8 +61,9 @@ use crate::typed_read::schema_binding::MutationMetadataSchema;
 use crate::write_descriptor::encode_partition_descriptor_with_type;
 
 use super::{
-    IcebergWriteStackExecution, UnsealedWriterCleanup, WriterLifecycle, ensure_live, error,
-    managed_writer_io, stage_position_error, staged_path, with_creation_receipt,
+    IcebergPreparedWriterFinish, IcebergWriteStackExecution, UnsealedWriterCleanup,
+    WriterLifecycle, ensure_live, error, managed_writer_io, stage_position_error, staged_path,
+    with_creation_receipt,
 };
 
 type Author = ([u8; 16], u32);
@@ -136,6 +137,7 @@ pub(super) struct MaterializedDeleteWriter {
     puffin: Option<PuffinOutput>,
     next_puffin: u64,
     effects: Vec<RetainedEffect>,
+    fragments: Vec<ConnectorCommitFragment>,
     lifecycle: WriterLifecycle,
 }
 
@@ -194,6 +196,7 @@ impl MaterializedDeleteWriter {
             puffin: None,
             next_puffin: 0,
             effects: Vec::new(),
+            fragments: Vec::new(),
             lifecycle: WriterLifecycle::Live,
         })
     }
@@ -789,7 +792,9 @@ impl ConnectorBatchWriter for MaterializedDeleteWriter {
         Ok(())
     }
 
-    async fn finish(&mut self) -> Result<Vec<ConnectorCommitFragment>, ConnectorError> {
+    async fn prepare_finish(
+        &mut self,
+    ) -> Result<Box<dyn ConnectorPreparedWriterFinish + '_>, ConnectorError> {
         self.live()?;
         self.lifecycle = WriterLifecycle::Finishing;
         if !self.authors.is_empty() {
@@ -800,8 +805,7 @@ impl ConnectorBatchWriter for MaterializedDeleteWriter {
         self.finish_v2().await?;
         self.close_puffin().await?;
         self.context.check_active()?;
-        self.lifecycle = WriterLifecycle::Sealed;
-        Ok(std::mem::take(&mut self.effects)
+        self.fragments = std::mem::take(&mut self.effects)
             .into_iter()
             .map(|effect| {
                 self.adapter.wrap_retained_commit_fragment(
@@ -809,7 +813,11 @@ impl ConnectorBatchWriter for MaterializedDeleteWriter {
                     ConnectorPayloadRetentionGuard::new(Mutex::new(effect.charge)),
                 )
             })
-            .collect())
+            .collect();
+        Ok(Box::new(IcebergPreparedWriterFinish {
+            lifecycle: &mut self.lifecycle,
+            fragments: &mut self.fragments,
+        }))
     }
 
     async fn abort(&mut self) -> Result<(), ConnectorError> {
@@ -823,6 +831,7 @@ impl ConnectorBatchWriter for MaterializedDeleteWriter {
         self.files.clear();
         self.file_id_charge.take();
         self.effects.clear();
+        self.fragments.clear();
         self.evict_caches();
         self.cleanup.run(&self.journal).await?;
         self.lifecycle = WriterLifecycle::Aborted;
