@@ -5,6 +5,7 @@
 -- Version 2.0.
 
 -- SQLP-5 syntax and DML admission failures use the original Trino wire.
+-- @db=${case_db}
 
 -- query 1
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
@@ -38,7 +39,7 @@ CREATE TABLE sqlp5_reject_target (id INT) ORDER BY (id);
 
 -- query 8
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-CREATE OR REPLACE TABLE reject_ice.reject_ns.t AS SELECT CAST(1 AS bigint) AS id;
+CREATE OR REPLACE TABLE ice_hadoop.reject_ns.t AS SELECT CAST(1 AS bigint) AS id;
 
 -- query 9
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR

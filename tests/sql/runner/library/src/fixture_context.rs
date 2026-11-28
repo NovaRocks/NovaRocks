@@ -38,6 +38,7 @@ pub(crate) struct RunNames {
     pub run_id: String,
     pub scope: String,
     pub suites: BTreeMap<String, SuiteNames>,
+    #[cfg(test)]
     pub catalogs: crate::catalog_symbol::CatalogSymbols,
     hms_warehouses: BTreeMap<String, String>,
 }
@@ -249,11 +250,16 @@ impl RunNames {
             run_id: run.identity().run_id.clone(),
             scope: run.identity().scope_root.clone(),
             suites: names,
+            #[cfg(test)]
             catalogs: Default::default(),
-            hms_warehouses: Default::default(),
+            hms_warehouses: case_inputs
+                .iter()
+                .map(|(suite, _)| (suite.clone(), format!("{}/hms", run.identity().scope_root)))
+                .collect(),
         })
     }
     /// Second pass: hook roles never participate in case ordinal allocation.
+    #[cfg(test)]
     pub fn seal_catalogs(
         &mut self,
         config: &RunnerConfig,
@@ -349,6 +355,7 @@ impl RunNames {
         for (case, ordinal) in &names.cases {
             variables.insert(format!("__case_ordinal.{case}"), ordinal.to_string());
         }
+        #[cfg(test)]
         self.catalogs.extend_variables(variables)?;
         for slot in 0..10 {
             let name = resource(&self.run_id, 's', names.ordinal, slot)?;

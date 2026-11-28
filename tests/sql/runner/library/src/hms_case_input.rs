@@ -551,6 +551,7 @@ impl<'a> Custody<'a> {
             &{
                 let mut v = vars.clone();
                 v.insert(RECEIPT.into(), format!("${{{RECEIPT}}}"));
+                v.insert(ID.into(), format!("${{{ID}}}"));
                 v
             },
             "HMS namespace binding",

@@ -125,10 +125,7 @@ impl FixtureCatalogs {
         facts: &CatalogFacts,
         datasets: &BTreeMap<String, crate::dataset_fixture::ReadyDatasetBinding>,
         launch_dir: Option<&Path>,
-    ) -> Result<Option<Self>> {
-        if purposes.is_empty() {
-            return Ok(None);
-        }
+    ) -> Result<Self> {
         let field = |key: &str| {
             config
                 .values
@@ -143,7 +140,11 @@ impl FixtureCatalogs {
                 .map(|scope| Ok(format!("{scope}/{group}")))
                 .unwrap_or_else(|| field(key))
         };
-        let credentials = endpoints.catalog_credentials()?;
+        let credentials = if purposes.is_empty() {
+            Vec::new()
+        } else {
+            endpoints.catalog_credentials()?
+        };
         let mut entries = Vec::with_capacity(purposes.len());
         let mut bindings = serde_json::Map::new();
         for purpose in &purposes {
@@ -241,12 +242,12 @@ impl FixtureCatalogs {
             .context("fixture catalog directory absent")?;
         let snapshot =
             PreconfiguredCatalogSnapshot::prepare(&directory.join("catalogs.toml"), &entries)?;
-        Ok(Some(Self {
+        Ok(Self {
             _source_dir: source_dir,
             snapshot,
             catalogs: purposes.into_iter().collect(),
             bindings: bindings.into(),
-        }))
+        })
     }
 
     pub fn evidence(&self) -> serde_json::Value {

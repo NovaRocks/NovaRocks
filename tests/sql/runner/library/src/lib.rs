@@ -6761,7 +6761,6 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             })
             .collect::<std::collections::BTreeSet<_>>()
     };
-    let catalog_purposes = selected_catalogs(&selected_suites);
     FixtureEndpoints::preflight_cloud(&runner_config, &selected_suites)?;
     FixtureEndpoints::reject_unsupported_sources(&runner_config, &selected_sources.files)?;
     let external_proof = cli
@@ -6790,7 +6789,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     ensure!(
         cli.dry_run
             || selected_cluster_mode != ClusterMode::AllInOne
-            || catalog_purposes.is_empty()
+            || selected_suites.is_empty()
             || prepare_external.is_some()
             || external_proof.is_some(),
         "preconfigured catalogs require a live external launch proof in all-in-one mode"
@@ -6834,8 +6833,12 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     for (name, suite) in &suite_configs {
         if suite.manifest.case_input.is_some() && suite_names.contains(name) {
             ensure!(
-                name == hms_case_input::SUITE,
-                "HMS input recipe declared outside its suite"
+                name == hms_case_input::SUITE
+                    && suite
+                        .manifest
+                        .catalogs_for_case(hms_case_input::CASE)
+                        .any(|purpose| purpose == preconfigured_catalogs::CatalogPurpose::Hms),
+                "HMS input recipe requires its preconfigured catalog and original suite"
             );
             let files = &naming_sources[name];
             ensure!(
@@ -6846,12 +6849,11 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             case_input_units.insert((name.clone(), hms_case_input::CASE.to_string()));
         }
     }
-    let mut fixture_names = fixture_context::RunNames::prepare_with_case_inputs(
+    let fixture_names = fixture_context::RunNames::prepare_with_case_inputs(
         &fixture_budget,
         &naming_sources,
         &case_input_units,
     )?;
-    fixture_names.seal_catalogs(&runner_config, &naming_sources, &suite_configs)?;
     runner_config.fixture_names = Some(Arc::new(fixture_names));
     if prepare_external.is_none() && external_proof.is_none() {
         fixture_context::startup_sweep(&runner_config, &base_dir, &fixture_budget)?;
@@ -6860,24 +6862,44 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     // an isolated one has to exist first.
     let results_writer =
         results_record::ResultsWriter::create(&base_dir, cli.results_file.as_deref())?;
-    let batches = fixture_launch_batches(
-        &runner_config,
-        &suite_names,
-        &selected_suites,
-        &suite_configs,
-    )?;
+    let batches = fixture_launch_batches(&runner_config, &suite_names, &selected_suites)?;
     let multiple_launches = batches.len() > 1;
     let fixture_root = batches
         .iter()
         .any(|batch| batch.private_rest)
         .then(|| base_dir.join("tests/sql/.runtime/isolated-rest"));
     let effective_config = results_writer.capture_configuration(&cli, &base_dir, &runner_config)?;
-    let run_record = results_record::run_record(
+    let mut run_record = results_record::run_record(
         &cli,
         &base_dir,
         Some(&effective_config),
         &suite_names,
         fixture_root.as_deref(),
+    )?;
+    run_record["fixture_run"] = serde_json::to_value(fixture_budget.context())?;
+    run_record["selection"]["cases"] = serde_json::to_value(
+        selected_sources
+            .files
+            .iter()
+            .map(|(suite, files)| {
+                let cases = files
+                    .iter()
+                    .filter_map(|file| file.file_stem().and_then(|stem| stem.to_str()))
+                    .chain(
+                        selected_sources.load_failures[suite]
+                            .iter()
+                            .map(|failure| failure.case_id.as_str()),
+                    )
+                    .collect::<std::collections::BTreeSet<_>>();
+                (suite, cases)
+            })
+            .collect::<BTreeMap<_, _>>(),
+    )?;
+    run_record["selection"]["launch_batches"] = serde_json::to_value(
+        batches
+            .iter()
+            .map(|batch| &batch.suites)
+            .collect::<Vec<_>>(),
     )?;
     for key in ["runner", "server", "config"] {
         if let Some(path) = run_record[key]["path"].as_str() {
@@ -6894,6 +6916,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     let mut run_totals = (0, 0, 0);
     let mut suite_exit = 0;
     let mut all_writers_exited = true;
+    let mut batch_cleanup_ok = true;
     let mut server_cleanup_observed = false;
     let fixture_primary = (|| -> Result<i32> {
         for (index, batch) in batches.into_iter().enumerate() {
@@ -6932,7 +6955,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             &fixture_budget,
                         )
                     },
-                )?;
+                )
+                .inspect_err(|_| batch_cleanup_ok = false)?;
             let selection_written = AtomicBool::new(false);
             let server_recorded = AtomicBool::new(false);
             let totals = Mutex::new((0usize, 0usize, 0usize));
@@ -7047,15 +7071,19 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     .as_ref()
                     .map(publication_catalog::PublicationCatalogFixture::control)
                     .transpose()?;
-                let fixture_catalogs = preconfigured_catalogs::FixtureCatalogs::prepare(
-                    catalog_purposes,
-                    &fixture_endpoints,
-                    &runner_config,
-                    &fixture_budget.identity().scope_root,
-                    &namespace_catalogs,
-                    &dataset_bindings,
-                    prepare_external,
-                )?;
+                let fixture_catalogs = (!selected_suites.is_empty())
+                    .then(|| {
+                        preconfigured_catalogs::FixtureCatalogs::prepare(
+                            catalog_purposes,
+                            &fixture_endpoints,
+                            &runner_config,
+                            &fixture_budget.identity().scope_root,
+                            &namespace_catalogs,
+                            &dataset_bindings,
+                            prepare_external,
+                        )
+                    })
+                    .transpose()?;
                 if let Some(directory) = prepare_external {
                     preconfigured_catalogs::prepare_external_fixture(
                         directory,
@@ -7166,14 +7194,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                 .map(|purpose| purpose.name().into())
                         })
                         .unwrap_or_else(|| suite.default_catalog.clone());
-                    let suite_catalog_override = Some(
-                        runner_config
-                            .fixture_names
-                            .as_ref()
-                            .and_then(|names| names.catalogs.lookup(&catalog))
-                            .unwrap_or(&catalog)
-                            .to_string(),
-                    );
+                    let suite_catalog_override = Some(catalog);
                     let suite_db_override =
                         suite_init_hook.as_ref().and_then(|hook| hook.db.clone());
 
@@ -8089,6 +8110,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             all_writers_exited &= !hms_consumers_may_exist.load(Ordering::Acquire)
                 || server_writers_exited.load(Ordering::Acquire);
             if !fixture_failures.is_empty() {
+                batch_cleanup_ok = false;
                 failure_artifacts.record_provenance(
                     "fixture-cleanup".into(),
                     serde_json::json!(&fixture_failures),
@@ -8119,14 +8141,16 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     })();
     results_writer.select_batch(0);
     let mut fixture_failures = Vec::new();
+    let mut scratch_cleanup = "not_needed";
     if let (Some(storage), Some(env_file)) = (&fixture_storage, &original_fixture_env) {
         if owns_fixture_run && !cli.dry_run && selected_cluster_mode != ClusterMode::AllInOne {
             if all_writers_exited
                 && fixture_writers_settled.load(Ordering::Acquire)
-                && fixture_primary.is_ok()
+                && batch_cleanup_ok
             {
                 match fixture_context::cleanup_run(&base_dir, env_file, &fixture_budget, storage) {
                     Ok(report) => {
+                        scratch_cleanup = "ok";
                         failure_artifacts
                             .record_provenance("fixture-scratch-cleanup".into(), report);
                         if let Some(material) = original_fixture_material.take() {
@@ -8144,12 +8168,17 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             }
                         }
                     }
-                    Err(error) => fixture_failures.push(format!("run scratch cleanup: {error:#}")),
+                    Err(error) => {
+                        scratch_cleanup = "failed";
+                        fixture_failures.push(format!("run scratch cleanup: {error:#}"));
+                    }
                 }
             } else if server_cleanup_observed {
+                scratch_cleanup = "failed";
                 fixture_failures.push("run scratch files retained: writer exit or private/proxy cleanup was not confirmed".into());
             }
         } else {
+            scratch_cleanup = "deferred";
             failure_artifacts.record_provenance("fixture-scratch-cleanup".into(), serde_json::json!({
                 "status":"deferred", "owner":if cli.dry_run {"dry-run"} else if !owns_fixture_run {"original-outer-run"} else {"external-server"}, "objects_reclaimed":false
             }));
@@ -8162,7 +8191,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         1
     };
     let (pass, fail, not_run) = run_totals;
-    results_writer.write(serde_json::json!({"kind":"end","completed":true,"exit_code":exit_code,"totals":{"pass":pass,"fail":fail,"not_run":not_run},"ended_at":results_record::now()}))?;
+    results_writer.write(serde_json::json!({"kind":"end","completed":true,"exit_code":exit_code,"totals":{"pass":pass,"fail":fail,"not_run":not_run},"scratch_cleanup":{"status":scratch_cleanup,"errors":&fixture_failures},"ended_at":results_record::now()}))?;
     if fixture_failures.is_empty() {
         return fixture_primary;
     }
@@ -8241,11 +8270,10 @@ fn fixture_launch_batches(
     config: &RunnerConfig,
     suite_names: &[String],
     executable_suites: &[String],
-    suites: &BTreeMap<String, SuiteConfig>,
 ) -> Result<Vec<FixtureLaunchBatch>> {
     #[derive(PartialEq, Eq)]
     enum DiscoveryDomain {
-        Shared { private: bool, static_file: bool },
+        Shared { private: bool },
         Publication(String),
     }
     let mut batches: Vec<(DiscoveryDomain, FixtureLaunchBatch)> = Vec::new();
@@ -8261,7 +8289,6 @@ fn fixture_launch_batches(
         } else {
             DiscoveryDomain::Shared {
                 private: private_rest,
-                static_file: suites[suite].manifest.has_preconfigured_catalogs(),
             }
         };
         if let Some((_, batch)) = batches.iter_mut().find(|(key, _)| *key == domain) {

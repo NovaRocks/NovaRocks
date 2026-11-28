@@ -28,6 +28,7 @@ const CATALOG_COLUMNS: &[&str] = &[
     "table_cat",
     "storage_catalog",
 ];
+#[cfg(test)]
 const CAPACITY: usize = 36 * 36 * 36 * 36;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct CatalogSymbols(BTreeMap<String, String>);
@@ -145,6 +146,7 @@ fn ranges(sql: &str) -> Result<Vec<std::ops::Range<usize>>> {
 }
 
 impl CatalogSymbols {
+    #[cfg(test)]
     pub fn seal(run: &str, sources: &[String]) -> Result<Self> {
         let identity = run
             .strip_prefix("nr_scratch_")
@@ -207,6 +209,7 @@ impl CatalogSymbols {
         }
         Ok(symbols)
     }
+    #[cfg(test)]
     fn validate_controls(&self, source: &str) -> Result<()> {
         if !self
             .0
@@ -236,6 +239,7 @@ impl CatalogSymbols {
             .transpose()
             .map(Option::unwrap_or_default)
     }
+    #[cfg(test)]
     pub fn extend_variables(&self, variables: &mut HashMap<String, String>) -> Result<()> {
         variables.insert(VARIABLE.into(), serde_json::to_string(self)?);
         Ok(())
