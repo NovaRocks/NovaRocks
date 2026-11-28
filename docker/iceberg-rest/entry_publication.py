@@ -30,7 +30,12 @@ import fixture_runtime as runtime
 SCHEMA = 2
 # Presentation changes get a fresh immutable identity without rewriting files
 # still pinned by an existing consumer. Readers verify older schema-2 records.
-RENDERER_REVISION = 7
+RENDERER_REVISION = 8
+LEGACY_CATALOG_SQL = "ice-rest-catalog.sql"
+
+
+def _files_for_renderer(revision):
+    return (*runtime.ENTRY_FILES, LEGACY_CATALOG_SQL) if revision < 8 else runtime.ENTRY_FILES
 
 
 def _hash(path):
@@ -53,7 +58,7 @@ def read(entry: Path):
     if runtime.digest(metadata) != directory.name:
         raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "publication metadata changed")
     files = runtime.read_json(directory / "files.json")
-    if set(files) != set(runtime.ENTRY_FILES):
+    if set(files) != set(_files_for_renderer(metadata.get("renderer_revision", 0))):
         raise runtime.RuntimeFailure("IncompletePublication", "publication file set differs")
     for name, expected in files.items():
         path = directory / name
@@ -83,7 +88,7 @@ def publish(entry: Path, metadata, renderer, *, hook=lambda name: None):
         runtime.atomic_json(staging / "entry.json", value)
         renderer(context, staging)
         hashes = {}
-        for name in runtime.ENTRY_FILES:
+        for name in _files_for_renderer(value["renderer_revision"]):
             path = staging / name
             if not path.is_file() or path.is_symlink():
                 raise runtime.RuntimeFailure("IncompletePublication", name)
@@ -116,6 +121,10 @@ def publish(entry: Path, metadata, renderer, *, hook=lambda name: None):
         temporary = entry / (".published-" + uuid.uuid4().hex)
         temporary.symlink_to(Path("publications") / identity)
         os.replace(temporary, entry / "published")
+        if value["renderer_revision"] >= 8:
+            retired = entry / LEGACY_CATALOG_SQL
+            if retired.is_symlink() and os.readlink(retired) == "published/" + LEGACY_CATALOG_SQL:
+                retired.unlink()
         runtime.fsync_directory(entry)
         config = value["config"]
         if config.get("update_current"):

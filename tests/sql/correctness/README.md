@@ -25,6 +25,11 @@ separate compatibility spreadsheet.
 
 ## Suite map
 
+Suite manifests declare preconfigured fixture catalogs. Ordinary cases use a
+stable catalog alias and an invocation-owned schema. The runner binds the
+selected catalogs before suite and case SQL. Cases that compare catalog
+properties declare both aliases and keep their original data and error oracles.
+
 Pick suites by the engine area a change touches; do not run the whole corpus to
 verify one fix. `--suite all` excludes suites whose manifest declares `explicit_only`;
 these must be named. For machine-readable impact, cost and reuse declarations,

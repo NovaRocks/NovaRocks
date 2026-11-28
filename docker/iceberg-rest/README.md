@@ -140,7 +140,7 @@ runtime/<env-id>/
   env.sh -> published/env.sh
   publications/<content-id>/
     entry.json env.sh manifest.json README.md fe.toml be.toml sql-test.toml
-    ice-rest-catalog.sql spark-defaults.conf spark-iceberg-v3-smoke.sql
+    spark-defaults.conf spark-iceberg-v3-smoke.sql
   frontend-state.sqlite
 ```
 

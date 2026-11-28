@@ -43,19 +43,21 @@ sql_runner="$(ci_bound_binary novarocks-sql-test)"
   --cluster-mode cross-process --cluster-size 3 -j 1
 ```
 
-共享fixture由机器owner显式start/upgrade，普通up只附着ready同版本机器。SQL在首次scratch或私有fixture副作用前准入 `--fixture-budget-secs`（默认3600），继承原run ID与完整期限，工作期只能收窄，原完整期限内预留清理；超上限BLOCKED，准入后到期FAIL。namespace使用完整run身份与有限ordinal，保留原CREATE/golden；不写namespace location，JDBC默认表/view、rename、显式位置和CTAS统一验证属于固定三范围。独立原生运行确认角色及producer退出后按整运行catalog→IAM→文件顺序清理；嵌套/外部server保留原owner责任与deferred事实。嵌套shell/retry/role restart不续期；只读READY继续原warehouse与check-only。见 [ADR-0191](../../docs/adr/ADR-0191-machine-shared-fixture-and-bounded-scratch.md)。
+共享 fixture 由机器 owner 显式启动或升级。普通 `up.sh` 附着同版本的 ready 机器。runner 在首次 scratch 或私有 fixture 写入前冻结选择并准入 `--fixture-budget-secs`（默认 3600）。一次调用继承原 run ID、suite/case ordinal 和完整期限，给实际清理留出原预算。角色重启、shell 和重试继承这份身份和期限。独立运行在角色及 producer 退出后按 catalog、IAM、文件的顺序清理，嵌套和外部启动由原 owner 给出实际清理结果。见 [ADR-0191](../../docs/adr/ADR-0191-machine-shared-fixture-and-bounded-scratch.md)。
+
+普通 suite 在 `suite.toml` 声明 `fixture_catalogs`，用 `fixture_case_catalogs` 声明某个 case 的附加来源。runner 按实际选集把 alias、物理 endpoint、warehouse 和角色凭据引用写入 FE 启动快照。每个 case 用原 run 和 ordinal 分配 schema，清理入口先检查 catalog 与 schema 再枚举对象。目录故障带独占物理发现域。FE 重启复用本批快照。READY suite 读取既有数据集及固定 schema。
 
 依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。列举准入资源上界由默认 connector 组件测试保护。
 
 HMS 的 `iceberg-hms` suite 以封闭的 `hms-read-only-compatibility-v1` case 输入合同声明准备工作。runner 先做纯定义读取和 case 选择，由同一运行的 owner 在最终 SQL 绑定前准备真实表并冻结首个 append snapshot ID；只读发现入口不启动 producer，也不补造 snapshot ID。准备沿原 run 身份、namespace、storage 和截止时间执行，cloneable 的 SQL case 不携带清理权限。
 
-固定 recipe 的 q1 核验已准备的输入，q11 以 metadata 查询和独立行断言核验冻结 ID，q12 保留 numeric `VERSION AS OF` 和原三行期望。当前资产为 61 步、38 个拒绝断言，结果继续受原比较规则约束。q57 查询标准 MV 系统表，q58 列举库中的表，q59 按 `table_type = 'VIEW'` 过滤；HMS 没有视图列举能力，因此 q59 期望零行。q60 清理 fixture，q61 删除 catalog。HMS 在这次迁移中只作静态核对，相关改写期望未经过 record 或运行验证；其余既有期望不因迁移重新录制。准备 receipt、绑定后每步实际 SQL 的 hash 以及输入 hash 保存在 `tests/sql/.runtime/hms-evidence/<namespace>/`。
+固定 recipe 的 q1 核验 Spark 准备回执，q2 观察已预置的 `ice_hms`。q11 以 metadata 查询和独立行断言核验冻结 ID，q12 保留 numeric `VERSION AS OF` 和原三行期望。q40 仍使用同一 binding 的 catalog、namespace、warehouse 和 V1 源文件。现有资产包括 58 步和 38 个拒绝断言。q55 观察 MV，q56 列举库中的表，q57 核对 HMS 没有视图列举能力时的空结果。q58 由 Spark owner 清理。准备回执、实际 SQL 和输入的摘要保存在 `tests/sql/.runtime/hms-evidence/<namespace>/`。
 
 该 owner 在公共收尾中保管失败、取消和未使用的准备结果；清理首次派发前持久登记，同一次失败或 Unknown 不自动重派。远端 Spark settlement、原 host 进程组及 Server 的真实退出分别取证，未知状态保留原 intent，截止时间不续期。具体 fixture 操作见 [HMS fixture](fixtures/iceberg-hms/README.md)。
 
 `--list-suites` 列出所有注册套件，包括 explicit-only；`--list-declarations` 输出 schema 1 的 suite impact、环境输入、reuse 初始状态/范围、重项依据与 case 清单，不启动集群。`--suite all` 按 suite manifest 排除 explicit-only 和 DISABLED，构成常规 SQL 集合的原生来源。`--list-extensions` 只列出 runner 指令，无需启动集群。SQL 文法扩展见 [ADR-0241](../../docs/adr/ADR-0241-sole-trino-sql-dialect-and-closed-syntax-extensions.md)。默认配置不提供完整 fixture 端点，不能用旧环境补造缺项。隔离 REST 套件由 runner 启停私有 fixture，准备和测试分离，见 [fixture 操作](../../docker/iceberg-rest/README.md)。
 
-`iceberg`、`iceberg-compatibility`、`iceberg-rest`、`lake-publication`、`lnp-3c-runtime-cut`、`optimizer` 和 `statistics` 的 REST 数据均由本次 SQL 或外部 writer 创建。本地 MinIO 模式下，这七套明确复用原隔离 fixture，由真实 handle 绑定存储权限，保留原预算、进程退出和 fixture 清理；node-local 对象存储继续原 publication 路径，不启动 MinIO，也不改变原成功/拒绝边界。原本强制隔离的 MV suite 继续拒绝 node-local。选择使用原对象存储类型解析结果，未知、空值或冲突 alias 均拒绝。`iceberg` 与 `optimizer` 保持 Hadoop 主 catalog 类型；隔离时 Hadoop 的 catalog/test warehouse 从同一 fixture 生成的 `sql-test.toml` 投影，不能保留旧对象存储的根或猜 URI。REST、对象存储凭据和原 env-file 同步传给 NovaRocks、Spark、Trino；`lake-publication` 仍沿原 publication proxy 与物理 downstream 执行。每个 suite 单独调用 runner，隔离选择不与 `join` 等普通 suite 混跑。外部私有 publication 的端点不授予存储权限，也不会关闭 NamespaceGuard。
+`iceberg`、`iceberg-compatibility`、`iceberg-rest`、`lake-publication`、`lnp-3c-runtime-cut`、`optimizer` 和 `statistics` 的 REST 数据均由本次 SQL 或外部 writer 创建。本地 MinIO 模式下，这七套明确复用原隔离 fixture，由真实 handle 绑定存储权限，保留原预算、进程退出和 fixture 清理；node-local 对象存储继续原 publication 路径，不启动 MinIO，也不改变原成功/拒绝边界。原本强制隔离的 MV suite 继续拒绝 node-local。选择使用原对象存储类型解析结果，未知、空值或冲突 alias 均拒绝。`iceberg` 与 `optimizer` 保持 Hadoop 主 catalog 类型；隔离时 Hadoop 的 catalog/test warehouse 从同一 fixture 生成的 `sql-test.toml` 投影，不能保留旧对象存储的根或猜 URI。REST、对象存储凭据和原 env-file 同步传给 NovaRocks、Spark、Trino；`lake-publication` 仍沿原 publication proxy 与物理 downstream 执行。同一调用可以包含多个 suite。不同发现域由 runner 分批启动，确认上一批角色和代理退出后才启动后续批次。外部私有 publication 的端点不授予存储权限，也不会关闭 NamespaceGuard。
 
 能力需求来自 merge/过滤后真正选中的有限步骤、已有指令与原生 capability tag；普通 SQL 仍使用同一主产物，内部断言不能因缺测试产物而跳过。feature 编入、profile、suite 名或旧环境不授予控制，裸测试 CALL 也没有自动权限。`test-capability:mv-document-observation` 只声明非破坏观察，不授予 wipe；未知 `test-capability:` 值明确拒绝。`mv_storage_contract_shared_document_revisions.sql` query 5/6 已就近声明此 tag，并保留原六个普通标签；两步只请求非破坏观察，SQL/expected/oracle 不变。G2 的完整 storage-contract 十个 case 已通过，验证范围与未运行项见 [G2 验证记录](../../docs/guides/development/tst-g2-validation-status.md)。
 
@@ -200,7 +202,7 @@ U 只在迁移账中标 `NOT_EXECUTED`，保留 authoring 的完整实际结果�
 
 开发阶段用 `tools/ci/dev-verify.sh plan|run|resume|compose` 消费原生声明和已准备产物，见 [层规则与入口](../../docs/guides/development/test-governance.md#三层验证与证据组合)。本地完整入口的 SQL 集合来自原生默认发现，已知失败和不稳定在 [dispositions.json](../../tools/ci/baselines/dispositions.json) 中显式处置。`explicit_only` 表示重项；它与暂停、不稳定及已知失败是不同状态。相关重项仍是作者义务。正式准入与合入后全量由 G17 运行，本地结果不能自行成为正式来源。
 
-加 `--results-file /absolute/local/new-attempt/sql.results.jsonl` 写出独占 schema 1 JSONL。开始前写 run 和全部 selection（含加载失败项），逐个 case 终结后立即追加 case，suite 写 init/cleanup/输入确认，最终 end 写 Server/fixture 收束与完成事实。原 SQL golden、断言、原始日志和退出码保持权威；case 记录包含声明与实际执行的 oracle、断言策略、有效 verify 开关、输入摘要、失败特征与快照引用。缺 end、坏记录、缺 case 终态和未验证不能补成通过。
+加 `--results-file /absolute/local/new-attempt/sql.results.jsonl` 写出独占 schema 1 JSONL。先写 run。每批在启动角色前写 selection，包含加载失败项及本批配置。逐个 case 完成后追加 case。suite 保留 init、cleanup 和输入确认。一次调用的 end 汇总各批 Server 和 fixture 收束结果。原 SQL golden、断言、原始日志和退出码保持权威；case 记录包含声明与实际执行的 oracle、断言策略、有效 verify 开关、输入摘要、失败特征与快照引用。缺 end、坏记录、缺 case 终态和未验证不能补成通过。
 
 case的`diagnostics`独立保存publication故障中原查询的错误、部分执行和保留状态，不进入`oracle.required/executed`。保留诊断不授予正确性断言或完整`R_old`输入资格；真实保留失败仍使原case失败，不能靠诊断字段伪造PASS。
 
