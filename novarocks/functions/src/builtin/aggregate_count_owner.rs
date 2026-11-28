@@ -29,6 +29,8 @@ use novarocks_type_contract::{
 };
 use std::sync::Arc;
 
+const STATE_FORMAT: &str = "novarocks/count/state-v1";
+
 pub(super) fn effects() -> FunctionEffectDeclaration {
     FunctionEffectDeclaration {
         value_stability: FunctionVolatility::Immutable,
@@ -72,9 +74,10 @@ impl CountOwner {
             && declaration.overloads().iter().all(|overload| {
                 overload.identity.as_str() == "builtin.aggregate/count/derived-v1"
                     && overload.effects.as_ref() == Some(&expected)
-                    && overload.aggregate.as_ref().is_some_and(|state| {
-                        state.state_format.as_str() == "novarocks/count/state-v1"
-                    })
+                    && overload
+                        .aggregate
+                        .as_ref()
+                        .is_some_and(|state| state.state_format.as_str() == STATE_FORMAT)
             });
         if !valid {
             return Err(FunctionCatalogError::InvalidStableIdentity {
@@ -199,6 +202,8 @@ impl PureFunctionMetadataOwner for CountOwner {
     }
 }
 impl FunctionEffectOwner for CountOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
     fn declaration(
         &self,
@@ -233,6 +238,15 @@ impl FunctionEffectOwner for CountOwner {
     }
 }
 impl PureAggregateImplementation for CountOwner {
+    crate::register_checked_pure_preparation!(aggregate, "count-aggregate-profile-v1");
+
+    fn installed_state_format(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::AggregateStateFormatIdentity> {
+        crate::AggregateStateFormatIdentity::try_new(STATE_FORMAT).ok()
+    }
+
     type Kernel = CountKernel;
     fn prepare_aggregate(
         &self,
@@ -364,7 +378,7 @@ impl CountOwner {
             };
             let valid = matches!(&input.selected.result_type, FunctionResultType::Scalar(ty) if physical_count(ty))
                 && physical_count(contract.intermediate_type())
-                && contract.state_format().as_str() == "novarocks/count/state-v1";
+                && contract.state_format().as_str() == STATE_FORMAT;
             work.step().map_err(compile_failure)?;
             if !valid {
                 return Err(invalid(

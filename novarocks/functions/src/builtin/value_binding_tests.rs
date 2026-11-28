@@ -69,6 +69,47 @@ fn json() -> FunctionValueType {
 }
 
 #[test]
+fn sealed_map_key_profile_retains_the_original_comparable_domain() {
+    let key = physical(DataType::Utf8);
+    let item = physical(DataType::Int64);
+    let arguments = [
+        value(super::super::signature::declared_list(&key, true).unwrap()),
+        value(super::super::signature::declared_list(&item, true).unwrap()),
+    ];
+    let binding = resolve("map", FunctionKind::Scalar, &arguments);
+    let control = crate::binding_test_control();
+    let catalog = crate::testkit::shared_installed_builtin_owner_catalogue();
+    let entry = catalog
+        .installed_overload_observed(
+            &binding.function_id,
+            binding.kind,
+            &binding.selected.overload,
+            control,
+        )
+        .unwrap();
+    let (installed, _) = entry.checked_installation().unwrap();
+    assert_eq!(installed.implementation.abi, crate::PureKernelAbi::ScalarV1);
+    let admit = |selected| {
+        entry.admit_selected_lifecycle_observed(
+            selected,
+            arguments.len(),
+            crate::PureCallLifecycle::Scalar,
+            control,
+        )
+    };
+    admit(&binding.selected).unwrap();
+    let mut unsupported = binding.selected.clone();
+    unsupported.result_type = FunctionResultType::Scalar(
+        super::super::signature::declared_map(&json(), &item, true).unwrap(),
+    );
+    assert!(matches!(
+        admit(&unsupported),
+        Err(FunctionBindingError::UnavailableImplementation(overload))
+            if overload == unsupported.overload
+    ));
+}
+
+#[test]
 fn variant_typeof_keeps_exact_json_and_variant_domains_for_fresh_and_frozen_binding() {
     for nullable in [false, true] {
         for (carrier, domain) in [

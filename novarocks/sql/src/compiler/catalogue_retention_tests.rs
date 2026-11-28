@@ -387,11 +387,13 @@ fn catalogue_query_no_io_retains_the_analyzed_owner_through_clone_and_parts() {
     );
     let (owner, _, _) = completed.into_parts();
     let owner_clone = owner.clone();
-    assert!(Arc::ptr_eq(owner.function_catalog(), &analyzed_snapshot));
     assert!(Arc::ptr_eq(
         owner_clone.function_catalog(),
-        &analyzed_snapshot
+        owner.function_catalog()
     ));
+    let captured = Arc::downgrade(&analyzed_snapshot);
+    drop(analyzed_snapshot);
+    assert!(captured.upgrade().is_some());
     assert!(Arc::ptr_eq(owner.plan_arc(), owner_clone.plan_arc()));
     assert_eq!(catalog.count(), 2, "publication and clone never recapture");
     assert!(
@@ -422,7 +424,9 @@ fn catalogue_query_provider_completion_moves_the_actual_optimizer_snapshot() {
         .into_complete()
         .expect("complete")
         .into_plan();
-    assert!(Arc::ptr_eq(owner.function_catalog(), &optimizer_snapshot));
+    assert!(owner.function_catalog().execution_seal().is_some());
+    let captured = Arc::downgrade(&optimizer_snapshot);
+    drop(optimizer_snapshot);
     assert!(
         catalog
             .observations
@@ -432,7 +436,8 @@ fn catalogue_query_provider_completion_moves_the_actual_optimizer_snapshot() {
     );
     let clone = owner.clone();
     drop(owner);
-    assert!(Arc::ptr_eq(clone.function_catalog(), &optimizer_snapshot));
+    assert!(clone.function_catalog().execution_seal().is_some());
+    assert!(captured.upgrade().is_some());
     assert_eq!(
         catalog.count(),
         captures,
@@ -467,7 +472,7 @@ fn catalogue_analyze_captures_once_before_bindings_and_retains_that_exact_owner(
         scan,
         &[requirement],
         catalog.as_ref(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        crate::functions::test_installed_blob_aggregate_seal(),
         &SessionOptimizerSettings::default(),
         crate::planning::dml::statistics_final_context_for_test(),
         novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
@@ -478,7 +483,9 @@ fn catalogue_analyze_captures_once_before_bindings_and_retains_that_exact_owner(
     let snapshot = catalog.last_snapshot();
     let original: Arc<dyn SqlFunctionCatalog> = catalog.clone();
     assert!(!Arc::ptr_eq(&original, &snapshot));
-    assert!(Arc::ptr_eq(owner.function_catalog(), &snapshot));
+    assert!(owner.function_catalog().execution_seal().is_some());
+    let captured = Arc::downgrade(&snapshot);
+    drop(snapshot);
     assert_eq!(catalog.count(), 1);
     assert!(
         catalog
@@ -488,6 +495,7 @@ fn catalogue_analyze_captures_once_before_bindings_and_retains_that_exact_owner(
             > 0
     );
     let clone = owner.clone();
-    assert!(Arc::ptr_eq(clone.function_catalog(), &snapshot));
+    assert!(clone.function_catalog().execution_seal().is_some());
+    assert!(captured.upgrade().is_some());
     assert_eq!(catalog.count(), 1);
 }

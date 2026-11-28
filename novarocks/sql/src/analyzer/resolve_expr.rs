@@ -2541,17 +2541,6 @@ impl<'a> super::AnalyzerContext<'a> {
                         | novarocks_functions::FunctionArgumentType::CandidateGroup { .. } => None,
                     }),
             )?;
-            if window_only {
-                self.function_catalog
-                    .admit_bound_lifecycle_observed(
-                        binding.resolved(),
-                        novarocks_functions::PureCallLifecycle::Window,
-                        self.control,
-                    )
-                    .map_err(|error| {
-                        AnalyzeError::function_binding(error).at_type_mismatch(func.span)
-                    })?;
-            }
             let result = match &binding.selected.result_type {
                 novarocks_functions::FunctionResultType::Scalar(result) => result.clone(),
                 novarocks_functions::FunctionResultType::Relation(_) => {
@@ -5955,8 +5944,14 @@ mod tests {
             };
             assert!(resolved.selected.overload.as_str().ends_with(missing));
         }
-        let error = analyze_projection_expr("SELECT approx_most_frequent(DISTINCT 2, 'a', 100001)")
-            .unwrap_err();
+        let functions = crate::functions::builtin_sql_function_catalog().snapshot_with_execution(
+            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        );
+        let error = analyze_projection_expr_with_function_catalog(
+            "SELECT approx_most_frequent(DISTINCT 2, 'a', 100001)",
+            functions.as_ref(),
+        )
+        .unwrap_err();
         assert!(error.contains("varchar-v1"), "{error}");
     }
 

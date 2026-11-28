@@ -185,6 +185,8 @@ impl PureFunctionMetadataOwner for StringTranslateOwner {
 }
 
 impl FunctionEffectOwner for StringTranslateOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -222,6 +224,8 @@ impl FunctionEffectOwner for StringTranslateOwner {
 }
 
 impl PureScalarImplementation for StringTranslateOwner {
+    crate::register_checked_pure_preparation!(scalar, "string-translate-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

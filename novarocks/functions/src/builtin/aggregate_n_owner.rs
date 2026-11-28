@@ -60,6 +60,7 @@ pub(super) fn definition(
     )
 }
 pub(super) struct NOwner {
+    state_format: crate::AggregateStateFormatIdentity,
     resolver: Arc<BuiltinAggregateResolver>,
     declaration: FunctionBindingDeclaration,
     keep_smallest: bool,
@@ -71,6 +72,13 @@ impl NOwner {
         declaration: FunctionBindingDeclaration,
         resolver: Arc<BuiltinAggregateResolver>,
     ) -> Result<Self, FunctionCatalogError> {
+        let state_format = crate::AggregateStateFormatIdentity::try_from_boxed(
+            format!("novarocks/{name}/state-v1").into_boxed_str(),
+        )
+        .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+            subject: "installed aggregate state format",
+            value: error.to_string().into(),
+        })?;
         let expected = effects();
         let valid = matches!(name, "max_n" | "min_n")
             && declaration.function_id().as_str() == format!("builtin.aggregate/{name}/v1")
@@ -79,9 +87,10 @@ impl NOwner {
             && declaration.overloads().iter().all(|overload| {
                 overload.identity.as_str() == format!("builtin.aggregate/{name}/derived-v1")
                     && overload.effects.as_ref() == Some(&expected)
-                    && overload.aggregate.as_ref().is_some_and(|state| {
-                        state.state_format.as_str() == format!("novarocks/{name}/state-v1")
-                    })
+                    && overload
+                        .aggregate
+                        .as_ref()
+                        .is_some_and(|state| state.state_format.as_str() == state_format.as_str())
             });
         if !valid {
             return Err(FunctionCatalogError::InvalidStableIdentity {
@@ -101,6 +110,7 @@ impl NOwner {
             })
             .collect();
         Ok(Self {
+            state_format,
             resolver,
             declaration,
             keep_smallest: name == "min_n",
@@ -113,7 +123,13 @@ impl NOwner {
         resolver: Arc<BuiltinAggregateResolver>,
     ) -> Result<Self, FunctionCatalogError> {
         let id = format!("builtin.aggregate/{name}/top-n-v1");
-        let state_format = format!("novarocks/{name}/top-n-state-v1");
+        let state_format = crate::AggregateStateFormatIdentity::try_from_boxed(
+            format!("novarocks/{name}/top-n-state-v1").into_boxed_str(),
+        )
+        .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+            subject: "installed aggregate state format",
+            value: error.to_string().into(),
+        })?;
         let expected = effects();
         let overload = declaration
             .overloads()
@@ -124,7 +140,7 @@ impl NOwner {
                     && overload
                         .aggregate
                         .as_ref()
-                        .is_some_and(|state| state.state_format.as_str() == state_format)
+                        .is_some_and(|state| state.state_format.as_str() == state_format.as_str())
             })
             .ok_or_else(|| FunctionCatalogError::InvalidStableIdentity {
                 subject: "builtin MIN/MAX Top N overload",
@@ -138,6 +154,7 @@ impl NOwner {
             abi: PureKernelAbi::AggregateV1,
         }]);
         Ok(Self {
+            state_format,
             resolver,
             declaration,
             keep_smallest: name == "min",
@@ -236,6 +253,8 @@ impl PureFunctionMetadataOwner for NOwner {
     }
 }
 impl FunctionEffectOwner for NOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
     fn declaration(
         &self,
@@ -270,6 +289,15 @@ impl FunctionEffectOwner for NOwner {
     }
 }
 impl PureAggregateImplementation for NOwner {
+    crate::register_checked_pure_preparation!(aggregate, "n-aggregate-profile-v1");
+
+    fn installed_state_format(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::AggregateStateFormatIdentity> {
+        Some(self.state_format.clone())
+    }
+
     type Kernel = NKernel;
     fn prepare_aggregate(
         &self,

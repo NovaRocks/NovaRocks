@@ -510,11 +510,52 @@ fn build_information_value(
 ) -> anyhow::Result<serde_json::Value> {
     let functions = composition::compose_process_function_set()?;
     let seal = crate::compiled_composition::seal_pure_catalog(functions.catalog())?;
+    let installed_overloads: Vec<_> = seal
+        .catalog
+        .metadata()
+        .checked_pure_installations()
+        .map(|entry| {
+            let record = entry.identity();
+            serde_json::json!({
+                "function": record.function.as_str(),
+                "kind": format!("{:?}", record.kind),
+                "overload": record.implementation.overload.as_str(),
+                "implementation": record.implementation.implementation.as_str(),
+                "abi": format!("{:?}", record.implementation.abi),
+                "state_format": record.aggregate_state_format.as_ref().map(|state| state.as_str()),
+                "support_version": entry.support_version(),
+            })
+        })
+        .collect();
+    let declared_only_overloads: Vec<_> = seal
+        .catalog
+        .metadata()
+        .definitions()
+        .iter()
+        .flat_map(|definition| {
+            let declaration = definition
+                .binding_declaration()
+                .expect("sealed definition is bound");
+            declaration
+                .overloads()
+                .iter()
+                .filter(|overload| definition.is_declared_only_pure_overload(&overload.identity))
+                .map(|overload| {
+                    serde_json::json!({
+                        "function": declaration.function_id().as_str(),
+                        "kind": format!("{:?}", declaration.kind()),
+                        "overload": overload.identity.as_str(),
+                    })
+                })
+        })
+        .collect();
     let mut value = crate::build_information::value(build);
     value["static_plan_interpreter"] = serde_json::json!({
         "name": "compiled_package",
         "pure_function_catalog_digest": hex::encode(seal.catalog.digest()),
         "sealed_definition_count": seal.installed_definitions,
+        "installed_overloads": installed_overloads,
+        "declared_only_overloads": declared_only_overloads,
         "excluded_definitions": seal.excluded,
     });
     Ok(value)
@@ -725,15 +766,27 @@ mod tests {
             selected.aggregate.as_ref().unwrap().state_format.as_str(),
             novarocks_connector_iceberg_functions::ICEBERG_THETA_STATE_FORMAT_IDENTITY
         );
+        let seal = crate::compiled_composition::seal_pure_catalog(catalog)
+            .expect("production seal includes actual provider installations");
         for overload in declaration.overloads() {
-            let installed = catalog
-                .pure_overload_declaration_observed(
+            let installed = seal
+                .catalog
+                .installed_overload_observed(
                     declaration.function_id(),
                     FunctionKind::Aggregate,
                     &overload.identity,
                     &novarocks_sql::compiler::SqlCompileControl::unbounded(),
                 )
                 .expect("actual process installs the original Theta pure attachment");
+            let (record, version) = installed
+                .checked_installation()
+                .expect("Theta has a registered checked preparation");
+            assert_eq!(record.function, *declaration.function_id());
+            assert_eq!(
+                record.aggregate_state_format.as_ref().unwrap().as_str(),
+                novarocks_connector_iceberg_functions::ICEBERG_THETA_STATE_FORMAT_IDENTITY
+            );
+            assert!(!version.is_empty());
             assert_eq!(installed.implementation().overload, overload.identity);
             assert_eq!(
                 installed.implementation().abi,

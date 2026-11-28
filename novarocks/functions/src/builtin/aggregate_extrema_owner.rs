@@ -77,6 +77,7 @@ pub(super) fn definition(
     })
 }
 struct ExtremaOwner {
+    state_format: crate::AggregateStateFormatIdentity,
     resolver: Arc<BuiltinAggregateResolver>,
     declaration: FunctionBindingDeclaration,
     implementations: Box<[PureImplementationDeclaration]>,
@@ -88,6 +89,13 @@ impl ExtremaOwner {
         declaration: FunctionBindingDeclaration,
         resolver: Arc<BuiltinAggregateResolver>,
     ) -> Result<Self, FunctionCatalogError> {
+        let state_format = crate::AggregateStateFormatIdentity::try_from_boxed(
+            format!("novarocks/{name}/state-v1").into_boxed_str(),
+        )
+        .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+            subject: "installed aggregate state format",
+            value: error.to_string().into(),
+        })?;
         let expected = effects();
         let operation =
             operation(name).ok_or_else(|| FunctionCatalogError::InvalidStableIdentity {
@@ -100,9 +108,10 @@ impl ExtremaOwner {
             && declaration.overloads().iter().any(|overload| {
                 overload.identity.as_str() == format!("builtin.aggregate/{name}/derived-v1")
                     && overload.effects.as_ref() == Some(&expected)
-                    && overload.aggregate.as_ref().is_some_and(|state| {
-                        state.state_format.as_str() == format!("novarocks/{name}/state-v1")
-                    })
+                    && overload
+                        .aggregate
+                        .as_ref()
+                        .is_some_and(|state| state.state_format.as_str() == state_format.as_str())
             });
         if !valid {
             return Err(FunctionCatalogError::InvalidStableIdentity {
@@ -136,6 +145,7 @@ impl ExtremaOwner {
             })
             .collect();
         Ok(Self {
+            state_format,
             resolver,
             declaration,
             implementations,
@@ -157,6 +167,21 @@ impl ExtremaOwner {
         }
     }
 }
+fn supports_source(source: &FunctionValueType) -> bool {
+    let carrier = source.data_type();
+    source.value_type().temporal().is_some()
+        || match source.logical_type() {
+            ValueLogicalType::LargeInt | ValueLogicalType::Uuid => {
+                carrier == &DataType::FixedSizeBinary(16)
+            }
+            ValueLogicalType::Physical => {
+                matches!(carrier, DataType::Utf8 | DataType::Binary)
+                    || (supported_type(carrier) && carrier != &DataType::FixedSizeBinary(16))
+            }
+            _ => false,
+        }
+}
+
 fn unsupported_window_input(selected: &FunctionBindingSelection) -> Option<&'static str> {
     let Some(FunctionArgumentType::Value(source)) = selected.argument_types.first() else {
         return None;
@@ -273,6 +298,34 @@ impl PureFunctionMetadataOwner for ExtremaOwner {
     fn implementation_declarations(&self) -> &[PureImplementationDeclaration] {
         &self.implementations
     }
+    fn admit_selected_profile_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        logical_argument_count: usize,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
+        let [FunctionArgumentType::Value(source)] = selected.argument_types.as_ref() else {
+            return Err(FunctionBindingError::InvalidBinding(
+                "MIN/MAX requires one exact value channel".into(),
+            ));
+        };
+        if logical_argument_count != 1 {
+            return Err(FunctionBindingError::InvalidBinding(
+                "MIN/MAX requires one logical argument".into(),
+            ));
+        }
+        let supported = supports_source(source);
+        work.step()?;
+        work.finish()?;
+        if !supported {
+            return Err(FunctionBindingError::UnavailableImplementation(
+                selected.overload.clone(),
+            ));
+        }
+        Ok(())
+    }
+
     fn admit_selected_lifecycle_profile_observed(
         &self,
         selected: &FunctionBindingSelection,
@@ -309,6 +362,8 @@ impl PureFunctionMetadataOwner for ExtremaOwner {
     }
 }
 impl FunctionEffectOwner for ExtremaOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
     fn declaration(
         &self,
@@ -343,6 +398,15 @@ impl FunctionEffectOwner for ExtremaOwner {
     }
 }
 impl PureAggregateImplementation for ExtremaOwner {
+    crate::register_checked_pure_preparation!(aggregate, "extrema-aggregate-profile-v1");
+
+    fn installed_state_format(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::AggregateStateFormatIdentity> {
+        Some(self.state_format.clone())
+    }
+
     type Kernel = PreparedExtrema;
     fn prepare_aggregate(
         &self,
@@ -478,18 +542,7 @@ impl ExtremaOwner {
             };
             let temporal = source.value_type().temporal();
             let variable_width = matches!(source.data_type(), DataType::Utf8 | DataType::Binary);
-            let supported = temporal.is_some()
-                || match source.logical_type() {
-                    ValueLogicalType::LargeInt | ValueLogicalType::Uuid => {
-                        source.data_type() == &DataType::FixedSizeBinary(16)
-                    }
-                    ValueLogicalType::Physical => {
-                        variable_width
-                            || (supported_type(source.data_type())
-                                && source.data_type() != &DataType::FixedSizeBinary(16))
-                    }
-                    _ => false,
-                };
+            let supported = supports_source(source);
             work.step().map_err(compile_failure)?;
             if !supported {
                 return Err(invalid(
@@ -498,11 +551,7 @@ impl ExtremaOwner {
             }
             let final_type = contract.final_type();
             let intermediate = contract.intermediate_type();
-            let state_format = match self.operation {
-                ExtremaOperation::Min => "novarocks/min/state-v1",
-                ExtremaOperation::Max => "novarocks/max/state-v1",
-            };
-            let exact = contract.state_format().as_str() == state_format
+            let exact = contract.state_format() == &self.state_format
                 && final_type.nullable()
                 && intermediate.nullable()
                 && source.logical_type() == final_type.logical_type()

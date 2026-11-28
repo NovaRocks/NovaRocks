@@ -178,6 +178,8 @@ impl PureFunctionMetadataOwner for StringUrlEncodeOwner {
 }
 
 impl FunctionEffectOwner for StringUrlEncodeOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -215,6 +217,8 @@ impl FunctionEffectOwner for StringUrlEncodeOwner {
 }
 
 impl PureScalarImplementation for StringUrlEncodeOwner {
+    crate::register_checked_pure_preparation!(scalar, "string-url-encode-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

@@ -185,6 +185,8 @@ impl PureFunctionMetadataOwner for StringSubstringOwner {
 }
 
 impl FunctionEffectOwner for StringSubstringOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -222,6 +224,8 @@ impl FunctionEffectOwner for StringSubstringOwner {
 }
 
 impl PureScalarImplementation for StringSubstringOwner {
+    crate::register_checked_pure_preparation!(scalar, "string-substring-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

@@ -711,6 +711,7 @@ pub fn build_final_frozen_connector_write_plan(
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError> {
+    let functions = crate::compiler::admit_owned_function_catalog(functions, &sealed_functions);
     let scan_occurrence = final_write
         .plan
         .provider_reads
@@ -1472,6 +1473,7 @@ pub(crate) fn begin_final_change_stream_producer_with_effect_ordinal(
     ),
     crate::compiler::SqlCompileError,
 > {
+    let functions = crate::compiler::admit_owned_function_catalog(functions, &sealed_functions);
     let crate::optimizer::operator::Operator::PhysicalChangeEventExpand(expand) = &producer.op
     else {
         return Err(
@@ -1786,6 +1788,7 @@ pub(crate) fn seal_final_change_stream_producer_with_effect_ordinal(
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<DmlFinalChangeStreamPlan, crate::compiler::SqlCompileError> {
+    let functions = crate::compiler::admit_owned_function_catalog(functions, &sealed_functions);
     let crate::optimizer::operator::Operator::PhysicalChangeEventExpand(expand) = &producer.op
     else {
         return Err(
@@ -2892,7 +2895,7 @@ pub fn build_final_statistics_connector_plan(
     // This generated source has no preceding analyzed catalog owner. Capture
     // once before authoring its first binding, and retain that same owner.
     control.check()?;
-    let functions = functions.snapshot();
+    let functions = functions.snapshot_with_execution(sealed_functions.clone());
     control.check()?;
     let (version, dop_domain, reads) = final_context.into_parts();
     let reads = reads.ok_or_else(|| {
@@ -4513,7 +4516,7 @@ mod tests {
             scan_source,
             std::slice::from_ref(&requirement),
             &functions,
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::functions::test_installed_blob_aggregate_seal(),
             &SessionOptimizerSettings::default(),
             statistics_final_context(),
             novarocks_type_contract::DecimalOverflowPolicy::OutputNull,

@@ -202,6 +202,8 @@ impl PureFunctionMetadataOwner for NumericUnaryOwner {
 }
 
 impl FunctionEffectOwner for NumericUnaryOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -239,6 +241,8 @@ impl FunctionEffectOwner for NumericUnaryOwner {
 }
 
 impl PureScalarImplementation for NumericUnaryOwner {
+    crate::register_checked_pure_preparation!(scalar, "numeric-unary-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

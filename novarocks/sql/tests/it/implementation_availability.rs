@@ -31,6 +31,43 @@ fn approximate_aggregate_availability_uses_the_exact_selected_profile() {
     ] {
         try_sql_source_with_declared_fields(sql, &fields).unwrap();
     }
+    let weighted =
+        try_sql_source_with_declared_fields("SELECT approx_percentile(k, 1, 0.5) FROM t", &fields)
+            .unwrap();
+    let mut saw_selected = false;
+    for fragment in weighted.plan().fragments().values() {
+        for node in fragment.nodes().values() {
+            if let novarocks_physical_plan::NodeKind::Aggregate { calls, .. } = &node.kind {
+                for call in calls {
+                    assert!(
+                        call.binding
+                            .function
+                            .overload
+                            .as_str()
+                            .ends_with("bigint-weighted-scalar-v1")
+                    );
+                    saw_selected = true;
+                }
+            }
+        }
+    }
+    assert!(
+        saw_selected,
+        "the exact three-argument overload must be frozen"
+    );
+    let unsupported = try_sql_source_with_declared_fields(
+        "SELECT approx_percentile(DISTINCT k, 1, 0.5) FROM t",
+        &fields,
+    )
+    .unwrap_err();
+    let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = unsupported else {
+        panic!("expected typed FE refusal for the original DISTINCT shape: {unsupported:?}");
+    };
+    assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
+    assert!(
+        error.message().contains("bigint-weighted-scalar-v1"),
+        "{error}"
+    );
     let failure = try_sql_source_with_declared_fields(
         "SELECT approx_percentile(k, 1, 0.5, 0.01) FROM t",
         &fields,
@@ -41,6 +78,51 @@ fn approximate_aggregate_availability_uses_the_exact_selected_profile() {
     };
     assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
     assert!(error.message().contains("bigint-accuracy-v1"), "{error}");
+}
+
+#[test]
+fn ordered_array_agg_keeps_sql_shape_validation_before_execution_admission() {
+    use novarocks_sql::{
+        analyze_error::AnalyzeErrorKind,
+        compiler::{SqlCompileError, SqlCompileProgressError},
+    };
+    use novarocks_sql_testkit::try_sql_source_with_declared_fields;
+
+    let fields = [Field::new("k", DataType::Int64, false)];
+    try_sql_source_with_declared_fields(
+        "SELECT array_agg(DISTINCT k ORDER BY k DESC) FROM t",
+        &fields,
+    )
+    .unwrap();
+
+    let refused = try_sql_source_with_declared_fields(
+        "SELECT array_agg(DISTINCT k ORDER BY k + 1) FROM t",
+        &fields,
+    )
+    .unwrap_err();
+    let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = refused else {
+        panic!("expected the original SQL DISTINCT/ORDER error");
+    };
+    assert_eq!(error.kind(), AnalyzeErrorKind::ExpressionNotInDistinct);
+}
+
+#[test]
+fn row_min_is_rejected_by_the_exact_selected_profile_during_analysis() {
+    use novarocks_sql::{
+        analyze_error::AnalyzeErrorKind,
+        compiler::{SqlCompileError, SqlCompileProgressError},
+    };
+    use novarocks_sql_testkit::try_sql_source_with_declared_fields;
+
+    let fields = [Field::new("k", DataType::Int64, false)];
+    let error =
+        try_sql_source_with_declared_fields("SELECT min(ROW(k)) FROM t", &fields).unwrap_err();
+    let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = error else {
+        panic!("expected a typed exact ROW MIN refusal in FE: {error:?}");
+    };
+    assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
+    assert!(error.message().contains("builtin.aggregate/min"), "{error}");
+    assert!(error.span().is_some());
 }
 
 #[test]
@@ -611,7 +693,7 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
 
 #[test]
 fn mixed_window_freezes_one_node_with_independent_function_order_roots() {
-    use novarocks_physical_plan::{AggregatePhase, NodeKind};
+    use novarocks_physical_plan::{AggregatePhase, NodeKind, NullOrdering, SortDirection};
     use novarocks_sql_testkit::try_sql_source_with_declared_fields;
     use std::sync::Arc;
 
@@ -657,14 +739,10 @@ fn mixed_window_freezes_one_node_with_independent_function_order_roots() {
     assert_ne!(*value, key.expr);
     let state = array.aggregate_binding.as_ref().unwrap();
     assert_eq!(state.phase, AggregatePhase::Single);
-    let source = state
-        .merge_state
-        .as_ref()
-        .unwrap()
-        .state_interpretation
-        .as_ref()
-        .unwrap();
-    assert_eq!(source.order_keys.len(), 1);
-    assert!(!source.order_keys[0].ascending);
-    assert!(source.order_keys[0].nulls_first);
+    assert!(
+        state.merge_state.is_none(),
+        "a Single aggregate with separate ORDER channels has no merge state"
+    );
+    assert_eq!(key.direction, SortDirection::Descending);
+    assert_eq!(key.null_ordering, NullOrdering::First);
 }

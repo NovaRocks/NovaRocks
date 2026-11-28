@@ -180,6 +180,8 @@ impl PureFunctionMetadataOwner for SleepOwner {
 }
 
 impl FunctionEffectOwner for SleepOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -217,6 +219,8 @@ impl FunctionEffectOwner for SleepOwner {
 }
 
 impl PureScalarImplementation for SleepOwner {
+    crate::register_checked_pure_preparation!(scalar, "sleep-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

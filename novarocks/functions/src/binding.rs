@@ -770,6 +770,23 @@ impl FunctionBindingResolverOwner {
     ) -> Self {
         Self(BindingResolverOwnerKind::ArrayOrder(owner))
     }
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub(crate) fn fixed_scalar_author(
+        &self,
+    ) -> Option<Arc<crate::builtin::catalogue::BuiltinScalarResolver>> {
+        match &self.0 {
+            BindingResolverOwnerKind::FixedScalar(owner) => Some(owner.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn checked_binding(&self) -> Option<&Self> {
+        match &self.0 {
+            BindingResolverOwnerKind::Original(_) => None,
+            _ => Some(self),
+        }
+    }
+
     fn validate_selected_with_creation<H>(
         &self,
         selected: &FunctionBindingSelection,
@@ -890,7 +907,7 @@ impl FunctionBindingResolver for FunctionBindingResolverOwner {
 #[derive(Clone)]
 pub(crate) struct FunctionBindingDefinition {
     pub(crate) declaration: Arc<FunctionBindingDeclaration>,
-    resolver: FunctionBindingResolverOwner,
+    pub(crate) resolver: FunctionBindingResolverOwner,
     pub(crate) pure: Option<crate::pure_catalogue::PureFunctionAttachment>,
 }
 

@@ -164,6 +164,24 @@ pub(in crate::builtin) fn admit_frame_modifiers(
     ordered: bool,
     control: &dyn PureCompileControl,
 ) -> Result<(), FunctionBindingError> {
+    admit_known_frame_modifiers(
+        selected,
+        logical_count,
+        distinct,
+        ordered,
+        &|_| false,
+        control,
+    )
+}
+
+pub(in crate::builtin) fn admit_known_frame_modifiers(
+    selected: &FunctionBindingSelection,
+    logical_count: usize,
+    distinct: bool,
+    ordered: bool,
+    is_unresolved: &dyn Fn(usize) -> bool,
+    control: &dyn PureCompileControl,
+) -> Result<(), FunctionBindingError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
     if selected.argument_types.len() < logical_count
         || ordered != (selected.argument_types.len() > logical_count)
@@ -180,6 +198,9 @@ pub(in crate::builtin) fn admit_frame_modifiers(
                 "aggregate window requires exact Value channels".into(),
             ));
         };
+        if is_unresolved(ordinal) {
+            continue;
+        }
         if ordinal >= logical_count {
             if !is_orderable_type(argument.value_type(), &mut || work.step())? {
                 return Err(FunctionBindingError::InvalidBinding(

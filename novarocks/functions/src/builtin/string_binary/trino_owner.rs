@@ -191,6 +191,8 @@ impl PureFunctionMetadataOwner for TrinoByteOwner {
 }
 
 impl FunctionEffectOwner for TrinoByteOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -228,6 +230,8 @@ impl FunctionEffectOwner for TrinoByteOwner {
 }
 
 impl PureScalarImplementation for TrinoByteOwner {
+    crate::register_checked_pure_preparation!(scalar, "string-binary-trino-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

@@ -193,6 +193,17 @@ pub trait PreparedScalarKernel: Send + Sync + fmt::Debug {
     }
 }
 
+pub type CheckedScalarPreparation<O> = for<'a, 'b> fn(
+    &O,
+    CallEffectInput<'a>,
+    &crate::CheckedCallEffectInput<'b>,
+    Arc<ScalarCallContract>,
+    &dyn PureCompileControl,
+) -> Result<
+    Arc<dyn PreparedScalarKernel>,
+    crate::CheckedOwnerFailure<KernelFailure>,
+>;
+
 /// One exact immutable owner supplies binding validation, effect refinement
 /// and pure preparation. Invalid constant row data remains a delayed recipe;
 /// cancellation, resource and internal failures are immediate outer failures.
@@ -205,6 +216,17 @@ pub trait PureScalarImplementation:
         contract: Arc<ScalarCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure>;
+    /// Registered production entry point for this exact overload.
+    fn checked_scalar_preparation(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::CheckedPureRoute<CheckedScalarPreparation<Self>>>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     fn prepare_scalar_checked(
         &self,
         _input: CallEffectInput<'_>,

@@ -231,6 +231,8 @@ impl PureFunctionMetadataOwner for ParseJsonOwner {
 }
 
 impl FunctionEffectOwner for ParseJsonOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -268,6 +270,8 @@ impl FunctionEffectOwner for ParseJsonOwner {
 }
 
 impl PureScalarImplementation for ParseJsonOwner {
+    crate::register_checked_pure_preparation!(scalar, "parse-json-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

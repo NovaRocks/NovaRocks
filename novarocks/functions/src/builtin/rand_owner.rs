@@ -177,6 +177,8 @@ impl PureFunctionMetadataOwner for RandOwner {
     }
 }
 impl FunctionEffectOwner for RandOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
     fn declaration(
         &self,
@@ -211,6 +213,8 @@ impl FunctionEffectOwner for RandOwner {
     }
 }
 impl PureScalarImplementation for RandOwner {
+    crate::register_checked_pure_preparation!(scalar, "rand-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

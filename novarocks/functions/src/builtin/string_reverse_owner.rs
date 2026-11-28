@@ -191,6 +191,8 @@ impl PureFunctionMetadataOwner for StringReverseOwner {
 }
 
 impl FunctionEffectOwner for StringReverseOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -228,6 +230,8 @@ impl FunctionEffectOwner for StringReverseOwner {
 }
 
 impl PureScalarImplementation for StringReverseOwner {
+    crate::register_checked_pure_preparation!(scalar, "string-reverse-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

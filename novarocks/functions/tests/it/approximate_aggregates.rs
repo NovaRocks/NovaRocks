@@ -570,3 +570,79 @@ fn approximate_aggregates_percentile_installed_matrix_and_accuracy_declarations(
         );
     }
 }
+
+#[test]
+fn approximate_aggregates_checked_percentile_keeps_one_exact_selected_overload_across_shapes() {
+    use novarocks_functions::{EngineFunctionCatalogBuilder, FunctionBindingError, PureKernelAbi};
+
+    let builtin = builtin_engine_function_catalog();
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    builder
+        .register(
+            builtin
+                .definition("approx_percentile", FunctionKind::Aggregate)
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+    let supported = select(
+        "approx_percentile",
+        &[DataType::Int64, DataType::Float64, DataType::Float64],
+    );
+    let seal = builder
+        .seal_checked_pure(
+            builtin
+                .checked_pure_installations()
+                .filter(|entry| entry.identity().function == supported.function_id),
+        )
+        .unwrap();
+    let entry = seal
+        .installed_overload_observed(
+            &supported.function_id,
+            supported.kind,
+            &supported.selected.overload,
+            &Control,
+        )
+        .unwrap();
+    let (record, _) = entry.checked_installation().unwrap();
+    assert_eq!(record.implementation.abi, PureKernelAbi::AggregateV1);
+    assert_eq!(
+        record.aggregate_state_format.as_ref(),
+        supported
+            .selected
+            .aggregate
+            .as_ref()
+            .map(|state| &state.state_format)
+    );
+    assert_eq!(
+        supported.selected.overload.as_str(),
+        "builtin.aggregate/approx_percentile/bigint-weighted-scalar-v1"
+    );
+    entry
+        .admit_selected_lifecycle_observed(
+            &supported.selected,
+            3,
+            PureCallLifecycle::AggregateModifiers {
+                distinct: false,
+                ordered: false,
+            },
+            &Control,
+        )
+        .unwrap();
+    for lifecycle in [
+        PureCallLifecycle::AggregateModifiers {
+            distinct: true,
+            ordered: false,
+        },
+        PureCallLifecycle::AggregateModifiers {
+            distinct: false,
+            ordered: true,
+        },
+    ] {
+        assert!(matches!(
+            entry.admit_selected_lifecycle_observed(&supported.selected, 3, lifecycle, &Control),
+            Err(FunctionBindingError::UnavailableImplementation(id))
+                if id == supported.selected.overload
+        ));
+    }
+}

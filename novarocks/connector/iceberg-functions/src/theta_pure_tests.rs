@@ -1285,6 +1285,44 @@ fn theta_pure_attachment_keeps_original_family_resolver_and_rejects_metadata_dri
         17
     );
 
+    let builder = || {
+        let mut builder = EngineFunctionCatalogBuilder::new();
+        builder.register(attached.definition().clone()).unwrap();
+        builder
+    };
+    let metadata = builder().seal_bound().unwrap();
+    let mut actual: Vec<_> = metadata.checked_pure_installations().collect();
+    assert_eq!(actual.len(), SUFFIXES.len());
+    let exact = builder().seal_checked_pure(actual.iter().cloned()).unwrap();
+    for suffix in SUFFIXES {
+        let overload =
+            FunctionOverloadId::try_new(format!("iceberg/theta-stat/{suffix}/v1")).unwrap();
+        let installed = exact
+            .installed_overload_observed(
+                &FunctionId::try_new("parametric.aggregate/$iceberg_theta_stat/v1").unwrap(),
+                FunctionKind::Aggregate,
+                &overload,
+                &CompileControl::default(),
+            )
+            .unwrap();
+        let (record, _) = installed.checked_installation().unwrap();
+        assert_eq!(record.implementation.abi, PureKernelAbi::AggregateV1);
+        assert_eq!(
+            record.implementation.implementation.as_str(),
+            ICEBERG_THETA_IMPLEMENTATION_IDENTITY
+        );
+        assert_eq!(
+            record.aggregate_state_format.as_ref().unwrap().as_str(),
+            ICEBERG_THETA_STATE_FORMAT_IDENTITY,
+        );
+    }
+    let missing = actual.pop().unwrap();
+    assert!(matches!(
+        builder().seal_checked_pure(actual),
+        Err(PureCatalogError::CheckedInstallationMismatch { overload, .. })
+            if overload == missing.identity().implementation.overload
+    ));
+
     for drift in 0..5 {
         let registration = iceberg_theta_registration().unwrap();
         let mut owner = ThetaPureOwner::from_registration(&registration).unwrap();

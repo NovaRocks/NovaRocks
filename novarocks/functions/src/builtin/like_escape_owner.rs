@@ -200,6 +200,8 @@ impl PureFunctionMetadataOwner for PredicateOwner {
 }
 
 impl FunctionEffectOwner for PredicateOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -237,6 +239,8 @@ impl FunctionEffectOwner for PredicateOwner {
 }
 
 impl PureScalarImplementation for PredicateOwner {
+    crate::register_checked_pure_preparation!(scalar, "like-escape-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

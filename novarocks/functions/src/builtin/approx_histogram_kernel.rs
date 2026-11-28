@@ -113,7 +113,14 @@ pub(crate) struct ApproxHistogramKernel {
     profile: Profile,
 }
 
+pub(super) const PERCENTILE_STATE_FORMAT: &str = "tdigest-binary64-v1";
+pub(super) const FREQUENCY_STATE_FORMAT: &str = "space-saving-v1";
+
 impl ApproxHistogramKernel {
+    pub(super) fn supports_phase(phase: AggregateKernelPhase) -> bool {
+        phase == AggregateKernelPhase::Single
+    }
+
     pub(super) fn percentile(contract: Arc<AggregateCallContract>) -> Result<Self, KernelFailure> {
         let mut values = contract.logical_argument_types();
         let numeric = match values.next().map(crate::FunctionValueType::data_type) {
@@ -142,9 +149,25 @@ impl ApproxHistogramKernel {
     }
 
     fn new(contract: Arc<AggregateCallContract>, profile: Profile) -> Result<Self, KernelFailure> {
-        if contract.phase() != AggregateKernelPhase::Single || contract.distinct() {
+        if !Self::supports_phase(contract.phase()) || contract.distinct() {
             return Err(invalid(
                 "approximate histogram requires its installed Single phase without DISTINCT",
+            ));
+        }
+        let (name, format) = match &profile {
+            Profile::Percentile(_) => ("approx_percentile", PERCENTILE_STATE_FORMAT),
+            Profile::Frequency => ("approx_most_frequent", FREQUENCY_STATE_FORMAT),
+        };
+        let installed_state = contract.merge_state().is_some_and(|state| {
+            state
+                .state_format
+                .as_str()
+                .split('/')
+                .eq(["novarocks", name, format])
+        });
+        if !installed_state {
+            return Err(invalid(
+                "approximate histogram selected state differs from its installed profile",
             ));
         }
         Ok(Self { contract, profile })

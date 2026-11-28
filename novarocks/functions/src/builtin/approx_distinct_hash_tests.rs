@@ -294,3 +294,108 @@ fn approx_distinct_hash_accepts_the_native_json_depth_boundary() {
     .unwrap();
     assert_eq!(hash_at(&ty, &json, 0), Some(31 * depth as u64));
 }
+
+#[derive(Default)]
+struct AdmissionControl {
+    calls: std::sync::atomic::AtomicU32,
+    units: std::sync::atomic::AtomicU32,
+    refuse_first_nonempty: bool,
+}
+
+impl novarocks_type_contract::PureCompileControl for AdmissionControl {
+    fn checkpoint(
+        &self,
+        phase: novarocks_type_contract::CompilePhase,
+        units: u32,
+    ) -> Result<(), CompileControlError> {
+        use std::sync::atomic::Ordering::Relaxed;
+        assert_eq!(
+            phase,
+            novarocks_type_contract::CompilePhase::FunctionSpecialization
+        );
+        assert!(units <= novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+        self.calls.fetch_add(1, Relaxed);
+        self.units.fetch_add(units, Relaxed);
+        if units > 0 && self.refuse_first_nonempty {
+            return Err(CompileControlError::DeadlineExceeded);
+        }
+        Ok(())
+    }
+}
+
+fn admit(
+    value: &FunctionValueType,
+    control: &AdmissionControl,
+) -> Result<bool, CompileControlError> {
+    let mut work = CompileCheckpoints::try_new(
+        control,
+        novarocks_type_contract::CompilePhase::FunctionSpecialization,
+    )?;
+    let supported = HashProfile::admits(value, &mut work)?;
+    work.finish()?;
+    Ok(supported)
+}
+
+#[test]
+fn approx_distinct_hash_static_admission_borrows_the_wide_row_without_allocation() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let fields = (0..513)
+        .map(|ordinal| Field::new(format!("field_{ordinal}"), DataType::Int32, true))
+        .collect::<Vec<_>>();
+    let row = FunctionValueType::new(DataType::Struct(fields.into()), true);
+    let control = AdmissionControl::default();
+    let (result, allocations) =
+        crate::source_custody_resources_tests::measured(|| admit(&row, &control));
+    assert_eq!(result, Ok(true));
+    assert_eq!(allocations, (0, 0, 0, 0));
+    assert_eq!(control.units.load(Relaxed), 514);
+    let recipe = HashProfile::prepare(&row).unwrap();
+    assert_eq!(&recipe.transport_profile()[..4], &[0, 18, 1, 2]);
+
+    let refuse = AdmissionControl {
+        refuse_first_nonempty: true,
+        ..AdmissionControl::default()
+    };
+    assert_eq!(
+        admit(&row, &refuse),
+        Err(CompileControlError::DeadlineExceeded)
+    );
+    assert_eq!(
+        refuse.calls.load(Relaxed),
+        2,
+        "no callback after the original refusal"
+    );
+    assert_eq!(
+        refuse.units.load(Relaxed),
+        novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK
+    );
+}
+
+#[test]
+fn approx_distinct_hash_static_admission_and_actual_recipe_share_nested_domains() {
+    let nested = |value: DataType| {
+        let fields: Fields = vec![
+            Field::new("key", DataType::Int64, false),
+            Field::new("value", value, true),
+        ]
+        .into();
+        let map = DataType::Map(
+            Arc::new(Field::new("entries", DataType::Struct(fields), false)),
+            false,
+        );
+        FunctionValueType::new(
+            DataType::List(Arc::new(Field::new("item", map, true))),
+            true,
+        )
+    };
+    for (value, expected) in [
+        (nested(DataType::Boolean), true),
+        (nested(DataType::FixedSizeBinary(16)), false),
+        (FunctionValueType::new(DataType::Null, true), true),
+        (FunctionValueType::new(DataType::Boolean, true), true),
+    ] {
+        let control = AdmissionControl::default();
+        assert_eq!(admit(&value, &control), Ok(expected));
+        assert_eq!(HashProfile::prepare(&value).is_some(), expected);
+    }
+}

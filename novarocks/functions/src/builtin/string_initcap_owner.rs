@@ -187,6 +187,8 @@ impl PureFunctionMetadataOwner for StringInitcapOwner {
 }
 
 impl FunctionEffectOwner for StringInitcapOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -224,6 +226,8 @@ impl FunctionEffectOwner for StringInitcapOwner {
 }
 
 impl PureScalarImplementation for StringInitcapOwner {
+    crate::register_checked_pure_preparation!(scalar, "string-initcap-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,
