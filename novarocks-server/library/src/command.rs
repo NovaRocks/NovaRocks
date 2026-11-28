@@ -514,7 +514,7 @@ fn build_information_value(
         .catalog
         .metadata()
         .checked_pure_installations()
-        .map(|entry| entry.identity().implementation.overload.as_str())
+        .map(|entry| entry.identity().implementation.overload.as_str().to_owned())
         .collect();
     let declared_only_overloads: Vec<_> = seal
         .catalog
@@ -652,7 +652,7 @@ mod tests {
             .catalog
             .metadata()
             .checked_pure_installations()
-            .map(|entry| entry.identity().implementation.overload.as_str())
+            .map(|entry| entry.identity().implementation.overload.as_str().to_owned())
             .collect();
         assert_eq!(actual, expected);
         assert!(actual.contains(&"iceberg/theta-stat/binary/v1"));
