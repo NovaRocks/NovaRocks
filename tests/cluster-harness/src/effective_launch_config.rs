@@ -178,7 +178,15 @@ pub(crate) fn build_effective_launch_config_evidence(
         "effective launch config requires one config, environment, runtime, and advertised endpoint per backend"
     );
 
-    let frontend_log_dir = input.runtime_dir.canonicalize()?.join("fe-server-log");
+    let frontend_runtime = if input.frontend_environment.contains_key("NOVAROCKS_LOG_DIR") {
+        input
+            .runtime_dir
+            .canonicalize()
+            .context("resolve FE runtime directory for log evidence")?
+    } else {
+        input.runtime_dir.to_path_buf()
+    };
+    let frontend_log_dir = frontend_runtime.join("fe-server-log");
     let child_environment = ChildEnvironmentContract {
         frontend: environment_contract(
             input.launch_profile,
