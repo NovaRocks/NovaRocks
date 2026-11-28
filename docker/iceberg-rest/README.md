@@ -146,6 +146,8 @@ runtime/<env-id>/
 
 生成的 FE/BE 配置只使用当前 runtime schema。Exchange 的 `exchange_wait_ms` 与 `exchange_io_threads` 已退役，配置解析会准确拒绝这些旧键；单次传输期限由 `exchange_transport_timeout_ms` 独立配置，不恢复接收空闲失败。角色配置 renderer 升版后，普通 `up.sh` 在核验并附着 ready 机器时发布新的不可变入口，保留原 publication 与稳定 SQLite。不要原地编辑既有 publication；已启动消费者仍固定原入口，后续消费者须重新解析新的 `published`。
 
+SQL correctness 的默认 CI 入口为 `tools/ci/local-full-ci.sh`。它按 suite 启动原生 FE/BE。选择 `--cluster-mode all-in-one --cluster-size 1` 时，CI launcher 为每次外部调用分别准备 FE 配置、catalog 快照和运行上下文，并从原进程的 READY 地址取得 coordinator 身份。该 suite 使用这一地址和回执运行。launcher 等待进程完整退出后，再用同一次运行上下文清理 scratch。需要私有 fixture、故障代理或原生重启的 suite 仍由 cross-process runner 负责。运行材料保留在该 suite 日志旁的 `.external` 目录。
+
 完整文件集合先落盘，再原子替换一次 `published`。重复附着同配置复用相同内容与env；version/generation改变会改变输入。锁序为worktree入口→机器维护锁，机器维护不反向拿worktree锁。消费者启动时解析一次：
 
 ```bash

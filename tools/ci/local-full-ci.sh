@@ -400,9 +400,10 @@ cleanup() {
   else
     source_code=1
   fi
-  ci_stop_all_in_one_server || stop_code=$?
+  ci_stop_external_sql_fixture || stop_code=$?
 
-  if [ "$CI_RUNTIME_PREPARED" = "true" ] && [ "$KEEP_RUNTIME" != "true" ]; then
+  if [ "$CI_RUNTIME_PREPARED" = "true" ] && [ "$KEEP_RUNTIME" != "true" ] &&
+     { [ -z "$CI_EXTERNAL_PREPARED" ] || [ "$stop_code" -eq 0 ]; }; then
     runtime_attempted=true
     {
       echo "+ docker/iceberg-rest/down.sh --runtime-only --purge"
@@ -548,34 +549,6 @@ record_fixture_runtime() {
   echo "AWS_S3_ENDPOINT=$AWS_S3_ENDPOINT"
   echo "NOVAROCKS_ICEBERG_REST_URI=$NOVAROCKS_ICEBERG_REST_URI"
   echo "NOVAROCKS_ICEBERG_REST_MV_URI=$NOVAROCKS_ICEBERG_REST_MV_URI"
-}
-
-reset_frontend_state_store_stage() {
-  local log_path="$CI_RUN_DIR/frontend-state-reset.log"
-  local start
-  local code
-  local duration
-  local state_store_db
-
-  state_store_db="$NOVA_ENV_RUNTIME_DIR/frontend-state.sqlite"
-  start="$(ci_epoch)"
-  {
-    echo "Reset frontend StateStore before SQL CI."
-    echo "state_store_db=$state_store_db"
-    rm -f "$state_store_db" "$state_store_db-shm" "$state_store_db-wal"
-  } >"$log_path" 2>&1
-  code=$?
-  duration=$(($(ci_epoch) - start))
-
-  if [ "$code" -ne 0 ]; then
-    ci_record_stage "reset frontend StateStore" "FAIL" "$duration" "$log_path"
-    ci_mark_failure_tail "reset frontend StateStore failed" "$log_path"
-    ci_render_summary "FAIL"
-    exit "$code"
-  fi
-
-  ci_record_stage "reset frontend StateStore" "PASS" "$duration" "$log_path"
-  ci_render_summary "RUNNING"
 }
 
 # Describe at the actual command boundary; no second stage command registry.
@@ -804,29 +777,6 @@ run_system_scenarios_stage() {
   ci_render_summary "RUNNING"
 }
 
-start_server_stage() {
-  local log_path="$CI_RUN_DIR/server.log"
-  local start
-  local code
-  local duration
-
-  start="$(ci_epoch)"
-  ci_start_all_in_one_server \
-    "$NOVAROCKS_FE_CONFIG" "$NOVAROCKS_BE_CONFIG" "$log_path" 60 "$NOVA_CI_CARGO_PROFILE"
-  code=$?
-  duration=$(($(ci_epoch) - start))
-
-  if [ "$code" -ne 0 ]; then
-    ci_record_stage "all-in-one" "FAIL" "$duration" "$log_path"
-    ci_mark_failure_tail "all-in-one failed to become ready" "$log_path"
-    ci_render_summary "FAIL"
-    exit "$code"
-  fi
-
-  ci_record_stage "all-in-one" "PASS" "$duration" "$log_path"
-  ci_render_summary "RUNNING"
-}
-
 resolve_suites() {
   SUITES=()
   local suites_output
@@ -957,6 +907,23 @@ ci_sql_native_exit_acceptable() {
   [ "$1" -eq 0 ] || { [ "$1" -eq 1 ] && [ "$CI_SQL_ACCEPTS_CASE_FAILURE" = true ]; }
 }
 
+ci_run_recorded_external_sql() {
+  local log="$1" suite="$2" materials="$3"
+  shift 3
+  local record code=0 cleanup_code=0
+  CI_LAST_INVOCATION_RECORD=""
+  record="$(ci_invocation_start sql-suite "$suite" "$@")" || return $?
+  ci_run_logged "$log" "$@" || code=$?
+  ci_stop_external_sql_fixture || cleanup_code=$?
+  if [ "$cleanup_code" -ne 0 ]; then
+    printf 'External SQL fixture cleanup failed with status %s (runner exit %s).\n' "$cleanup_code" "$code" >>"$log"
+    [ "$code" -ne 0 ] || code="$cleanup_code"
+  fi
+  ci_invocation_finish "$record" "$code" "$log" "$materials" || return $?
+  CI_LAST_INVOCATION_RECORD="${record%.started.json}.json"
+  return "$code"
+}
+
 run_sql_suites() {
   local failed=0
   local suite
@@ -964,7 +931,7 @@ run_sql_suites() {
   local start
   local code
   local duration
-  local -a suite_extra_args
+  local -a suite_args runner_command
   local -a suite_query_timeout_args
   local -a suite_launch_profile_args
   local query_timeout
@@ -985,7 +952,7 @@ run_sql_suites() {
   for suite in "${SUITES[@]}"; do
     log_path="$CI_RUN_DIR/sql/${suite}.log"
     start="$(ci_epoch)"
-    suite_extra_args=()
+    runner_command=(env)
     suite_query_timeout_args=()
     suite_launch_profile_args=()
     if [ -n "$SQL_CLUSTER_LAUNCH_PROFILE" ]; then
@@ -1005,29 +972,57 @@ run_sql_suites() {
     suite_query_timeout_args=(--query-timeout "$query_timeout")
     novarocks_bin="$(ci_bound_binary novarocks)" || return $?
     sql_runner="$(ci_bound_binary novarocks-sql-test)" || return $?
-    local results_file="${log_path%.log}.results.jsonl" sql_materials
-    sql_materials="$(python3 - "$results_file" <<'MATERIALS'
+    local results_file="${log_path%.log}.results.jsonl" sql_materials external_dir=""
+    suite_args=(--config "$NOVAROCKS_SQL_TEST_CONFIG" --suite "$suite" --mode verify
+      "${suite_query_timeout_args[@]}" "${suite_launch_profile_args[@]}" -j 1)
+    if [ "$suite_cluster_mode" = "all-in-one" ]; then
+      external_dir="${log_path%.log}.external"
+      code=0
+      ci_start_external_sql_fixture "$external_dir" "$sql_runner" \
+        "$NOVAROCKS_FE_CONFIG" "$NOVAROCKS_BE_CONFIG" "$NOVA_ENV_REST_ENV_FILE" \
+        "${suite_args[@]}" --cluster-mode "$suite_cluster_mode" --cluster-size "$suite_cluster_size" || code=$?
+      case "$code" in
+        0)
+          runner_command+=(-u NOVA_FIXTURE_RUN_STORAGE NOVA_FIXTURE_RUN_CONTEXT="$CI_EXTERNAL_RUN_CONTEXT")
+          suite_args+=(--host 127.0.0.1 --trino-port "$CI_SERVER_PORT" --external-fixture-proof "$CI_EXTERNAL_PROOF")
+          ;;
+        75)
+          suite_cluster_mode=cross-process
+          suite_cluster_size=3
+          external_dir=""
+          ;;
+        *)
+          ci_record_stage "all-in-one $suite" "FAIL" "$(($(ci_epoch) - start))" "$external_dir/prepare.log"
+          ci_mark_failure_tail "external SQL fixture launch failed: $suite ($external_dir)" "$external_dir/prepare.log"
+          return "$code"
+          ;;
+      esac
+    fi
+    suite_args+=(--results-file "$results_file" --cluster-mode "$suite_cluster_mode" --cluster-size "$suite_cluster_size")
+    sql_materials="$(python3 - "$results_file" "$external_dir" <<'MATERIALS'
 import json, sys
-print(json.dumps({"sql_results":sys.argv[1]}))
+materials = {"sql_results": sys.argv[1]}
+if sys.argv[2]:
+    materials["external_fixture"] = sys.argv[2]
+print(json.dumps(materials))
 MATERIALS
 )"
-    ci_run_recorded_logged "$log_path" sql-suite "$suite" "$sql_materials" \
-      env NO_PROXY=127.0.0.1,localhost \
+    runner_command+=(NO_PROXY=127.0.0.1,localhost \
       NOVAROCKS_BIN="$novarocks_bin" \
       NOVA_ENV_REST_ENV_FILE="$NOVA_ENV_REST_ENV_FILE" \
       NOVAROCKS_WORKSPACE_ROOT="$REPO_ROOT" \
-      "$sql_runner" \
-        --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-        --suite "$suite" \
-        --mode verify \
-        --results-file "$results_file" \
-        "${suite_query_timeout_args[@]}" \
-        --cluster-mode "$suite_cluster_mode" \
-        --cluster-size "$suite_cluster_size" \
-        "${suite_launch_profile_args[@]}" \
-        "${suite_extra_args[@]}" \
-        -j 1
-    code=$?
+      "$sql_runner" "${suite_args[@]}")
+    code=0
+    if [ "$suite_cluster_mode" = "all-in-one" ]; then
+      ci_run_recorded_external_sql "$log_path" "$suite" "$sql_materials" "${runner_command[@]}" || code=$?
+      if [ "$CI_EXTERNAL_STOP_FAILED" -ne 0 ]; then
+        ci_record_stage "all-in-one $suite cleanup" "FAIL" "$(($(ci_epoch) - start))" "$log_path"
+        ci_mark_failure_tail "external SQL fixture cleanup failed: $suite ($external_dir)" "$log_path"
+        return "$code"
+      fi
+    else
+      ci_run_recorded_logged "$log_path" sql-suite "$suite" "$sql_materials" "${runner_command[@]}" || code=$?
+    fi
     duration=$(($(ci_epoch) - start))
 
     if [ "$CI_COLLECT_ALL" = true ]; then
@@ -1059,31 +1054,6 @@ MATERIALS
     [ "$CI_COLLECT_ALL" != true ] || return 0
     exit 1
   fi
-}
-
-stop_server_for_native_cross_process_stage() {
-  local log_path="$CI_RUN_DIR/server-stop-for-native-cross-process.log"
-  local start
-  local code
-  local duration
-
-  start="$(ci_epoch)"
-  {
-    echo "Stopping all-in-one before native cross-process SQL suites."
-    ci_stop_all_in_one_server
-  } >"$log_path" 2>&1
-  code=$?
-  duration=$(($(ci_epoch) - start))
-
-  if [ "$code" -ne 0 ]; then
-    ci_record_stage "all-in-one stop for native cross-process" "FAIL" "$duration" "$log_path"
-    ci_mark_failure_tail "all-in-one stop for native cross-process failed" "$log_path"
-    ci_render_summary "FAIL"
-    exit "$code"
-  fi
-
-  ci_record_stage "all-in-one stop for native cross-process" "PASS" "$duration" "$log_path"
-  ci_render_summary "RUNNING"
 }
 
 run_native_cross_process_sql_suites() {
@@ -1129,10 +1099,6 @@ run_native_cross_process_sql_suites() {
   if [ "${#native_cross_process_suites[@]}" -eq 0 ]; then
     echo "error: no native cross-process SQL suites selected" >&2
     exit 2
-  fi
-
-  if [ "$SQL_CLUSTER_MODE" = "all-in-one" ]; then
-    stop_server_for_native_cross_process_stage
   fi
 
   for suite in "${native_cross_process_suites[@]}"; do
@@ -1333,10 +1299,7 @@ main() {
   # isolated REST/S3 fixture through its original fixture owner.
   run_system_scenario_fixture_stage || return $?
   run_system_scenarios_stage || return $?
-  reset_frontend_state_store_stage
-  if [ "$SQL_CLUSTER_MODE" = "all-in-one" ]; then
-    start_server_stage
-  else
+  if [ "$SQL_CLUSTER_MODE" = "cross-process" ]; then
     ci_record_stage "standalone" "SKIP" "0" ""
     ci_render_summary "RUNNING"
   fi
@@ -1344,7 +1307,7 @@ main() {
     run_sql_suites || return $?
     run_native_cross_process_sql_suites || return $?
   else
-    run_sql_suites
+    run_sql_suites || return $?
     run_native_cross_process_sql_suites
   fi
 
