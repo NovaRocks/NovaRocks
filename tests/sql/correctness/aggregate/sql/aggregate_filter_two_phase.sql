@@ -113,8 +113,8 @@ FROM ${case_db}.filter_two_phase GROUP BY g;
 
 -- query 12
 -- @skip_result_check=true
--- @result_contains=HASH AGGREGATE (LOCAL,
--- @result_contains=HASH AGGREGATE (GLOBAL,
+-- @result_contains=HASH AGGREGATE (LOCAL)
+-- @result_contains=HASH AGGREGATE (GLOBAL)
 -- @result_contains=act={rows=
 -- @be_log_be_count_at_least=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK,2
 EXPLAIN ANALYZE
@@ -126,8 +126,8 @@ FROM ${case_db}.filter_two_phase GROUP BY g;
 
 -- query 13
 -- @skip_result_check=true
--- @result_contains=HASH AGGREGATE (SINGLE,
--- @result_not_contains=HASH AGGREGATE (LOCAL,
+-- @result_contains=HASH AGGREGATE (SINGLE)
+-- @result_not_contains=HASH AGGREGATE (LOCAL)
 -- @result_contains=act={rows=
 EXPLAIN ANALYZE
 SELECT g, approx_distinct(x, IF(keep_row, DOUBLE '0.023', DOUBLE '-1'))
