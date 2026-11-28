@@ -380,7 +380,7 @@ fn field<'a>(line: &'a str, name: &str) -> Result<&'a str> {
 }
 fn assert_retained_query_work(
     context: &mut ScenarioContext,
-    execution: novarocks_execution_contract::QueryExecutionId,
+    execution: novarocks_types::identity::QueryExecutionId,
 ) -> Result<()> {
     // Each BE has its own Work account. A producer can reach its limit while
     // a participant on another BE retains the mark build.
