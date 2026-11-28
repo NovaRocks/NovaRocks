@@ -206,10 +206,8 @@ fn run_backend(
     runtime: &tokio::runtime::Runtime,
 ) -> anyhow::Result<()> {
     initialize_backend_file_caches(&role.config);
-    let filesystem = composition::compose_connector_file_planning_resources(
-        &role.config,
-        runtime.handle().clone(),
-    )?;
+    let filesystem =
+        composition::compose_backend_file_resources(runtime.handle().clone(), &memory_authority)?;
     let scan_io = start_backend_scan_io(&role.config, &memory_authority)?;
     let backend = match composition::compose_backend_server_config(
         &role.config,
@@ -285,7 +283,7 @@ async fn run_all_in_one(
     let fe_filesystem =
         composition::compose_connector_file_planning_resources(&fe.config, runtime.clone())?;
     let be_filesystem =
-        composition::compose_connector_file_planning_resources(&be.config, runtime.clone())?;
+        composition::compose_backend_file_resources(runtime.clone(), &memory_authority)?;
     let frontend = composition::compose_frontend_role_config(
         &fe.config,
         build,

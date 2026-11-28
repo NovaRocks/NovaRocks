@@ -1138,9 +1138,31 @@ pub fn compose_connector_file_planning_resources(
     _config: &NovaRocksConfig,
     runtime: tokio::runtime::Handle,
 ) -> anyhow::Result<FsAccessResources> {
+    compose_connector_file_resources(runtime, Default::default())
+}
+
+pub(crate) fn compose_backend_file_resources(
+    runtime: tokio::runtime::Handle,
+    authority: &novarocks_memory::MemoryAuthority,
+) -> anyhow::Result<FsAccessResources> {
+    let transport = authority.root().create_lane_shards();
+    let observation =
+        novarocks_spi::connector::read_stack::ConnectorWorkObservation::new(move |step| {
+            transport.run_service(step)
+        });
+    compose_connector_file_resources(runtime, observation)
+}
+
+fn compose_connector_file_resources(
+    runtime: tokio::runtime::Handle,
+    observation: novarocks_spi::connector::read_stack::ConnectorWorkObservation,
+) -> anyhow::Result<FsAccessResources> {
     let pool = std::sync::Arc::new(
-        ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default())
-            .map_err(|error| anyhow::anyhow!("construct object-store provider pool: {error}"))?,
+        ObjectStoreProviderPool::new_observed(
+            ObjectStoreProviderPoolOptions::default(),
+            observation,
+        )
+        .map_err(|error| anyhow::anyhow!("construct object-store provider pool: {error}"))?,
     );
     Ok(FsAccessResources::new(
         pool,

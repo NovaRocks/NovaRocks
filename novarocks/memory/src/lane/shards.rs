@@ -159,6 +159,13 @@ impl LaneShards {
             None => crate::attribution::scope::run_shadowed(step),
         }
     }
+    /// Runs process-owned work with its service lanes even when the caller is
+    /// inside an ordinary query delivery group. Only the original service
+    /// owner should use this boundary.
+    #[cfg(not(loom))]
+    pub fn run_service<T>(&self, step: impl FnOnce() -> T) -> T {
+        crate::attribution::without_delivery(|| self.run(step))
+    }
     #[cfg(not(loom))]
     pub fn run_observed<T>(
         &self,

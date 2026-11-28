@@ -92,6 +92,37 @@ fn growth_without_original_scope_preserves_physical_facts_and_flags_publication(
 }
 
 #[test]
+fn shared_service_growth_cannot_become_the_first_callers_delivery() {
+    let authority = MemoryAuthority::new(AuthorityConfig::new(16 << 20, 16 << 20, 0)).unwrap();
+    let service = authority.root().create_lane_shards();
+    let a = AttributingAllocator::new(System);
+    let mut first = DeliveryGroup::prepare(&DeliveryAccount::new()).unwrap();
+    let shared = first
+        .scope(|| service.run_service(|| unsafe { a.alloc(layout(512)) }))
+        .unwrap();
+    assert!(!shared.is_null());
+    assert_eq!(first.seal().publish().unwrap(), 0);
+
+    let second_account = DeliveryAccount::new();
+    let mut second = DeliveryGroup::prepare(&second_account).unwrap();
+    let (shared, payload) = second
+        .scope(|| {
+            let shared = service.run_service(|| unsafe { a.realloc(shared, layout(512), 1024) });
+            let payload = unsafe { a.alloc(layout(640)) };
+            (shared, payload)
+        })
+        .unwrap();
+    assert!(!shared.is_null() && !payload.is_null());
+    assert_eq!(second.seal().publish().unwrap(), 648);
+    unsafe {
+        a.dealloc(shared, layout(1024));
+        assert_eq!(second_account.committed_bytes(), 648);
+        a.dealloc(payload, layout(640));
+    }
+    assert_eq!(second_account.committed_bytes(), 0);
+}
+
+#[test]
 fn two_work_accounts_pin_released_producers_across_record_segments() {
     struct Backing(*mut u8);
     // SAFETY: each value uniquely owns one live allocation until it is freed.

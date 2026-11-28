@@ -29,7 +29,7 @@ pub mod scope;
 pub(crate) mod tls;
 pub use band::{ATTRIBUTION_THRESHOLD_BYTES, ATTRIBUTION_TOKEN_BYTES};
 pub use counters::BandSnapshot;
-pub(crate) use delivery::with_delivery;
+pub(crate) use delivery::{with_delivery, without_delivery};
 pub use hook::AttributingAllocator;
 pub use roles::{
     RoleLabels, ThreadRole, ThreadRoleError, freeze_thread_roles, register_thread_role,

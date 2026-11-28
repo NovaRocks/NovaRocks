@@ -33,21 +33,25 @@ pub(super) const MIXED_TOKEN_BYTES: usize = ATTRIBUTION_TOKEN_BYTES + EXTRA_BYTE
 const _: () = assert!(crate::lane::MAX_RECORDS <= EXTRA_DELIVERED);
 const _: () = assert!(size_of::<RecordRef>() == ATTRIBUTION_TOKEN_BYTES);
 
+struct RestoreDelivery(RecordRef);
+impl Drop for RestoreDelivery {
+    fn drop(&mut self) {
+        tls::replace_delivery(self.0);
+    }
+}
+
 pub(crate) fn with_delivery<R>(
     source: RecordRef,
     run: impl FnOnce() -> R,
 ) -> Result<R, DeliveryError> {
-    struct Restore(RecordRef);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            tls::replace_delivery(self.0);
-        }
-    }
     let previous = tls::replace_delivery(source).ok_or(DeliveryError::BindingUnavailable)?;
-    let restore = Restore(previous);
-    let result = run();
-    drop(restore);
-    Ok(result)
+    let _restore = RestoreDelivery(previous);
+    Ok(run())
+}
+
+pub(crate) fn without_delivery<R>(run: impl FnOnce() -> R) -> R {
+    let _restore = tls::replace_delivery(RecordRef::NONE).map(RestoreDelivery);
+    run()
 }
 
 #[derive(Clone, Copy)]
