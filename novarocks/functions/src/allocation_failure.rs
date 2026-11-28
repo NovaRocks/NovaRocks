@@ -21,7 +21,100 @@ use novarocks_failure_contract::{
     BoundedDetail, FailureClass, FailureFact, FailureProjection, FailureReason,
     OuterFailureProjection, ResourceDimension, ResourceFacts, domain,
 };
-use std::{alloc::Layout, error::Error, fmt, num::NonZeroU16};
+use std::{alloc::Layout, cell::RefCell, error::Error, fmt, num::NonZeroU16};
+
+use crate::KernelFailure;
+
+/// Matches an allocator callback to the synchronous reserve that issued it.
+/// The value is only compared while that original allocator is borrowed.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct AllocationOperationOwner(usize);
+
+impl AllocationOperationOwner {
+    pub fn of<T: ?Sized>(owner: &T) -> Self {
+        Self(std::ptr::from_ref(owner).cast::<()>().addr())
+    }
+}
+
+struct AllocationOperation {
+    owner: AllocationOperationOwner,
+    failure: Option<KernelFailure>,
+}
+
+thread_local! {
+    static ALLOCATION_OPERATION: RefCell<Option<AllocationOperation>> = const { RefCell::new(None) };
+}
+
+struct RestoreAllocationOperation(Option<AllocationOperation>);
+
+impl Drop for RestoreAllocationOperation {
+    fn drop(&mut self) {
+        let current = ALLOCATION_OPERATION.with(|active| active.replace(self.0.take()));
+        drop(current);
+    }
+}
+
+/// The library callback can express only `AllocError`. Its caller consumes the
+/// original typed refusal before leaving this reserve. Nested operations and
+/// reserves on other threads have their own receipt.
+pub fn reserve_with_receipt<T, E: AllocationRefusalSource>(
+    owner: AllocationOperationOwner,
+    reserve: impl FnOnce() -> Result<T, E>,
+    project_container: impl FnOnce(E) -> KernelFailure,
+) -> Result<T, KernelFailure> {
+    let previous = ALLOCATION_OPERATION.with(|active| {
+        active.replace(Some(AllocationOperation {
+            owner,
+            failure: None,
+        }))
+    });
+    let restore = RestoreAllocationOperation(previous);
+    let result = reserve();
+    let failure = ALLOCATION_OPERATION.with(|active| {
+        active
+            .borrow_mut()
+            .as_mut()
+            .expect("the reserve still owns its operation")
+            .failure
+            .take()
+    });
+    drop(restore);
+    result.map_err(|source| {
+        if source.allocator_refusal() == Some(true)
+            && let Some(failure) = failure
+        {
+            return failure;
+        }
+        project_container(source)
+    })
+}
+
+/// The allocator uses only the caller's currently borrowed operation. Legacy
+/// callers can retain their original error route when no receipt is installed.
+pub fn record_reserve_refusal(
+    owner: AllocationOperationOwner,
+    failure: KernelFailure,
+) -> Result<(), KernelFailure> {
+    ALLOCATION_OPERATION.with(|active| {
+        let mut active = active.borrow_mut();
+        let Some(operation) = active.as_mut().filter(|operation| operation.owner == owner) else {
+            return Err(failure);
+        };
+        if operation.failure.is_none() {
+            operation.failure = Some(failure);
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn has_reserve_receipt(owner: AllocationOperationOwner) -> bool {
+    ALLOCATION_OPERATION.with(|active| {
+        active
+            .borrow()
+            .as_ref()
+            .is_some_and(|operation| operation.owner == owner)
+    })
+}
 
 /// One Rust array backing block's byte extent, without a quota or row prefix.
 /// Producers opt into this geometry only at their actual layout boundary.

@@ -21,8 +21,14 @@ use std::sync::Arc;
 
 use allocator_api2::alloc::{AllocError, Allocator, Global};
 use allocator_api2::vec::Vec as AllocVec;
+use novarocks_functions::allocation_failure::{
+    AllocationOperationOwner, AllocationRefusalSource, record_reserve_refusal, reserve_with_receipt,
+};
+use novarocks_functions::{AggregateStateAllocator, KernelFailure};
 
 use crate::runtime::mem_tracker::MemTracker;
+use crate::runtime::query_memory::QueryMemoryBinding;
+use crate::runtime::tracked_state_allocator::TrackedStateAllocator;
 
 /// Cloneable allocator shared by heap containers owned by an execution state.
 /// It only clones the already-owned tracker and therefore creates no separate
@@ -31,12 +37,29 @@ use crate::runtime::mem_tracker::MemTracker;
 /// reserves the complete replacement allocation before the underlying
 /// allocator is invoked, then releases the old layout only after success. This
 /// intentionally accounts the conservative `old + new` reallocation peak.
-#[derive(Clone, Debug)]
-pub(crate) struct AggregateAllocator {
-    tracker: Arc<MemTracker>,
+#[derive(Clone)]
+pub(crate) enum AggregateAllocator {
+    Tracker(Arc<MemTracker>),
+    Funded(Arc<TrackedStateAllocator>),
+}
+
+impl std::fmt::Debug for AggregateAllocator {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AggregateAllocator")
+            .finish_non_exhaustive()
+    }
 }
 
 impl novarocks_functions::aggregate_scalar::ScalarStateAllocator for AggregateAllocator {
+    fn try_reserve_operation<T, E: AllocationRefusalSource>(
+        &self,
+        operation: &str,
+        reserve: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, KernelFailure> {
+        self.reserve_operation(operation, reserve)
+    }
+
     fn scalar_allocation_error<
         E: novarocks_functions::allocation_failure::AllocationRefusalSource,
     >(
@@ -91,13 +114,93 @@ impl novarocks_failure_contract::OuterFailureProjection for AggregateRequestExte
 
 impl AggregateAllocator {
     pub(crate) fn new(tracker: Arc<MemTracker>) -> Self {
-        Self { tracker }
+        Self::Tracker(tracker)
     }
 
     /// Use the original tracker author without allocating a refusal message.
     /// Containers still pay their actual Layout, including old + new growth.
     pub(crate) fn new_nominal(tracker: Arc<MemTracker>) -> Self {
-        Self { tracker }
+        Self::Tracker(tracker)
+    }
+
+    pub(crate) fn for_aggregate(
+        tracker: Arc<MemTracker>,
+        binding: Option<&QueryMemoryBinding>,
+    ) -> Result<Self, KernelFailure> {
+        if binding
+            .and_then(QueryMemoryBinding::delivery_account)
+            .is_some()
+        {
+            let host = TrackedStateAllocator::for_aggregate(tracker, binding)?;
+            return Ok(Self::Funded(Arc::new(host)));
+        }
+        Ok(Self::Tracker(tracker))
+    }
+
+    pub(crate) fn reserve_operation<T, E: AllocationRefusalSource>(
+        &self,
+        operation: &str,
+        reserve: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, KernelFailure> {
+        let project_container = |source| self.allocation_error(operation, source);
+        match self {
+            Self::Funded(host) => reserve_with_receipt(
+                AllocationOperationOwner::of(host.as_ref()),
+                reserve,
+                project_container,
+            ),
+            Self::Tracker(_) => reserve().map_err(project_container),
+        }
+    }
+
+    fn tracker(&self) -> &MemTracker {
+        let Self::Tracker(tracker) = self else {
+            unreachable!("the governed allocator uses the original funded host")
+        };
+        tracker
+    }
+
+    fn allocate_funded(
+        host: &TrackedStateAllocator,
+        layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        if layout.size() == 0 {
+            return Global.allocate(layout);
+        }
+        match host.allocate(layout) {
+            Ok(pointer) => Ok(NonNull::slice_from_raw_parts(pointer, layout.size())),
+            Err(cause) => {
+                let _ = record_reserve_refusal(AllocationOperationOwner::of(host), cause);
+                Err(AllocError)
+            }
+        }
+    }
+
+    unsafe fn resize_funded(
+        &self,
+        pointer: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+        zeroed: bool,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        // Keep the old block and funding until there is a complete new grant
+        // and actual allocation. The old allocation remains valid on refusal.
+        let block = if zeroed {
+            self.allocate_zeroed(new_layout)?
+        } else {
+            self.allocate(new_layout)?
+        };
+        // SAFETY: caller owns the outgoing block. The new distinct block
+        // accepts the copied prefix and occupies the exact requested layout.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                pointer.as_ptr(),
+                block.cast::<u8>().as_ptr(),
+                old_layout.size().min(new_layout.size()),
+            );
+            self.deallocate(pointer, old_layout);
+        }
+        Ok(block)
     }
 
     pub(crate) fn allocation_error<
@@ -125,8 +228,8 @@ impl AggregateAllocator {
         let signed = i64::try_from(bytes).map_err(|_| {
             novarocks_functions::KernelFailure::from_domain(AggregateRequestExtent { bytes })
         })?;
-        if let Err(source) = self.tracker.consume_and_check_limit_nominal(signed) {
-            self.tracker.release(signed);
+        if let Err(source) = self.tracker().consume_and_check_limit_nominal(signed) {
+            self.tracker().release(signed);
             use novarocks_failure_contract::FailureProjection;
             return Err(novarocks_functions::KernelFailure::Capacity(
                 novarocks_functions::KernelCapacityRefusal::new(
@@ -150,10 +253,10 @@ impl AggregateAllocator {
         let Ok(bytes) = i64::try_from(bytes) else {
             return Err(AllocError);
         };
-        match self.tracker.consume_and_check_limit_nominal(bytes) {
+        match self.tracker().consume_and_check_limit_nominal(bytes) {
             Ok(()) => Ok(()),
             Err(_) => {
-                self.tracker.release(bytes);
+                self.tracker().release(bytes);
                 Err(AllocError)
             }
         }
@@ -163,7 +266,7 @@ impl AggregateAllocator {
         if bytes == 0 {
             return;
         }
-        self.tracker.release(bytes_to_i64(bytes));
+        self.tracker().release(bytes_to_i64(bytes));
     }
 
     fn allocation_failed(&self, bytes: usize) {
@@ -237,6 +340,9 @@ pub(crate) type AggregateVec<T> = AllocVec<T, AggregateAllocator>;
 
 unsafe impl Allocator for AggregateAllocator {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        if let Self::Funded(host) = self {
+            return Self::allocate_funded(host, layout);
+        }
         self.try_charge(layout.size())?;
         match Global.allocate(layout) {
             Ok(block) => Ok(block),
@@ -248,6 +354,15 @@ unsafe impl Allocator for AggregateAllocator {
     }
 
     unsafe fn deallocate(&self, pointer: NonNull<u8>, layout: Layout) {
+        if let Self::Funded(host) = self {
+            // SAFETY: the same host produced this block.
+            if layout.size() == 0 {
+                unsafe { Global.deallocate(pointer, layout) };
+            } else {
+                unsafe { host.release(pointer, layout) };
+            }
+            return;
+        }
         unsafe { Global.deallocate(pointer, layout) };
         self.release_charge(layout.size());
     }
@@ -258,6 +373,9 @@ unsafe impl Allocator for AggregateAllocator {
         old_layout: Layout,
         new_layout: Layout,
     ) -> Result<NonNull<[u8]>, AllocError> {
+        if let Self::Funded(_) = self {
+            return unsafe { self.resize_funded(pointer, old_layout, new_layout, false) };
+        }
         self.try_charge(new_layout.size())?;
         match unsafe { Global.grow(pointer, old_layout, new_layout) } {
             Ok(block) => {
@@ -277,6 +395,9 @@ unsafe impl Allocator for AggregateAllocator {
         old_layout: Layout,
         new_layout: Layout,
     ) -> Result<NonNull<[u8]>, AllocError> {
+        if let Self::Funded(_) = self {
+            return unsafe { self.resize_funded(pointer, old_layout, new_layout, true) };
+        }
         self.try_charge(new_layout.size())?;
         match unsafe { Global.grow_zeroed(pointer, old_layout, new_layout) } {
             Ok(block) => {
@@ -296,6 +417,9 @@ unsafe impl Allocator for AggregateAllocator {
         old_layout: Layout,
         new_layout: Layout,
     ) -> Result<NonNull<[u8]>, AllocError> {
+        if let Self::Funded(_) = self {
+            return unsafe { self.resize_funded(pointer, old_layout, new_layout, false) };
+        }
         // `realloc` is permitted to allocate the replacement before releasing
         // the old block even when the requested layout is smaller. Reserve
         // that complete replacement peak for the same reason as `grow`.
@@ -320,6 +444,151 @@ fn bytes_to_i64(bytes: usize) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_failure_contract::{FailureProjection, ResourceScope, domain};
+    use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority, OWNER_METADATA_BYTES};
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
+    use std::num::NonZeroU64;
+
+    fn funded_fixture(limit: u64) -> (QueryMemoryBinding, AggregateAllocator) {
+        let mut config = AuthorityConfig::new(1 << 20, 1 << 20, 0);
+        config.max_accounts = 16;
+        config.max_active_owners = 16;
+        config.event_capacity = 32;
+        config.metadata_budget_bytes = 64 << 10;
+        let authority = Arc::new(MemoryAuthority::new(config).unwrap());
+        let work = authority
+            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
+            .unwrap();
+        let id = QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
+        let binding = QueryMemoryBinding::try_new(id, authority, work).unwrap();
+        let allocator = AggregateAllocator::for_aggregate(
+            MemTracker::new_root("actual aggregate reserve"),
+            Some(&binding),
+        )
+        .unwrap();
+        (binding, allocator)
+    }
+
+    #[test]
+    fn funded_aggregate_reserve_preserves_work_shared_and_allocator_refusals() {
+        const ORIGINAL: u64 = 8;
+        const REPLACEMENT: u64 = 24;
+        const POOL: u64 = 1 << 20;
+        for (reason_domain, reason_code, constraint) in [
+            (domain::MEMORY, 1, Some(ResourceScope::Query)),
+            (domain::MEMORY, 3, Some(ResourceScope::Process)),
+            (domain::KERNEL, 169, None),
+        ] {
+            let limit = if reason_code == 1 {
+                OWNER_METADATA_BYTES + ORIGINAL + REPLACEMENT - 1
+            } else {
+                POOL
+            };
+            let (binding, allocator) = funded_fixture(limit);
+            let authority = binding.authority();
+            let work = binding.account();
+            let mut values = AggregateVec::<u64>::new_in(allocator.clone());
+            allocator
+                .reserve_operation("initial state", || values.try_reserve_exact(1))
+                .unwrap();
+            values.push(42);
+            let blocker = if reason_code == 3 {
+                let blocker = authority
+                    .create_governed_work(ExternalRef::NONE, NonZeroU64::new(POOL).unwrap())
+                    .unwrap();
+                blocker
+                    .prefund(POOL - authority.root().committed_bytes() - REPLACEMENT + 1)
+                    .unwrap();
+                Some(blocker)
+            } else {
+                None
+            };
+            if reason_code == 169 {
+                let AggregateAllocator::Funded(host) = &allocator else {
+                    unreachable!()
+                };
+                host.refuse_next_funded_layout();
+            }
+            let before = work.work_committed_bytes();
+            assert_eq!(before, Some(OWNER_METADATA_BYTES + ORIGINAL));
+            let process_before = authority.root().committed_bytes();
+            let error = allocator
+                .reserve_operation("reserve actual replacement", || values.try_reserve_exact(2))
+                .unwrap_err();
+            let fact = error.failure_fact();
+            assert_eq!(fact.reason().domain(), reason_domain.get());
+            assert_eq!(fact.reason().code(), reason_code);
+            let resource = fact.resource().unwrap();
+            assert_eq!(resource.requested, Some(REPLACEMENT));
+            assert_eq!(resource.constraint_scope, constraint);
+            assert_eq!(values.capacity(), 1);
+            assert_eq!(values.as_slice(), &[42]);
+            assert_eq!(work.work_committed_bytes(), before);
+            assert_eq!(authority.root().committed_bytes(), process_before);
+            assert!(work.work_terminal_failure().is_none());
+            if let Some(blocker) = blocker {
+                blocker.return_slack(POOL);
+            }
+            allocator
+                .reserve_operation("retry actual replacement", || values.try_reserve_exact(1))
+                .unwrap();
+            assert_eq!(values.as_slice(), &[42]);
+            assert_eq!(work.work_committed_bytes(), Some(OWNER_METADATA_BYTES + 16));
+            drop(values);
+            assert_eq!(work.work_committed_bytes(), Some(OWNER_METADATA_BYTES));
+        }
+    }
+
+    #[test]
+    fn concurrent_reserves_on_one_funded_host_consume_their_own_failure() {
+        let (binding, allocator) = funded_fixture(OWNER_METADATA_BYTES + 16 + 16);
+        let mut first = AggregateVec::<u64>::new_in(allocator.clone());
+        let mut second = AggregateVec::<u64>::new_in(allocator.clone());
+        allocator
+            .reserve_operation("first state", || first.try_reserve_exact(1))
+            .unwrap();
+        allocator
+            .reserve_operation("second state", || second.try_reserve_exact(1))
+            .unwrap();
+        first.push(7);
+        second.push(9);
+        let AggregateAllocator::Funded(host) = &allocator else {
+            unreachable!()
+        };
+        host.refuse_next_funded_layout();
+        let barrier = std::sync::Barrier::new(2);
+        let (larger, smaller) = std::thread::scope(|threads| {
+            let larger = threads.spawn(|| {
+                allocator
+                    .reserve_operation("larger replacement", || {
+                        barrier.wait();
+                        first.try_reserve_exact(3)
+                    })
+                    .unwrap_err()
+            });
+            let smaller = threads.spawn(|| {
+                allocator
+                    .reserve_operation("smaller replacement", || {
+                        barrier.wait();
+                        second.try_reserve_exact(1)
+                    })
+                    .unwrap_err()
+            });
+            (larger.join().unwrap(), smaller.join().unwrap())
+        });
+        let query = larger.failure_fact();
+        let actual = smaller.failure_fact();
+        assert_eq!(query.reason().domain(), domain::MEMORY.get());
+        assert_eq!(query.resource().unwrap().requested, Some(32));
+        assert_eq!(actual.reason().domain(), domain::KERNEL.get());
+        assert_eq!(actual.resource().unwrap().requested, Some(16));
+        assert_eq!(first.as_slice(), &[7]);
+        assert_eq!(second.as_slice(), &[9]);
+        assert_eq!(
+            binding.account().work_committed_bytes(),
+            Some(OWNER_METADATA_BYTES + 16)
+        );
+    }
 
     #[test]
     fn ordered_topn_owned_nominal_vector_growth_keeps_live_backing_on_refusal() {

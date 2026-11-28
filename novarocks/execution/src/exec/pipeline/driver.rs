@@ -992,7 +992,8 @@ impl PipelineDriver {
     fn poll_operator_controls(&mut self) -> ExecutionResult<()> {
         let control = self.runtime_state.error_state();
         let mut context =
-            DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions);
+            DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions)
+                .with_delivery_account(self.runtime_state.query_delivery_account());
         for operator in &mut self.operators {
             operator.poll_control(&mut context)?;
         }
@@ -1541,6 +1542,7 @@ impl PipelineDriver {
             .operators
             .get(operator_idx)
             .and_then(OperatorInstance::tracker)
+            .filter(|tracker| tracker.tracks_bytes())
         else {
             return;
         };
@@ -1627,7 +1629,8 @@ impl PipelineDriver {
         }
         let control = self.runtime_state.error_state();
         let mut context =
-            DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions);
+            DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions)
+                .with_delivery_account(self.runtime_state.query_delivery_account());
         let step = terminal
             .drive(&mut context)
             .map_err(|error| error.at_operator(idx, PipelineOperation::Pull))?;
@@ -1673,7 +1676,8 @@ impl PipelineDriver {
             let start = Instant::now();
             let control = self.runtime_state.error_state();
             let mut context =
-                DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions);
+                DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions)
+                    .with_delivery_account(self.runtime_state.query_delivery_account());
             let result = self.operators[downstream_idx].try_push(&mut context, input);
             let accepted = matches!(result, InputResult::Accepted(_));
             let elapsed = start.elapsed();
@@ -1754,7 +1758,8 @@ impl PipelineDriver {
             let has_output = retained_root_input || upstream.has_continuation();
             let control = self.runtime_state.error_state();
             let mut context =
-                DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions);
+                DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions)
+                    .with_delivery_account(self.runtime_state.query_delivery_account());
             let admission = if !has_output {
                 UpstreamPull::Busy
             } else if retained_root_input {
@@ -1813,7 +1818,8 @@ impl PipelineDriver {
                 &control,
                 &mut self.turn_work,
                 &mut self.value_conversions,
-            );
+            )
+            .with_delivery_account(self.runtime_state.query_delivery_account());
             let step = match self.edge_root_input.as_ref() {
                 Some((edge, input)) if *edge == e => upstream.drive_precovered(&mut context, input),
                 _ => upstream.drive(&mut context).map(RootStep::Complete),
@@ -2007,7 +2013,8 @@ impl PipelineDriver {
             let start = Instant::now();
             let control = self.runtime_state.error_state();
             let mut context =
-                DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions);
+                DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions)
+                    .with_delivery_account(self.runtime_state.query_delivery_account());
             let result = op.finish(&mut context);
             let elapsed = start.elapsed();
             if self.profiler.is_some() {

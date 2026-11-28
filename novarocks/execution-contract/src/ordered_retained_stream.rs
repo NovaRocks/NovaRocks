@@ -287,6 +287,23 @@ impl OrderedRetainedStream {
         payload_bytes: usize,
         end_after_data: bool,
     ) -> Result<PublishedStreamRange, StreamError> {
+        self.publish_data_with(payload_bytes, end_after_data, || {
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .map(|outcome| match outcome {
+            Ok(range) => range,
+            Err(never) => match never {},
+        })
+    }
+
+    /// Validate the original window and sequence under the caller's lock.
+    /// A refused authorization leaves every stream fact and slot untouched.
+    pub fn publish_data_with<E>(
+        &mut self,
+        payload_bytes: usize,
+        end_after_data: bool,
+        authorize: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Result<PublishedStreamRange, E>, StreamError> {
         self.check_publication()?;
         if payload_bytes > self.window.payload_bytes() {
             return Err(StreamError::PayloadTooLarge);
@@ -305,6 +322,9 @@ impl OrderedRetainedStream {
             .next_sequence
             .checked_add(1)
             .ok_or(StreamError::SequenceOverflow)?;
+        if let Err(error) = authorize() {
+            return Ok(Err(error));
+        }
         let sequence = self.next_sequence;
         self.items.push_back(RetainedStreamItem {
             sequence,
@@ -328,15 +348,29 @@ impl OrderedRetainedStream {
         } else {
             None
         };
-        Ok(PublishedStreamRange {
+        Ok(Ok(PublishedStreamRange {
             data_sequence: Some(sequence),
             end_sequence,
-        })
+        }))
     }
 
     /// The reserved terminal position remains available even with full Data.
     pub fn publish_end(&mut self) -> Result<PublishedStreamRange, StreamError> {
+        self.publish_end_with(|| Ok::<(), std::convert::Infallible>(()))
+            .map(|outcome| match outcome {
+                Ok(range) => range,
+                Err(never) => match never {},
+            })
+    }
+
+    pub fn publish_end_with<E>(
+        &mut self,
+        authorize: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Result<PublishedStreamRange, E>, StreamError> {
         self.check_publication()?;
+        if let Err(error) = authorize() {
+            return Ok(Err(error));
+        }
         let sequence = self.next_sequence;
         self.items.push_back(RetainedStreamItem {
             sequence,
@@ -344,10 +378,10 @@ impl OrderedRetainedStream {
         });
         self.end_sequence = Some(sequence);
         self.produced_through = sequence;
-        Ok(PublishedStreamRange {
+        Ok(Ok(PublishedStreamRange {
             data_sequence: None,
             end_sequence: Some(sequence),
-        })
+        }))
     }
 
     pub fn offer(&mut self, wanted: u64) -> Result<OfferOutcome, StreamError> {

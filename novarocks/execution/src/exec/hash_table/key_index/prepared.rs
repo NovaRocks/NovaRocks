@@ -873,10 +873,10 @@ impl<'a> PreparedKeyBatch<'a> {
                 crate::exec::hash_table::allocation::AggregateVec::new_in(self.allocator.clone());
             let dual = REPRESENTATIVE && !array.is_null(physical);
             if dual {
-                out.try_reserve_exact(5).map_err(|source| {
-                    self.allocator
-                        .allocation_error("reserve MAP representative frame", source)
-                })?;
+                self.allocator
+                    .reserve_operation("reserve MAP representative frame", || {
+                        out.try_reserve_exact(5)
+                    })?;
                 out.extend_from_slice(&[2, 0, 0, 0, 0]);
             }
             append_map_identity_nullable(array, physical, declaration, &mut out, checkpoint)?;
@@ -907,10 +907,10 @@ impl<'a> PreparedKeyBatch<'a> {
             {
                 // Retain both the comparison bytes and the actually admitted
                 // value in the original byte page and its existing budget.
-                out.try_reserve_exact(5).map_err(|error| {
-                    self.allocator
-                        .allocation_error("reserve temporal representative frame", error)
-                })?;
+                self.allocator
+                    .reserve_operation("reserve temporal representative frame", || {
+                        out.try_reserve_exact(5)
+                    })?;
                 out.extend_from_slice(&[2, 0, 0, 0, 0]);
                 append_temporal_nullable_tracked_observed::<false, false>(
                     array,

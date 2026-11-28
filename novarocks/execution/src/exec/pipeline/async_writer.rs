@@ -28,12 +28,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::{async_sink::ActorProducerDelivery, driver_step::StepDelivery, owned_queue as mpsc};
 use arrow::record_batch::RecordBatch;
 use novarocks_spi::connector::write_stack::{
     ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
     ConnectorWriteExecution,
 };
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use crate::exec::chunk::{ChunkBatchProjection, ChunkMemoryCharge, TransferredChunkBytes};
@@ -367,6 +368,7 @@ pub(crate) struct AsyncWriterMetrics {
 pub(crate) struct AsyncWriterReservation<O: Send + 'static> {
     permit: Option<mpsc::OwnedPermit<WriterCommand>>,
     shared: Arc<WriterShared<O>>,
+    delivery_account: Option<novarocks_memory::Account>,
     rows: usize,
     bytes: usize,
     transferred_accounting: Option<TransferredChunkBytes>,
@@ -379,17 +381,27 @@ impl<O: Send + 'static> AsyncWriterReservation<O> {
         if let Some(accounting) = self.transferred_accounting.as_mut() {
             accounting.release_unshared_connector_bytes()?;
         }
-        let command = WriterCommand::Append(Box::new(AppendCommand {
-            batch,
-            rows: self.rows,
-            bytes: self.bytes,
-            _transferred_accounting: self.transferred_accounting.take(),
-            _additional_accounting: self.additional_accounting.take(),
-        }));
-        self.permit
+        let mut delivery = StepDelivery::prepare(self.delivery_account.as_ref())?;
+        let command = delivery.run(|| {
+            Ok(WriterCommand::Append(Box::new(AppendCommand {
+                batch,
+                rows: self.rows,
+                bytes: self.bytes,
+                _transferred_accounting: self.transferred_accounting.take(),
+                _additional_accounting: self.additional_accounting.take(),
+            })))
+        })?;
+        let published = self
+            .permit
             .take()
             .expect("async writer reservation permit")
-            .send(command);
+            .publish(command, || delivery.publish())?;
+        if !published {
+            return Err(WriterFailure::MailboxClosed {
+                operation: WriterCommandOperation::Append,
+            }
+            .into());
+        }
         self.committed = true;
         Ok(())
     }
@@ -407,6 +419,7 @@ impl<O: Send + 'static> Drop for AsyncWriterReservation<O> {
 pub(crate) struct AsyncWriterOwner<O: Send + 'static> {
     config: AsyncWriterQueueConfig,
     sender: Option<mpsc::Sender<WriterCommand>>,
+    delivery_account: Option<novarocks_memory::Account>,
     start: Option<WriterStart<O>>,
     shared: Arc<WriterShared<O>>,
     join: Option<JoinHandle<()>>,
@@ -415,7 +428,19 @@ pub(crate) struct AsyncWriterOwner<O: Send + 'static> {
 }
 
 impl<O: Send + 'static> AsyncWriterOwner<O> {
+    #[cfg(test)]
     pub(crate) fn new(
+        execution: Arc<dyn ConnectorWriteExecution>,
+        request: ConnectorOpenWriterRequest,
+        config: AsyncWriterQueueConfig,
+        finish_mapper: FinishMapper<O>,
+    ) -> Self {
+        let owner = Self::new_dormant(execution, request, config, finish_mapper);
+        owner.sender.as_ref().unwrap().prepare(None).unwrap();
+        owner
+    }
+
+    pub(crate) fn new_dormant(
         execution: Arc<dyn ConnectorWriteExecution>,
         request: ConnectorOpenWriterRequest,
         config: AsyncWriterQueueConfig,
@@ -425,6 +450,7 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
         Self {
             config,
             sender: Some(sender),
+            delivery_account: None,
             start: Some(WriterStart {
                 execution,
                 request,
@@ -447,15 +473,31 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
             Some(MemTracker::new_child("ConnectorWriterQueue", &tracker));
     }
 
+    #[cfg(test)]
     pub(crate) fn bind(
         &mut self,
         executor: IoExecutor,
         runtime_error: Arc<RuntimeErrorState>,
         observation: Option<&novarocks_memory::lane::LaneShards>,
     ) -> ExecutionResult<()> {
+        self.bind_with_delivery(executor, runtime_error, observation, None)
+    }
+
+    pub(crate) fn bind_with_delivery(
+        &mut self,
+        executor: IoExecutor,
+        runtime_error: Arc<RuntimeErrorState>,
+        observation: Option<&novarocks_memory::lane::LaneShards>,
+        delivery: Option<&novarocks_memory::Account>,
+    ) -> ExecutionResult<()> {
         if self.join.is_some() {
             return Ok(());
         }
+        if let Some(sender) = &self.sender {
+            sender.prepare(delivery)?;
+        }
+        self.delivery_account = delivery.cloned();
+        let actor_delivery = self.delivery_account.clone();
         let task = runtime_error.task_execution_control();
         // Existing unit tests deliberately keep a Local error/health oracle.
         // Their explicit fixture token does not exist in a production target.
@@ -476,7 +518,13 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
         // task. Its receiver already owns every accepted queued command.
         self.join = Some(
             executor.spawn_with_memory_observation(task, observation, || {
-                let frame = WriterActorFrame::new(start, shared, config, runtime_error.clone());
+                let frame = WriterActorFrame::new(
+                    start,
+                    shared,
+                    config,
+                    runtime_error.clone(),
+                    actor_delivery,
+                );
                 supervise_actor(frame)
             })?,
         );
@@ -650,6 +698,7 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
         Ok(AsyncWriterReservation {
             permit: Some(permit),
             shared: Arc::clone(&self.shared),
+            delivery_account: self.delivery_account.clone(),
             rows,
             bytes: retained_bytes,
             transferred_accounting,
@@ -1209,6 +1258,7 @@ impl<O: Send + 'static> WriterActorFrame<O> {
         shared: Arc<WriterShared<O>>,
         config: AsyncWriterQueueConfig,
         signal: Arc<RuntimeErrorState>,
+        account: Option<novarocks_memory::Account>,
     ) -> Self {
         Self {
             future: Some(std::mem::ManuallyDrop::new(Box::pin(run_writer_actor(
@@ -1216,6 +1266,7 @@ impl<O: Send + 'static> WriterActorFrame<O> {
                 shared.clone(),
                 config,
                 signal.clone(),
+                account,
             )))),
             shared,
             signal,
@@ -1277,44 +1328,52 @@ async fn await_supervised<
     signal: &RuntimeErrorState,
     phase: WriterPhase,
     cancel_open: bool,
+    account: Option<&novarocks_memory::Account>,
 ) -> AwaitResult<ExecutionResult<T>> {
     shared.phase(phase);
     if cancel_open && shared.abort_requested.load(Ordering::Acquire) {
         return AwaitResult::Aborted;
     }
-    let future = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(construct)) {
-        Ok(future) => future,
-        Err(payload) => {
-            let failure = shared.caught_panic(phase, false, payload, signal);
-            shared.unknown(&failure, signal);
-            shared.dispose_panic(phase, false, signal);
-            return std::future::pending().await;
-        }
-    };
+    let mut delivery = ActorProducerDelivery::new(account);
+    let future =
+        match delivery.run(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(construct))) {
+            Ok(Ok(future)) => future,
+            Err(error) => return AwaitResult::Completed(Err(error)),
+            Ok(Err(payload)) => {
+                let failure = shared.caught_panic(phase, false, payload, signal);
+                shared.unknown(&failure, signal);
+                shared.dispose_panic(phase, false, signal);
+                return std::future::pending().await;
+            }
+        };
     let mut future = Some(std::mem::ManuallyDrop::new(Box::pin(future)));
     let poll = futures::future::poll_fn(|cx| {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            future.as_mut().unwrap().as_mut().poll(cx)
-        })) {
-            Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
-            Ok(std::task::Poll::Ready(result)) => std::task::Poll::Ready(Ok(result)),
-            Err(payload) => std::task::Poll::Ready(Err(payload)),
-        }
+        delivery.poll(
+            || match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                future.as_mut().unwrap().as_mut().poll(cx)
+            })) {
+                Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+                Ok(std::task::Poll::Ready(result)) => std::task::Poll::Ready(Ok(result)),
+                Err(payload) => std::task::Poll::Ready(Err(payload)),
+            },
+            |error| shared.set_error(error, signal),
+        )
     });
     let outcome = if cancel_open {
         tokio::select! { biased; _=shared.abort_notify.notified()=>None, outcome=poll=>Some(outcome) }
     } else {
         Some(poll.await)
     };
-    let outcome = outcome.map(|observed| {
-        observed.map(|result| {
+    let outcome = outcome.map(|observed| match observed {
+        Ok(observed) => observed.map(|result| {
             result.map_err(|source| {
                 ExecutionFailure::from(ConnectorCallFailure::new(
                     phase.operation().expect("connector call phase"),
                     source,
                 ))
             })
-        })
+        }),
+        Err(error) => Ok(Err(error)),
     });
     if let Some(Ok(Err(original))) = &outcome {
         if phase.required() {
@@ -1374,6 +1433,13 @@ async fn await_supervised<
         std::ptr::write(&mut outcome, std::mem::ManuallyDrop::new(None));
     }
     let outcome = observed;
+    if matches!(&outcome, Some(Ok(Ok(_))))
+        && let Err(error) = delivery.publish()
+    {
+        // A returned Open writer stays in original custody. The actor's first
+        // stop check will abort it through the original lifecycle.
+        shared.set_error(error, signal);
+    }
     match outcome {
         Some(Err(_)) => unreachable!("opaque panic moved into fixed custody"),
         Some(Ok(value)) => AwaitResult::Completed(value),
@@ -1402,8 +1468,9 @@ async fn await_lifecycle<
     shared: &WriterShared<impl Send>,
     signal: &RuntimeErrorState,
     phase: WriterPhase,
+    account: Option<&novarocks_memory::Account>,
 ) -> Result<ExecutionResult<T>, ExecutionFailure> {
-    match await_supervised(construct, shared, signal, phase, false).await {
+    match await_supervised(construct, shared, signal, phase, false, account).await {
         AwaitResult::Completed(value) => Ok(value),
         AwaitResult::Panicked(error) => Err(error),
         AwaitResult::Aborted => unreachable!("only an open future is cancel-safe"),
@@ -1436,6 +1503,7 @@ async fn abort_writer<O: Send>(
         shared,
         runtime_error,
         WriterPhase::Abort,
+        None,
     );
     tokio::pin!(abort);
     let result = match tokio::time::timeout(timeout, abort.as_mut()).await {
@@ -1506,6 +1574,7 @@ async fn run_writer_actor<O: Send + 'static>(
     shared: Arc<WriterShared<O>>,
     config: AsyncWriterQueueConfig,
     runtime_error: Arc<RuntimeErrorState>,
+    account: Option<novarocks_memory::Account>,
 ) -> Option<O> {
     let WriterStart {
         execution,
@@ -1520,6 +1589,7 @@ async fn run_writer_actor<O: Send + 'static>(
         &runtime_error,
         WriterPhase::Open,
         true,
+        account.as_ref(),
     )
     .await
     {
@@ -1551,7 +1621,8 @@ async fn run_writer_actor<O: Send + 'static>(
     let mut accepted_rows = 0u64;
 
     loop {
-        if shared.abort_requested.load(Ordering::Acquire) {
+        let failed = shared.error.lock().unwrap().is_some();
+        if shared.abort_requested.load(Ordering::Acquire) || failed {
             if let Err(error) = abort_writer(
                 writer.as_mut(),
                 config.abort_timeout,
@@ -1603,6 +1674,7 @@ async fn run_writer_actor<O: Send + 'static>(
                     shared.as_ref(),
                     &runtime_error,
                     WriterPhase::Append,
+                    account.as_ref(),
                 )
                 .await;
                 if shared.unresolved.load(Ordering::Acquire) {
@@ -1668,12 +1740,29 @@ async fn run_writer_actor<O: Send + 'static>(
                 }
             }
             WriterCommand::Finish => {
+                // Successful Provider finish revokes local deletion authority.
+                // Check Work while the original writer can still abort its
+                // staged artifacts through its existing cleanup obligation.
+                if let Err(error) =
+                    StepDelivery::prepare(account.as_ref()).and_then(StepDelivery::publish)
+                {
+                    fail_with_abort(
+                        writer.as_mut(),
+                        error,
+                        shared.as_ref(),
+                        config,
+                        &runtime_error,
+                    )
+                    .await;
+                    return None;
+                }
                 let writer_call = writer.as_mut();
                 let fragments = match await_lifecycle(
                     move || writer_call.finish(),
                     shared.as_ref(),
                     &runtime_error,
                     WriterPhase::Finish,
+                    None,
                 )
                 .await
                 {
@@ -3469,6 +3558,7 @@ pub(crate) mod tests {
         let tracker = MemTracker::new_root("full-writer-mailbox");
         owner.set_mem_tracker(Arc::clone(&tracker));
         let (full_sender, _full_receiver) = mpsc::channel(1);
+        full_sender.prepare(None).unwrap();
         full_sender
             .try_send(WriterCommand::Finish)
             .expect("prefill test mailbox");
@@ -4469,6 +4559,7 @@ pub(crate) mod tests {
                 &shared,
                 &signal,
                 WriterPhase::Append,
+                None,
             )
             .await;
             let original = result.unwrap_err();

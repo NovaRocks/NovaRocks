@@ -42,7 +42,7 @@ use novarocks_control_runtime_core::{
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
 use novarocks_execution_contract::{
     ParticipationRef,
-    failure::{FailureClass, FailureFact, FailureProjection},
+    failure::{FailureClass, FailureFact, FailureProjection, SharedFailureCause},
 };
 use novarocks_memory::{Account, AccountKind, CapacityError, ExternalRef, MemoryAuthority};
 use std::collections::BTreeMap;
@@ -153,6 +153,8 @@ struct State {
     scan_after: Option<WorkId>,
     query_memory: Option<QueryMemoryRetirement>,
     query_observation: Option<novarocks_memory::lane::LaneShards>,
+    delivery_failure: Option<SharedFailureCause>,
+    delivery_failure_reported: bool,
 }
 struct Wake {
     runtime: ActorRuntime<WorkerActor>,
@@ -212,6 +214,8 @@ impl ParticipationWorkRegistry {
                 scan_after: None,
                 query_memory: None,
                 query_observation: None,
+                delivery_failure: None,
+                delivery_failure_reported: false,
             }),
         })))
     }
@@ -475,6 +479,30 @@ impl ParticipationWorkRegistry {
             .scan_requested = true;
         self.notify();
     }
+
+    fn report_delivery_failure(&self, failure: SharedFailureCause) {
+        let mut state = self
+            .0
+            .state
+            .lock()
+            .expect("Participation work registry lock");
+        if state.delivery_failure_reported {
+            return;
+        }
+        state.delivery_failure_reported = true;
+        state.delivery_failure = Some(failure);
+        drop(state);
+        self.notify();
+    }
+
+    pub(super) fn take_delivery_failure(&self) -> Option<SharedFailureCause> {
+        self.0
+            .state
+            .lock()
+            .expect("Participation work registry lock")
+            .delivery_failure
+            .take()
+    }
     fn notify(&self) {
         if let Some(wake) = &self.0.wake {
             wake.notice.notify();
@@ -527,7 +555,27 @@ impl ParticipationWorkRegistry {
             obligation
         };
         let outcome = match obligation.0.retire_after_owner_exit() {
-            Ok(receipt) => QueryMemoryRetirement::Settled { _receipt: receipt },
+            Ok(receipt) => {
+                if let (Some(limit_bytes), Some(committed_bytes), Some(peak_committed_bytes)) = (
+                    obligation.0.work_limit_bytes(),
+                    obligation.0.work_committed_bytes(),
+                    obligation.0.work_peak_committed_bytes(),
+                ) {
+                    let execution = self.0.participation.query_execution_id();
+                    tracing::debug!(
+                        target: "novarocks::query_work",
+                        query = %execution.query_id(),
+                        attempt = execution.attempt_id().get(),
+                        backend = %self.0.participation.backend_process_id(),
+                        account = obligation.0.id().get(),
+                        committed_bytes,
+                        peak_committed_bytes,
+                        limit_bytes,
+                        "{}", novarocks_failpoint::observation_marker::QUERY_WORK_RETIREMENT,
+                    );
+                }
+                QueryMemoryRetirement::Settled { _receipt: receipt }
+            }
             Err(error) => {
                 // Current attributed work and explicit external responsibility
                 // must be gone by the original execution-scope exit. Retain
@@ -689,6 +737,17 @@ impl RuntimeFilterSenderWork {
 
     pub fn observation(&self) -> Option<&novarocks_memory::LaneShards> {
         self.observation.as_ref()
+    }
+
+    /// Submit the first typed refusal to the Participation that issued this
+    /// sender. The receipt does not grant retirement or actual-exit authority.
+    pub fn delivery_failure_reporter(&self) -> Arc<dyn Fn(SharedFailureCause) + Send + Sync> {
+        let owner = Arc::downgrade(&self.wake.registry.0);
+        Arc::new(move |failure| {
+            if let Some(owner) = owner.upgrade() {
+                ParticipationWorkRegistry(owner).report_delivery_failure(failure);
+            }
+        })
     }
 
     pub fn into_parts(mut self) -> (ExitObligation, PanicSink, ParticipationWorkWake) {

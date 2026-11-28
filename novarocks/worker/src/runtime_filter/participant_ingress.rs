@@ -35,15 +35,32 @@ use sha2::{Digest, Sha256};
 use super::artifact_query::BackendRuntimeFilterArtifactQuery;
 use super::codec::{artifact as artifact_codec, producer as producer_codec};
 use super::domain::{
-    BackendChannelIdentity, BackendDeliveryAdmission, BackendDeliveryRouteIdentity,
-    BackendEnvelopeKind, BackendIngressDedupe, BackendIngressResult, BackendParticipantIdentity,
-    BackendParticipantInstall, BackendProducerStreamIdentity, BackendRouteEdgeId,
-    BackendRuntimeFilterEvent, BackendRuntimeFilterEventObserver, BackendRuntimeFilterSession,
-    BackendTransportSequence,
+    BackendChannelIdentity, BackendDeliveryAdmission, BackendDeliveryPreparation,
+    BackendDeliveryRouteIdentity, BackendEnvelopeKind, BackendIngressDedupe, BackendIngressResult,
+    BackendParticipantIdentity, BackendParticipantInstall, BackendProducerStreamIdentity,
+    BackendRouteEdgeId, BackendRuntimeFilterEvent, BackendRuntimeFilterEventObserver,
+    BackendRuntimeFilterSession, BackendTransportSequence,
 };
 use super::observation::RuntimeFilterObservationEmitter;
+use super::participant::RuntimeFilterWorkDelivery;
 
 const DELIVERY_REJECTION: &str = "runtime filter ingress rejected [artifact-delivery]: delivery violates the installed artifact contract";
+const WORK_PUBLICATION_REJECTION: &str = "runtime filter ingress rejected [work-publication]: the installed sender Work refused retained delivery";
+
+struct DeliveryReservation<'a> {
+    dedupe: &'a BackendIngressDedupe,
+    route: BackendDeliveryRouteIdentity,
+    version: Option<novarocks_execution::runtime_filter::LogicalVersion>,
+    committed: bool,
+}
+
+impl Drop for DeliveryReservation<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.dedupe.abort_delivery(self.route, self.version);
+        }
+    }
+}
 
 /// Exact delivery route recovered from the Native envelope. It deliberately
 /// lacks a consumer binding: that binding is resolved only from Worker-owned
@@ -94,6 +111,7 @@ pub fn dispatch_delivery_frame(
     install: &BackendParticipantInstall,
     consumer_sessions: &BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
     delivery_dedupe: &BackendIngressDedupe,
+    memory_delivery: Option<&RuntimeFilterWorkDelivery>,
     route: DeliveryIngressRoute,
     frame: DeliveryIngressFrame<'_>,
 ) -> BackendIngressResult {
@@ -128,11 +146,112 @@ pub fn dispatch_delivery_frame(
             "runtime filter ingress rejected [artifact-delivery]: consumer install disappeared",
         );
     };
-    let outcome = match frame.kind {
+    let terminal = match frame.kind {
+        BackendEnvelopeKind::FinalArtifact => Some(LiveTerminal::Completed),
+        BackendEnvelopeKind::CompletedWithoutArtifact => {
+            Some(LiveTerminal::CompletedWithoutArtifact)
+        }
+        _ => None,
+    };
+    let delivery_route = BackendDeliveryRouteIdentity::new(
+        BackendChannelIdentity::new(install.participant(), binding_id, route.channel_id),
+        route.route_edge_id,
+        route.sequence,
+    );
+    let (exact_digest, content_digest) = delivery_digests(&frame);
+    if let Some(replayed) = delivery_dedupe.committed_replay(delivery_route, exact_digest) {
+        return match replayed {
+            BackendDeliveryAdmission::Duplicate => BackendIngressResult::duplicate(),
+            _ => rejected(
+                "runtime filter ingress rejected [artifact-delivery]: replay content conflicts with an admitted delivery",
+            ),
+        };
+    }
+    let prepare = || {
+        let outcome = decode_delivery(binding_id, &session, consumer, &frame)?;
+        let version = match &outcome {
+            SnapshotAcquireOutcome::Published(snapshot) => Some(snapshot.logical_version()),
+            _ => None,
+        };
+        let outcome = match delivery_dedupe.prepare_delivery(
+            delivery_route,
+            version,
+            frame.kind == BackendEnvelopeKind::FinalArtifact,
+            exact_digest,
+            content_digest,
+        ) {
+            BackendDeliveryPreparation::Fresh => Some(outcome),
+            BackendDeliveryPreparation::DuplicateNeedsCommit => None,
+            BackendDeliveryPreparation::Duplicate => return Err(BackendIngressResult::duplicate()),
+            BackendDeliveryPreparation::Conflict => {
+                return Err(rejected(
+                    "runtime filter ingress rejected [artifact-delivery]: replay content conflicts with an admitted delivery",
+                ));
+            }
+            BackendDeliveryPreparation::ResourceLimit => {
+                return Err(rejected(
+                    "runtime filter ingress rejected [artifact-delivery]: delivery replay identity limit exceeded",
+                ));
+            }
+        };
+
+        Ok((
+            outcome,
+            DeliveryReservation {
+                dedupe: delivery_dedupe,
+                route: delivery_route,
+                version,
+                committed: false,
+            },
+        ))
+    };
+    let candidate = match memory_delivery {
+        Some(delivery) => match delivery.prepare(prepare) {
+            Ok(candidate) => candidate,
+            Err(_) => return rejected(WORK_PUBLICATION_REJECTION),
+        },
+        None => prepare(),
+    };
+    let (outcome, mut reservation) = match candidate {
+        Ok(candidate) => candidate,
+        Err(verdict) => return verdict,
+    };
+    let version = reservation.version;
+    let verdict = if let Some(outcome) = outcome {
+        if session
+            .publish_materialized(route.route_edge_id, outcome, terminal)
+            .is_err()
+        {
+            return rejected(
+                "runtime filter ingress rejected [artifact-delivery]: subscription publication rejected the delivery",
+            );
+        }
+        BackendIngressResult::accepted()
+    } else {
+        BackendIngressResult::duplicate()
+    };
+    delivery_dedupe.commit_delivery(
+        delivery_route,
+        version,
+        frame.kind == BackendEnvelopeKind::FinalArtifact,
+        exact_digest,
+        content_digest,
+    );
+    reservation.committed = true;
+    verdict
+}
+
+fn decode_delivery(
+    binding_id: RuntimeFilterBindingId,
+    session: &BackendRuntimeFilterSession,
+    consumer: &super::domain::BackendConsumerInstall,
+    frame: &DeliveryIngressFrame<'_>,
+) -> Result<SnapshotAcquireOutcome, BackendIngressResult> {
+    Ok(match frame.kind {
         BackendEnvelopeKind::Artifact | BackendEnvelopeKind::FinalArtifact => {
             let placeholder = match execution_placeholder_membership_schema() {
                 Ok(schema) => schema,
-                Err(()) => return rejected(DELIVERY_REJECTION),
+                Err(()) => return Err(rejected(DELIVERY_REJECTION)),
             };
             let (schema, order_contract, contract_digest) = match consumer.contract().contract() {
                 RuntimeFilterExecutionContract::Membership(schema) => {
@@ -140,7 +259,7 @@ pub fn dispatch_delivery_frame(
                 }
                 RuntimeFilterExecutionContract::Ordered(order) => {
                     let Some(key) = order.keys().first() else {
-                        return rejected(DELIVERY_REJECTION);
+                        return Err(rejected(DELIVERY_REJECTION));
                     };
                     let _ = key;
                     (&placeholder, Some(order.as_ref()), order.digest())
@@ -157,14 +276,14 @@ pub fn dispatch_delivery_frame(
                 session.channel().max_artifact_bytes(),
             );
             let Ok(bundle) = bundle else {
-                return rejected(
+                return Err(rejected(
                     "runtime filter ingress rejected [artifact-delivery]: artifact frame violates the installed profile or contract",
-                );
+                ));
             };
             let Some((_, _artifact)) = bundle.artifacts().first() else {
-                return rejected(
+                return Err(rejected(
                     "runtime filter ingress rejected [artifact-delivery]: artifact frame contains no physical artifact",
-                );
+                ));
             };
             let query = match consumer.contract().contract() {
                 RuntimeFilterExecutionContract::Membership(schema) => {
@@ -175,9 +294,9 @@ pub fn dispatch_delivery_frame(
                 }
             };
             let Ok(query) = query else {
-                return rejected(
+                return Err(rejected(
                     "runtime filter ingress rejected [artifact-delivery]: artifact does not provide the installed evaluator",
-                );
+                ));
             };
             SnapshotAcquireOutcome::Published(Arc::new(RuntimeFilterSnapshot::new(
                 binding_id,
@@ -193,17 +312,17 @@ pub fn dispatch_delivery_frame(
                 consumer.profile(),
                 session.channel().max_artifact_bytes(),
             ) else {
-                return rejected(
+                return Err(rejected(
                     "runtime filter ingress rejected [artifact-delivery]: unavailable frame violates the installed profile",
-                );
+                ));
             };
             SnapshotAcquireOutcome::Unavailable(reason)
         }
         BackendEnvelopeKind::DegradedLogical => {
             if producer_codec::decode_producer_failure(frame.payload).is_err() {
-                return rejected(
+                return Err(rejected(
                     "runtime filter ingress rejected [artifact-delivery]: degraded frame is malformed",
-                );
+                ));
             }
             SnapshotAcquireOutcome::Unavailable(UnavailableReason::ProducerFailed)
         }
@@ -211,66 +330,11 @@ pub fn dispatch_delivery_frame(
             SnapshotAcquireOutcome::Unavailable(UnavailableReason::IncompleteCoverage)
         }
         _ => {
-            return rejected(
+            return Err(rejected(
                 "runtime filter ingress rejected [artifact-delivery]: envelope kind is not a delivery",
-            );
+            ));
         }
-    };
-    let terminal = match frame.kind {
-        BackendEnvelopeKind::FinalArtifact => Some(LiveTerminal::Completed),
-        BackendEnvelopeKind::CompletedWithoutArtifact => {
-            Some(LiveTerminal::CompletedWithoutArtifact)
-        }
-        _ => None,
-    };
-    let version = match &outcome {
-        SnapshotAcquireOutcome::Published(snapshot) => Some(snapshot.logical_version()),
-        _ => None,
-    };
-    let delivery_route = BackendDeliveryRouteIdentity::new(
-        BackendChannelIdentity::new(install.participant(), binding_id, route.channel_id),
-        route.route_edge_id,
-        route.sequence,
-    );
-    let (exact_digest, content_digest) = delivery_digests(&frame);
-    match delivery_dedupe.reserve_delivery(
-        delivery_route,
-        version,
-        frame.kind == BackendEnvelopeKind::FinalArtifact,
-        exact_digest,
-        content_digest,
-    ) {
-        BackendDeliveryAdmission::Fresh => {}
-        BackendDeliveryAdmission::Duplicate => return BackendIngressResult::duplicate(),
-        BackendDeliveryAdmission::Conflict => {
-            return rejected(
-                "runtime filter ingress rejected [artifact-delivery]: replay content conflicts with an admitted delivery",
-            );
-        }
-        BackendDeliveryAdmission::ResourceLimit => {
-            return rejected(
-                "runtime filter ingress rejected [artifact-delivery]: delivery replay identity limit exceeded",
-            );
-        }
-    }
-    match session.publish_materialized(route.route_edge_id, outcome, terminal) {
-        Ok(()) => {
-            delivery_dedupe.commit_delivery(
-                delivery_route,
-                version,
-                frame.kind == BackendEnvelopeKind::FinalArtifact,
-                exact_digest,
-                content_digest,
-            );
-            BackendIngressResult::accepted()
-        }
-        Err(_) => {
-            delivery_dedupe.abort_delivery(delivery_route, version);
-            rejected(
-                "runtime filter ingress rejected [artifact-delivery]: subscription publication rejected the delivery",
-            )
-        }
-    }
+    })
 }
 
 /// Exact producer coordinates recovered by the Native ingress adapter.
@@ -358,7 +422,8 @@ pub fn dispatch_producer_frame(
         );
     };
     if session
-        .open_producer(
+        .register_producer(
+            route.binding_id,
             route.task_key,
             RuntimeFilterProducerOpenRequest::new(
                 channel_install.contract().clone(),

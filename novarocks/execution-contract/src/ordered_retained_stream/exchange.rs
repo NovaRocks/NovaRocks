@@ -124,6 +124,7 @@ impl ExchangeDecodeToken {
 pub enum ExchangeAdmissionStart {
     Decode(ExchangeDecodeToken),
     Observed(ExchangeAdmissionVerdict),
+    Rejected,
     Closed,
 }
 
@@ -140,6 +141,7 @@ enum UnitPhase {
     Reserved,
     Decoding(u64),
     Admitted,
+    Rejected,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -277,6 +279,7 @@ pub struct ExchangeStreamReceiverState {
     sender_stopped: bool,
     receiver_closed: Option<ExchangeUnitCloseDisposition>,
     receiver_failed: bool,
+    decode_admission_sealed: bool,
     next_decode_generation: u64,
     position_limit: NonZeroUsize,
 }
@@ -293,6 +296,7 @@ impl ExchangeStreamReceiverState {
             sender_stopped: false,
             receiver_closed: None,
             receiver_failed: false,
+            decode_admission_sealed: false,
             next_decode_generation: 0,
             position_limit: NonZeroUsize::new(position_limit)
                 .ok_or(ExchangeReceiptError::InvalidPositionLimit)?,
@@ -321,7 +325,10 @@ impl ExchangeStreamReceiverState {
     }
 
     pub fn occupied_positions(&self) -> usize {
-        self.units.len()
+        self.units
+            .values()
+            .filter(|record| record.phase != UnitPhase::Rejected)
+            .count()
     }
 
     pub fn decoding_positions(&self) -> usize {
@@ -332,7 +339,7 @@ impl ExchangeStreamReceiverState {
     }
 
     fn accepts_new_work(&self) -> bool {
-        !self.sender_stopped && !self.receiver_retired()
+        !self.sender_stopped && !self.receiver_retired() && !self.decode_admission_sealed
     }
 
     fn receiver_retired(&self) -> bool {
@@ -451,7 +458,7 @@ impl ExchangeStreamReceiverState {
         &mut self,
         item: ExchangeUnitItem,
     ) -> Result<ExchangeAdmissionStart, ExchangeReceiptError> {
-        if !self.accepts_new_work() {
+        if self.receiver_retired() || self.sender_stopped {
             return Ok(ExchangeAdmissionStart::Closed);
         }
         let ExchangeUnitItem::Unit {
@@ -484,6 +491,13 @@ impl ExchangeStreamReceiverState {
         } else {
             None
         };
+        if self.decode_admission_sealed {
+            return Ok(match record.map(|record| record.phase) {
+                Some(UnitPhase::Rejected) => ExchangeAdmissionStart::Rejected,
+                Some(UnitPhase::Reserved) => ExchangeAdmissionStart::Closed,
+                _ => ExchangeAdmissionStart::Observed(ExchangeAdmissionVerdict::Idempotent),
+            });
+        }
         // Check token exhaustion before changing End or record state.
         let new_generation = if record.is_some_and(|r| r.phase == UnitPhase::Reserved) {
             Some(
@@ -522,6 +536,43 @@ impl ExchangeStreamReceiverState {
         } else {
             Err(ExchangeReceiptError::InvalidDecodeToken)
         }
+    }
+
+    /// Borrows the exact claim before a composing queue publishes its backing.
+    /// The caller continues to serialize through finish_decode or reject_decode.
+    pub fn validate_decode_completion(
+        &self,
+        token: &ExchangeDecodeToken,
+    ) -> Result<ExchangeDecodeCommit, ExchangeReceiptError> {
+        self.validate_token(token)?;
+        Ok(if self.receiver_retired() {
+            ExchangeDecodeCommit::Discarded
+        } else {
+            ExchangeDecodeCommit::Committed
+        })
+    }
+
+    /// Stop issuance without authoring close or dropping live decode claims.
+    pub fn seal_decode_admission(&mut self) {
+        self.decode_admission_sealed = true;
+        self.demand = None;
+    }
+
+    /// Return this actual decode slot and retain its immutable replay evidence
+    /// in the already reserved record until receiver retirement.
+    pub fn reject_decode(
+        &mut self,
+        token: ExchangeDecodeToken,
+    ) -> Result<(), ExchangeReceiptError> {
+        self.validate_token(&token)?;
+        if self.receiver_retired() || !self.decode_admission_sealed {
+            return Err(ExchangeReceiptError::InvalidDecodeToken);
+        }
+        self.units
+            .get_mut(&token.sequence.get())
+            .expect("token validated")
+            .phase = UnitPhase::Rejected;
+        Ok(())
     }
 
     /// Call only after this token's decode has actually returned. The receiver
@@ -677,7 +728,9 @@ impl ExchangeStreamReceiverState {
             if matches!(record.phase, UnitPhase::Decoding(_)) {
                 true
             } else {
-                released.push(record.demand);
+                if record.phase != UnitPhase::Rejected {
+                    released.push(record.demand);
+                }
                 false
             }
         });

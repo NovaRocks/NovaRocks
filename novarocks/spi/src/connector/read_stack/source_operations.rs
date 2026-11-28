@@ -19,7 +19,7 @@
 use crate::connector::{ConnectorError, ConnectorErrorKind};
 use std::{
     any::Any,
-    collections::BTreeMap,
+    collections::HashMap,
     fmt,
     future::Future,
     mem::ManuallyDrop,
@@ -51,6 +51,42 @@ impl ConnectorWorkObservation {
         value.expect("source observer ran the original step")
     }
 }
+type DeliverWork = dyn Fn(&mut dyn FnMut() -> bool) -> Result<(), ConnectorError> + Send + Sync;
+
+/// A synchronous first-publication boundary carried by the admitted operation.
+/// On success the author accepts the step's live outputs before returning to
+/// the caller, who still owns the original queue or result publication.
+#[derive(Clone, Default)]
+pub struct ConnectorWorkDelivery(Option<Arc<DeliverWork>>);
+
+impl ConnectorWorkDelivery {
+    pub fn run<T, E: From<ConnectorError>>(
+        &self,
+        step: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let Some(deliver) = &self.0 else {
+            return step();
+        };
+        let mut original = Some(step);
+        let mut value = None;
+        let decision = deliver(&mut || {
+            let outcome = original.take().expect("one original source step")();
+            let prepared = outcome.is_ok();
+            value = Some(outcome);
+            prepared
+        });
+        // The original step's first failure wins. If it never ran, the
+        // driver's refusal arrives here without creating a new operation.
+        match value {
+            Some(Err(error)) => Err(error),
+            value => {
+                decision?;
+                value.expect("successful source delivery ran the original step")
+            }
+        }
+    }
+}
+
 type PanicPayload = Box<dyn Any + Send>;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectorSourceExitProof {
@@ -232,6 +268,7 @@ struct SourceFault {
 pub struct ConnectorSourceOperations {
     inner: Arc<Mutex<SourceState>>,
     observe_work: ConnectorWorkObservation,
+    deliver_work: ConnectorWorkDelivery,
 }
 #[derive(Default)]
 struct SourceState {
@@ -239,7 +276,7 @@ struct SourceState {
     sealing: bool,
     retiring: usize,
     next_id: u64,
-    live: BTreeMap<u64, Arc<StopSlot>>,
+    live: HashMap<u64, Arc<StopSlot>>,
     work_recorded: bool,
     first_work: Option<Arc<ConnectorError>>,
     receiver_claimed: bool,
@@ -299,10 +336,21 @@ impl ConnectorSourceOperations {
         self
     }
 
+    /// Installs the original admission owner's fallible delivery. The author
+    /// runs a permitted step exactly once and settles it only if it succeeds.
+    pub fn with_work_delivery(
+        mut self,
+        deliver: impl Fn(&mut dyn FnMut() -> bool) -> Result<(), ConnectorError> + Send + Sync + 'static,
+    ) -> Self {
+        self.deliver_work = ConnectorWorkDelivery(Some(Arc::new(deliver)));
+        self
+    }
+
     fn empty() -> Self {
         Self {
             inner: Arc::new(Mutex::new(SourceState::default())),
             observe_work: ConnectorWorkObservation::default(),
+            deliver_work: ConnectorWorkDelivery::default(),
         }
     }
     #[cfg(any(test, novarocks_dev_controls))]
@@ -315,6 +363,15 @@ impl ConnectorSourceOperations {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     pub fn admit(&self, stop: StopRequest) -> Result<ConnectorOperationTicket, ConnectorError> {
+        self.admit_with(|| (stop, ())).map(|(ticket, ())| ticket)
+    }
+
+    /// Prepares the stop callback and its original request value under the
+    /// same admission decision, before registering either with this source.
+    pub fn admit_with<T>(
+        &self,
+        prepare: impl FnOnce() -> (StopRequest, T),
+    ) -> Result<(ConnectorOperationTicket, T), ConnectorError> {
         let mut s = self.lock();
         if s.sealed || !s.faults.is_empty() {
             return Err(ConnectorError::new(
@@ -323,31 +380,59 @@ impl ConnectorSourceOperations {
             ));
         }
         let id = s.next_id;
-        s.next_id = s
+        let next_id = s
             .next_id
             .checked_add(1)
             .ok_or_else(|| error(ConnectorSourceFailure::OperationIdentityExtent))?;
-        s.live.insert(id, Arc::new(StopSlot::new(stop)));
-        Ok(ConnectorOperationTicket {
-            operations: self.clone(),
-            id,
-            ended: false,
-        })
+        let prepared = self.deliver_work.run(|| {
+            let (stop, value) = prepare();
+            let larger_map = (s.live.len() == s.live.capacity())
+                .then(|| HashMap::with_capacity(s.live.len().saturating_mul(2).saturating_add(1)));
+            Ok::<_, ConnectorError>((Arc::new(StopSlot::new(stop)), value, larger_map))
+        });
+        let (slot, value, larger_map) = match prepared {
+            Ok(prepared) => prepared,
+            Err(cause) => {
+                drop(s);
+                self.record_work(Arc::new(cause.clone()));
+                return Err(cause);
+            }
+        };
+        if let Some(mut larger_map) = larger_map {
+            larger_map.extend(s.live.drain());
+            s.live = larger_map;
+        }
+        s.next_id = next_id;
+        s.live.insert(id, slot);
+        Ok((
+            ConnectorOperationTicket {
+                operations: self.clone(),
+                id,
+                ended: false,
+            },
+            value,
+        ))
     }
     pub fn child(&self) -> Result<Self, ConnectorError> {
-        let mut child = Self::empty();
-        child.observe_work = self.observe_work.clone();
-        let weak = Arc::downgrade(&child.inner);
-        let observe_work = child.observe_work.clone();
-        let ticket = self.admit(Arc::new(move || {
-            if let Some(inner) = weak.upgrade() {
-                Self {
-                    inner,
-                    observe_work: observe_work.clone(),
+        let (ticket, child) = self.admit_with(|| {
+            let mut child = Self::empty();
+            child.observe_work = self.observe_work.clone();
+            child.deliver_work = self.deliver_work.clone();
+            let weak = Arc::downgrade(&child.inner);
+            let observe_work = child.observe_work.clone();
+            let deliver_work = child.deliver_work.clone();
+            let stop: StopRequest = Arc::new(move || {
+                if let Some(inner) = weak.upgrade() {
+                    Self {
+                        inner,
+                        observe_work: observe_work.clone(),
+                        deliver_work: deliver_work.clone(),
+                    }
+                    .seal();
                 }
-                .seal();
-            }
-        }))?;
+            });
+            (stop, child)
+        })?;
         let notice = {
             let mut s = child.lock();
             s.parent = Some(ticket);
@@ -411,16 +496,20 @@ impl ConnectorSourceOperations {
         })
     }
     pub fn seal(&self) {
-        let stops = {
+        let mut stops = {
             let mut s = self.lock();
             if s.sealed {
                 return;
             }
             s.sealed = true;
             s.sealing = true;
-            s.live.values().cloned().collect::<Vec<_>>()
+            s.live
+                .iter()
+                .map(|(&id, slot)| (id, slot.clone()))
+                .collect::<Vec<_>>()
         };
-        for slot in stops {
+        stops.sort_unstable_by_key(|(id, _)| *id);
+        for (_, slot) in stops {
             if let Some(cause) = slot.invoke() {
                 self.record_fault(slot.clone(), SourceFaultCause::Stop(cause));
             }
@@ -507,6 +596,10 @@ pub struct ConnectorOperationTicket {
 impl ConnectorOperationTicket {
     pub fn work_observation(&self) -> ConnectorWorkObservation {
         self.operations.observe_work.clone()
+    }
+
+    pub fn work_delivery(&self) -> ConnectorWorkDelivery {
+        self.operations.deliver_work.clone()
     }
 
     /// Publish this admitted operation's authored failure without claiming its

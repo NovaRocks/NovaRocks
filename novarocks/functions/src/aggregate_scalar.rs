@@ -42,6 +42,14 @@ pub trait ScalarStateAllocator:
         operation: &str,
         source: E,
     ) -> crate::KernelFailure;
+
+    fn try_reserve_operation<T, E: crate::allocation_failure::AllocationRefusalSource>(
+        &self,
+        operation: &str,
+        reserve: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, crate::KernelFailure> {
+        reserve().map_err(|source| self.scalar_allocation_error(operation, source))
+    }
 }
 pub struct ScalarWork<'control, 'scope> {
     work: Option<&'scope mut EvaluationCheckpoints<'control>>,
@@ -70,10 +78,9 @@ pub fn scalar_bytes<A: ScalarStateAllocator>(
 ) -> Result<ScalarVec<u8, A>, KernelFailure> {
     work.flush()?;
     let mut value = ScalarVec::new_in(allocator);
-    value.try_reserve_exact(bytes.len()).map_err(|source| {
-        value
-            .allocator()
-            .scalar_allocation_error("reserve aggregate byte value", source)
+    let allocator = value.allocator().clone();
+    allocator.try_reserve_operation("reserve aggregate byte value", || {
+        value.try_reserve_exact(bytes.len())
     })?;
     work.flush()?;
     for byte in bytes {
@@ -144,11 +151,7 @@ pub fn aggregate_vec_with_capacity<T, A: ScalarStateAllocator>(
 ) -> Result<ScalarVec<T, A>, KernelFailure> {
     work.flush()?;
     let mut values = ScalarVec::new_in(allocator.clone());
-    values.try_reserve_exact(capacity).map_err(|source| {
-        values
-            .allocator()
-            .scalar_allocation_error(operation, source)
-    })?;
+    allocator.try_reserve_operation(operation, || values.try_reserve_exact(capacity))?;
     work.flush()?;
     Ok(values)
 }

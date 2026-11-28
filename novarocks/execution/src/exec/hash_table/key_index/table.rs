@@ -328,6 +328,38 @@ impl KeyIndex {
             owner,
         )
     }
+
+    pub(crate) fn new_aggregate(
+        spec: KeySpec,
+        purpose: IndexPurpose,
+        tracker: Arc<MemTracker>,
+        binding: Option<&crate::runtime::query_memory::QueryMemoryBinding>,
+        owner: &dyn InputConstructionOwner,
+    ) -> ExecutionResult<Self> {
+        let Some(binding) = binding.filter(|binding| binding.delivery_account().is_some()) else {
+            return Self::new(spec, purpose, tracker, owner);
+        };
+        let policy = LocalHashPolicy::new(&spec, owner)?;
+        let host = Arc::new(
+            crate::runtime::tracked_state_allocator::TrackedStateAllocator::for_aggregate(
+                tracker,
+                Some(binding),
+            )?,
+        );
+        Self::new_with_resources(
+            spec,
+            purpose,
+            policy,
+            HashLayout::incremental(),
+            AggregateAllocator::Funded(Arc::clone(&host)),
+            host,
+            owner,
+        )
+    }
+
+    pub(crate) fn backing_allocator(&self) -> &AggregateAllocator {
+        &self.allocator
+    }
     /// Private mutable construction for one closed bulk input. The task graph
     /// retains this value until it publishes an immutable Ready index.
     #[cfg(test)]
@@ -1532,13 +1564,9 @@ fn reserve_directory(
 ) -> ExecutionResult<()> {
     checkpoint()?;
     let allocator = directory.allocator().clone();
-    directory
-        .try_reserve(additional, |entry| entry.table)
-        .map_err(|source| {
-            ExecutionFailure::from(
-                allocator.allocation_error("reserve local key directory", source),
-            )
-        })?;
+    allocator.reserve_operation("reserve local key directory", || {
+        directory.try_reserve(additional, |entry| entry.table)
+    })?;
     checkpoint()
 }
 fn reserve_state<T>(
@@ -1548,9 +1576,7 @@ fn reserve_state<T>(
 ) -> ExecutionResult<()> {
     checkpoint()?;
     let allocator = values.allocator().clone();
-    values.try_reserve(additional).map_err(|source| {
-        ExecutionFailure::from(allocator.allocation_error("reserve local key state", source))
-    })?;
+    allocator.reserve_operation("reserve local key state", || values.try_reserve(additional))?;
     checkpoint()
 }
 

@@ -35,9 +35,8 @@
 //! builder places a Complete aggregate on one driver; a Partial aggregate
 //! runs per driver and leaves merging to its later phase.
 //!
-//! State backing comes from a host allocator charged to the operator's memory
-//! tracker. Owner-reported retained heap inside a state is not reconciled yet;
-//! the formal memory grant remains an open host obligation.
+//! State backing comes from the original host allocator. On a governed
+//! query, each exact layout is authorized before the allocation begins.
 
 use crate::exec::fragment::error::{
     FragmentBindingErrorKind as PlanBindingKind, program_binding_failure,
@@ -782,16 +781,19 @@ impl CompiledAggregateProcessor {
             let owner = self.control.construction_owner(schema.as_ref())?;
             let checkpoint = || self.control.checkpoint_execution();
             let spec = KeySpec::for_grouping(&self.key_types, owner.as_ref(), &checkpoint)?;
-            self.key_table = Some(KeyIndex::new(
+            self.key_table = Some(KeyIndex::new_aggregate(
                 spec,
                 IndexPurpose::KeyIds,
                 MemTracker::new_child("CompiledAggregateKeys", &tracker),
+                self.control.query_memory(),
                 owner.as_ref(),
             )?);
         }
-        let allocator: Arc<dyn AggregateStateAllocator> = Arc::new(TrackedStateAllocator::new(
-            MemTracker::new_child("CompiledAggregateStates", &tracker),
-        ));
+        let allocator: Arc<dyn AggregateStateAllocator> =
+            Arc::new(TrackedStateAllocator::for_aggregate(
+                MemTracker::new_child("CompiledAggregateStates", &tracker),
+                self.control.query_memory(),
+            )?);
         let mut states = Vec::with_capacity(self.calls.len());
         for call in &self.calls {
             let stride = call.handle.state_layout().pad_to_align().size().max(1);
@@ -844,7 +846,6 @@ impl CompiledAggregateProcessor {
             }
             return Ok(mapping);
         }
-        let tracker = self.tracker()?;
         let table = self
             .key_table
             .as_mut()
@@ -878,7 +879,7 @@ impl CompiledAggregateProcessor {
         let prepared = PreparedKeyBatch::from_captured(
             table.spec(),
             &input,
-            AggregateAllocator::new(tracker),
+            table.backing_allocator().clone(),
             &checkpoint,
         )?;
         let hashes = hash_batch(
@@ -1130,13 +1131,17 @@ impl CompiledAggregateProcessor {
             .tracker
             .as_ref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
-        let index_allocator =
-            crate::exec::hash_table::allocation::AggregateAllocator::new(Arc::clone(tracker));
+        let index_allocator = match &self.key_table {
+            Some(table) => table.backing_allocator().clone(),
+            None => {
+                AggregateAllocator::for_aggregate(Arc::clone(tracker), self.control.query_memory())?
+            }
+        };
         let mut indices =
-            crate::exec::hash_table::allocation::AggregateVec::new_in(index_allocator);
-        indices
-            .try_reserve_exact(groups)
-            .map_err(|_| KernelFailure::ResourceExhausted)?;
+            crate::exec::hash_table::allocation::AggregateVec::new_in(index_allocator.clone());
+        index_allocator.reserve_operation("reserve aggregate output indices", || {
+            indices.try_reserve_exact(groups)
+        })?;
         for group in 0..groups {
             indices.push(group);
             if (group + 1) % novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK as usize == 0 {

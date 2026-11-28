@@ -613,6 +613,7 @@ impl DriverRunner {
 /// Shared executor internals used by global driver executor worker threads.
 pub(crate) struct ExecutorShared {
     pub(crate) queue: Mutex<VecDeque<DriverRunner>>,
+    queue_observation: Option<novarocks_memory::lane::LaneShards>,
     pub(crate) cv: Condvar,
     pub(crate) admission_closed: AtomicBool,
     pub(crate) shutdown: AtomicBool,
@@ -623,15 +624,32 @@ pub(crate) struct ExecutorShared {
 }
 
 impl ExecutorShared {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
+        Self::with_queue_observation(None)
+    }
+
+    fn with_queue_observation(queue_observation: Option<novarocks_memory::lane::LaneShards>) -> Self {
         Self {
             queue: Mutex::new(VecDeque::new()),
+            queue_observation,
             cv: Condvar::new(),
             admission_closed: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             live_drivers: AtomicUsize::new(0),
             #[cfg(test)]
             live_workers: AtomicUsize::new(0),
+        }
+    }
+
+    pub(crate) fn reserve_queue(&self, queue: &mut VecDeque<DriverRunner>, additional: usize) {
+        if queue.capacity() - queue.len() >= additional {
+            return;
+        }
+        if let Some(observation) = &self.queue_observation {
+            observation.explicit_owner().reserve_deque(queue, additional);
+        } else {
+            queue.reserve(additional);
         }
     }
 }
@@ -706,16 +724,23 @@ impl DriverExecutorExitProbes {
 }
 
 impl GlobalDriverExecutor {
+    pub fn new(num_threads: usize) -> Self {
+        Self::with_queue_observation(num_threads, None)
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "Process driver-pool construction and owned worker lifecycle; see ADR-0218."
     )]
-    pub fn new(num_threads: usize) -> Self {
+    pub(crate) fn with_queue_observation(
+        num_threads: usize,
+        queue_observation: Option<novarocks_memory::lane::LaneShards>,
+    ) -> Self {
         let num_threads = num_threads.max(1);
         // The existing bounded cleanup owner exists before any prepared Task
         // can be accepted. Rejection never performs the first thread spawn.
         let _ = rejected_driver_reaper();
-        let shared = Arc::new(ExecutorShared::new());
+        let shared = Arc::new(ExecutorShared::with_queue_observation(queue_observation));
         let event_dispatcher = EventDispatcher::new();
 
         let mut workers = Vec::with_capacity(num_threads);
@@ -1180,6 +1205,7 @@ fn worker_loop(shared: Arc<ExecutorShared>) {
                 }
                 task.mark_queued();
                 let mut queue = shared.queue.lock().expect("global executor queue lock");
+                shared.reserve_queue(&mut queue, 1);
                 queue.push_back(task);
                 shared.cv.notify_one();
             }

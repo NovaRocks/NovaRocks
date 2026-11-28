@@ -647,17 +647,16 @@ fn prepare_compiled_task_in(
                         .into(),
                     )
                 })?;
-                Some(Box::new(
-                    crate::exec::operators::RootResultSinkFactory::try_new(session, dop).map_err(
-                        |error| {
+                Some(
+                    crate::exec::operators::RootResultSinkFactory::try_new_boxed(session, dop)
+                        .map_err(|error| {
                             LocalTaskLaunchError::from_failure(
                                 LocalTaskLaunchStage::Materialize,
                                 LocalTaskLaunchErrorKind::Materialization,
                                 error.into(),
                             )
-                        },
-                    )?,
-                ) as Box<dyn OperatorFactory>)
+                        })? as Box<dyn OperatorFactory>,
+                )
             }
             Some(StaticSinkProgram::Result) => {
                 let session = resources.result_session().ok_or_else(|| {

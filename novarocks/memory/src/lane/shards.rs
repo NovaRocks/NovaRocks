@@ -177,6 +177,11 @@ impl LaneShards {
             None => crate::attribution::explicit::ExplicitOwner::uncovered(),
         }
     }
+    /// Observes the exact allocation backed by an original independent credit.
+    #[cfg(not(loom))]
+    pub fn run_precredited<T>(&self, step: impl FnOnce() -> T) -> T {
+        self.explicit_owner().run_precredited(step)
+    }
     pub fn stop_producing(&self) -> Result<(), CoverageError> {
         let ShardsState::Covered(lanes) = &*self.0 else {
             return Ok(());

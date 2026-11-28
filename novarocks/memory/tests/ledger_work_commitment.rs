@@ -161,3 +161,21 @@ fn retirement_fences_original_scopes_and_releases_an_already_published_backing()
     unsafe { a.dealloc(backing, layout) };
     assert_eq!(work.work_committed_bytes(), Some(0));
 }
+
+#[test]
+fn prebacked_credit_checks_only_work_and_refunds_after_retirement() {
+    let authority = common::authority(65_536);
+    let work = governed(&authority, 800);
+    let original = authority.root().committed_bytes();
+    let mut credit = work.reserve_already_funded(700).unwrap();
+    assert_eq!(work.work_committed_bytes(), Some(700));
+    let error = work.reserve_already_funded(101).unwrap_err();
+    assert!(matches!(error, CapacityError::QueryLimit(e) if e.committed == 801));
+    assert_eq!(authority.root().committed_bytes(), original);
+    credit.shrink_to(500);
+    assert_eq!(work.work_committed_bytes(), Some(500));
+    work.retire_after_owner_exit().unwrap();
+    assert_eq!(work.work_committed_bytes(), Some(500));
+    drop(credit);
+    assert_eq!(work.work_committed_bytes(), Some(0));
+}

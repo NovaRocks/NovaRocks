@@ -19,12 +19,16 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use novarocks_execution::runtime::mem_tracker::{MemTracker, process_mem_tracker};
 use novarocks_execution::runtime_filter::{
-    RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterRowEffect, RuntimeFilterSessionRef,
+    RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterContractViolation,
+    RuntimeFilterContractViolationKind, RuntimeFilterRowEffect, RuntimeFilterSessionRef,
 };
+use novarocks_execution_contract::failure::SharedFailureCause;
+use novarocks_memory::{Account, PreparedPublication, WorkPublicationError};
+use novarocks_memory_failure::WorkPublicationFailure;
 use novarocks_types::UniqueId;
 
 use crate::RuntimeFilterContractError;
@@ -45,6 +49,101 @@ use super::participant_ingress::{
 };
 
 const MAX_DELIVERY_IDENTITIES_PER_CHANNEL: usize = 16_384;
+type ReportDeliveryFailure = Arc<dyn Fn(SharedFailureCause) + Send + Sync>;
+
+#[derive(Default)]
+struct RuntimeFilterDeliveryFailure {
+    first: Mutex<Option<SharedFailureCause>>,
+    report: OnceLock<ReportDeliveryFailure>,
+}
+
+/// Retained runtime-filter results use the exact installed sender Work.
+#[derive(Clone)]
+pub struct RuntimeFilterWorkDelivery {
+    account: Account,
+    failure: Arc<RuntimeFilterDeliveryFailure>,
+}
+
+impl RuntimeFilterWorkDelivery {
+    pub fn new(account: Account) -> Self {
+        Self {
+            account,
+            failure: Arc::new(RuntimeFilterDeliveryFailure::default()),
+        }
+    }
+
+    pub fn install_failure_reporter(&self, report: ReportDeliveryFailure) {
+        assert!(
+            self.failure.report.set(report).is_ok(),
+            "one original RF sender failure outlet"
+        );
+    }
+
+    pub fn failure(&self) -> Option<SharedFailureCause> {
+        self.failure
+            .first
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub fn prepare<T, E>(
+        &self,
+        produce: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Result<T, E>, SharedFailureCause> {
+        if let Some(cause) = self.failure() {
+            return Err(cause);
+        }
+        let mut group = self
+            .account
+            .prepare_delivery_group()
+            .map_err(|error| self.record_failure(error))?;
+        let candidate = group.scope(produce).map_err(|error| {
+            let original = self
+                .account
+                .work_terminal_failure()
+                .map(WorkPublicationError::Capacity)
+                .unwrap_or_else(|| error.into());
+            self.record_failure(original)
+        })?;
+        if candidate.is_ok() {
+            self.account
+                .publish_delivery(PreparedPublication::new([group.seal()]))
+                .map_err(|error| self.record_failure(error))?;
+        }
+        Ok(candidate)
+    }
+
+    pub fn run<T>(
+        &self,
+        produce: impl FnOnce() -> Result<T, RuntimeFilterContractViolation>,
+    ) -> Result<T, RuntimeFilterContractViolation> {
+        self.prepare(produce).map_err(|cause| {
+            RuntimeFilterContractViolation::from_domain(
+                RuntimeFilterContractViolationKind::ResourceLimit,
+                cause,
+            )
+        })?
+    }
+
+    fn record_failure(&self, error: WorkPublicationError) -> SharedFailureCause {
+        let mut first = self
+            .failure
+            .first
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(cause) = &*first {
+            return cause.clone();
+        }
+        let cause = SharedFailureCause::new(WorkPublicationFailure(error));
+        *first = Some(cause.clone());
+        drop(first);
+        if let Some(report) = self.failure.report.get() {
+            report(cause.clone());
+        }
+        cause
+    }
+}
 
 /// One sealed runtime-filter participant's local domain state.
 ///
@@ -58,7 +157,8 @@ pub struct WorkerRuntimeFilterParticipant {
     consumer_sessions: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
     delivery_dedupe: Arc<BackendIngressDedupe>,
     cancelled: Arc<AtomicBool>,
-    _memory: Arc<MemTracker>,
+    _memory: Option<Arc<MemTracker>>,
+    memory_delivery: Option<RuntimeFilterWorkDelivery>,
 }
 
 impl WorkerRuntimeFilterParticipant {
@@ -77,14 +177,8 @@ impl WorkerRuntimeFilterParticipant {
     ) -> Result<Self, RuntimeFilterContractError> {
         // Fallback parent, deliberately the process root and never a new root.
         //
-        // This seam is reached from the Native adapter's participant factory,
-        // which carries the sealed install and nothing else; the query tracker
-        // lives in the Backend query-context registry, two crates above, and
-        // the Worker crate cannot and must not reach back into it. Attaching
-        // to the process root keeps the charge inside the one process
-        // hierarchy - it loses per-query attribution, not the accounting.
-        // `from_install_under` is the attributed form for every owner that
-        // does hold the query tracker.
+        // The observation-only sender still uses the original process
+        // hierarchy. The governed sender uses `from_install_for_work`.
         Self::from_install_under(install, &process_mem_tracker())
     }
 
@@ -96,6 +190,23 @@ impl WorkerRuntimeFilterParticipant {
     pub fn from_install_under(
         install: BackendParticipantInstall,
         memory_parent: &Arc<MemTracker>,
+    ) -> Result<Self, RuntimeFilterContractError> {
+        Self::build_install(install, Some(memory_parent), None)
+    }
+
+    pub fn from_install_for_work(
+        install: &BackendParticipantInstall,
+        delivery: RuntimeFilterWorkDelivery,
+    ) -> Result<Self, RuntimeFilterContractError> {
+        delivery
+            .prepare(|| Self::build_install(install.clone(), None, Some(delivery.clone())))
+            .map_err(RuntimeFilterContractError::from_work_publication)?
+    }
+
+    fn build_install(
+        install: BackendParticipantInstall,
+        memory_parent: Option<&Arc<MemTracker>>,
+        memory_delivery: Option<RuntimeFilterWorkDelivery>,
     ) -> Result<Self, RuntimeFilterContractError> {
         let participant = install.participant();
         let observation = RuntimeFilterObservationEmitter::from_install(&install, None);
@@ -110,7 +221,8 @@ impl WorkerRuntimeFilterParticipant {
                     channel.clone(),
                     Arc::clone(&events),
                 )
-                .map_err(|error| RuntimeFilterContractError::invalid_contract(error.to_string()))?,
+                .map_err(|error| RuntimeFilterContractError::invalid_contract(error.to_string()))?
+                .with_memory_delivery(memory_delivery.clone()),
             );
             for binding_id in channel.producers().keys() {
                 if producer_sessions
@@ -134,16 +246,18 @@ impl WorkerRuntimeFilterParticipant {
             }
         }
         let query_id = participant.query_id();
-        let memory = MemTracker::new_child(
-            format!(
-                "runtime_filter_participant_{:x}_{:x}_{}",
-                query_id.high(),
-                query_id.low(),
-                participant.deployment_epoch()
-            ),
-            memory_parent,
-        );
-        Ok(Self::new(
+        let memory = memory_parent.map(|parent| {
+            MemTracker::new_child(
+                format!(
+                    "runtime_filter_participant_{:x}_{:x}_{}",
+                    query_id.high(),
+                    query_id.low(),
+                    participant.deployment_epoch()
+                ),
+                parent,
+            )
+        });
+        let mut state = Self::new(
             install,
             observation,
             producer_sessions,
@@ -153,7 +267,9 @@ impl WorkerRuntimeFilterParticipant {
             )),
             Arc::new(AtomicBool::new(false)),
             memory,
-        ))
+        );
+        state.memory_delivery = memory_delivery;
+        Ok(state)
     }
 
     pub fn new(
@@ -163,7 +279,7 @@ impl WorkerRuntimeFilterParticipant {
         consumer_sessions: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
         delivery_dedupe: Arc<BackendIngressDedupe>,
         cancelled: Arc<AtomicBool>,
-        memory: Arc<MemTracker>,
+        memory: impl Into<Option<Arc<MemTracker>>>,
     ) -> Self {
         Self {
             install,
@@ -172,12 +288,17 @@ impl WorkerRuntimeFilterParticipant {
             consumer_sessions,
             delivery_dedupe,
             cancelled,
-            _memory: memory,
+            _memory: memory.into(),
+            memory_delivery: None,
         }
     }
 
     pub const fn participant(&self) -> super::domain::BackendParticipantIdentity {
         self.install.participant()
+    }
+
+    pub fn memory_delivery(&self) -> Option<&RuntimeFilterWorkDelivery> {
+        self.memory_delivery.as_ref()
     }
 
     pub fn observation_emitter(&self) -> Arc<RuntimeFilterObservationEmitter> {
@@ -213,6 +334,7 @@ impl WorkerRuntimeFilterParticipant {
             &self.install,
             &self.consumer_sessions,
             &self.delivery_dedupe,
+            self.memory_delivery.as_ref(),
             route,
             frame,
         )
@@ -331,6 +453,79 @@ mod tests {
             query_id.high(),
             query_id.low()
         )
+    }
+
+    #[test]
+    fn m03b_rf_work_rejection_keeps_the_original_capacity_error() {
+        use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+        use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
+        use novarocks_memory::{AuthorityConfig, CapacityError, ExternalRef, MemoryAuthority};
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::error::Error;
+        use std::num::NonZeroU64;
+
+        let mut config = AuthorityConfig::new(128 * 1024, 64 * 1024, 64 * 1024);
+        config.max_accounts = 32;
+        config.metadata_budget_bytes = 16 * 1024;
+        config.max_active_owners = 4;
+        let authority = MemoryAuthority::new(config).unwrap();
+        let allocation_bytes = ATTRIBUTION_THRESHOLD_BYTES * 2;
+        let limit = (allocation_bytes + allocation_bytes / 2) as u64;
+        let account = authority
+            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
+            .unwrap();
+        let delivery = RuntimeFilterWorkDelivery::new(account.clone());
+        let allocator = AttributingAllocator::new(System);
+        struct Backing<'a>(&'a AttributingAllocator<System>, *mut u8, Layout);
+        impl Drop for Backing<'_> {
+            fn drop(&mut self) {
+                // SAFETY: this unique guard owns the original allocation.
+                unsafe { self.0.dealloc(self.1, self.2) };
+            }
+        }
+        let allocate = |bytes| {
+            let layout = Layout::from_size_align(bytes, 8).unwrap();
+            // SAFETY: the layout is valid and the guard owns the result.
+            let ptr = unsafe { allocator.alloc(layout) };
+            assert!(!ptr.is_null());
+            Ok::<_, ()>(Arc::new(Backing(&allocator, ptr, layout)))
+        };
+        let accepted = delivery
+            .prepare(|| allocate(allocation_bytes))
+            .unwrap()
+            .unwrap();
+        let retained = account.work_committed_bytes().unwrap();
+        assert!(retained >= allocation_bytes as u64);
+        let alias = accepted.clone();
+        drop(accepted);
+        assert_eq!(account.work_committed_bytes(), Some(retained));
+
+        let failure = delivery
+            .prepare(|| allocate(allocation_bytes))
+            .err()
+            .expect("the retained output exceeds the original Work limit");
+        assert_eq!(account.work_committed_bytes(), Some(retained));
+        drop(alias);
+        assert_eq!(account.work_committed_bytes(), Some(0));
+        assert_eq!(allocator.snapshot().live_bytes, 0);
+        assert_eq!(failure.failure_fact().class(), FailureClass::Resource);
+        let original = failure
+            .source()
+            .unwrap()
+            .downcast_ref::<WorkPublicationFailure>()
+            .unwrap();
+        assert!(
+            matches!(&original.0, WorkPublicationError::Capacity(CapacityError::QueryLimit(cause))
+            if cause.limit == limit && cause.committed > cause.limit)
+        );
+        assert_eq!(delivery.failure(), Some(failure.clone()));
+        let rejected = delivery
+            .run(|| -> Result<(), RuntimeFilterContractViolation> {
+                panic!("stopped Work must refuse before invoking another publisher")
+            })
+            .unwrap_err();
+        assert_eq!(rejected.failure_fact(), failure.failure_fact());
+        assert_eq!(delivery.failure(), Some(failure));
     }
 
     #[test]

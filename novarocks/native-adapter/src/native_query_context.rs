@@ -148,11 +148,16 @@ impl NativeQueryContextRuntime {
     ) -> Result<Arc<QueryContext>, NativeTaskAdmissionError> {
         let effective = self.effective_work_limit(limit)?;
         let query = execution.query_id();
-        let tracker = MemTracker::new_child(
-            mem_tracker::query_tracker_label(query.high(), query.low()),
-            &mem_tracker::process_mem_tracker(),
-        );
-        if let Some(limit) = limit {
+        let label = mem_tracker::query_tracker_label(query.high(), query.low());
+        let process = mem_tracker::process_mem_tracker();
+        let tracker = if effective.is_some() {
+            MemTracker::new_observation_child(label, &process)
+        } else {
+            MemTracker::new_child(label, &process)
+        };
+        if effective.is_none()
+            && let Some(limit) = limit
+        {
             tracker
                 .install_limit_once(limit)
                 .map_err(NativeTaskAdmissionError::Limit)?;
@@ -179,22 +184,17 @@ impl NativeQueryContextRuntime {
         context: &QueryContext,
         limit: Option<i64>,
     ) -> Result<(), NativeTaskAdmissionError> {
-        if let Some(request) = limit
-            && let Some(effective) = self.effective_work_limit(Some(request))?
-            && let Some(expected) = context.memory_binding().account().work_limit_bytes()
-            && effective.get() != expected
-        {
-            return Err(NativeTaskAdmissionError::WorkLimitMismatch {
-                expected,
-                actual: effective.get(),
-            });
+        let actual = self.effective_work_limit(limit)?.map(NonZeroU64::get);
+        let expected = context.memory_binding().account().work_limit_bytes();
+        if actual != expected {
+            return Err(NativeTaskAdmissionError::WorkLimitMismatch { expected, actual });
         }
-        context
-            .validate_task_limit(limit)
-            .map_err(NativeTaskAdmissionError::Limit)?;
         if self.query_work_limit.is_none()
             && let Some(limit) = limit
         {
+            context
+                .validate_task_limit(Some(limit))
+                .map_err(NativeTaskAdmissionError::Limit)?;
             let bytes =
                 u64::try_from(limit).map_err(|_| NativeTaskAdmissionError::InvalidLimit(limit))?;
             context
@@ -255,7 +255,7 @@ impl NativeQueryContextRuntime {
 pub(crate) enum NativeTaskAdmissionError {
     Limit(novarocks_execution::runtime::mem_tracker::MemTrackerLimitInstallError),
     InvalidLimit(i64),
-    WorkLimitMismatch { expected: u64, actual: u64 },
+    WorkLimitMismatch { expected: Option<u64>, actual: Option<u64> },
     MemoryAccount(QueryMemoryAccountError),
     Binding(QueryMemoryBindingError),
 }
@@ -269,7 +269,7 @@ impl std::fmt::Display for NativeTaskAdmissionError {
             Self::WorkLimitMismatch { expected, actual } => {
                 write!(
                     f,
-                    "Task resolved query memory limit {actual} differs from the original {expected}"
+                    "Task resolved query memory limit {actual:?} differs from the original {expected:?}"
                 )
             }
             Self::MemoryAccount(error) => error.fmt(f),

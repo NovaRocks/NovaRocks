@@ -4576,6 +4576,7 @@ dependencies = [
  "novarocks-local-compiler",
  "novarocks-local-program",
  "novarocks-memory",
+ "novarocks-memory-failure",
  "novarocks-physical-plan",
  "novarocks-result-contract",
  "novarocks-spi",

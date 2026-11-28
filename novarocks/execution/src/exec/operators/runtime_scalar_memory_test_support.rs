@@ -260,8 +260,34 @@ impl RuntimeScalarWrapperForTest {
         task: TaskIdentity,
         memory: Option<QueryMemoryBinding>,
     ) -> ExecutionResult<Self> {
+        Self::build(program, site, runtime, task, memory, false)
+    }
+
+    pub fn try_new_with_allocation_host(
+        program: &LocalProgram,
+        site: ProgramRootRef,
+        runtime: Arc<ExecutionRuntime>,
+        task: TaskIdentity,
+        memory: Option<QueryMemoryBinding>,
+    ) -> ExecutionResult<Self> {
+        Self::build(program, site, runtime, task, memory, true)
+    }
+
+    fn build(
+        program: &LocalProgram,
+        site: ProgramRootRef,
+        runtime: Arc<ExecutionRuntime>,
+        task: TaskIdentity,
+        memory: Option<QueryMemoryBinding>,
+        use_allocation_host: bool,
+    ) -> ExecutionResult<Self> {
         let state = task_state(runtime, task, memory)?;
-        let control = control(&state);
+        let mut control = control(&state);
+        if use_allocation_host {
+            control.bind_mem_tracker(state.mem_tracker().ok_or_else(|| {
+                fixture_failure("task state has no actual allocation tracker")
+            })?);
+        }
         let unit = program
             .unit(site.unit)
             .ok_or_else(|| fixture_failure("wrapper fixture has no scalar occurrence"))?;
@@ -279,12 +305,12 @@ impl RuntimeScalarWrapperForTest {
         }
         let prepared =
             selected.ok_or_else(|| fixture_failure("wrapper fixture has no scalar occurrence"))?;
-        if prepared.invocation_resource_profile().is_none() {
+        if !use_allocation_host && prepared.invocation_resource_profile().is_none() {
             return Err(fixture_failure(
                 "wrapper fixture scalar source is uncovered",
             ));
         }
-        let instance = ScalarEvaluationInstance::instantiate(prepared)?;
+        let instance = ScalarEvaluationInstance::instantiate_with_allocator(prepared, control.allocator())?;
         Ok(Self {
             instance,
             control,

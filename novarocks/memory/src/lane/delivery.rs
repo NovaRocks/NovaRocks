@@ -62,10 +62,15 @@ struct Commitment {
     bytes: AtomicU64,
     coverage_faults: AtomicU64,
     governed: bool,
+    retired: AtomicU64,
     scopes: AtomicU64,
 }
 
 impl DeliveryAccount {
+    pub(crate) fn same_origin(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn new() -> Self {
         Self(Arc::new(Commitment::default()))
     }
@@ -109,6 +114,10 @@ impl DeliveryAccount {
 
     pub(crate) fn has_active_scopes(&self) -> bool {
         self.0.scopes.load(Ordering::Acquire) & BYTES != 0
+    }
+
+    pub(crate) fn mark_retired(&self) {
+        self.0.retired.store(1, Ordering::Release);
     }
 
     pub fn committed_bytes(&self) -> u64 {
@@ -411,8 +420,40 @@ impl DeliveryStore {
     }
 
     fn metadata_bytes(&self) -> usize {
-        size_of::<Self>()
-            + self.published_segments.load(Ordering::Relaxed) as usize * size_of::<Segment>()
+        size_of::<Self>() + self.segment_bytes()
+    }
+
+    fn segment_bytes(&self) -> usize {
+        self.published_segments.load(Ordering::Relaxed) as usize * size_of::<Segment>()
+    }
+
+    #[cfg(not(loom))]
+    fn sample_tagged_bytes(&self) -> [i128; 3] {
+        let upper = self.control.lock().unwrap().published;
+        let mut result = [0; 3];
+        for start in (0..upper).step_by(SLOTS) {
+            // Pin the serialized record ownership for one segment at a time.
+            // Hooks publish their independent byte samples without this lock.
+            let _control = self.control.lock().unwrap();
+            let end = upper.min(start + SLOTS as u32);
+            for index in start..end {
+                let record = self.slot(index).expect("published delivery record");
+                let bytes = record.status() & BYTES;
+                if bytes == 0 {
+                    continue;
+                }
+                // SAFETY: the control lock prevents replacement of the
+                // installed account until this sample leaves the segment.
+                let account = unsafe { record.account() };
+                let class = if account.governed {
+                    usize::from(account.retired.load(Ordering::Acquire) != 0)
+                } else {
+                    2
+                };
+                result[class] += i128::from(bytes);
+            }
+        }
+        result
     }
 }
 
@@ -489,6 +530,14 @@ pub fn delivery_metadata_bytes() -> usize {
     DELIVERY_STORE.metadata_bytes()
 }
 
+#[cfg(not(loom))]
+pub(crate) fn delivery_readout() -> ([i128; 3], usize) {
+    (
+        DELIVERY_STORE.sample_tagged_bytes(),
+        DELIVERY_STORE.segment_bytes(),
+    )
+}
+
 /// A sealed group cannot produce through its scope. The original publisher
 /// retains this obligation through the visibility decision.
 #[cfg(not(loom))]
@@ -531,6 +580,21 @@ impl PreparedDelivery {
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readout_keeps_physical_bytes_with_query_until_actual_retirement_then_residual() {
+        let store = DeliveryStore::new(4);
+        let owner = DeliveryAccount::governed();
+        let group = store.acquire(&owner).unwrap();
+        unsafe { store.adjust(group.reference, 520, true) };
+        owner.close_scopes();
+        assert_eq!(store.sample_tagged_bytes(), [520, 0, 0]);
+        owner.mark_retired();
+        assert_eq!(store.sample_tagged_bytes(), [0, 520, 0]);
+        unsafe { store.adjust(group.reference, -520, true) };
+        drop(group);
+        assert_eq!(store.sample_tagged_bytes(), [0, 0, 0]);
+    }
 
     #[test]
     fn retained_groups_exhaust_storage_without_invalidating_an_existing_owner() {

@@ -96,14 +96,26 @@ impl MembershipReducer {
         })
     }
 
+    #[cfg(test)]
     pub fn commit_preflighted(&mut self, delta: &ValueDomainDelta) -> Result<(), ReducerError> {
+        self.domain = self.prepare_delta(delta)?;
+        Ok(())
+    }
+
+    pub(super) fn prepare_delta(
+        &self,
+        delta: &ValueDomainDelta,
+    ) -> Result<ValueDomainDelta, ReducerError> {
         let mut values = self.domain.values().clone();
         union_membership_values(&mut values, delta.values())?;
         let contains_null = self.domain.contains_null()
             || (delta.contains_null()
                 && self.null_semantics == RuntimeFilterNullSemantics::NullSafeEqual);
-        self.domain = ValueDomainDelta::new(values, contains_null);
-        Ok(())
+        Ok(ValueDomainDelta::new(values, contains_null))
+    }
+
+    pub(super) fn publish_delta(&mut self, domain: ValueDomainDelta) {
+        self.domain = domain;
     }
 
     pub const fn domain(&self) -> &ValueDomainDelta {

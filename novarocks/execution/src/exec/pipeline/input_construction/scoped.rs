@@ -44,6 +44,9 @@ pub struct InputConstructionProfile {
 /// mint a capacity grant nor publish allocator facts. Release balances the
 /// successful requests after the actual constructed storage loses its hold.
 pub trait InputConstructionRequestHost: Send + Sync {
+    fn tracks_legacy_requests(&self) -> bool {
+        true
+    }
     fn request(&self, layout: Layout) -> Result<(), ConstructionFailure>;
     fn observe_opaque_bound(&self, bytes_upper: usize) -> Result<(), ConstructionFailure>;
     fn release_requested_bytes(&self, bytes: usize);
@@ -104,7 +107,9 @@ impl CreatorGuard {
             .exact_bytes
             .checked_add(layout.size())
             .ok_or_else(exhausted)?;
-        if count > self.profile.max_requests || bytes > self.profile.max_request_bytes {
+        if (self.host.tracks_legacy_requests() && count > self.profile.max_requests)
+            || bytes > self.profile.max_request_bytes
+        {
             return Err(exhausted());
         }
         if bytes
@@ -132,7 +137,7 @@ impl CreatorGuard {
             .work
             .checked_add(bound.work_upper)
             .ok_or_else(exhausted)?;
-        if count > self.profile.max_opaque_requests
+        if (self.host.tracks_legacy_requests() && count > self.profile.max_opaque_requests)
             || bytes > self.profile.max_opaque_bytes
             || work > self.profile.max_work
             || bytes
@@ -205,7 +210,7 @@ impl ObservedInputConstructionFactory {
         model: Arc<dyn InputConstructionOperationModel>,
         decoded_source_custody: Option<Arc<dyn DecodedInputSourceCustody>>,
     ) -> Result<Arc<Self>, ConstructionFailure> {
-        if profile.max_requests == 0
+        if (host.tracks_legacy_requests() && profile.max_requests == 0)
             || profile.max_request_bytes == 0
             || profile.max_work == 0
             || profile.max_request_bytes > i64::MAX as usize
@@ -234,7 +239,9 @@ impl ObservedInputConstructionFactory {
         host: Arc<dyn InputConstructionRequestHost>,
     ) -> Result<Arc<CreatorGuard>, ConstructionFailure> {
         let layout = Self::schema_scope_allocation_layouts()?[0];
-        if profile.max_requests < 1 || layout.size() > profile.max_request_bytes {
+        if (host.tracks_legacy_requests() && profile.max_requests < 1)
+            || layout.size() > profile.max_request_bytes
+        {
             return Err(exhausted());
         }
         host.request(layout)?;
@@ -307,7 +314,11 @@ struct Scope {
 }
 impl InputConstructionOwner for Scope {
     fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
-        ValueTypeStorageLifetime::held(self.guard.clone())
+        if self.guard.host.tracks_legacy_requests() {
+            ValueTypeStorageLifetime::held(self.guard.clone())
+        } else {
+            ValueTypeStorageLifetime::pure()
+        }
     }
     fn request(&self, layout: Layout) -> Result<(), ConstructionFailure> {
         self.control.checkpoint(0)?;

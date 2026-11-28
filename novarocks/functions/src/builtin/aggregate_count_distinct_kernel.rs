@@ -20,7 +20,7 @@ use super::aggregate_count_distinct_core::{
     self as core, CountBuffer, CountDistinctState, SelectedCountKey, TrackedCountReader,
 };
 use crate::aggregate_host_allocator::HostAggregateAllocator;
-use crate::aggregate_scalar::ScalarWork;
+use crate::aggregate_scalar::{ScalarStateAllocator, ScalarWork};
 use crate::kernel_control::{KernelControlObservation, compile_failure, internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::*;
@@ -162,9 +162,9 @@ impl PreparedAggregateKernel for CountDistinctKernel {
                 )?
             } else {
                 let mut arguments = HostVec::new_in(allocator.clone());
-                arguments
-                    .try_reserve_exact(input.logical_arguments().len())
-                    .map_err(|_| arguments.allocator().take_failure())?;
+                allocator.try_reserve_operation("reserve distinct tuple arguments", || {
+                    arguments.try_reserve_exact(input.logical_arguments().len())
+                })?;
                 for argument in input.logical_arguments() {
                     let address = argument.value_row(ordinal, row);
                     work.step()?;

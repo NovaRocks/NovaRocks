@@ -50,10 +50,9 @@ impl PreparedKeyBatch<'_> {
                     .value(row)
                     .map_err(crate::runtime::task::ExecutionFailure::from_domain)?;
                 let count = value.map_or(1, |value| 9usize.saturating_add(value.len()));
-                bytes.try_reserve_exact(count).map_err(|source| {
-                    bytes
-                        .allocator()
-                        .allocation_error("reserve content fingerprint bytes", source)
+                let allocator = bytes.allocator().clone();
+                allocator.reserve_operation("reserve content fingerprint bytes", || {
+                    bytes.try_reserve_exact(count)
                 })?;
                 if let Some(value) = value {
                     bytes.push(1);

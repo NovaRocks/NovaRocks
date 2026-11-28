@@ -31,17 +31,20 @@ use std::{
 /// Existing logical tracker adapter. Its finite ancestor chain contains no
 /// query context or memory authority; these are observations, not physical facts.
 pub struct TrackedInputConstructionHost {
-    tracker: Arc<MemTracker>,
+    tracker: Option<Arc<MemTracker>>,
     _creation: Option<TrackedArcCharge>,
 }
 impl TrackedInputConstructionHost {
     pub fn new(tracker: Arc<MemTracker>) -> Self {
         Self {
-            tracker,
+            tracker: Some(tracker),
             _creation: None,
         }
     }
     fn observe_bytes(&self, bytes: usize) -> Result<(), ConstructionFailure> {
+        let Some(tracker) = &self.tracker else {
+            return Ok(());
+        };
         if bytes == 0 {
             return Ok(());
         }
@@ -50,14 +53,17 @@ impl TrackedInputConstructionHost {
                 novarocks_type_contract::CompileControlError::ResourceExhausted,
             )
         })?;
-        if let Err(error) = self.tracker.consume_and_check_limit_typed(bytes) {
-            self.tracker.release(bytes);
+        if let Err(error) = tracker.consume_and_check_limit_typed(bytes) {
+            tracker.release(bytes);
             return Err(ConstructionFailure::Memory(error));
         }
         Ok(())
     }
 }
 impl InputConstructionRequestHost for TrackedInputConstructionHost {
+    fn tracks_legacy_requests(&self) -> bool {
+        self.tracker.is_some()
+    }
     fn request(&self, layout: Layout) -> Result<(), ConstructionFailure> {
         self.observe_bytes(layout.size())
     }
@@ -65,8 +71,10 @@ impl InputConstructionRequestHost for TrackedInputConstructionHost {
         self.observe_bytes(bytes_upper)
     }
     fn release_requested_bytes(&self, bytes: usize) {
-        if bytes != 0 {
-            self.tracker
+        if bytes != 0
+            && let Some(tracker) = &self.tracker
+        {
+            tracker
                 .release(i64::try_from(bytes).expect("successful construction requests fit i64"));
         }
     }
@@ -247,7 +255,7 @@ fn metadata_request<T>(tracker: &Arc<MemTracker>) -> Result<TrackedArcCharge, Co
     })
 }
 struct TrackedArrowModel {
-    _creation: TrackedArcCharge,
+    _creation: Option<TrackedArcCharge>,
 }
 impl super::InputConstructionOperationModel for TrackedArrowModel {
     fn observe(
@@ -321,7 +329,7 @@ fn kernel_custody_failure(source: novarocks_functions::KernelFailure) -> Constru
 struct TrackedDecodedSourceCustody<S> {
     control: Arc<RuntimeInputConstructionControl<S>>,
     host: Arc<dyn novarocks_functions::AggregateStateAllocator>,
-    _creation: TrackedArcCharge,
+    _creation: Option<TrackedArcCharge>,
 }
 impl<S: ConstructionErrorSignal> DecodedInputSourceCustody for TrackedDecodedSourceCustody<S> {
     fn retain(
@@ -373,6 +381,14 @@ pub fn try_runtime_input_construction_factory(
     tracker: Arc<MemTracker>,
     error: Arc<RuntimeErrorState>,
 ) -> Result<Arc<dyn super::InputConstructionFactory>, ConstructionFailure> {
+    try_task_input_construction_factory(profile, Some(tracker), error)
+}
+
+pub(crate) fn try_task_input_construction_factory(
+    profile: super::InputConstructionProfile,
+    tracker: Option<Arc<MemTracker>>,
+    error: Arc<RuntimeErrorState>,
+) -> Result<Arc<dyn super::InputConstructionFactory>, ConstructionFailure> {
     if let Some(error) = error.error() {
         return Err(ConstructionFailure::Caller(Box::new(error)));
     }
@@ -386,6 +402,20 @@ pub fn try_runtime_input_construction_factory(
 pub fn try_receiver_input_construction_factory(
     profile: super::InputConstructionProfile,
     tracker: Arc<MemTracker>,
+    kernel_error: Arc<RuntimeErrorState>,
+) -> Result<
+    (
+        Arc<dyn super::InputConstructionFactory>,
+        ReceiverInputConstructionStopOwner,
+    ),
+    ConstructionFailure,
+> {
+    try_task_receiver_input_construction_factory(profile, Some(tracker), kernel_error)
+}
+
+pub(crate) fn try_task_receiver_input_construction_factory(
+    profile: super::InputConstructionProfile,
+    tracker: Option<Arc<MemTracker>>,
     kernel_error: Arc<RuntimeErrorState>,
 ) -> Result<
     (
@@ -410,22 +440,28 @@ pub fn try_receiver_input_construction_factory(
 
 fn build_tracked_input_construction_factory<S, G>(
     profile: super::InputConstructionProfile,
-    tracker: Arc<MemTracker>,
+    tracker: Option<Arc<MemTracker>>,
     error: S,
     stop_owner: impl FnOnce(&Arc<RuntimeInputConstructionControl<S>>) -> G,
 ) -> Result<(Arc<dyn super::InputConstructionFactory>, G), ConstructionFailure>
 where
     S: ConstructionErrorSignal + 'static,
 {
-    let host_charge = metadata_request::<TrackedInputConstructionHost>(&tracker)?;
+    let host_charge = tracker
+        .as_ref()
+        .map(metadata_request::<TrackedInputConstructionHost>)
+        .transpose()?;
     let host = Arc::new(TrackedInputConstructionHost {
         tracker: tracker.clone(),
-        _creation: Some(host_charge),
+        _creation: host_charge,
     });
-    let control_charge = metadata_request::<RuntimeInputConstructionControl<S>>(&tracker)?;
+    let control_charge = tracker
+        .as_ref()
+        .map(metadata_request::<RuntimeInputConstructionControl<S>>)
+        .transpose()?;
     let control = Arc::new(RuntimeInputConstructionControl {
         error,
-        _creation: Some(control_charge),
+        _creation: control_charge,
     });
     // Establish the local guard as soon as the actual control exists, before
     // any subsequent model/factory request can refuse or unwind.
@@ -433,20 +469,29 @@ where
     // These are actual host/port Arc requests. The host's inline keeper is
     // retained by every SourceBackingOwner after the factory/control exit.
     type CustodyHost =
-        crate::runtime::tracked_state_allocator::TrackedStateAllocator<TrackedArcCharge>;
-    let custody_host_charge = metadata_request::<CustodyHost>(&tracker)?;
+        crate::runtime::tracked_state_allocator::TrackedStateAllocator<Option<TrackedArcCharge>>;
+    let custody_host_charge = tracker
+        .as_ref()
+        .map(metadata_request::<CustodyHost>)
+        .transpose()?;
     let custody_host =
         crate::runtime::tracked_state_allocator::expression_allocation_host_with_creation(
             tracker.clone(),
             custody_host_charge,
         );
-    let custody_charge = metadata_request::<TrackedDecodedSourceCustody<S>>(&tracker)?;
+    let custody_charge = tracker
+        .as_ref()
+        .map(metadata_request::<TrackedDecodedSourceCustody<S>>)
+        .transpose()?;
     let custody = Arc::new(TrackedDecodedSourceCustody {
         control: control.clone(),
         host: custody_host,
         _creation: custody_charge,
     });
-    let model_charge = metadata_request::<TrackedArrowModel>(&tracker)?;
+    let model_charge = tracker
+        .as_ref()
+        .map(metadata_request::<TrackedArrowModel>)
+        .transpose()?;
     let model = Arc::new(TrackedArrowModel {
         _creation: model_charge,
     });
@@ -473,6 +518,44 @@ mod tests {
     use super::*;
     use crate::exec::chunk::{Chunk, ChunkSchema};
     use novarocks_type_contract::ValueTypeStorageLifetime;
+
+    #[test]
+    fn governed_construction_accepts_repeated_requests_but_keeps_structure_and_control() {
+        let error = Arc::new(RuntimeErrorState::default());
+        let factory = try_task_input_construction_factory(
+            super::super::InputConstructionProfile {
+                max_requests: 0,
+                max_opaque_requests: 0,
+                max_opaque_bytes: 16,
+                ..profile()
+            },
+            None,
+            error.clone(),
+        )
+        .unwrap();
+        let scope = factory
+            .begin_typed_construction(source().chunk_schema())
+            .unwrap();
+        for _ in 0..16 {
+            scope.request(Layout::new::<u32>()).unwrap();
+            scope.observe_opaque_upper_bound(1).unwrap();
+        }
+        assert!(scope.storage_lifetime().is_pure());
+        assert_eq!(
+            scope.observe_opaque_upper_bound(1).unwrap_err(),
+            ConstructionFailure::Control(
+                novarocks_type_contract::CompileControlError::ResourceExhausted
+            )
+        );
+        let stopped = crate::runtime::task::ExecutionFailure::from(
+            novarocks_functions::KernelFailure::Cancelled,
+        );
+        error.set_error(stopped);
+        assert!(matches!(
+            scope.request(Layout::new::<u32>()),
+            Err(ConstructionFailure::Caller(_))
+        ));
+    }
     fn profile() -> super::super::InputConstructionProfile {
         super::super::InputConstructionProfile {
             max_requests: 256,
@@ -697,7 +780,7 @@ mod tests {
         let mut observed_control = None;
         let result = build_tracked_input_construction_factory(
             profile(),
-            tracker.clone(),
+            Some(tracker.clone()),
             ReceiverConstructionSignal::default(),
             |control| {
                 observed_control = Some(Arc::clone(control));

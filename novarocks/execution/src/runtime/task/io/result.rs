@@ -25,6 +25,7 @@ pub enum ResultAbort {
 pub struct ResultWriteCredit {
     bytes: usize,
     release: Option<Box<dyn Fn(usize) + Send + Sync + 'static>>,
+    work_backing: Option<novarocks_memory::WorkBackingCredit>,
 }
 
 impl ResultWriteCredit {
@@ -32,7 +33,21 @@ impl ResultWriteCredit {
         Self {
             bytes,
             release: Some(Box::new(release)),
+            work_backing: None,
         }
+    }
+
+    /// Installs the already admitted Work side of the same physical credit.
+    /// The result owner must obtain both constraints before exposing this credit.
+    pub fn with_work_backing(
+        mut self,
+        backing: Option<novarocks_memory::WorkBackingCredit>,
+    ) -> Self {
+        if let Some(backing) = &backing {
+            assert_eq!(self.bytes as u64, backing.bytes());
+        }
+        self.work_backing = backing;
+        self
     }
 
     pub const fn bytes(&self) -> usize {
@@ -52,6 +67,9 @@ impl ResultWriteCredit {
             // Commit the smaller ownership before invoking host code so an
             // unwinding release callback cannot make Drop return the original
             // reservation a second time.
+            if let Some(backing) = self.work_backing.as_mut() {
+                backing.shrink_to(retained_bytes as u64);
+            }
             self.bytes = retained_bytes;
             if let Some(release) = self.release.as_ref() {
                 release(released);
@@ -72,6 +90,9 @@ impl std::fmt::Debug for ResultWriteCredit {
 
 impl Drop for ResultWriteCredit {
     fn drop(&mut self) {
+        // The backing itself is already gone. Publish the Work refund before
+        // the retained-budget wake makes the original credit reusable.
+        drop(self.work_backing.take());
         if let Some(release) = self.release.take() {
             release(self.bytes);
         }
@@ -1377,6 +1398,11 @@ impl RootResultInput {
 /// finite producer advances the one admitted input/cursor under its quantum.
 pub trait RootResultSession: Send + Sync + 'static {
     fn spec(&self) -> &RootResultWriteSpec;
+    /// The original fixed Root metadata backing already admitted this
+    /// session's bounded factory and driver constructors.
+    fn precredited_observation(&self) -> Option<&novarocks_memory::LaneShards> {
+        None
+    }
     fn try_acquire_input(&self) -> Result<RootInputAdmission, TaskIoError>;
     fn writable_observable(&self) -> Arc<Observable>;
     /// Before acceptance the caller retains its original slot, including on

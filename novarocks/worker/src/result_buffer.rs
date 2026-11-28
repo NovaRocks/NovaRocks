@@ -60,6 +60,17 @@ pub enum ResultReservationError {
     WriterFinished,
     WriterAborted,
 }
+pub(crate) enum RootBackingReservationError {
+    Retained(ResultReservationError),
+    Work(novarocks_memory::CapacityError),
+}
+
+impl From<ResultReservationError> for RootBackingReservationError {
+    fn from(cause: ResultReservationError) -> Self {
+        Self::Retained(cause)
+    }
+}
+
 impl std::fmt::Display for ResultReservationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -244,42 +255,47 @@ impl ResultRetainedBudget {
 
     /// Charge one actual byte growth under the original stream/process lock.
     /// Both fixed credits and a construction scope use this same ledger.
-    fn try_charge(
+    fn try_charge<T, E: From<ResultReservationError>>(
         &self,
         key: ResultBufferKey,
         stream_byte_cap: usize,
         bytes: usize,
-    ) -> Result<bool, ResultReservationError> {
+        authorize: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Option<T>, E> {
         if bytes > stream_byte_cap {
             return Err(ResultReservationError::StreamLimit {
                 key,
                 requested: bytes,
                 limit: stream_byte_cap,
-            });
+            }
+            .into());
         }
         if bytes > self.process_byte_cap {
             return Err(ResultReservationError::ProcessLimit {
                 requested: bytes,
                 limit: self.process_byte_cap,
-            });
-        }
-        {
-            let mut state = self.state.lock().expect("result retained budget lock");
-            let stream_retained = state.stream_retained_bytes.get(&key).copied().unwrap_or(0);
-            let Some(next_stream) = stream_retained.checked_add(bytes) else {
-                return Ok(false);
-            };
-            let Some(next_process) = state.process_retained_bytes.checked_add(bytes) else {
-                return Ok(false);
-            };
-            if next_stream > stream_byte_cap || next_process > self.process_byte_cap {
-                return Ok(false);
             }
-            state.stream_retained_bytes.insert(key, next_stream);
-            state.process_retained_bytes = next_process;
-            state.process_high_water_bytes = state.process_high_water_bytes.max(next_process);
+            .into());
         }
-        Ok(true)
+        let mut state = self.state.lock().expect("result retained budget lock");
+        let stream_retained = state.stream_retained_bytes.get(&key).copied().unwrap_or(0);
+        let Some(next_stream) = stream_retained.checked_add(bytes) else {
+            return Ok(None);
+        };
+        let Some(next_process) = state.process_retained_bytes.checked_add(bytes) else {
+            return Ok(None);
+        };
+        if next_stream > stream_byte_cap || next_process > self.process_byte_cap {
+            return Ok(None);
+        }
+        // This leaf-only authorization cannot acquire a parent pool, allocate
+        // backing or notify a consumer. A refusal leaves the original budget
+        // and high-water mark exactly as they were at qualification.
+        let credit = authorize()?;
+        state.stream_retained_bytes.insert(key, next_stream);
+        state.process_retained_bytes = next_process;
+        state.process_high_water_bytes = state.process_high_water_bytes.max(next_process);
+        Ok(Some(credit))
     }
 
     pub(crate) fn try_reserve(
@@ -288,7 +304,12 @@ impl ResultRetainedBudget {
         stream_byte_cap: usize,
         bytes: usize,
     ) -> Result<ResultWriteAdmission, ResultReservationError> {
-        if !self.try_charge(key, stream_byte_cap, bytes)? {
+        if self
+            .try_charge(key, stream_byte_cap, bytes, || {
+                Ok::<_, ResultReservationError>(())
+            })?
+            .is_none()
+        {
             return Ok(ResultWriteAdmission::Blocked);
         }
         Ok(ResultWriteAdmission::Granted(ResultWriteCredit::new(
@@ -296,6 +317,59 @@ impl ResultRetainedBudget {
             Self::stream_credit_release(Arc::downgrade(self), key),
         )))
     }
+
+    pub(crate) fn try_reserve_root_backing(
+        self: &Arc<Self>,
+        key: ResultBufferKey,
+        stream_byte_cap: usize,
+        bytes: usize,
+        work: Option<&novarocks_memory::Account>,
+    ) -> Result<ResultWriteAdmission, RootBackingReservationError> {
+        let Some((credit, work_credit)) = self.try_reserve_root_envelope(
+            key,
+            stream_byte_cap,
+            bytes,
+            work.map(|account| (account, bytes)),
+        )?
+        else {
+            return Ok(ResultWriteAdmission::Blocked);
+        };
+        Ok(ResultWriteAdmission::Granted(
+            credit.with_work_backing(work_credit),
+        ))
+    }
+
+    /// A fixed Root envelope also contains structural space for already
+    /// existing schema and future metadata holders. Only its original owned
+    /// core backing is committed now in Work. Both admissions share this cut.
+    pub(crate) fn try_reserve_root_envelope(
+        self: &Arc<Self>,
+        key: ResultBufferKey,
+        stream_byte_cap: usize,
+        bytes: usize,
+        work: Option<(&novarocks_memory::Account, usize)>,
+    ) -> Result<
+        Option<(
+            ResultWriteCredit,
+            Option<novarocks_memory::WorkBackingCredit>,
+        )>,
+        RootBackingReservationError,
+    > {
+        let Some(work_credit) = self.try_charge(key, stream_byte_cap, bytes, || {
+            work.map(|(account, backing)| account.reserve_already_funded(backing as u64))
+                .transpose()
+                .map_err(RootBackingReservationError::Work)
+        })?
+        else {
+            return Ok(None);
+        };
+        let credit = ResultWriteCredit::new(
+            bytes,
+            Self::stream_credit_release(Arc::downgrade(self), key),
+        );
+        Ok(Some((credit, work_credit)))
+    }
+
     /// Requested Box backing of the very same release closure issued below.
     /// Root owners cover their finite issuer shells in the existing fixed grant.
     pub(crate) fn stream_credit_control_backing_bytes(key: ResultBufferKey) -> usize {

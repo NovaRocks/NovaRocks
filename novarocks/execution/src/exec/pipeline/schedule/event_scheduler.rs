@@ -806,6 +806,7 @@ impl EventScheduler {
             let mut task = slot.take().expect("one ready handoff");
             task.set_ready();
             task.mark_queued();
+            shared.reserve_queue(&mut queue, 1);
             queue.push_back(task);
             shared.cv.notify_one();
             return Ok(true);
@@ -1344,6 +1345,7 @@ impl EventScheduler {
         };
         task.mark_queued();
         let mut queue = shared.queue.lock().expect("global executor queue lock");
+        shared.reserve_queue(&mut queue, 1);
         queue.push_back(task);
         shared.cv.notify_one();
     }

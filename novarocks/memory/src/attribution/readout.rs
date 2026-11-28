@@ -128,6 +128,14 @@ impl AttributionSnapshot {
                 result.add_record(reference, snapshot);
             }
         }
+        if std::ptr::eq(store, crate::lane::global_store()) {
+            let ([query, residual, unattributed], segment_bytes) =
+                crate::lane::delivery::delivery_readout();
+            result.classified[0].tagged_bytes += query;
+            result.classified[1].tagged_bytes += residual;
+            result.unattributed_by_role[0] += unattributed;
+            result.record_segment_requested_bytes = segment_bytes as u64;
+        }
         result.unattributed_tagged_bytes = result.unattributed_by_role.iter().sum();
         let tagged_sum = result
             .classified
@@ -147,7 +155,7 @@ impl AttributionSnapshot {
             .pinned_slots
             .saturating_mul(SLOT_QUANTUM_BYTES);
         let segments = store.published_segment_count();
-        result.record_segment_requested_bytes =
+        result.record_segment_requested_bytes +=
             (segments * SEGMENT_RECORDS * std::mem::size_of::<LaneRecord>()) as u64;
         result
     }

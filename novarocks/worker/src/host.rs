@@ -202,6 +202,7 @@ impl<'a> TaskPreparationContext<'a> {
             execution: self.owner.identity().query_execution_id(),
             task_key: self.task_key,
             memory_observation: None,
+            memory_delivery: None,
         }
     }
     pub fn scan_source(
@@ -242,7 +243,23 @@ pub struct TaskScanSourceIssuer {
     execution: novarocks_types::QueryExecutionId,
     task_key: novarocks_types::UniqueId,
     memory_observation: Option<novarocks_memory::lane::LaneShards>,
+    memory_delivery: Option<novarocks_memory::Account>,
 }
+fn connector_work_failure(
+    cause: novarocks_memory::WorkPublicationError,
+) -> novarocks_spi::connector::ConnectorError {
+    use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
+    use novarocks_memory_failure::WorkPublicationFailure;
+    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    let cause = WorkPublicationFailure(cause);
+    let kind = match cause.failure_fact().class() {
+        FailureClass::Resource => ConnectorErrorKind::ResourceExhausted,
+        FailureClass::Control => ConnectorErrorKind::Cancelled,
+        _ => ConnectorErrorKind::Internal,
+    };
+    ConnectorError::from_domain(kind, cause)
+}
+
 impl TaskScanSourceIssuer {
     pub fn with_memory_observation(
         mut self,
@@ -252,6 +269,7 @@ impl TaskScanSourceIssuer {
             return Err(novarocks_execution::runtime::query_memory::QueryMemoryBindingError::OwnerAttemptMismatch);
         }
         self.memory_observation = Some(binding.observation().clone());
+        self.memory_delivery = binding.delivery_account().cloned();
         Ok(self)
     }
     /// Worker supplies every identity component from its original Task record;
@@ -279,6 +297,28 @@ impl TaskScanSourceIssuer {
             novarocks_spi::connector::read_stack::ConnectorSourceOperations::root(&self.admission);
         if let Some(owner) = self.memory_observation.clone() {
             operations = operations.with_work_observer(move |step| owner.run(step));
+        }
+        if let Some(account) = self.memory_delivery.clone() {
+            operations = operations.with_work_delivery(move |step| {
+                let mut group = account
+                    .prepare_delivery_group()
+                    .map_err(connector_work_failure)?;
+                let succeeded = group.scope(step).map_err(|error| {
+                    let cause = account
+                        .work_terminal_failure()
+                        .map(novarocks_memory::WorkPublicationError::Capacity)
+                        .unwrap_or_else(|| error.into());
+                    connector_work_failure(cause)
+                })?;
+                if succeeded {
+                    account
+                        .publish_delivery(novarocks_memory::PreparedPublication::new(
+                            [group.seal()],
+                        ))
+                        .map_err(connector_work_failure)?;
+                }
+                Ok(())
+            });
         }
         Ok((range, operations))
     }
@@ -311,6 +351,7 @@ impl TaskScanSourceIssuer {
             execution,
             task_key,
             memory_observation: None,
+            memory_delivery: None,
         };
         work.body_exited().unwrap();
         work.captures_exited().unwrap();

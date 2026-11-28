@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use bytes::Bytes;
 use novarocks_execution_contract::{ExchangeDeliveryRequirement, ExchangeStreamIdentity};
 use novarocks_failure_contract::{FailureClass, FailureFact, FailureProjection};
+use novarocks_memory::{Account, AccountId, PreparedPublication};
 
 use crate::runtime::observable::Observable;
 use crate::runtime::profile::{OperatorProfiles, ProfileUnit, clamp_u128_to_i64};
@@ -81,6 +82,15 @@ pub(crate) enum GroupPublication {
     Withdrawn,
 }
 
+fn sender_error(error: ExchangeUnitSenderError) -> ExecutionFailure {
+    match error {
+        ExchangeUnitSenderError::Publication(refusal) => {
+            ExecutionFailure::from_domain(refusal.into_failure())
+        }
+        other => ExecutionFailure::from_domain(other),
+    }
+}
+
 struct Entry {
     config: ExchangeStreamSenderConfig,
     sender: Arc<ExchangeStreamSender>,
@@ -96,6 +106,7 @@ struct Binding {
     scheduler: Arc<ExchangeUnitSendScheduler>,
     gates: Arc<ExchangeEdgeGates>,
     entries: BTreeMap<ExchangeStreamIdentity, Arc<Entry>>,
+    work: Option<AccountId>,
 }
 #[derive(Default)]
 struct State {
@@ -165,6 +176,7 @@ impl ExchangeSenderGroup {
     // All drivers bind this same original Task/runtime and frozen roster. No
     // sender performs I/O at construction; release the group lock before any
     // operation which may synchronously call transport, observers or control.
+    #[cfg(test)]
     pub(crate) fn bind(
         self: &Arc<Self>,
         control: Arc<RuntimeErrorState>,
@@ -173,6 +185,31 @@ impl ExchangeSenderGroup {
         scheduler: Arc<ExchangeUnitSendScheduler>,
         gates: Arc<ExchangeEdgeGates>,
         observation: Option<&novarocks_memory::lane::LaneShards>,
+    ) -> ExecutionResult<()> {
+        self.bind_with_work(
+            control,
+            configs,
+            transmitter,
+            scheduler,
+            gates,
+            observation,
+            None,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "binding validates the exact original Task and all its route owners"
+    )]
+    pub(crate) fn bind_with_work(
+        self: &Arc<Self>,
+        control: Arc<RuntimeErrorState>,
+        configs: Vec<ExchangeStreamSenderConfig>,
+        transmitter: Arc<dyn ExchangeFrameTransmitter>,
+        scheduler: Arc<ExchangeUnitSendScheduler>,
+        gates: Arc<ExchangeEdgeGates>,
+        observation: Option<&novarocks_memory::lane::LaneShards>,
+        work: Option<&Account>,
     ) -> ExecutionResult<()> {
         let task = control
             .task_identity()
@@ -183,6 +220,7 @@ impl ExchangeSenderGroup {
                 || !Arc::ptr_eq(&bound.transmitter, &transmitter)
                 || !Arc::ptr_eq(&bound.scheduler, &scheduler)
                 || !Arc::ptr_eq(&bound.gates, &gates)
+                || bound.work != work.map(Account::id)
                 || bound.entries.len() != configs.len()
                 || configs.iter().any(|config| {
                     bound
@@ -217,14 +255,15 @@ impl ExchangeSenderGroup {
                 .cloned()
                 .ok_or_else(|| contract("exchange stream has no exact frozen destination gate"))?;
             let sender_observable = Arc::new(Observable::new());
-            let sender = ExchangeStreamSender::try_new(
+            let sender = ExchangeStreamSender::try_new_with_work(
                 config.clone(),
                 measured.clone(),
                 scheduler.clone(),
                 sender_observable.clone(),
                 observation.cloned(),
+                work,
             )
-            .map_err(ExecutionFailure::from_domain)?;
+            .map_err(sender_error)?;
             let failure = Arc::new(OnceLock::new());
             let original_control = control.clone();
             let sender_view = Arc::downgrade(&sender);
@@ -265,6 +304,7 @@ impl ExchangeSenderGroup {
             scheduler,
             gates,
             entries,
+            work: work.map(Account::id),
         });
         drop(state);
         wake_gates.register_open_waiter(&self.observable);
@@ -313,11 +353,22 @@ impl ExchangeSenderGroup {
     pub(crate) fn backend_number(&self, stream: ExchangeStreamIdentity) -> ExecutionResult<i32> {
         Ok(self.entry(stream)?.config.backend_number)
     }
+    #[cfg(test)]
     pub(crate) fn publish(
         self: &Arc<Self>,
         stream: ExchangeStreamIdentity,
         payload: &Bytes,
         end: bool,
+    ) -> ExecutionResult<GroupPublication> {
+        self.publish_prepared(stream, payload, end, &mut None)
+    }
+
+    pub(crate) fn publish_prepared(
+        self: &Arc<Self>,
+        stream: ExchangeStreamIdentity,
+        payload: &Bytes,
+        end: bool,
+        prepared: &mut Option<PreparedPublication>,
     ) -> ExecutionResult<GroupPublication> {
         if let Some(failure) = self.failure() {
             return Err(failure);
@@ -344,7 +395,7 @@ impl ExchangeSenderGroup {
                 ))
             };
         }
-        let result = entry.sender.publish(payload, end);
+        let result = entry.sender.publish_prepared(payload, end, prepared);
         if end {
             entry.end.store(
                 if matches!(result, Ok(ExchangeUnitPublishOutcome::Published(_))) {
@@ -362,7 +413,7 @@ impl ExchangeSenderGroup {
                 novarocks_execution_contract::ordered_retained_stream::StreamError::WindowFull,
             )) => Ok(GroupPublication::Backpressured),
             Err(ExchangeUnitSenderError::Stopped) => self.stopped_publication(&entry),
-            Err(error) => Err(ExecutionFailure::from_domain(error)),
+            Err(error) => Err(sender_error(error)),
         }
     }
     pub(crate) fn finish(
@@ -395,7 +446,7 @@ impl ExchangeSenderGroup {
         match result {
             Ok(_) => Ok(GroupPublication::Published),
             Err(ExchangeUnitSenderError::Stopped) => self.stopped_publication(&entry),
-            Err(error) => Err(ExecutionFailure::from_domain(error)),
+            Err(error) => Err(sender_error(error)),
         }
     }
     pub(crate) fn is_idle(&self) -> bool {

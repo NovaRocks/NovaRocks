@@ -1244,6 +1244,26 @@ mod data_stream_sink_hash_partition {
         factory: &dyn crate::exec::pipeline::operator::InputConstructionFactory,
         checkpoint: &dyn Fn() -> ExecutionResult<()>,
     ) -> ExecutionResult<Vec<Chunk>> {
+        partition_chunk_by_hash_arrays_created_with(
+            chunk,
+            keys,
+            key_type,
+            partitions,
+            crc,
+            checkpoint,
+            |source, rows| take_partition_rows_created(source, rows, factory, checkpoint),
+        )
+    }
+
+    pub(crate) fn partition_chunk_by_hash_arrays_created_with<'a, T: Default>(
+        chunk: &Chunk,
+        keys: &[ArrayRef],
+        key_type: impl Fn(usize) -> ExecutionResult<&'a novarocks_type_contract::ValueTypeRef>,
+        partitions: usize,
+        crc: bool,
+        checkpoint: &dyn Fn() -> ExecutionResult<()>,
+        take_rows: impl FnMut(&Chunk, &[u32]) -> ExecutionResult<T>,
+    ) -> ExecutionResult<Vec<T>> {
         checkpoint()?;
         let output = partition_chunk_by_hash_arrays_with(
             chunk,
@@ -1252,7 +1272,7 @@ mod data_stream_sink_hash_partition {
             partitions,
             crc,
             checkpoint,
-            |source, rows| take_partition_rows_created(source, rows, factory, checkpoint),
+            take_rows,
         )?;
         checkpoint()?;
         Ok(output)
@@ -1274,17 +1294,17 @@ mod data_stream_sink_hash_partition {
             .transpose()
     }
 
-    fn partition_chunk_by_hash_arrays_with<'a>(
+    fn partition_chunk_by_hash_arrays_with<'a, T: Default>(
         chunk: &Chunk,
         partition_arrays: &[ArrayRef],
         key_type: impl Fn(usize) -> ExecutionResult<Option<&'a novarocks_type_contract::ValueTypeRef>>,
         num_partitions: usize,
         use_crc32: bool,
         checkpoint: &dyn Fn() -> ExecutionResult<()>,
-        mut take_rows: impl FnMut(&Chunk, &[u32]) -> ExecutionResult<Chunk>,
-    ) -> ExecutionResult<Vec<Chunk>> {
+        mut take_rows: impl FnMut(&Chunk, &[u32]) -> ExecutionResult<T>,
+    ) -> ExecutionResult<Vec<T>> {
         if chunk.is_empty() {
-            return Ok(vec![Chunk::default(); num_partitions]);
+            return Ok((0..num_partitions).map(|_| T::default()).collect());
         }
 
         check_partition_row_extent(chunk.len())?;
@@ -1398,7 +1418,7 @@ mod data_stream_sink_hash_partition {
         let mut partition_chunks = Vec::with_capacity(num_partitions);
         for rows in &partition_row_indices {
             if rows.is_empty() {
-                partition_chunks.push(Chunk::default());
+                partition_chunks.push(T::default());
             } else {
                 partition_chunks.push(take_rows(chunk, rows)?);
             }
@@ -1411,7 +1431,8 @@ mod data_stream_sink_hash_partition {
 #[cfg(test)]
 pub(crate) use data_stream_sink_hash_partition::partition_chunk_by_hash_arrays;
 pub(crate) use data_stream_sink_hash_partition::{
-    partition_chunk_by_hash_arrays_created, take_partition_rows_created,
+    partition_chunk_by_hash_arrays_created, partition_chunk_by_hash_arrays_created_with,
+    take_partition_rows_created,
 };
 
 /// The caller freezes the partition algorithm independently of the transport
@@ -1903,6 +1924,7 @@ impl OperatorFactory for DataStreamSinkFactory {
             pending_chunks_mem_tracker: None,
             pending_payload_mem_tracker: None,
             retained_payload_mem_tracker: None,
+            delivery_account: None,
             edge_gates: self.edge_gates.clone(),
             compiled_partition: self.compiled_partition.clone().map(|keys| {
                 CompiledPartitionState {
@@ -1925,6 +1947,7 @@ struct PendingPayload {
     payload_bytes: usize,
     rows: usize,
     eos: bool,
+    prepared: Option<novarocks_memory::PreparedPublication>,
 }
 
 enum PayloadEnqueue {
@@ -1998,6 +2021,7 @@ struct DataStreamSinkOperator {
     pending_chunks_mem_tracker: Option<Arc<MemTracker>>,
     pending_payload_mem_tracker: Option<Arc<MemTracker>>,
     retained_payload_mem_tracker: Option<Arc<MemTracker>>,
+    delivery_account: Option<novarocks_memory::Account>,
     edge_gates: Option<Arc<ExchangeEdgeGates>>,
     compiled_partition: Option<CompiledPartitionState>,
     construction_factory:
@@ -2056,6 +2080,7 @@ impl OperatorLifecycle for DataStreamSinkOperator {
 
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.error_state = Some(state.error_state());
+        self.delivery_account = state.query_delivery_account().cloned();
         #[cfg(novarocks_dev_controls)]
         {
             self.writer_diagnostics =
@@ -2101,13 +2126,14 @@ impl OperatorLifecycle for DataStreamSinkOperator {
                 })
             })
             .collect::<ExecutionResult<Vec<_>>>()?;
-        self.send_group.bind(
+        self.send_group.bind_with_work(
             state.error_state(),
             configs,
             self.transmitter.clone(),
             runtime.exchange_unit_scheduler(),
             gates,
             state.memory_observation(),
+            self.delivery_account.as_ref(),
         )?;
         Ok(())
     }
@@ -2803,7 +2829,7 @@ impl DataStreamSinkOperator {
     fn try_enqueue_payload(
         &mut self,
         dest: &TaskDestination,
-        pending: PendingPayload,
+        mut pending: PendingPayload,
     ) -> ExecutionResult<PayloadEnqueue> {
         let stream = self.stream_for_destination(dest)?;
         if pending.be_number != self.send_group.backend_number(stream)? {
@@ -2837,8 +2863,12 @@ impl DataStreamSinkOperator {
         let outcome = if pending.eos && pending.payload_bytes == 0 {
             self.send_group.finish(stream)?
         } else {
-            self.send_group
-                .publish(stream, pending.payload.bytes(), pending.eos)?
+            self.send_group.publish_prepared(
+                stream,
+                pending.payload.bytes(),
+                pending.eos,
+                &mut pending.prepared,
+            )?
         };
         match outcome {
             GroupPublication::Backpressured => Ok(PayloadEnqueue::NoCapacity(pending)),
@@ -2969,8 +2999,11 @@ impl DataStreamSinkOperator {
             .as_ref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
         let control = RuntimeKernelControl::new(error_state.clone());
-        let payload = match chunks {
-            [] => Vec::new(),
+        let delivery_account = self.delivery_account.clone();
+        let mut delivery =
+            crate::exec::pipeline::driver_step::StepDelivery::prepare(delivery_account.as_ref())?;
+        let payload = delivery.run(|| match chunks {
+            [] => Ok(Vec::new()),
             [chunk] => crate::runtime::exchange::online_unit::encode(
                 self.recipe.as_deref().ok_or_else(|| {
                     stream_contract("exchange sender recipe was not installed during preparation")
@@ -2979,13 +3012,11 @@ impl DataStreamSinkOperator {
                 factory.as_ref(),
                 &control,
             )
-            .map_err(|error| error.into_execution())?,
-            _ => {
-                return Err(stream_contract(
-                    "one exchange unit must contain exactly one complete batch",
-                ));
-            }
-        };
+            .map_err(|error| error.into_execution()),
+            _ => Err(stream_contract(
+                "one exchange unit must contain exactly one complete batch",
+            )),
+        })?;
         let encode_ns = encode_start.elapsed().as_nanos();
         let payload_bytes = payload.len();
         if payload_bytes > self.max_unit_payload_bytes {
@@ -3021,16 +3052,20 @@ impl DataStreamSinkOperator {
             );
         }
 
-        let accounting = self
-            .pending_payload_mem_tracker
-            .as_ref()
-            .map(|tracker| TrackedBytes::new(payload_capacity_bytes, Arc::clone(tracker)));
+        let retained = delivery.run(|| {
+            let accounting = self
+                .pending_payload_mem_tracker
+                .as_ref()
+                .map(|tracker| TrackedBytes::new(payload_capacity_bytes, Arc::clone(tracker)));
+            Ok(ExchangeRetainedPayload::new(payload, accounting))
+        })?;
         let payload = PendingPayload {
             be_number,
-            payload: ExchangeRetainedPayload::new(payload, accounting),
+            payload: retained,
             payload_bytes,
             rows: row_count,
             eos,
+            prepared: delivery.seal(),
         };
 
         match self.try_enqueue_payload(dest, payload)? {
@@ -3048,7 +3083,19 @@ impl DataStreamSinkOperator {
                 );
                 Ok(PayloadEnqueue::Discarded)
             }
-            PayloadEnqueue::NoCapacity(payload) => Ok(PayloadEnqueue::NoCapacity(payload)),
+            PayloadEnqueue::NoCapacity(mut payload) => {
+                if let (Some(account), Some(prepared)) =
+                    (delivery_account.as_ref(), payload.prepared.take())
+                {
+                    account
+                        .publish_delivery(prepared)
+                        .map_err(crate::exec::pipeline::driver_step::work_failure)?;
+                    // The parked continuation now owns these bytes. The
+                    // eventual stream handoff checks Work with zero new bytes.
+                    payload.prepared = Some(novarocks_memory::PreparedPublication::new([]));
+                }
+                Ok(PayloadEnqueue::NoCapacity(payload))
+            }
             PayloadEnqueue::Oversized { .. } => Err(stream_contract(
                 "parked exchange payload cannot request another row split",
             )),

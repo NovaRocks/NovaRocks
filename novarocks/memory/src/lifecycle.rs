@@ -174,6 +174,9 @@ impl Account {
             let _gates = path.exclusive_gates();
             account.0.ledger.lock().unwrap().retired = true;
             account.0.retired.store(1, crate::sync::Ordering::Release);
+            if let Some(work) = &account.0.work {
+                work.mark_retired();
+            }
             if let Some(parent) = &account.0.parent
                 && let Some(member) = account.0.membership.lock().unwrap().take()
             {

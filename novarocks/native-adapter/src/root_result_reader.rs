@@ -117,6 +117,12 @@ pub fn native_root_send_metadata_bytes() -> usize {
         .expect("fixed root reply layout fits usize")
 }
 
+pub(crate) fn precredited_root_send_metadata_bytes() -> usize {
+    native_root_send_metadata_bytes()
+        .checked_add(crate::root_result_unary::native_root_unary_metadata_bytes())
+        .expect("original Native Root read and unary metadata fit usize")
+}
+
 /// A composition handle over the same original Worker Node. The Context
 /// result holder survives Task retirement without a second registry lookup.
 pub struct NativeRootResultReader {

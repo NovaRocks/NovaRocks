@@ -83,7 +83,10 @@ impl FailureProjection for WorkPublicationFailureProjection<'_> {
                 let mut resources = refusal_facts(refusal);
                 resources.request_scope = Some(ResourceScope::Query);
                 resources.constraint_scope = Some(ResourceScope::Query);
-                resources.requested = None;
+                if refusal.requested == 0 {
+                    resources.requested = None;
+                    resources.required_growth = None;
+                }
                 fact(FailureClass::Resource, 1).with_resource(resources)
             }
             WorkPublicationError::Capacity(error) => {
@@ -138,7 +141,16 @@ impl FailureProjection for CapacityFailureProjection<'_> {
     fn failure_fact(&self) -> FailureFact {
         match self.0 {
             CapacityError::QueryLimit(refusal) => {
-                fact(FailureClass::Resource, 1).with_resource(refusal_facts(refusal))
+                let mut resources = refusal_facts(refusal);
+                if refusal.dimension == Some(novarocks_memory::LimitDimension::Work) {
+                    resources.request_scope = Some(ResourceScope::Query);
+                    resources.constraint_scope = Some(ResourceScope::Query);
+                    if refusal.requested == 0 {
+                        resources.requested = None;
+                        resources.required_growth = None;
+                    }
+                }
+                fact(FailureClass::Resource, 1).with_resource(resources)
             }
             CapacityError::ImpossibleRequest(refusal) => {
                 fact(FailureClass::Resource, 2).with_resource(refusal_facts(refusal))
@@ -194,6 +206,7 @@ mod tests {
         assert_eq!(resources.constraint_scope, Some(ResourceScope::Query));
         assert_eq!(resources.committed, Some(106));
         assert_eq!(resources.requested, None);
+        assert_eq!(resources.required_growth, None);
         assert_eq!(resources.live, None);
     }
 

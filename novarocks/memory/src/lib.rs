@@ -40,7 +40,9 @@ pub mod observe;
 pub mod policy;
 pub mod snapshot;
 mod sync;
-pub use account::{ACCOUNT_METADATA_BYTES, Account, InteractionSnapshot, TopUpPolicy};
+pub use account::{
+    ACCOUNT_METADATA_BYTES, Account, InteractionSnapshot, TopUpPolicy, WorkBackingCredit,
+};
 #[cfg(not(loom))]
 pub use account::{PreparedPublication, WorkPublicationError};
 pub use authority::{AuthorityConfig, CapacityWriter, MemoryAuthority};

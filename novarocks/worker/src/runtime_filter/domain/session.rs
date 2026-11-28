@@ -22,11 +22,12 @@
 //! lifetime, coverage fences, materialization, and subscription fan-out.  It
 //! never evaluates Arrow rows or scan facts.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
+use crate::runtime_filter::participant::RuntimeFilterWorkDelivery;
 use crate::{
     runtime_filter as worker_runtime_filter, runtime_filter::artifact::ConsumerArtifactProfile,
 };
@@ -189,14 +190,14 @@ impl BackendRuntimeFilterSessionSubmission {
 #[derive(Debug)]
 struct BackendOpenedProducer {
     partition_count: u32,
-    terminal_partitions: BTreeMap<PartitionId, ProducerSequence>,
+    terminal_partitions: HashMap<PartitionId, ProducerSequence>,
 }
 
 impl BackendOpenedProducer {
     fn new(partition_count: u32) -> Self {
         Self {
             partition_count,
-            terminal_partitions: BTreeMap::new(),
+            terminal_partitions: HashMap::new(),
         }
     }
 
@@ -217,7 +218,7 @@ enum BackendProducerBindingTerminal {
 
 #[derive(Default)]
 struct BackendProducerBindingProgress {
-    instances: BTreeMap<UniqueId, BackendOpenedProducer>,
+    instances: HashMap<UniqueId, BackendOpenedProducer>,
     terminal: Option<BackendProducerBindingTerminal>,
 }
 
@@ -239,7 +240,7 @@ pub struct BackendRuntimeFilterSession {
     participant: BackendParticipantIdentity,
     channel: BackendChannelInstall,
     producers: BTreeMap<RuntimeFilterBindingId, BackendProducerInstall>,
-    producer_progress: Mutex<BTreeMap<RuntimeFilterBindingId, BackendProducerBindingProgress>>,
+    producer_progress: Mutex<HashMap<RuntimeFilterBindingId, BackendProducerBindingProgress>>,
     consumers: BTreeMap<RuntimeFilterBindingId, BackendInstalledConsumer>,
     reduction: Option<Mutex<BackendReductionState>>,
     availability: Option<Mutex<BackendCoverageState>>,
@@ -248,6 +249,7 @@ pub struct BackendRuntimeFilterSession {
     frontend_feedback_sink: Mutex<Option<Weak<dyn BackendFrontendFeedbackSink>>>,
     frontend_feedback_published: AtomicBool,
     events: Arc<dyn BackendRuntimeFilterEventObserver>,
+    memory_delivery: Option<RuntimeFilterWorkDelivery>,
 }
 
 impl BackendRuntimeFilterSession {
@@ -331,7 +333,7 @@ impl BackendRuntimeFilterSession {
             participant,
             producers: channel.producers().clone(),
             channel,
-            producer_progress: Mutex::new(BTreeMap::new()),
+            producer_progress: Mutex::new(HashMap::new()),
             consumers,
             reduction,
             availability,
@@ -340,7 +342,26 @@ impl BackendRuntimeFilterSession {
             frontend_feedback_sink: Mutex::new(None),
             frontend_feedback_published: AtomicBool::new(false),
             events,
+            memory_delivery: None,
         })
+    }
+
+    pub(crate) fn with_memory_delivery(
+        mut self,
+        delivery: Option<RuntimeFilterWorkDelivery>,
+    ) -> Self {
+        self.memory_delivery = delivery;
+        self
+    }
+
+    fn prepare_delivery<T>(
+        &self,
+        prepare: impl FnOnce() -> Result<T, RuntimeFilterContractViolation>,
+    ) -> Result<T, RuntimeFilterContractViolation> {
+        match &self.memory_delivery {
+            Some(delivery) => delivery.run(prepare),
+            None => prepare(),
+        }
     }
 
     pub fn set_materialized_delivery_sink(&self, sink: Arc<dyn BackendMaterializedDeliverySink>) {
@@ -410,13 +431,14 @@ impl BackendRuntimeFilterSession {
     {
         let binding_id = request.contract().binding_id();
         self.register_producer(binding_id, task_key, request)?;
-        Ok(RuntimeFilterBindOutcome::Bound(Arc::new(
-            BackendRuntimeFilterProducer {
+        self.prepare_delivery(|| {
+            let producer: SharedRuntimeFilterProducer = Arc::new(BackendRuntimeFilterProducer {
                 session: Arc::clone(self),
                 binding_id,
                 task_key,
-            },
-        )))
+            });
+            Ok(RuntimeFilterBindOutcome::Bound(producer))
+        })
     }
 
     /// Resolves an installed consumer by its exact Execution binding contract
@@ -475,9 +497,12 @@ impl BackendRuntimeFilterSession {
         // Otherwise two producer threads can reduce v1 then v2 under this
         // mutex but publish them as v2 then v1 after releasing it.
         let mut reduction = reduction.lock().unwrap_or_else(|error| error.into_inner());
-        let (apply, publication) = reduction
-            .submit(stream, sequence, contribution)
-            .map_err(reduction_violation)?;
+        let candidate = self.prepare_delivery(|| {
+            reduction
+                .prepare(stream, sequence, contribution)
+                .map_err(reduction_violation)
+        })?;
+        let (apply, publication) = reduction.publish(candidate);
         if let Some(snapshot) = publication.as_ref()
             && self.channel.lifecycle() == super::BackendChannelLifecycle::MonotonicUpdates
         {
@@ -540,6 +565,10 @@ impl BackendRuntimeFilterSession {
                     ));
                 }
                 None => {
+                    self.prepare_delivery(|| {
+                        instance.terminal_partitions.reserve(1);
+                        Ok(())
+                    })?;
                     instance.terminal_partitions.insert(partition, terminal);
                     let closed = install.expected_tasks().iter().all(|expected| {
                         binding
@@ -560,12 +589,14 @@ impl BackendRuntimeFilterSession {
         self.mark_satisfied(install.coverage_witness());
         Ok(match self.availability_progress() {
             BackendCoverageProgress::Satisfied => {
-                let publication = self.reduction.as_ref().and_then(|reduction| {
-                    reduction
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .latest_snapshot()
-                });
+                let publication = self.prepare_delivery(|| {
+                    Ok(self.reduction.as_ref().and_then(|reduction| {
+                        reduction
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .latest_snapshot()
+                    }))
+                })?;
                 match publication {
                     Some(snapshot) => {
                         let terminal = Some(LiveTerminal::Completed);
@@ -697,7 +728,7 @@ impl BackendRuntimeFilterSession {
         terminal: Option<LiveTerminal>,
     ) -> Result<(), RuntimeFilterContractViolation> {
         if terminal == Some(LiveTerminal::Completed) {
-            self.publish_frontend_feedback_for_snapshot(snapshot);
+            self.publish_frontend_feedback_for_snapshot(snapshot)?;
         }
         let logical_version = self.materialized_logical_version(snapshot);
         self.record_channel_event(
@@ -707,7 +738,7 @@ impl BackendRuntimeFilterSession {
             },
         );
         for consumer in self.consumers.values() {
-            let outcome = match (snapshot.domain(), consumer.contract.contract()) {
+            let outcome = self.prepare_delivery(|| Ok(match (snapshot.domain(), consumer.contract.contract()) {
                 (
                     BackendReducedLogicalDomain::Membership(domain),
                     RuntimeFilterExecutionContract::Membership(schema),
@@ -775,7 +806,7 @@ impl BackendRuntimeFilterSession {
                     ),
                 },
                 _ => SnapshotAcquireOutcome::Unavailable(UnavailableReason::MaterializationFailed),
-            };
+            }))?;
             for route in &consumer.routes {
                 if !self.owns_outbound_materialization_route(*route) {
                     continue;
@@ -918,11 +949,14 @@ impl BackendRuntimeFilterSession {
         }
     }
 
-    fn publish_frontend_feedback_for_snapshot(&self, snapshot: &BackendReducedLogicalSnapshot) {
+    fn publish_frontend_feedback_for_snapshot(
+        &self,
+        snapshot: &BackendReducedLogicalSnapshot,
+    ) -> Result<(), RuntimeFilterContractViolation> {
         let Some(publication) = self.channel.frontend_feedback_publication() else {
-            return;
+            return Ok(());
         };
-        let outcome = match snapshot.domain() {
+        let outcome = self.prepare_delivery(|| Ok(match snapshot.domain() {
             BackendReducedLogicalDomain::Membership(domain) => {
                 match novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain::project(
                     domain,
@@ -942,8 +976,9 @@ impl BackendRuntimeFilterSession {
             BackendReducedLogicalDomain::OrderedBound(_) => {
                 BackendFrontendFeedbackOutcome::TypeUnsupported
             }
-        };
+        }))?;
         self.publish_frontend_feedback(outcome);
+        Ok(())
     }
 
     fn dispatch_outbound_snapshot(
@@ -961,6 +996,7 @@ impl BackendRuntimeFilterSession {
         };
         let logical_version = self.materialized_logical_version(snapshot);
         for group in self.channel.outbound_materialization_groups().values() {
+            let delivery = self.prepare_delivery(|| {
             let frame = match (snapshot.domain(), self.channel.execution_contract()) {
                 (
                     BackendReducedLogicalDomain::Membership(domain),
@@ -1070,13 +1106,15 @@ impl BackendRuntimeFilterSession {
             } else {
                 super::BackendEnvelopeKind::Unavailable
             };
-            sink.dispatch(BackendMaterializedDelivery::new(
+            Ok(BackendMaterializedDelivery::new(
                 snapshot.channel_id(),
                 group.route_edge_ids().iter().copied().collect::<Vec<_>>(),
                 kind,
                 *frame.profile_digest(),
                 Arc::<[u8]>::from(frame.payload()),
-            ))?;
+            ))
+            })?;
+            sink.dispatch(delivery)?;
         }
         Ok(())
     }
@@ -1097,18 +1135,21 @@ impl BackendRuntimeFilterSession {
             return Ok(());
         };
         for group in self.channel.outbound_materialization_groups().values() {
-            sink.dispatch(BackendMaterializedDelivery::new(
-                self.channel.channel_id(),
-                group.route_edge_ids().iter().copied().collect::<Vec<_>>(),
-                super::BackendEnvelopeKind::CompletedWithoutArtifact,
-                group.profile().id().bytes(),
-                Arc::<[u8]>::from([]),
-            ))?;
+            let delivery = self.prepare_delivery(|| {
+                Ok(BackendMaterializedDelivery::new(
+                    self.channel.channel_id(),
+                    group.route_edge_ids().iter().copied().collect::<Vec<_>>(),
+                    super::BackendEnvelopeKind::CompletedWithoutArtifact,
+                    group.profile().id().bytes(),
+                    Arc::<[u8]>::from([]),
+                ))
+            })?;
+            sink.dispatch(delivery)?;
         }
         Ok(())
     }
 
-    fn register_producer(
+    pub(crate) fn register_producer(
         &self,
         binding_id: RuntimeFilterBindingId,
         task_key: UniqueId,
@@ -1143,14 +1184,20 @@ impl BackendRuntimeFilterSession {
             .producer_progress
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let binding = progress.entry(binding_id).or_default();
-        if binding.terminal.is_some() {
+        let binding = progress.get_mut(&binding_id);
+        if binding
+            .as_ref()
+            .is_some_and(|binding| binding.terminal.is_some())
+        {
             return Err(contract_violation(
                 RuntimeFilterContractViolationKind::SessionClosed,
                 "producer binding is already terminal",
             ));
         }
-        if let Some(existing) = binding.instances.get(&task_key) {
+        if let Some(existing) = binding
+            .as_ref()
+            .and_then(|binding| binding.instances.get(&task_key))
+        {
             if existing.partition_count == request.local_partition_count() {
                 return Ok(());
             }
@@ -1159,10 +1206,22 @@ impl BackendRuntimeFilterSession {
                 "producer instance was reopened with a different local partition count",
             ));
         }
-        binding.instances.insert(
-            task_key,
-            BackendOpenedProducer::new(request.local_partition_count()),
-        );
+        let instance = BackendOpenedProducer::new(request.local_partition_count());
+        if let Some(binding) = binding {
+            self.prepare_delivery(|| {
+                binding.instances.reserve(1);
+                Ok(())
+            })?;
+            binding.instances.insert(task_key, instance);
+        } else {
+            let first = self.prepare_delivery(|| {
+                progress.reserve(1);
+                let mut binding = BackendProducerBindingProgress::default();
+                binding.instances.insert(task_key, instance);
+                Ok(binding)
+            })?;
+            progress.insert(binding_id, first);
+        }
         Ok(())
     }
 

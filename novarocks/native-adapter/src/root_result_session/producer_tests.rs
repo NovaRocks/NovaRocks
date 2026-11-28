@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::terminal_observation_tests::{
-    OriginalRootNode, in_original_preparation, open_root_in_preparation,
+    OriginalRootNode, in_original_preparation, open_root_in_preparation_with_work,
 };
 use super::{NativeRootResultSession, RootProducerPool};
 use arrow::array::{
@@ -34,6 +34,7 @@ use arrow::array::{
 use arrow::datatypes::{DataType, Field, Int32Type, Schema};
 use arrow_buffer::i256;
 use novarocks_execution::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
+use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
 use novarocks_execution::runtime::task::io::{
     ResultAbort, ResultWriteAdmission, RootInputAdmission, RootInputAuthority, RootInputPermit,
     RootInputReservationAdmission, RootProducerState, RootResultSession, RootResultWriteSpec,
@@ -120,6 +121,14 @@ impl Fixture {
     }
 
     fn with_observation(output: FrozenRootOutput, observation: &LaneShards) -> Self {
+        Self::with_work(output, observation, None)
+    }
+
+    fn with_work(
+        output: FrozenRootOutput,
+        observation: &LaneShards,
+        binding: Option<&QueryMemoryBinding>,
+    ) -> Self {
         let limits = WorkerResultRetainedLimits::try_new(256 << 20, 512 << 20).unwrap();
         let budget = ResultRetainedBudget::new(limits.per_process());
         let health =
@@ -132,8 +141,15 @@ impl Fixture {
             Arc::clone(&health),
         )
         .unwrap();
-        let (session, control, original_node) =
-            open_original(output, &pool, &budget, limits, &health, observation);
+        let (session, control, original_node) = open_original(
+            output,
+            &pool,
+            &budget,
+            limits,
+            &health,
+            observation,
+            binding,
+        );
         let channel = session.channel().clone();
         Self {
             pool,
@@ -154,6 +170,7 @@ fn open_original(
     limits: WorkerResultRetainedLimits,
     health: &Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
     observation: &LaneShards,
+    binding: Option<&QueryMemoryBinding>,
 ) -> (
     Arc<NativeRootResultSession>,
     Arc<TaskExecutionControl>,
@@ -164,9 +181,10 @@ fn open_original(
     let budget = budget.clone();
     let body_health = health.clone();
     let observation = observation.clone();
+    let binding = binding.cloned();
     let ((session, control), original_node) =
         in_original_preparation(task, health.clone(), move |preparation| {
-            let session = open_root_in_preparation(
+            let session = open_root_in_preparation_with_work(
                 preparation,
                 &pool,
                 RootResultWriteSpec {
@@ -177,6 +195,7 @@ fn open_original(
                 limits,
                 body_health,
                 &observation,
+                binding.as_ref(),
             )
             .unwrap();
             // This producer component explicitly takes the original channel's
@@ -732,6 +751,122 @@ async fn empty_finish_has_end_without_a_prior_input_or_data_item() {
 }
 
 #[tokio::test]
+async fn governed_root_after_the_last_input_completes_or_reports_original_work_refusal() {
+    use novarocks_execution_contract::failure::ResourceScope;
+
+    let geometry = NativeResultSupportGeometry::V1;
+    let fixed = geometry.root_fixed_schema_cursor_driver_capacity_bytes;
+    let scratch = geometry.root_scratch_capacity_bytes;
+    let segment = geometry.root_segment_backing_capacity_bytes;
+    for cap in [scratch, fixed + scratch + segment] {
+        let mut config = AuthorityConfig::new(64 << 20, 64 << 20, 0);
+        config.max_accounts = 16;
+        config.max_active_owners = 16;
+        config.event_capacity = 32;
+        config.metadata_budget_bytes = 64 << 10;
+        let authority = Arc::new(MemoryAuthority::new(config).unwrap());
+        let work = authority
+            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(cap).unwrap())
+            .unwrap();
+        let binding =
+            QueryMemoryBinding::try_new(task().query_execution_id(), authority, work.clone())
+                .unwrap();
+        let fixture = Fixture::with_work(client(1), binding.observation(), Some(&binding));
+        let fixed_commitment = work.work_committed_bytes().unwrap();
+        assert!(fixed_commitment > 0 && fixed_commitment < fixed);
+        let (resume_pool, paused_pool) = std::sync::mpsc::channel();
+        let paused_pool = std::sync::Mutex::new(Some(paused_pool));
+        *fixture.session.shared.before_pool_turn.lock().unwrap() = Some(Arc::new(move || {
+            let permit = paused_pool.lock().unwrap().take();
+            if let Some(permit) = permit {
+                permit.recv().unwrap();
+            }
+        }));
+        let permit = input(&fixture.session).await;
+        assert_eq!(work.work_committed_bytes(), Some(fixed_commitment));
+        let mut submitted = Some(
+            novarocks_execution::runtime::task::io::RootResultInput::new(
+                strings(vec![Some("a")]),
+                permit,
+            ),
+        );
+        fixture.session.submit_input(&mut submitted).unwrap();
+        assert!(submitted.is_none());
+        // The producer owns the input and runs the sealed final turn in its
+        // original pool without another input or a driver retry.
+        let finished = fixture.session.finish_input();
+        resume_pool.send(()).unwrap();
+        finished.unwrap();
+        await_whole_exit(&fixture.session).await;
+
+        if cap < fixed_commitment + scratch {
+            let RootProducerState::Failed(failure) = fixture.session.producer_state() else {
+                panic!("last producer turn must report its original work refusal");
+            };
+            let resources = failure.fact().resource().unwrap();
+            assert_eq!(resources.constraint_scope, Some(ResourceScope::Query));
+            assert_eq!(resources.requested, Some(scratch));
+            assert_eq!(fixture.channel.snapshot().produced_through, 0);
+            assert!(fixture.channel.snapshot().end_sequence.is_none());
+            assert_eq!(work.work_committed_bytes(), Some(fixed_commitment));
+        } else {
+            assert_eq!(
+                fixture.session.producer_state(),
+                RootProducerState::ParticipationHeld
+            );
+            assert_eq!(
+                work.work_committed_bytes(),
+                Some(fixed_commitment + segment)
+            );
+            let data = read(&fixture.channel, Some(1), 0).await;
+            assert_eq!(body(&data), b"\x05\0\0\0[\"a\"]");
+            let RootReadOutcome::Data(payload) = &data.reply().outcome else {
+                panic!("the original reply must retain one segment alias");
+            };
+            let alias = payload.body().clone();
+            drop(data);
+            let end = read(&fixture.channel, Some(2), 0).await;
+            assert_end(&end, 2, 1);
+            drop(end);
+            let ack = read(&fixture.channel, None, 1).await;
+            assert_eq!(ack.reply().accepted_consumed, 1);
+            drop(ack);
+            fixture
+                .channel
+                .close(RootRetentionClose::ParticipationReleased);
+            let late = read(&fixture.channel, None, 2).await;
+            assert_eq!(late.reply().accepted_consumed, 1);
+            drop(late);
+            assert_eq!(
+                work.work_committed_bytes(),
+                Some(fixed_commitment + segment)
+            );
+            let before_alias_exit = binding.observation().snapshot().tagged_bytes;
+            assert!(before_alias_exit >= i128::from(segment));
+
+            let another_query = binding
+                .authority()
+                .create_account(AccountKind::Work, ExternalRef::NONE)
+                .unwrap()
+                .create_lane_shards();
+            std::thread::spawn(move || {
+                another_query.run(|| drop(alias));
+                flush_current();
+                assert_eq!(another_query.snapshot().tagged_bytes, 0);
+            })
+            .join()
+            .unwrap();
+            assert_eq!(work.work_committed_bytes(), Some(fixed_commitment));
+            assert_eq!(
+                binding.observation().snapshot().tagged_bytes,
+                before_alias_exit - i128::from(segment)
+            );
+        }
+        shutdown(&fixture.pool).await;
+    }
+}
+
+#[tokio::test]
 async fn ordinary_upstream_output_beyond_the_input_allowance_fails_after_pull() {
     use arrow::buffer::{Buffer, OffsetBuffer, ScalarBuffer};
     let fixture = Fixture::new(client(1));
@@ -1188,6 +1323,7 @@ async fn writable_snapshot_retains_fixed_metadata_after_last_session_arc_exits()
         limits,
         &health,
         crate::root_producer_pool::test_job_observation(),
+        None,
     );
     let channel = session.channel().clone();
     assert_eq!(
@@ -1744,6 +1880,7 @@ async fn every_internal_domain_opens_and_an_untyped_scalar_identity_has_no_chann
             limits,
             &health,
             crate::root_producer_pool::test_job_observation(),
+            None,
         );
         let channel = session.channel().clone();
         session.abort(ResultAbort::Cancelled(String::new()));

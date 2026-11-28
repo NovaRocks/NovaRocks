@@ -79,6 +79,18 @@ pub struct RootResultSinkFactory {
     created: AtomicU64,
 }
 impl RootResultSinkFactory {
+    pub(crate) fn try_new_boxed(
+        session: Arc<dyn RootResultSession>,
+        dop: i32,
+    ) -> Result<Box<Self>, RootReceiverFailure> {
+        let origin = session.precredited_observation().cloned();
+        let create = move || Self::try_new(session, dop).map(Box::new);
+        match origin {
+            Some(origin) => origin.run_precredited(create),
+            None => create(),
+        }
+    }
+
     pub fn try_new(
         session: Arc<dyn RootResultSession>,
         dop: i32,
@@ -161,26 +173,32 @@ impl OperatorFactory for RootResultSinkFactory {
             let bit = 1u64 << driver_id;
             self.created.fetch_or(bit, Ordering::AcqRel) & bit == 0
         };
-        Box::new(RootResultSink {
-            session: Arc::clone(&self.session),
-            exit_readiness: Arc::clone(&self.exit_readiness),
-            exit_waker: self.exit_waker.clone(),
-            remaining: Arc::clone(&self.remaining),
-            receiver: ReceiverSlot::new(RootInputPreparation),
-            pending_input: None,
-            retiring_input: None,
-            input_panic_custody: [None, None],
-            runtime_error: None,
-            next: NextStep::NeedInput,
-            activated: false,
-            finishing: false,
-            contributed: false,
-            finish_pending: false,
-            cancelled: false,
-            exiting: false,
-            failure: None,
-            valid_dop: valid,
-        })
+        let create = || {
+            Box::new(RootResultSink {
+                session: Arc::clone(&self.session),
+                exit_readiness: Arc::clone(&self.exit_readiness),
+                exit_waker: self.exit_waker.clone(),
+                remaining: Arc::clone(&self.remaining),
+                receiver: ReceiverSlot::new(RootInputPreparation),
+                pending_input: None,
+                retiring_input: None,
+                input_panic_custody: [None, None],
+                runtime_error: None,
+                next: NextStep::NeedInput,
+                activated: false,
+                finishing: false,
+                contributed: false,
+                finish_pending: false,
+                cancelled: false,
+                exiting: false,
+                failure: None,
+                valid_dop: valid,
+            }) as Box<dyn Operator>
+        };
+        match self.session.precredited_observation() {
+            Some(origin) => origin.run_precredited(create),
+            None => create(),
+        }
     }
 }
 

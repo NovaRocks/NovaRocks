@@ -229,6 +229,7 @@ impl novarocks_failure_contract::FailureProjection for MemoryAccountingFailure {
 pub struct MemTracker {
     label: String,
     limit: AtomicI64,
+    tracks_bytes: bool,
     parent: Option<Arc<MemTracker>>,
     current: AtomicI64,
     peak: AtomicI64,
@@ -254,6 +255,7 @@ impl MemTracker {
         Arc::new(Self {
             label: label.into(),
             limit: AtomicI64::new(-1),
+            tracks_bytes: true,
             parent: None,
             current: AtomicI64::new(0),
             peak: AtomicI64::new(0),
@@ -265,9 +267,20 @@ impl MemTracker {
 
     /// Create a child tracker with the provided parent.
     pub fn new_child(label: impl Into<String>, parent: &Arc<MemTracker>) -> Arc<Self> {
+        Self::child(label.into(), parent, parent.tracks_bytes)
+    }
+
+    /// A governed BE uses this tree only for legacy owner identity. No debit,
+    /// refund or transfer through any descendant can reach an old budget.
+    pub fn new_observation_child(label: impl Into<String>, parent: &Arc<MemTracker>) -> Arc<Self> {
+        Self::child(label.into(), parent, false)
+    }
+
+    fn child(label: String, parent: &Arc<MemTracker>, tracks_bytes: bool) -> Arc<Self> {
         let child = Arc::new(Self {
-            label: label.into(),
+            label,
             limit: AtomicI64::new(-1),
+            tracks_bytes,
             parent: Some(Arc::clone(parent)),
             current: AtomicI64::new(0),
             peak: AtomicI64::new(0),
@@ -281,6 +294,10 @@ impl MemTracker {
             .unwrap_or_else(|e| e.into_inner())
             .push(Arc::downgrade(&child));
         child
+    }
+
+    pub fn tracks_bytes(&self) -> bool {
+        self.tracks_bytes
     }
 
     pub fn label(&self) -> &str {
@@ -319,6 +336,9 @@ impl MemTracker {
     pub fn install_limit_once(&self, limit: i64) -> Result<(), MemTrackerLimitInstallError> {
         if limit <= 0 {
             return Err(MemTrackerLimitInstallError::InvalidLimit { requested: limit });
+        }
+        if !self.tracks_bytes {
+            return Ok(());
         }
         match self
             .limit
@@ -422,7 +442,7 @@ impl MemTracker {
         bytes: i64,
         project: impl Fn(&MemTracker, i64, i64) -> E,
     ) -> Result<(), E> {
-        if bytes <= 0 {
+        if bytes <= 0 || !self.tracks_bytes {
             return Ok(());
         }
         let mut exceeded = None;
@@ -442,7 +462,7 @@ impl MemTracker {
 
     /// Decrease consumption for this tracker and all ancestors.
     pub fn release(&self, bytes: i64) {
-        if bytes <= 0 {
+        if bytes <= 0 || !self.tracks_bytes {
             return;
         }
         let mut tracker: Option<&MemTracker> = Some(self);
@@ -482,7 +502,10 @@ impl MemTracker {
         destination: &Arc<Self>,
         bytes: i64,
     ) -> Result<(), MemTrackerLimitExceeded> {
-        if bytes <= 0 || Arc::ptr_eq(source, destination) {
+        if bytes <= 0
+            || Arc::ptr_eq(source, destination)
+            || (!source.tracks_bytes && !destination.tracks_bytes)
+        {
             return Ok(());
         }
 
@@ -631,6 +654,9 @@ fn tracker_path(tracker: &Arc<MemTracker>) -> Vec<Arc<MemTracker>> {
     let mut path = Vec::new();
     let mut current = Some(Arc::clone(tracker));
     while let Some(tracker) = current {
+        if !tracker.tracks_bytes {
+            break;
+        }
         current = tracker.parent.as_ref().map(Arc::clone);
         path.push(tracker);
     }

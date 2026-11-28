@@ -27,6 +27,7 @@ use crate::{
             IndexPurpose, KeySpec, SealedCapture,
         },
         operators::local_exchanger::LocalExchanger,
+        pipeline::driver_step::StepDelivery,
         shared_stage::{
             build_collection::{BeginClaim, BuildCollection},
             funded_shared, funded_vec,
@@ -44,6 +45,7 @@ use crate::{
 };
 use novarocks_functions::KernelFailure;
 use novarocks_local_program::{ProgramNodeId, SetOpKind, StaticLayout};
+use novarocks_memory::Account;
 use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
 use std::{
     num::NonZeroUsize,
@@ -319,20 +321,24 @@ impl SetOpFrame {
         &self,
         bits: KeyBitmap,
         work: &BulkWork<'_>,
+        account: Option<&Account>,
     ) -> ExecutionResult<Option<usize>> {
         let mut phase = self.phase()?;
         let published = match &*phase {
             Phase::Bitmap(bitmap) => {
-                let artifact = funded_shared(
-                    work.owner,
-                    Artifact {
-                        keys: bitmap.keys.clone(),
-                        bits,
-                        membership: self.membership,
-                    },
-                )?;
+                let mut delivery = StepDelivery::prepare(account)?;
+                let artifact = delivery.run(|| {
+                    funded_shared(
+                        work.owner,
+                        Artifact {
+                            keys: bitmap.keys.clone(),
+                            bits,
+                            membership: self.membership,
+                        },
+                    )
+                })?;
                 let len = artifact.keys.len();
-                *phase = match self.inputs.publish(artifact, len)? {
+                *phase = match self.inputs.publish_prepared(artifact, len, delivery)? {
                     PublishResult::Installed => Phase::Published,
                     PublishResult::NotNeeded(_) => Phase::Retired,
                 };

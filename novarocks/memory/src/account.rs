@@ -17,6 +17,7 @@
 
 //! Account-local balances and ordered hierarchical transactions.
 mod work;
+pub use work::WorkBackingCredit;
 use work::WorkBudget;
 #[cfg(not(loom))]
 pub use work::{PreparedPublication, WorkPublicationError};

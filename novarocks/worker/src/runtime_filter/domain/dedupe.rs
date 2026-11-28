@@ -28,8 +28,31 @@ use super::{
 };
 
 type ContributionDigests = BTreeMap<BackendContributionRouteIdentity, [u8; 32]>;
-type DeliveryDigests = BTreeMap<BackendDeliveryRouteIdentity, [u8; 32]>;
-type RouteVersionState = BTreeMap<(BackendRouteEdgeId, LogicalVersion), ([u8; 32], bool)>;
+struct DeliveryReplay {
+    digest: [u8; 32],
+    pending: bool,
+    updates_version: bool,
+}
+
+struct DeliveryVersion {
+    digest: [u8; 32],
+    accepted_final: Option<bool>,
+    pending: bool,
+}
+
+#[derive(Default)]
+struct ChannelDeliveries {
+    routes: BTreeMap<BackendDeliveryRouteIdentity, DeliveryReplay>,
+    versions: BTreeMap<(BackendRouteEdgeId, LogicalVersion), DeliveryVersion>,
+}
+
+pub(crate) enum BackendDeliveryPreparation {
+    Fresh,
+    Duplicate,
+    DuplicateNeedsCommit,
+    Conflict,
+    ResourceLimit,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(
@@ -67,10 +90,7 @@ struct BackendIngressDedupeState {
         reason = "Retained for staged backend runtime-filter domain and materialization integration."
     )]
     contributions: BTreeMap<BackendChannelIdentity, ContributionDigests>,
-    deliveries: BTreeMap<BackendChannelIdentity, DeliveryDigests>,
-    versions: BTreeMap<BackendChannelIdentity, RouteVersionState>,
-    pending_deliveries: BTreeMap<BackendChannelIdentity, DeliveryDigests>,
-    pending_versions: BTreeMap<BackendChannelIdentity, RouteVersionState>,
+    deliveries: BTreeMap<BackendChannelIdentity, ChannelDeliveries>,
 }
 
 impl BackendIngressDedupe {
@@ -111,6 +131,23 @@ impl BackendIngressDedupe {
         }
     }
 
+    pub(crate) fn committed_replay(
+        &self,
+        route: BackendDeliveryRouteIdentity,
+        digest: [u8; 32],
+    ) -> Option<BackendDeliveryAdmission> {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let existing = state.deliveries.get(&route.channel())?.routes.get(&route)?;
+        if existing.pending {
+            return None;
+        }
+        Some(if existing.digest == digest {
+            BackendDeliveryAdmission::Duplicate
+        } else {
+            BackendDeliveryAdmission::Conflict
+        })
+    }
+
     pub fn reserve_delivery(
         &self,
         route: BackendDeliveryRouteIdentity,
@@ -119,27 +156,35 @@ impl BackendIngressDedupe {
         exact_digest: [u8; 32],
         content_digest: [u8; 32],
     ) -> BackendDeliveryAdmission {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        let channel = route.channel();
-        loop {
-            if let Some(existing) = state
-                .deliveries
-                .get(&channel)
-                .and_then(|delivery| delivery.get(&route))
-            {
-                return if *existing == exact_digest {
-                    BackendDeliveryAdmission::Duplicate
-                } else {
-                    BackendDeliveryAdmission::Conflict
-                };
+        match self.prepare_delivery(route, version, final_artifact, exact_digest, content_digest) {
+            BackendDeliveryPreparation::Fresh => BackendDeliveryAdmission::Fresh,
+            BackendDeliveryPreparation::Duplicate => BackendDeliveryAdmission::Duplicate,
+            BackendDeliveryPreparation::DuplicateNeedsCommit => {
+                self.commit_delivery(route, version, final_artifact, exact_digest, content_digest);
+                BackendDeliveryAdmission::Duplicate
             }
-            if let Some(existing) = state
-                .pending_deliveries
-                .get(&channel)
-                .and_then(|delivery| delivery.get(&route))
-            {
-                if *existing != exact_digest {
-                    return BackendDeliveryAdmission::Conflict;
+            BackendDeliveryPreparation::Conflict => BackendDeliveryAdmission::Conflict,
+            BackendDeliveryPreparation::ResourceLimit => BackendDeliveryAdmission::ResourceLimit,
+        }
+    }
+
+    pub(crate) fn prepare_delivery(
+        &self,
+        route: BackendDeliveryRouteIdentity,
+        version: Option<LogicalVersion>,
+        final_artifact: bool,
+        exact_digest: [u8; 32],
+        content_digest: [u8; 32],
+    ) -> BackendDeliveryPreparation {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        loop {
+            let channel = state.deliveries.entry(route.channel()).or_default();
+            if let Some(existing) = channel.routes.get(&route) {
+                if existing.digest != exact_digest {
+                    return BackendDeliveryPreparation::Conflict;
+                }
+                if !existing.pending {
+                    return BackendDeliveryPreparation::Duplicate;
                 }
                 state = self
                     .changed
@@ -147,64 +192,55 @@ impl BackendIngressDedupe {
                     .unwrap_or_else(|error| error.into_inner());
                 continue;
             }
-            let retained = state
-                .deliveries
-                .get(&channel)
-                .map_or(0, BTreeMap::len)
-                .saturating_add(
-                    state
-                        .pending_deliveries
-                        .get(&channel)
-                        .map_or(0, BTreeMap::len),
-                );
-            if retained >= self.max_identities_per_channel {
-                return BackendDeliveryAdmission::ResourceLimit;
+            if channel.routes.len() >= self.max_identities_per_channel {
+                return BackendDeliveryPreparation::ResourceLimit;
             }
+            let mut duplicate = false;
             if let Some(version) = version {
                 let key = (route.route_edge_id(), version);
-                if let Some((existing_digest, was_final)) = state
-                    .versions
-                    .get(&channel)
-                    .and_then(|values| values.get(&key))
-                {
-                    if *existing_digest != content_digest {
-                        return BackendDeliveryAdmission::Conflict;
+                if let Some(existing) = channel.versions.get_mut(&key) {
+                    if existing.digest != content_digest {
+                        return BackendDeliveryPreparation::Conflict;
                     }
-                    if *was_final || !final_artifact {
-                        state
-                            .deliveries
-                            .entry(channel)
-                            .or_default()
-                            .insert(route, exact_digest);
-                        return BackendDeliveryAdmission::Duplicate;
+                    duplicate = existing
+                        .accepted_final
+                        .is_some_and(|was_final| was_final || !final_artifact);
+                    if !duplicate {
+                        if existing.pending {
+                            state = self
+                                .changed
+                                .wait(state)
+                                .unwrap_or_else(|error| error.into_inner());
+                            continue;
+                        }
+                        existing.pending = true;
                     }
+                } else {
+                    channel.versions.insert(
+                        key,
+                        DeliveryVersion {
+                            digest: content_digest,
+                            accepted_final: None,
+                            pending: true,
+                        },
+                    );
                 }
-                if let Some((pending_digest, _)) = state
-                    .pending_versions
-                    .get(&channel)
-                    .and_then(|values| values.get(&key))
-                {
-                    if *pending_digest != content_digest {
-                        return BackendDeliveryAdmission::Conflict;
-                    }
-                    state = self
-                        .changed
-                        .wait(state)
-                        .unwrap_or_else(|error| error.into_inner());
-                    continue;
-                }
-                state
-                    .pending_versions
-                    .entry(channel)
-                    .or_default()
-                    .insert(key, (content_digest, final_artifact));
             }
-            state
-                .pending_deliveries
-                .entry(channel)
-                .or_default()
-                .insert(route, exact_digest);
-            return BackendDeliveryAdmission::Fresh;
+            // The prepared and accepted identities share their original
+            // backing. Commit only changes flags after Work settlement.
+            channel.routes.insert(
+                route,
+                DeliveryReplay {
+                    digest: exact_digest,
+                    pending: true,
+                    updates_version: version.is_some() && !duplicate,
+                },
+            );
+            return if duplicate {
+                BackendDeliveryPreparation::DuplicateNeedsCommit
+            } else {
+                BackendDeliveryPreparation::Fresh
+            };
         }
     }
 
@@ -216,23 +252,22 @@ impl BackendIngressDedupe {
         exact_digest: [u8; 32],
         content_digest: [u8; 32],
     ) {
-        let channel = route.channel();
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        remove_pending_delivery(&mut state, route, version);
-        state
+        let channel = state
             .deliveries
-            .entry(channel)
-            .or_default()
-            .insert(route, exact_digest);
-        if let Some(version) = version {
-            let entry = state
-                .versions
-                .entry(channel)
-                .or_default()
-                .entry((route.route_edge_id(), version))
-                .or_insert((content_digest, false));
-            debug_assert_eq!(entry.0, content_digest);
-            entry.1 |= final_artifact;
+            .get_mut(&route.channel())
+            .expect("reserved channel");
+        let delivery = channel.routes.get_mut(&route).expect("reserved delivery");
+        debug_assert!(delivery.pending);
+        debug_assert_eq!(delivery.digest, exact_digest);
+        delivery.pending = false;
+        if delivery.updates_version {
+            let key = (route.route_edge_id(), version.expect("reserved version"));
+            let entry = channel.versions.get_mut(&key).expect("reserved version");
+            debug_assert!(entry.pending);
+            debug_assert_eq!(entry.digest, content_digest);
+            entry.accepted_final = Some(entry.accepted_final.unwrap_or(false) || final_artifact);
+            entry.pending = false;
         }
         self.changed.notify_all();
     }
@@ -243,30 +278,27 @@ impl BackendIngressDedupe {
         version: Option<LogicalVersion>,
     ) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        remove_pending_delivery(&mut state, route, version);
+        let Some(channel) = state.deliveries.get_mut(&route.channel()) else {
+            return;
+        };
+        let Some(pending) = channel.routes.remove(&route) else {
+            return;
+        };
+        debug_assert!(pending.pending);
+        if pending.updates_version {
+            let key = (route.route_edge_id(), version.expect("reserved version"));
+            let entry = channel.versions.get_mut(&key).expect("reserved version");
+            debug_assert!(entry.pending);
+            if entry.accepted_final.is_none() {
+                channel.versions.remove(&key);
+            } else {
+                entry.pending = false;
+            }
+        }
+        if channel.routes.is_empty() {
+            state.deliveries.remove(&route.channel());
+        }
         self.changed.notify_all();
-    }
-}
-
-fn remove_pending_delivery(
-    state: &mut BackendIngressDedupeState,
-    route: BackendDeliveryRouteIdentity,
-    version: Option<LogicalVersion>,
-) {
-    let channel = route.channel();
-    if let Some(deliveries) = state.pending_deliveries.get_mut(&channel) {
-        deliveries.remove(&route);
-        if deliveries.is_empty() {
-            state.pending_deliveries.remove(&channel);
-        }
-    }
-    if let Some(version) = version
-        && let Some(versions) = state.pending_versions.get_mut(&channel)
-    {
-        versions.remove(&(route.route_edge_id(), version));
-        if versions.is_empty() {
-            state.pending_versions.remove(&channel);
-        }
     }
 }
 
@@ -397,5 +429,43 @@ mod tests {
         );
         dedupe.abort_delivery(route, Some(LogicalVersion::FIRST));
         waiter.join().expect("retry waiter");
+    }
+
+    #[test]
+    fn m03b_uncommitted_delivery_alias_is_never_visible_to_exact_replay() {
+        let dedupe = BackendIngressDedupe::new(2);
+        let make = |sequence| {
+            BackendDeliveryRouteIdentity::new(
+                channel(),
+                BackendRouteEdgeId::new(10),
+                BackendTransportSequence::new(sequence),
+            )
+        };
+        let version = Some(LogicalVersion::FIRST);
+        let digest = [7; 32];
+        assert!(matches!(
+            dedupe.prepare_delivery(make(1), version, false, [1; 32], digest),
+            BackendDeliveryPreparation::Fresh
+        ));
+        dedupe.commit_delivery(make(1), version, false, [1; 32], digest);
+        assert!(matches!(
+            dedupe.prepare_delivery(make(2), version, false, [2; 32], digest),
+            BackendDeliveryPreparation::DuplicateNeedsCommit
+        ));
+        assert_eq!(dedupe.committed_replay(make(2), [2; 32]), None);
+        dedupe.abort_delivery(make(2), version);
+        assert_eq!(
+            dedupe.committed_replay(make(1), [1; 32]),
+            Some(BackendDeliveryAdmission::Duplicate)
+        );
+        assert!(matches!(
+            dedupe.prepare_delivery(make(2), version, true, [3; 32], digest),
+            BackendDeliveryPreparation::Fresh
+        ));
+        dedupe.commit_delivery(make(2), version, true, [3; 32], digest);
+        assert_eq!(
+            dedupe.committed_replay(make(2), [3; 32]),
+            Some(BackendDeliveryAdmission::Duplicate)
+        );
     }
 }
