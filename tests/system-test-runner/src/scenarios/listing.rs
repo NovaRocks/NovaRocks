@@ -201,9 +201,10 @@ impl Scenario for CatalogListing {
         true
     }
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
-        let primary = ListingRestFixture::start_with_held_catalog_config()?;
-        // Each startup scan has an independent origin and audit.
-        let discovery = ListingRestFixture::start_with_held_catalog_config()?;
+        let primary = ListingRestFixture::start()?;
+        // Each startup scan has an independent origin and audit. Both origins
+        // can answer the REST handshake when the FE starts materialization.
+        let discovery = ListingRestFixture::start()?;
         discovery.set_mode(ListingMode::Normal)?;
         self.fixtures.launch(
             root,
@@ -233,10 +234,6 @@ impl Scenario for CatalogListing {
         let port = context.trino_port();
         let deadline = context.deadline();
         let mut control = SqlSession::new(&user, port, deadline)?;
-        // Both origins share the FE startup admission budget. Release them
-        // after role readiness before waiting on either origin's independent audit.
-        fixture.release_catalog_config();
-        discovery.release_catalog_config();
         observe_empty_listing_catalog(context, &mut control, fixture, "cl_normal", timeout)?;
         let mut phases = Vec::new();
         phases.push(record_listing_phase(context, "lake-discovery", || {
