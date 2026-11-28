@@ -1,11 +1,22 @@
+use super::mv_uea7::{ManagedMvRestFixture, assert_rows, mv_public_error};
 use crate::actors::sql::{self, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext};
+use crate::scenario::{Scenario, ScenarioContext, ScenarioHeavyReason, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
+use novarocks_cluster_harness::fixture_run::RunBudget;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+
 const REQUIRED_BACKENDS: usize = 3;
+const W6_CATALOG: &str = "system_w6_guard";
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
-    vec![Box::new(CatalogAttachmentRestart)]
+    vec![
+        Box::new(CatalogAttachmentRestart),
+        Box::<CatalogDropBlockedByMv>::default(),
+    ]
 }
 
 struct CatalogAttachmentRestart;
@@ -89,8 +100,205 @@ impl Scenario for CatalogAttachmentRestart {
         connection
             .execute("DROP CATALOG tst3_attachment")
             .context("drop durable catalog attachment")?;
+        drop(connection);
+        require_catalog_absent(context, "tst3_attachment")?;
         Ok(())
     }
+}
+
+#[derive(Default)]
+struct CatalogDropBlockedByMv {
+    fixture: Mutex<Option<ManagedMvRestFixture>>,
+}
+
+impl Scenario for CatalogDropBlockedByMv {
+    fn name(&self) -> &'static str {
+        "catalog-state/drop-blocked-by-mv"
+    }
+
+    fn is_explicit_stage(&self) -> bool {
+        true
+    }
+
+    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
+        let mut declaration =
+            super::declarations::for_module("catalog_state", self.name(), true, false);
+        declaration.basis = Some(
+            "Fresh native 1FE+3BE with a private authenticated REST/S3 warehouse and explicit DynamicStateStore catalog authority. The same catalog must survive its original MV reference rejection, then drop after SQL cleanup. The isolated fixture owns provider shutdown.",
+        );
+        declaration.heavy = Some(ScenarioHeavyReason {
+            reason: "fixture",
+            detail: "requires an isolated authenticated Iceberg REST/S3 fixture and native 1FE+3BE",
+        });
+        declaration
+    }
+
+    fn launch_config_with_fixture_run(
+        &self,
+        root: &Path,
+        budget: &RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        let (fixture, mut launch) =
+            ManagedMvRestFixture::start_private_with_budget(root, W6_CATALOG, budget)?;
+        launch
+            .config_overlay
+            .fe
+            .get_or_insert_with(String::new)
+            .push_str("\n[catalog_source]\nmode = \"dynamic-state-store\"\n");
+        let mut slot = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("W6 fixture lock poisoned"))?;
+        ensure!(slot.is_none(), "W6 fixture was initialized twice");
+        *slot = Some(fixture);
+        Ok(launch)
+    }
+
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        require_three_backends(context)?;
+        let (create_catalog, rest_uri) = {
+            let slot = self
+                .fixture
+                .lock()
+                .map_err(|_| anyhow::anyhow!("W6 fixture lock poisoned"))?;
+            let fixture = slot
+                .as_ref()
+                .context("W6 fixture is missing after launch")?;
+            (
+                fixture.create_catalog_sql().to_owned(),
+                fixture.rest_uri().to_owned(),
+            )
+        };
+        let mut connection =
+            sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+        connection
+            .execute(create_catalog)
+            .context("attach the private W6 catalog")?;
+        connection.execute(format!("CREATE SCHEMA {W6_CATALOG}.ns"))?;
+        connection.execute(format!("USE {W6_CATALOG}.ns"))?;
+        connection.execute(
+            "CREATE TABLE base_orders (order_id INT, amount BIGINT) WITH (format_version = 3)",
+        )?;
+        sql::expect_update_count(
+            &connection.execute("INSERT INTO base_orders VALUES ROW(1, 10), ROW(2, 20)")?,
+            2,
+        )?;
+        connection.execute(
+            "CREATE MATERIALIZED VIEW target_mv AS SELECT order_id, amount FROM base_orders",
+        )?;
+        connection.execute("REFRESH MATERIALIZED VIEW target_mv")?;
+
+        let drop_catalog = format!("DROP CATALOG {W6_CATALOG}");
+        let rejected = connection
+            .execute(&drop_catalog)
+            .err()
+            .context("catalog DROP succeeded while its MV still referenced it")?;
+        let error = mv_public_error(&rejected)?;
+        ensure!(
+            (
+                error.error_code,
+                error.error_name.as_str(),
+                error.error_type.as_str()
+            ) == (65542, "REMOTE_TASK_ERROR", "INTERNAL_ERROR")
+                && error.message.contains(&format!(
+                    "catalog {W6_CATALOG} still has a materialized view target"
+                ))
+                && error.message.contains(
+                    "drop the referencing materialized views before dropping the catalog"
+                ),
+            "catalog DROP lost its original MV reference rejection: {error:?}"
+        );
+        let retained_rows = [(1, 10), (2, 20)];
+        assert_rows(
+            context,
+            &mut connection,
+            "SELECT order_id, amount FROM target_mv ORDER BY order_id",
+            &retained_rows,
+            "read the two original MV rows after the guarded DROP",
+        )?;
+
+        connection.execute("DROP MATERIALIZED VIEW target_mv")?;
+        connection.execute("DROP TABLE base_orders")?;
+        connection.execute(format!("DROP SCHEMA {W6_CATALOG}.ns"))?;
+        connection
+            .execute(&drop_catalog)
+            .context("drop the same catalog after removing its MV reference")?;
+        drop(connection);
+        require_catalog_absent(context, W6_CATALOG)?;
+
+        let namespaces: Value = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(
+                context
+                    .remaining("confirm the private provider still serves")?
+                    .min(Duration::from_secs(30)),
+            )
+            .build()?
+            .get(format!("{}/v1/namespaces", rest_uri.trim_end_matches('/')))
+            .send()?
+            .error_for_status()?
+            .json()?;
+        let namespaces = namespaces["namespaces"]
+            .as_array()
+            .context("private REST reply lacked namespaces")?;
+        ensure!(
+            !namespaces
+                .iter()
+                .any(|namespace| *namespace == json!(["ns"])),
+            "private REST provider still serves the removed W6 namespace: {namespaces:?}"
+        );
+        context
+            .action("confirmed the cleaned private REST provider still serves namespace listing");
+        std::fs::write(
+            context.scenario_root().join("w6-drop-reference.json"),
+            serde_json::to_vec_pretty(&json!({
+                "catalog": W6_CATALOG,
+                "rejection": {"code": error.error_code, "name": error.error_name, "type": error.error_type, "message": error.message},
+                "retained_rows": retained_rows,
+                "second_drop": "succeeded",
+                "fresh_session": "CATALOG_NOT_FOUND",
+                "provider_namespaces": namespaces,
+            }))?,
+        )?;
+        Ok(())
+    }
+
+    fn teardown(&self) -> Result<()> {
+        let fixture = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("W6 fixture lock poisoned"))?
+            .take();
+        if let Some(mut fixture) = fixture {
+            fixture.shutdown()?;
+        }
+        Ok(())
+    }
+}
+
+fn require_catalog_absent(context: &mut ScenarioContext, catalog: &str) -> Result<()> {
+    let mut fresh =
+        sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+    let missing = fresh
+        .execute(format!("SHOW SCHEMAS FROM {catalog}"))
+        .err()
+        .with_context(|| format!("catalog {catalog} still exists in a fresh session after DROP"))?;
+    let error = mv_public_error(&missing)?;
+    ensure!(
+        (
+            error.error_code,
+            error.error_name.as_str(),
+            error.error_type.as_str()
+        ) == (44, "CATALOG_NOT_FOUND", "USER_ERROR")
+            && error
+                .message
+                .contains(&format!("Catalog '{catalog}' not found")),
+        "fresh session did not observe the absent catalog {catalog}: {error:?}"
+    );
+    context.action(format!(
+        "confirmed {catalog} is absent from a fresh SQL session"
+    ));
+    Ok(())
 }
 
 fn attachment_rows(result: &StatementResult) -> Result<Vec<(i32, i32)>> {
