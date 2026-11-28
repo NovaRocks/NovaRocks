@@ -1622,7 +1622,7 @@ mod lifecycle_tests {
                             } else if query
                                 == "SELECT node_id FROM system.runtime.nodes WHERE coordinator"
                             {
-                                ("200 OK", r#"{"id":"setup","columns":[{"name":"node_id","type":"varchar","typeSignature":{"rawType":"varchar","arguments":[]}}],"data":[["unit-coordinator"]]}"#.into())
+                                ("200 OK", r#"{"id":"setup","columns":[{"name":"node_id","type":"varchar","typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}}],"data":[["unit-coordinator"]]}"#.into())
                             } else if query.to_ascii_uppercase().starts_with("SELECT") {
                                 let (ty, value) = if query.contains("1.05") {
                                     ("double", "1.05")

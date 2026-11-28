@@ -237,10 +237,7 @@ impl Scenario for CatalogListing {
         // after role readiness before waiting on either origin's independent audit.
         fixture.release_catalog_config();
         discovery.release_catalog_config();
-        require_preconfigured_catalog(&mut control, "cl_normal", deadline)?;
-        await_fixture(fixture, timeout, |audit| {
-            audit.namespace_pages == 1 && audit.active_listing_requests == 0
-        })?;
+        observe_empty_listing_catalog(context, &mut control, fixture, "cl_normal", timeout)?;
         let mut phases = Vec::new();
         phases.push(record_listing_phase(context, "lake-discovery", || {
             require_preconfigured_catalog(&mut control, "cl_discovery", deadline)?;
@@ -374,6 +371,34 @@ impl Scenario for CatalogListing {
     fn teardown(&self) -> Result<()> {
         self.fixtures.teardown()
     }
+}
+
+fn observe_empty_listing_catalog(
+    context: &mut ScenarioContext,
+    control: &mut SqlSession,
+    fixture: &ListingRestFixture,
+    catalog: &str,
+    timeout: Duration,
+) -> Result<()> {
+    let deadline = context.deadline();
+    require_preconfigured_catalog(control, catalog, deadline)?;
+    // Startup reconciliation may observe a static generation independently
+    // of its admission observer. Bind the one-page witness to a statement
+    // this scenario owns before arming the listing inputs.
+    await_fixture(fixture, timeout, |audit| audit.active_listing_requests == 0)?;
+    fixture.set_mode(ListingMode::Empty)?;
+    record_listing_phase(context, "listing-catalog-binding", || {
+        listing_sql(control, format!("SHOW SCHEMAS FROM {catalog}"), deadline)?;
+        let audit = fixture.snapshot()?;
+        ensure!(
+            audit.namespace_pages == 1
+                && audit.active_listing_requests == 0
+                && audit.emitted_entries == 0,
+            "controlled catalog binding must finish one empty namespace page: {audit:?}"
+        );
+        Ok(json!({"provider":audit}))
+    })?;
+    Ok(())
 }
 
 fn await_fixture(
@@ -730,23 +755,7 @@ impl Scenario for CatalogListingCancellation {
         let deadline = context.deadline();
         let mut control = SqlSession::new(&user, port, deadline)?;
         fixture.release_catalog_config();
-        require_preconfigured_catalog(&mut control, "cl_cancel", deadline)?;
-        // Startup reconciliation may observe a static generation independently
-        // of its admission observer. Bind the one-page witness to a statement
-        // this scenario owns before arming the cancellation inputs.
-        await_fixture(fixture, timeout, |audit| audit.active_listing_requests == 0)?;
-        fixture.set_mode(ListingMode::Empty)?;
-        record_listing_phase(context, "listing-catalog-binding", || {
-            listing_sql(&mut control, "SHOW SCHEMAS FROM cl_cancel", deadline)?;
-            let audit = fixture.snapshot()?;
-            ensure!(
-                audit.namespace_pages == 1
-                    && audit.active_listing_requests == 0
-                    && audit.emitted_entries == 0,
-                "controlled catalog binding must finish one empty namespace page: {audit:?}"
-            );
-            Ok(json!({"provider":audit}))
-        })?;
+        observe_empty_listing_catalog(context, &mut control, fixture, "cl_cancel", timeout)?;
         listing_sql(&mut control, "USE cl_cancel.cl_ns_0000", deadline)?;
         fixture.set_mode(ListingMode::Delayed)?;
         record_listing_phase(context, "listing-deadline", || {
