@@ -46,7 +46,7 @@ code-anchors:
 4. Root 构建、segment 和发送别名沿原结果 backing 信用延续。原 per-Root 与进程窗口保留真实背压。Native Exchange 维持完整单元、首次解码和重放语义。传输服务自己创建的编码缓冲沿 [ADR-0277](ADR-0277-third-party-encoding-buffers-use-transport-headroom.md) 记账。
 5. 清理继续由 [ADR-0278](ADR-0278-query-memory-follows-original-execution-ownership.md) 的原执行宿主推进。停止发布、原 Task 失败、所有工作已退出和最后分配已释放分别取证。跨线程最后释放能结清退休账户仍保管的费用。
 6. 构造阶段保留结构、深度、取消和原资金检查。实际 backing 决定新账本的驻留。旧 BE tracker 不再参与字节准入。
-7. BE 启动为普通交付记录池的静态索引和全部分段预留进程账本容量。Memory 按需发布稳定分段，实际分配字节与预留上界分别报告。交付记录与原显式资金记录各用独立的槽位。
+7. BE 启动为普通交付记录池的静态索引和全部分段预留进程账本容量。Memory 按需发布稳定分段，实际分配字节与预留上界分别报告。交付记录与原显式资金记录各用独立的槽位。BE 在原监督循环内分批驱动 Memory 维护，已停止的资金记录可以在实际 backing 释放后归还，查询空闲时同样推进。
 8. 对象存储的 HTTP 客户端和连接池由 BE 进程长期持有。请求和响应流的第三方传输步骤在该服务的归属内执行。范围读取将收到的字节写入原 Work 预先分配且结算的结果 backing。
 
 ## 接受的妥协（诚实记录）
