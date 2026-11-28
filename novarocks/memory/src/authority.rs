@@ -256,6 +256,15 @@ impl MemoryAuthority {
     pub const fn process_bound_bytes(&self) -> u64 {
         self.config.process_bound_bytes
     }
+    pub fn observation_record_capacity(&self) -> u32 {
+        let (start, end) = self
+            .shared
+            .record_store
+            .store()
+            .region_bounds(crate::lane::RecordRegion::Observation);
+        end - start
+    }
+
     pub fn live_accounts(&self) -> u32 {
         self.shared
             .account_list()

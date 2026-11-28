@@ -289,6 +289,10 @@ impl PreparedPublication {
 }
 
 impl Account {
+    pub fn work_limit_bytes(&self) -> Option<u64> {
+        self.0.work.as_ref().map(|work| work.limit.get())
+    }
+
     pub fn work_committed_bytes(&self) -> Option<u64> {
         self.0.work.as_ref().map(WorkBudget::committed_bytes)
     }

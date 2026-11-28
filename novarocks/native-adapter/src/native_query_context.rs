@@ -32,11 +32,12 @@ use novarocks_execution::runtime::{
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
 use novarocks_memory::{LimitDimension, MemoryAuthority};
 use novarocks_types::{QueryExecutionId, UniqueId};
-use std::sync::Arc;
+use std::{num::NonZeroU64, sync::Arc};
 
 #[derive(Clone)]
 pub struct NativeQueryContextRuntime {
     memory_authority: Arc<MemoryAuthority>,
+    query_work_limit: Option<NonZeroU64>,
     #[cfg(novarocks_dev_controls)]
     test_controls: Option<Arc<crate::test_controls::NativeTestControls>>,
     #[cfg(novarocks_dev_controls)]
@@ -46,12 +47,37 @@ impl NativeQueryContextRuntime {
     pub fn new(memory_authority: Arc<MemoryAuthority>) -> Self {
         Self {
             memory_authority,
+            query_work_limit: None,
             #[cfg(novarocks_dev_controls)]
             test_controls: None,
             #[cfg(novarocks_dev_controls)]
             observation_controls: None,
         }
     }
+    pub(crate) fn with_query_work_limit(mut self, limit: Option<NonZeroU64>) -> Self {
+        self.query_work_limit = limit;
+        self
+    }
+
+    fn effective_work_limit(
+        &self,
+        session: Option<i64>,
+    ) -> Result<Option<NonZeroU64>, NativeTaskAdmissionError> {
+        let Some(node) = self.query_work_limit else {
+            return Ok(None);
+        };
+        let effective = if let Some(raw) = session {
+            let request = u64::try_from(raw)
+                .ok()
+                .and_then(NonZeroU64::new)
+                .ok_or(NativeTaskAdmissionError::InvalidLimit(raw))?;
+            node.min(request)
+        } else {
+            node
+        };
+        Ok(Some(effective))
+    }
+
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_controls(
         mut self,
@@ -85,13 +111,14 @@ impl NativeQueryContextRuntime {
         execution: QueryExecutionId,
         limit: Option<i64>,
     ) -> Result<Arc<QueryContext>, NativeTaskAdmissionError> {
-        self.establish_resources(execution, limit, |authority| {
+        self.establish_resources(execution, limit, |authority, effective| {
             use novarocks_memory::{AccountKind, ExternalRef};
             let query = execution.query_id();
-            let account = authority.create_account(
-                AccountKind::Work,
-                ExternalRef::new(query.high() as u64, query.low() as u64),
-            )?;
+            let external = ExternalRef::new(query.high() as u64, query.low() as u64);
+            let account = match effective {
+                Some(cap) => authority.create_governed_work(external, cap)?,
+                None => authority.create_account(AccountKind::Work, external)?,
+            };
             Ok(
                 QueryMemoryBinding::try_new(execution, authority.clone(), account)
                     .expect("fixture created this account on the current authority"),
@@ -105,8 +132,8 @@ impl NativeQueryContextRuntime {
         limit: Option<i64>,
         issuer: &novarocks_worker::InstanceWorkIssuer,
     ) -> Result<Arc<QueryContext>, NativeTaskAdmissionError> {
-        self.establish_resources(execution, limit, |authority| {
-            issuer.open_query_memory_binding(authority)
+        self.establish_resources(execution, limit, |authority, effective| {
+            issuer.open_query_memory_binding(authority, effective)
         })
     }
 
@@ -116,8 +143,10 @@ impl NativeQueryContextRuntime {
         limit: Option<i64>,
         open: impl FnOnce(
             &Arc<MemoryAuthority>,
+            Option<NonZeroU64>,
         ) -> Result<QueryMemoryBinding, novarocks_memory::CapacityError>,
     ) -> Result<Arc<QueryContext>, NativeTaskAdmissionError> {
+        let effective = self.effective_work_limit(limit)?;
         let query = execution.query_id();
         let tracker = MemTracker::new_child(
             mem_tracker::query_tracker_label(query.high(), query.low()),
@@ -128,10 +157,12 @@ impl NativeQueryContextRuntime {
                 .install_limit_once(limit)
                 .map_err(NativeTaskAdmissionError::Limit)?;
         }
-        let memory = open(&self.memory_authority).map_err(|error| {
+        let memory = open(&self.memory_authority, effective).map_err(|error| {
             NativeTaskAdmissionError::MemoryAccount(QueryMemoryAccountError::Capacity(error))
         })?;
-        if let Some(limit) = limit {
+        if effective.is_none()
+            && let Some(limit) = limit
+        {
             let bytes =
                 u64::try_from(limit).map_err(|_| NativeTaskAdmissionError::InvalidLimit(limit))?;
             memory.account().install_policy(bytes, LimitDimension::Work);
@@ -148,10 +179,22 @@ impl NativeQueryContextRuntime {
         context: &QueryContext,
         limit: Option<i64>,
     ) -> Result<(), NativeTaskAdmissionError> {
+        if let Some(request) = limit
+            && let Some(effective) = self.effective_work_limit(Some(request))?
+            && let Some(expected) = context.memory_binding().account().work_limit_bytes()
+            && effective.get() != expected
+        {
+            return Err(NativeTaskAdmissionError::WorkLimitMismatch {
+                expected,
+                actual: effective.get(),
+            });
+        }
         context
             .validate_task_limit(limit)
             .map_err(NativeTaskAdmissionError::Limit)?;
-        if let Some(limit) = limit {
+        if self.query_work_limit.is_none()
+            && let Some(limit) = limit
+        {
             let bytes =
                 u64::try_from(limit).map_err(|_| NativeTaskAdmissionError::InvalidLimit(limit))?;
             context
@@ -212,6 +255,7 @@ impl NativeQueryContextRuntime {
 pub(crate) enum NativeTaskAdmissionError {
     Limit(novarocks_execution::runtime::mem_tracker::MemTrackerLimitInstallError),
     InvalidLimit(i64),
+    WorkLimitMismatch { expected: u64, actual: u64 },
     MemoryAccount(QueryMemoryAccountError),
     Binding(QueryMemoryBindingError),
 }
@@ -220,7 +264,13 @@ impl std::fmt::Display for NativeTaskAdmissionError {
         match self {
             Self::Limit(error) => error.fmt(f),
             Self::InvalidLimit(limit) => {
-                write!(f, "query memory limit must not be negative: {limit}")
+                write!(f, "invalid query memory limit {limit}")
+            }
+            Self::WorkLimitMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "Task resolved query memory limit {actual} differs from the original {expected}"
+                )
             }
             Self::MemoryAccount(error) => error.fmt(f),
             Self::Binding(error) => error.fmt(f),
@@ -233,7 +283,7 @@ impl std::error::Error for NativeTaskAdmissionError {
             Self::Limit(error) => Some(error),
             Self::MemoryAccount(error) => Some(error),
             Self::Binding(error) => Some(error),
-            Self::InvalidLimit(_) => None,
+            Self::InvalidLimit(_) | Self::WorkLimitMismatch { .. } => None,
         }
     }
 }
@@ -245,7 +295,7 @@ impl novarocks_execution_contract::failure::FailureProjection for NativeTaskAdmi
             Self::MemoryAccount(error) => error.failure_fact(),
             Self::Binding(error) => error.failure_fact(),
             // 830 and 831 are retired and must not be reused (MissingTracker, MissingBinding).
-            Self::InvalidLimit(_) => FailureFact::new(
+            Self::InvalidLimit(_) | Self::WorkLimitMismatch { .. } => FailureFact::new(
                 FailureClass::Invariant,
                 FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(832).unwrap()),
             ),

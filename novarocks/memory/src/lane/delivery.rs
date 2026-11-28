@@ -27,7 +27,7 @@ const BYTES: u64 = COMMITTED - 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeliveryError {
-    RecordsExhausted,
+    RecordsExhausted { limit: u32 },
     RecordStorageUnavailable,
     BindingUnavailable,
     WorkStopped,
@@ -39,7 +39,7 @@ pub enum DeliveryError {
 impl fmt::Display for DeliveryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::RecordsExhausted => "ordinary delivery record capacity is exhausted",
+            Self::RecordsExhausted { .. } => "ordinary delivery record capacity is exhausted",
             Self::RecordStorageUnavailable => "ordinary delivery record storage is unavailable",
             Self::BindingUnavailable => "ordinary delivery scope cannot be installed",
             Self::WorkStopped => "ordinary delivery Work no longer accepts production",
@@ -339,7 +339,9 @@ impl DeliveryStore {
         let index = match reusable {
             Some(index) => index,
             None if control.published == self.capacity => {
-                return Err(DeliveryError::RecordsExhausted);
+                return Err(DeliveryError::RecordsExhausted {
+                    limit: self.capacity,
+                });
             }
             None => {
                 let index = control.published;
@@ -550,7 +552,7 @@ mod tests {
         }
         assert!(matches!(
             store.acquire(&b),
-            Err(DeliveryError::RecordsExhausted)
+            Err(DeliveryError::RecordsExhausted { .. })
         ));
         unsafe {
             store.retain(b_group.reference);
@@ -560,7 +562,7 @@ mod tests {
         assert_eq!(b.committed_bytes(), 608);
         assert!(matches!(
             store.acquire(&b),
-            Err(DeliveryError::RecordsExhausted)
+            Err(DeliveryError::RecordsExhausted { .. })
         ));
 
         let original = retained.pop().unwrap();
@@ -624,7 +626,7 @@ pub(crate) fn delivery_release_racing_commit() {
     // Both record generations are still held by their originals.
     assert!(matches!(
         store.acquire(&work),
-        Err(DeliveryError::RecordsExhausted)
+        Err(DeliveryError::RecordsExhausted { .. })
     ));
     unsafe { store.resolve(first_ref).commit(0).unwrap() };
     drop(first);

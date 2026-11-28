@@ -97,6 +97,7 @@ pub struct BackendServerConfig {
     /// authority: a capacity bound belongs to the process, and a role that
     /// could mint its own would be governing a budget nobody else can see.
     pub memory_authority: Arc<MemoryAuthority>,
+    pub query_work_limit: Option<std::num::NonZeroU64>,
     pub native_transport: BackendNativeTransport,
     /// Exact FE native ingress used exclusively for authenticated membership announce.
     pub frontend_endpoint: NativeEndpoint,
@@ -416,6 +417,7 @@ struct BackendExecutionRuntimeInput {
     exchange_flow_limits: ExchangeFlowLimits,
     function_set: Arc<SealedExecutionFunctionSet>,
     memory_authority: Arc<MemoryAuthority>,
+    query_work_limit: Option<std::num::NonZeroU64>,
 }
 
 impl BackendExecutionRuntimeInput {
@@ -429,7 +431,13 @@ impl BackendExecutionRuntimeInput {
             exchange_flow_limits: ExchangeFlowLimits::default(),
             function_set,
             memory_authority,
+            query_work_limit: None,
         }
+    }
+
+    fn with_query_work_limit(mut self, limit: Option<std::num::NonZeroU64>) -> Self {
+        self.query_work_limit = limit;
+        self
     }
 
     fn with_exchange_flow_limits(mut self, limits: ExchangeFlowLimits) -> Self {
@@ -466,6 +474,7 @@ fn compose_backend_application_services(
         exchange_flow_limits,
         function_set,
         memory_authority,
+        query_work_limit,
     } = execution;
     let execution_runtime = Arc::new(
         ExecutionRuntime::new_with_exchange_flow_limits(
@@ -507,7 +516,8 @@ fn compose_backend_application_services(
     // its monotonic clock, routed to the real execution owners.
     let runtime_filter_factory = NativeRuntimeFilterParticipantFactory::new(data_runtime.clone());
     let queries =
-        crate::native_query_context::NativeQueryContextRuntime::new(Arc::clone(&memory_authority));
+        crate::native_query_context::NativeQueryContextRuntime::new(Arc::clone(&memory_authority))
+            .with_query_work_limit(query_work_limit);
     #[cfg(novarocks_dev_controls)]
     let queries = match test_session {
         Some(session) => queries.with_test_controls(Some(session.native.clone())),
@@ -899,6 +909,7 @@ impl BackendApplicationHost {
             native_compatibility_id,
             function_set,
             memory_authority,
+            query_work_limit,
             native_transport,
             frontend_endpoint,
             announce_interval,
@@ -1081,7 +1092,8 @@ impl BackendApplicationHost {
                 function_set,
                 memory_authority,
             )
-            .with_exchange_flow_limits(exchange_flow_limits),
+            .with_exchange_flow_limits(exchange_flow_limits)
+            .with_query_work_limit(query_work_limit),
             native_compatibility_id,
             result_retained_limits,
             result_retained_budget,
@@ -1550,6 +1562,7 @@ mod tests {
             test_session: None,
             memory_authority: novarocks_native_adapter::backend_test_support::test_memory_authority(
             ),
+            query_work_limit: None,
             bind_host: "127.0.0.1".to_string(),
             grpc_port,
             control_grpc_port,
