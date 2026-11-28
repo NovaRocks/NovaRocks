@@ -17,7 +17,7 @@
 
 //! Allocation-local ordinary delivery facts.
 use super::{ATTRIBUTION_TOKEN_BYTES, tls};
-use crate::lane::delivery::DELIVERY_STORE;
+use crate::lane::delivery::{DELIVERY_STORE, RECORD_CAPACITY};
 use crate::lane::{DeliveryError, RecordRef};
 use std::alloc::Layout;
 
@@ -26,11 +26,14 @@ const MIXED: u32 = 1 << 30;
 const EXTRA_DELIVERED: u32 = 1 << 29;
 const FORMAT: u32 = ORDINARY | MIXED | EXTRA_DELIVERED;
 const MIXED_FORMAT: u32 = ORDINARY | MIXED;
-const INDEX: u32 = (1 << 16) - 1;
+// The intervening bits stay zero and keep non-delivery sentinels distinct.
+const INDEX_MASK: u32 = (1 << 20) - 1;
 const EXTRA_BYTES: usize = 16;
 pub(super) const MIXED_TOKEN_BYTES: usize = ATTRIBUTION_TOKEN_BYTES + EXTRA_BYTES;
 
 const _: () = assert!(crate::lane::MAX_RECORDS <= EXTRA_DELIVERED);
+const _: () = assert!(RECORD_CAPACITY <= INDEX_MASK + 1);
+const _: () = assert!(INDEX_MASK & FORMAT == 0);
 const _: () = assert!(size_of::<RecordRef>() == ATTRIBUTION_TOKEN_BYTES);
 
 struct RestoreDelivery(RecordRef);
@@ -79,7 +82,7 @@ impl DeliveryFooter {
     /// Caller retains the original allocation and supplies its exact layout.
     pub(super) unsafe fn read(base: RecordRef, tail: *const u8) -> Option<Self> {
         let format = base.index & FORMAT;
-        if base.index & !(FORMAT | INDEX) != 0
+        if base.index & !(FORMAT | INDEX_MASK) != 0
             || !matches!(format, ORDINARY | MIXED_FORMAT | FORMAT)
         {
             return None;
@@ -312,5 +315,47 @@ pub(super) unsafe fn release(footer: DeliveryFooter, user_size: usize) {
             DELIVERY_STORE.adjust(source, -(bytes as i64), true);
             DELIVERY_STORE.release(source);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delivery_footer_preserves_wide_indices_and_layout() {
+        let original = RecordRef {
+            index: 0x000f_ffff,
+            generation: 1,
+        };
+        let source = RecordRef {
+            index: 0x000f_fffe,
+            generation: 2,
+        };
+        let user = Layout::from_size_align(1024, 64).unwrap();
+        let mut bytes = [0_u8; MIXED_TOKEN_BYTES];
+        let tail = bytes.as_mut_ptr();
+        let basic = DeliveryFooter::basic(original);
+        let mixed = |extra_delivered| DeliveryFooter {
+            original,
+            growth: Some(Growth {
+                source,
+                prefix: user.size() / 2,
+                extra_delivered,
+            }),
+        };
+        for footer in [basic, mixed(false), mixed(true)] {
+            // SAFETY: enough writable bytes for each footer. Write initializes
+            // the base and any extension the reader will use.
+            let decoded = unsafe {
+                footer.write(tail);
+                DeliveryFooter::read(RecordRef::read(tail), tail).unwrap()
+            };
+            assert_eq!(decoded.layout(user), footer.layout(user));
+            assert_eq!(decoded.parts(user.size()), footer.parts(user.size()));
+        }
+        // SAFETY: the initialized storage also covers a potential extension.
+        assert!(unsafe { DeliveryFooter::read(RecordRef::NONE, tail) }.is_none());
+        assert!(unsafe { DeliveryFooter::read(RecordRef::SHADOW, tail) }.is_none());
     }
 }

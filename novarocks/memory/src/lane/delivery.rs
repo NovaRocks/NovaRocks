@@ -241,9 +241,9 @@ impl DeliveryRecord {
 
 const SLOTS: usize = if cfg!(loom) { 4 } else { 256 };
 const SEGMENTS: usize = if cfg!(loom) { 2 } else { 256 };
-const CAPACITY: u32 = (SLOTS * SEGMENTS) as u32;
+pub(crate) const RECORD_CAPACITY: u32 = (SLOTS * SEGMENTS) as u32;
 type Segment = [DeliveryRecord; SLOTS];
-const FREE_WORDS: usize = (CAPACITY as usize).div_ceil(u64::BITS as usize);
+const FREE_WORDS: usize = (RECORD_CAPACITY as usize).div_ceil(u64::BITS as usize);
 
 /// A bounded-prefix observation. Allocator threads can release backing while
 /// this sample is in progress.
@@ -509,7 +509,7 @@ impl Drop for GroupOwner<'_> {
 }
 
 #[cfg(not(loom))]
-pub(crate) static DELIVERY_STORE: DeliveryStore = DeliveryStore::new(CAPACITY);
+pub(crate) static DELIVERY_STORE: DeliveryStore = DeliveryStore::new(RECORD_CAPACITY);
 
 /// Started by the original producer before any ordinary allocation.
 #[cfg(not(loom))]
