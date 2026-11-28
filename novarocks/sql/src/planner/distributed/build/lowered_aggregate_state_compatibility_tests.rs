@@ -286,6 +286,7 @@ fn nested_type(child_nullable: bool, origin: &str) -> ValueType {
 fn assert_original_root_widening(
     view: &OriginalEmissionView<'_>,
     original: &ValueType,
+    expected_state: &ValueType,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ContractLoweringError> {
     let partial = original_aggregate(
@@ -496,31 +497,33 @@ fn assert_original_root_widening(
         },
     )?;
     assert_eq!((producers, streams), (1, 1));
-    let mut state = original.clone();
-    state = state.with_nullable(true).unwrap();
     assert_eq!(
-        final_entry
+        &final_entry
             .source
             .binding
             .merge_state
             .as_ref()
             .unwrap()
             .intermediate_type,
-        state
+        expected_state
     );
-    assert_eq!(final_entry.source.binding.function.result_type, state);
+    assert_eq!(
+        &final_entry.source.binding.function.result_type,
+        expected_state
+    );
     Ok(())
 }
 
 #[test]
-fn state_compat_min_preserves_nested_metadata_beyond_root_nullable() {
+fn state_compat_preserves_nested_count_input_and_min_varchar_state() {
     let nested = nested_type(true, "original");
-    let source = typed_chain("min", nested.clone(), true);
-    let (result, calls) = observe_original_min(&source, &Control::default(), |view, work| {
-        assert_original_root_widening(&view, &nested, work)
+    let source = typed_chain("count", nested.clone(), true);
+    let state = ValueType::new(DataType::Int64, false);
+    let (result, calls) = observe_original_aggregate(&source, &Control::default(), |view, work| {
+        assert_original_root_widening(&view, &nested, &state, work)
     });
     assert_eq!(calls, 1);
-    assert_min_carrier_refusal(result);
+    assert!(result.is_ok(), "{:?}", result.err());
 
     let original = ValueType::new(DataType::Utf8, false);
     let source = typed_chain("min", original.clone(), true);
