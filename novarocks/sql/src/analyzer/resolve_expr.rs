@@ -4031,6 +4031,9 @@ pub(super) fn resolve_aggregate_function_call_with_order(
         if matches!(
             error,
             novarocks_functions::FunctionBindingError::UnavailableImplementation(_)
+                | novarocks_functions::FunctionBindingError::ValueType(
+                    novarocks_type_contract::ValueTypeError::TooDeep
+                )
         ) {
             return AnalyzeError::function_binding(error).at_type_mismatch(span);
         }
@@ -5097,7 +5100,7 @@ mod tests {
                     )
                     .unwrap();
                     assert_eq!(arena.value_type(scalar), &expected);
-                    assert!(crate::optimizer::scalar_expr::can_fail(&arena, scalar));
+                    assert!(arena.effects(scalar).may_raise_data());
                     let rebuilt = crate::planner::optimizer_bridge::scalar::materialize_exprs(
                         &arena,
                         &[scalar],
@@ -5228,7 +5231,7 @@ mod tests {
         let scalar =
             crate::planner::optimizer_bridge::scalar::intern_typed(&mut arena, &actual, &control)
                 .unwrap();
-        assert!(crate::optimizer::scalar_expr::can_fail(&arena, scalar));
+        assert!(arena.effects(scalar).may_raise_data());
         let rebuilt =
             crate::planner::optimizer_bridge::scalar::materialize_exprs(&arena, &[scalar]);
         for expression in [&actual, &rebuilt[0]] {
@@ -5866,38 +5869,23 @@ mod tests {
             arguments[0].value_type.logical_type(),
             novarocks_type_contract::ValueLogicalType::Json
         );
-        let selected = crate::functions::aggregate_selection(binding);
-        match &selected.intermediate_type.data_type() {
-            DataType::List(item) => {
-                assert!(item.metadata().as_arc().is_none());
-                assert_eq!(
-                    selected
-                        .intermediate_type
-                        .value_type()
-                        .child_type_at(0)
-                        .unwrap()
-                        .domain(),
-                    arguments[0].value_type.value_type().domain()
-                );
-            }
-            DataType::Struct(fields) => {
-                let DataType::List(item) = fields[0].data_type() else {
-                    panic!("expected update channel List");
-                };
-                assert!(item.metadata().as_arc().is_none());
-                assert_eq!(
-                    selected
-                        .intermediate_type
-                        .value_type()
-                        .child_type_at(0)
-                        .unwrap()
-                        .child_type_at(0)
-                        .unwrap()
-                        .domain(),
-                    arguments[0].value_type.value_type().domain()
-                );
-            }
-            _ => panic!("unexpected ARRAY_AGG intermediate type"),
+        if binding.logical_argument_count == binding.selected.argument_types.len() {
+            let state = binding.selected.aggregate.as_ref().unwrap();
+            let DataType::List(item) = state.intermediate_type.data_type() else {
+                panic!("expected mergeable List state");
+            };
+            assert!(item.metadata().as_arc().is_none());
+            assert_eq!(
+                state
+                    .intermediate_type
+                    .value_type()
+                    .child_type_at(0)
+                    .unwrap()
+                    .domain(),
+                arguments[0].value_type.value_type().domain(),
+            );
+        } else {
+            assert!(binding.selected.aggregate.is_none());
         }
     }
 

@@ -279,6 +279,43 @@ impl fmt::Debug for NativeTaskExecutionHost {
 type NativeInboundCloseFacts =
     Arc<Mutex<Option<Box<[novarocks_execution_contract::ExchangeStreamClose]>>>>;
 
+#[cfg(novarocks_dev_controls)]
+fn drop_content_apply_insert(
+    controls: &crate::test_controls::NativeTestControls,
+    identity: TaskIdentity,
+    task_key: UniqueId,
+    driver_id: i32,
+) -> novarocks_execution::runtime::task::ExecutionResult<bool> {
+    let evidence = |detail: String| {
+        novarocks_functions::KernelFailure::Internal(novarocks_functions::KernelDiagnostic::new(
+            &format!("ContentApply test control: {detail}"),
+        ))
+    };
+    let Some(scope) = controls
+        .claim_task(
+            novarocks_failpoint::QueryLifecycleFaultKind::MvContentApplyDropInsert,
+            identity,
+            false,
+        )
+        .map_err(evidence)?
+    else {
+        return Ok(false);
+    };
+    scope.record_hit().map_err(evidence)?;
+    eprintln!(
+        "{} execution_id={}:{}:{} driver_id={} task_key={:x}:{:x} token={}",
+        novarocks_failpoint::observation_marker::MV_CONTENT_APPLY_INSERT_DROPPED,
+        scope.execution_id.query_id().high(),
+        scope.execution_id.query_id().low(),
+        scope.execution_id.attempt_id().get(),
+        driver_id,
+        task_key.high(),
+        task_key.low(),
+        scope.token,
+    );
+    Ok(true)
+}
+
 /// One task's execution-side state, from `install_receiver` to
 /// `remove_receiver`.
 struct TaskRuntime {
@@ -1148,6 +1185,10 @@ impl NativeTaskExecutionHost {
             context = context.with_join_build_control(Some(Arc::new(
                 crate::join_build_test_control::JoinBuildHold::new(identity, Arc::clone(controls)),
             )));
+            let controls = Arc::clone(controls);
+            context = context.with_content_apply_insert_control(Arc::new(move |driver_id| {
+                drop_content_apply_insert(&controls, identity, descriptor_task_key, driver_id)
+            }));
         }
         #[cfg(novarocks_dev_controls)]
         if let Some(observations) = self.queries.observation_controls()
@@ -2379,6 +2420,12 @@ fn validate_native_strict_inputs(
         .filter(|close| strict_nodes.contains(&close.stream.destination_node()))
     {
         if !matches!(close.disposition, ExchangeCloseDisposition::Consumed { .. }) {
+            tracing::warn!(
+                task = %descriptor.identity(),
+                stream = ?close.stream,
+                disposition = ?close.disposition,
+                "required inbound exchange stream was not consumed"
+            );
             return Err(ExecutionFailure::from_domain(
                 NativeInboundCloseFailure::StrictWithdrawn(close.stream),
             ));
@@ -6303,9 +6350,6 @@ pub(crate) mod tests {
             Ok(())
         }
         fn before_allocation(&mut self, _: std::alloc::Layout) -> Result<(), Self::Error> {
-            Ok(())
-        }
-        fn before_type_scratch(&mut self, _: usize) -> Result<(), Self::Error> {
             Ok(())
         }
         fn before_metadata_verification(&mut self, _: &[u8]) -> Result<(), Self::Error> {
@@ -10258,8 +10302,7 @@ pub(crate) mod tests {
                 )
                 .unwrap();
             let old = authored.types.as_ref().unwrap();
-            let roots = old.value_types.len().checked_add(old.fields.len()).unwrap();
-            let limits = TypeProjectionLimits::for_validated_source_root_count(roots).unwrap();
+            let limits = TypeProjectionLimits::INPUT_DERIVED;
             let original = decode_type_table_pure(old, limits, &Unbounded).unwrap();
             let fresh = old
                 .value_types
@@ -10292,10 +10335,7 @@ pub(crate) mod tests {
             let encoded = encode_borrowed_type_table_associated_sources_pure_in(
                 &values,
                 &fields,
-                TypeProjectionLimits::for_validated_source_root_count(
-                    roots.checked_add(1).unwrap(),
-                )
-                .unwrap(),
+                TypeProjectionLimits::INPUT_DERIVED,
                 &mut encode,
             )
             .unwrap()

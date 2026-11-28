@@ -55,11 +55,40 @@ fn ordered_right_rand_skips_left_null_and_both_instances_keep_independent_batche
         &program,
         Arc::new(Float64Array::from(vec![None; 6])),
         Arc::new(Float64Array::from(vec![None; 6])),
-        vec![None, Some(false), None, None, Some(true), None],
+        vec![
+            Some(true),
+            Some(false),
+            Some(true),
+            None,
+            Some(true),
+            Some(true),
+        ],
     );
     let rows = [1, 4];
     let selection = Selection::try_sparse(6, &rows).unwrap();
     let mut evaluator = ordered_instance(&program);
+    let empty = Selection::try_sparse(6, &[]).unwrap();
+    let (_, empty_calls) = observe_calls(|| {
+        evaluator
+            .evaluate(
+                EvaluationInput::Batch {
+                    batch: &input,
+                    source: None,
+                },
+                ScalarInvocationScope::new(empty, empty),
+                ScalarInvocationActivation::ValidateOnly,
+                &Control,
+                &mut PassThroughCallHost,
+            )
+            .unwrap()
+    });
+    assert!(
+        empty_calls
+            .iter()
+            .all(|call| !matches!(call, LeafCallObservation::Rows { .. }))
+    );
+    assert!(evaluator.instances.is_empty());
+
     let (output, calls) = observe_calls(|| {
         evaluator
             .evaluate(

@@ -19,10 +19,7 @@
 use crate::{
     column_id::ColumnId,
     compiler::SqlCompileError,
-    optimizer::{
-        scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNode},
-        scalar_expr,
-    },
+    optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNode},
 };
 use novarocks_functions::{ConstantError, ConstantValue};
 use novarocks_type_contract::{
@@ -221,12 +218,9 @@ fn normalize_inner(
                         "or"
                     };
                     work.flush()?;
-                    let can_commute = [*left, *right].into_iter().all(|operand| {
-                        !scalar_expr::can_fail(arena, operand)
-                            && !scalar_expr::contains_non_replica_deterministic_function(
-                                arena, operand,
-                            )
-                    });
+                    let can_commute = [*left, *right]
+                        .into_iter()
+                        .all(|operand| arena.effects(operand).can_skip_for_earlier_filter());
                     work.flush()?;
                     let order = if can_commute {
                         NormArgumentOrder::Multiset

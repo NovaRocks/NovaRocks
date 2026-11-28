@@ -423,23 +423,8 @@ impl BinaryOperatorOwner {
             } else {
                 FunctionIntrinsicRowError::NoRowError
             }
-        } else if matches!(
-            self.operator,
-            OperatorFunction::Equal | OperatorFunction::NotEqual
-        ) {
-            let [
-                FunctionArgumentType::Value(left),
-                FunctionArgumentType::Value(right),
-            ] = input.selected.argument_types.as_ref()
-            else {
-                return Err(FunctionBindingError::NoMatchingOverload);
-            };
-            match composite_comparison_recipe(self.operator, [left, right], control)? {
-                Some(recipe) if recipe.may_raise_row_error() => FunctionIntrinsicRowError::MayRaise,
-                _ => FunctionIntrinsicRowError::NoRowError,
-            }
         } else {
-            base.own_row_error
+            self.static_scalar_row_error_observed(input.selected, control)?
         };
         Ok(CallEffects {
             value_stability: base.value_stability,
@@ -595,6 +580,45 @@ impl FunctionBindingResolver for BinaryOperatorOwner {
 }
 
 impl PureFunctionMetadataOwner for BinaryOperatorOwner {
+    fn static_scalar_row_error_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        control: &dyn PureCompileControl,
+    ) -> Result<FunctionIntrinsicRowError, FunctionBindingError> {
+        let own_row_error = if self.operator.arithmetic().is_some()
+            && self.internal_wide
+            && &selected.overload == self.declared_overload(WIDE_ARITHMETIC_PATTERN)?
+        {
+            if matches!(&selected.result_type, FunctionResultType::Scalar(result)
+                if matches!(result.data_type(), DataType::Decimal256(..)))
+            {
+                FunctionIntrinsicRowError::MayRaise
+            } else {
+                FunctionIntrinsicRowError::NoRowError
+            }
+        } else if matches!(
+            self.operator,
+            OperatorFunction::Equal | OperatorFunction::NotEqual
+        ) {
+            let [
+                FunctionArgumentType::Value(left),
+                FunctionArgumentType::Value(right),
+            ] = selected.argument_types.as_ref()
+            else {
+                return Err(FunctionBindingError::NoMatchingOverload);
+            };
+            match composite_comparison_recipe(self.operator, [left, right], control)? {
+                Some(recipe) if recipe.may_raise_row_error() => FunctionIntrinsicRowError::MayRaise,
+                _ => FunctionIntrinsicRowError::NoRowError,
+            }
+        } else {
+            self.declaration
+                .effect_declaration(&selected.overload)?
+                .own_row_error
+        };
+        Ok(own_row_error)
+    }
+
     fn binding_resolver_owner(self: Arc<Self>) -> FunctionBindingResolverOwner {
         FunctionBindingResolverOwner::borrowed_binary_operator(self)
     }

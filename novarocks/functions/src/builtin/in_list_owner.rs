@@ -285,6 +285,33 @@ impl FunctionBindingResolver for InListOwner {
 }
 
 impl PureFunctionMetadataOwner for InListOwner {
+    fn static_scalar_data_effects_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        control: &dyn PureCompileControl,
+    ) -> Result<(FunctionIntrinsicRowError, bool), FunctionBindingError> {
+        let [
+            FunctionArgumentType::Value(probe),
+            FunctionArgumentType::CandidateGroup { element_type },
+        ] = selected.argument_types.as_ref()
+        else {
+            return Err(FunctionBindingError::NoMatchingOverload);
+        };
+        let (_, effects) =
+            crate::native_inlist::candidate_group_profile(probe, element_type, control).map_err(
+                |error| match error.control_error() {
+                    Some(error) => FunctionBindingError::Control(error),
+                    None => FunctionBindingError::NoMatchingOverload,
+                },
+            )?;
+        let row_error = if effects.may_raise_row_error {
+            FunctionIntrinsicRowError::MayRaise
+        } else {
+            FunctionIntrinsicRowError::NoRowError
+        };
+        Ok((row_error, effects.may_raise_invocation_data))
+    }
+
     fn binding_resolver_owner(self: Arc<Self>) -> FunctionBindingResolverOwner {
         FunctionBindingResolverOwner::borrowed_membership(self)
     }

@@ -112,7 +112,8 @@ pub(crate) struct SpjgDescriptor {
     pub table: TableDef,
     /// Scan output columns: ColumnId -> base column binding.
     pub scan_columns: Vec<OutputColumn>,
-    /// All conjuncts below the aggregate (scan predicates + filter, CNF-split).
+    /// Predicates below the aggregate. A single-table shape retains scan
+    /// predicates first, then each Filter's conjuncts in execution order.
     pub predicates: Vec<ScalarId>,
     pub aggregate: Option<SpjgAggregate>,
     /// Visible outputs in order (the subtree's output schema).
@@ -612,7 +613,7 @@ fn peel_join_spine_memo(
         filters.push(f.predicate);
         n = first_logical_expr(memo, *n.children.first()?)?;
     }
-    let result = match &n.op {
+    let shape = match &n.op {
         Operator::LogicalScan(scan) => {
             predicates.extend(scan.predicates.iter().copied());
             Some((scan.clone(), None))
@@ -646,10 +647,8 @@ fn peel_join_spine_memo(
         }
         _ => None,
     }?;
-    for filter in filters.into_iter().rev() {
-        scalar_expr::split_conjuncts(&memo.scalars, filter, predicates);
-    }
-    Some(result)
+    append_filter_conjuncts(&memo.scalars, filters, predicates);
+    Some(shape)
 }
 
 fn peel_filter_scan_memo(
@@ -658,8 +657,9 @@ fn peel_filter_scan_memo(
     predicates: &mut Vec<ScalarId>,
 ) -> Option<JoinInput> {
     let mut n = node.clone();
+    let mut filters = Vec::new();
     while let Operator::LogicalFilter(f) = &n.op {
-        scalar_expr::split_conjuncts(&memo.scalars, f.predicate, predicates);
+        filters.push(f.predicate);
         n = first_logical_expr(memo, *n.children.first()?)?;
     }
     let Operator::LogicalScan(scan) = &n.op else {
@@ -669,6 +669,7 @@ fn peel_filter_scan_memo(
         return None;
     }
     predicates.extend(scan.predicates.iter().copied());
+    append_filter_conjuncts(&memo.scalars, filters, predicates);
     Some(JoinInput {
         table: scan.table.clone(),
         scan_columns: scan.columns.clone(),
@@ -676,9 +677,8 @@ fn peel_filter_scan_memo(
 }
 
 /// Peel a left-deep inner-join spine (or a bare scan) at the bottom of the
-/// SPJG shape. On entry `node` is the operator directly below the filter
-/// chain. Returns the driving (left-deep first) scan and an optional
-/// `JoinShape` describing every additional inner-join input. Predicates pushed
+/// SPJG shape, including its enclosing filter chain. Returns the driving scan
+/// and the optional join shape. Predicates pushed
 /// onto join inputs and residual (non-equi) join conjuncts are appended to
 /// `predicates` (the descriptor keeps a single flat predicate list). Rejects
 /// any non-`Inner` join kind, a right child that is not `Filter*->Scan`, and
@@ -697,57 +697,56 @@ fn peel_join_spine_opt<'a>(
             .first()
             .ok_or_else(|| "filter without child in MV rewrite join spine".to_string())?;
     }
-    let result =
-        match &n.op {
-            Operator::LogicalScan(scan) => {
-                predicates.extend(scan.predicates.iter().copied());
-                Ok((scan, None))
+    match &n.op {
+        Operator::LogicalScan(scan) => {
+            predicates.extend(scan.predicates.iter().copied());
+            append_filter_conjuncts(arena, filters, predicates);
+            Ok((scan, None))
+        }
+        Operator::LogicalJoin(join) => {
+            if join.join_type != JoinKind::Inner {
+                return Err(format!(
+                    "unsupported join kind for MV rewrite: {:?}",
+                    join.join_type
+                ));
             }
-            Operator::LogicalJoin(join) => {
-                if join.join_type != JoinKind::Inner {
-                    return Err(format!(
-                        "unsupported join kind for MV rewrite: {:?}",
-                        join.join_type
-                    ));
-                }
-                let left = n.children.first().ok_or_else(|| {
-                    "inner join without left child in MV rewrite shape".to_string()
-                })?;
-                let right = n.children.get(1).ok_or_else(|| {
-                    "inner join without right child in MV rewrite shape".to_string()
-                })?;
+            let left = n
+                .children
+                .first()
+                .ok_or_else(|| "inner join without left child in MV rewrite shape".to_string())?;
+            let right = n
+                .children
+                .get(1)
+                .ok_or_else(|| "inner join without right child in MV rewrite shape".to_string())?;
 
-                // Left-deep: recurse the left spine; the right child must reduce to
-                // Filter*->Scan (one base input). A right-side join is rejected.
-                let (driving, left_joins) = peel_join_spine_opt(left, arena, predicates)?;
-                let right_input = peel_filter_scan_opt(right, arena, predicates)?;
+            // Left-deep: recurse the left spine; the right child must reduce to
+            // Filter*->Scan (one base input). A right-side join is rejected.
+            let (driving, left_joins) = peel_join_spine_opt(left, arena, predicates)?;
+            let right_input = peel_filter_scan_opt(right, arena, predicates)?;
 
-                let left_columns = join_left_column_ids(&driving.columns, left_joins.as_ref());
-                let right_columns = column_id_set(&right_input.scan_columns);
-                let (edges, residuals) =
-                    split_join_condition(arena, join.condition, &left_columns, &right_columns);
-                if edges.is_empty() {
-                    return Err("inner join without equi edge in MV rewrite shape".to_string());
-                }
-                predicates.extend(residuals);
-
-                let mut shape = left_joins.unwrap_or(JoinShape {
-                    inputs: Vec::new(),
-                    equi_edges: Vec::new(),
-                });
-                shape.inputs.push(right_input);
-                shape.equi_edges.extend(edges);
-                Ok((driving, Some(shape)))
+            let left_columns = join_left_column_ids(&driving.columns, left_joins.as_ref());
+            let right_columns = column_id_set(&right_input.scan_columns);
+            let (edges, residuals) =
+                split_join_condition(arena, join.condition, &left_columns, &right_columns);
+            if edges.is_empty() {
+                return Err("inner join without equi edge in MV rewrite shape".to_string());
             }
-            _ => Err(format!(
-                "not an SPJG base shape: unexpected node {:?}",
-                std::mem::discriminant(&n.op)
-            )),
-        }?;
-    for filter in filters.into_iter().rev() {
-        scalar_expr::split_conjuncts(arena, filter, predicates);
+            predicates.extend(residuals);
+
+            let mut shape = left_joins.unwrap_or(JoinShape {
+                inputs: Vec::new(),
+                equi_edges: Vec::new(),
+            });
+            shape.inputs.push(right_input);
+            shape.equi_edges.extend(edges);
+            append_filter_conjuncts(arena, filters, predicates);
+            Ok((driving, Some(shape)))
+        }
+        _ => Err(format!(
+            "not an SPJG base shape: unexpected node {:?}",
+            std::mem::discriminant(&n.op)
+        )),
     }
-    Ok(result)
 }
 
 /// Peel one join input's `Filter*->Scan`, pushing its predicates into
@@ -758,8 +757,9 @@ fn peel_filter_scan_opt(
     predicates: &mut Vec<ScalarId>,
 ) -> Result<JoinInput, String> {
     let mut n = node;
+    let mut filters = Vec::new();
     while let Operator::LogicalFilter(f) = &n.op {
-        scalar_expr::split_conjuncts(arena, f.predicate, predicates);
+        filters.push(f.predicate);
         n = n
             .children
             .first()
@@ -772,10 +772,21 @@ fn peel_filter_scan_opt(
         ));
     };
     predicates.extend(scan.predicates.iter().copied());
+    append_filter_conjuncts(arena, filters, predicates);
     Ok(JoinInput {
         table: scan.table.clone(),
         scan_columns: scan.columns.clone(),
     })
+}
+
+fn append_filter_conjuncts(
+    arena: &ScalarArena,
+    filters: Vec<ScalarId>,
+    predicates: &mut Vec<ScalarId>,
+) {
+    for root in filters.into_iter().rev() {
+        scalar_expr::split_conjuncts(arena, root, predicates);
+    }
 }
 
 /// Split a join `ON` condition into equi-join edges (`col = col`) and residual
@@ -1692,6 +1703,51 @@ mod tests {
         assert_eq!(mem.predicates.len(), logical.predicates.len());
         assert!(mem.aggregate.is_none());
         assert_eq!(mem.outputs.len(), logical.outputs.len());
+    }
+
+    #[test]
+    fn single_table_predicates_follow_scan_and_filter_execution_order() {
+        use crate::analysis::BinOp;
+        use crate::planner::optimizer_bridge::scalar::intern_typed;
+
+        let a = col(1, "a");
+        let guard = |v| cmp(col_ref(&a), BinOp::Gt, int_lit(v));
+        let mut scan = scan(std::slice::from_ref(&a));
+        scan.predicates.push(guard(0));
+        let scan = LogicalPlanNode::new(LogicalPlanKind::scan(scan), vec![], None);
+        let filter = |predicate, input| {
+            LogicalPlanNode::new(
+                LogicalPlanKind::Filter(PlanFilterNode { predicate }),
+                vec![input],
+                None,
+            )
+        };
+        let plan = filter(
+            guard(3),
+            filter(
+                crate::common::binary_operator::test_operator(
+                    crate::common::BooleanOp::And,
+                    guard(1),
+                    guard(2),
+                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                ),
+                scan,
+            ),
+        );
+        let control = crate::optimizer::test_optimizer_control();
+        let expected = |arena: &mut ScalarArena| {
+            (0..=3)
+                .map(|v| intern_typed(arena, &guard(v), control).unwrap())
+                .collect::<Vec<_>>()
+        };
+
+        let (descriptor, mut arena) = descriptor_from_plan(&plan).unwrap();
+        assert_eq!(descriptor.predicates, expected(&mut arena));
+        let (mut memo, root) = memo_root(&plan);
+        let (descriptor, _) = SpjgDescriptor::from_memo(&root, &mut memo, control)
+            .unwrap()
+            .unwrap();
+        assert_eq!(descriptor.predicates, expected(&mut memo.scalars));
     }
 
     #[test]

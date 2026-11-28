@@ -1,6 +1,6 @@
 # 表达式层遗留面
 
-M06a-14 收回原清单中的表达式迁移项。运算符经共享定型选定目录重载，冻结包以原实参、效果与使用位置供 FE 常量求值和 BE 执行消费。词法绑定与首错合同见 [ADR-0279](../../adr/ADR-0279-argument-demand-preserves-sql-errors.md)，选型与转换分工见 [ADR-0244](../../adr/ADR-0244-operators-are-identified-catalogue-functions.md) 和 [ADR-0245](../../adr/ADR-0245-scalar-typing-finalizes-the-original-overload.md)。
+M06a-14 收回原清单中的表达式迁移项。运算符经共享定型选定目录重载，冻结包以原实参、效果与使用位置供 FE 常量求值和 BE 执行消费。词法绑定与首错合同见 [ADR-0281](../../adr/ADR-0281-argument-demand-preserves-sql-errors.md)，选型与转换分工见 [ADR-0244](../../adr/ADR-0244-operators-are-identified-catalogue-functions.md) 和 [ADR-0245](../../adr/ADR-0245-scalar-typing-finalizes-the-original-overload.md)。
 
 | 构造 | 现行入口与规则 |
 | --- | --- |
@@ -13,4 +13,4 @@ M06a-14 收回原清单中的表达式迁移项。运算符经共享定型选定
 | 高阶函数与 lambda | 已装重载走共享两段定型。原 HigherOrderV1 负责父行的下一体请求和受检结果。none_match、reduce、zip_with、map_zip_with 保留具名能力拒绝。 |
 | AST 整数常量 | 窗口界和内部快照范围共享解析后受检求值。两个入口保留各自原位置与错误投影。公开 VERSION AS OF 沿原字面量合同。 |
 
-Unary、Binary、InList、Between、Like 和 IsTruthValue 已退出冻结表达式词汇。原 wire 标签永久保留。老版本的值需求、行错误与 MV 刷新影响见 [ADR-0279 的版本影响](../../adr/ADR-0279-argument-demand-preserves-sql-errors.md#版本影响)。
+Unary、Binary、InList、Between、Like 和 IsTruthValue 已退出冻结表达式词汇。原 wire 标签永久保留。老版本的值需求、行错误与 MV 刷新影响见 [ADR-0281 的版本影响](../../adr/ADR-0281-argument-demand-preserves-sql-errors.md#版本影响)。

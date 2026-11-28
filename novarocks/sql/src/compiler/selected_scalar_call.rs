@@ -24,9 +24,7 @@ use novarocks_functions::{
     FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionBindingSelection,
     FunctionResultType,
 };
-use novarocks_type_contract::{
-    DecimalOverflowPolicy, FunctionArgumentType, FunctionValueType, PureCompileControl,
-};
+use novarocks_type_contract::{FunctionArgumentType, FunctionValueType, PureCompileControl};
 use std::sync::Arc;
 
 pub(crate) fn canonical_scalar_request_observed(
@@ -74,16 +72,15 @@ pub(crate) enum PlannedConversion {
     Identity,
     Carrier(CarrierStep),
     ValueConversion {
-        binding: SqlFunctionBinding,
+        binding: novarocks_functions::ResolvedFunctionBinding,
+        intermediate: FunctionValueType,
         tail: Option<CarrierStep>,
     },
 }
 pub(crate) fn plan_conversion(
-    authority: crate::binding::PlanBindingAuthority,
-    functions: &dyn SqlFunctionCatalog,
+    functions: Option<&dyn SqlFunctionCatalog>,
     source: &FunctionValueType,
     target: &FunctionValueType,
-    policy: DecimalOverflowPolicy,
     cast_mode: Option<novarocks_type_contract::TrinoCastMode>,
     control: &dyn PureCompileControl,
 ) -> Result<PlannedConversion, FunctionBindingError> {
@@ -118,6 +115,7 @@ pub(crate) fn plan_conversion(
         value_type: source.clone(),
         constant: None,
     };
+    let functions = functions.ok_or(FunctionBindingError::MissingBindingDeclaration)?;
     let binding = functions.resolve_value_conversion_binding(&argument, &intermediate, control)?;
     control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
     let FunctionResultType::Scalar(result) = &binding.selected.result_type else {
@@ -133,16 +131,11 @@ pub(crate) fn plan_conversion(
         ));
     }
     let tail = (result != target).then(step);
-    let binding = SqlFunctionBinding::from_plan_with_constraint(
-        authority,
+    Ok(PlannedConversion::ValueConversion {
         binding,
-        policy,
-        crate::binding::SqlResultConstraintOrigin::ValueDomainConversion {
-            final_target: target.clone(),
-        },
-        Some(intermediate),
-    );
-    Ok(PlannedConversion::ValueConversion { binding, tail })
+        intermediate,
+        tail,
+    })
 }
 
 pub(crate) fn comparison_type(

@@ -772,16 +772,11 @@ impl GroupingSyntax {
 pub(crate) enum QueryAnalysisPurpose {
     Ordinary,
     MaterializedViewDefinition,
-    FirstRefreshViewRowLineage,
 }
 
 impl QueryAnalysisPurpose {
     fn is_mv_definition(self) -> bool {
         matches!(self, Self::MaterializedViewDefinition)
-    }
-
-    fn retains_view_row_lineage(self) -> bool {
-        matches!(self, Self::FirstRefreshViewRowLineage)
     }
 }
 
@@ -830,6 +825,13 @@ impl<'a> AnalyzerContext<'a> {
             self.sql_semantics.sql_mode().decimal_overflow_policy(),
             self.control,
         )
+    }
+
+    fn scalar_effects(&self) -> crate::analysis::scalar_effects::ScalarEffectQuery<'_> {
+        crate::analysis::scalar_effects::ScalarEffectQuery {
+            functions: Some(self.function_catalog),
+            control: self.control,
+        }
     }
 
     pub(super) fn check_control(&self) -> Result<(), AnalyzeError> {
@@ -3301,12 +3303,19 @@ impl<'a> AnalyzerContext<'a> {
                             // `SELECT a.c, b.c ... ORDER BY a.c, b.c` would
                             // produce two unqualified `c` refs and collapse
                             // both keys onto the first projection slot.
-                            let separately_evaluated_aggregate = matches!(
+                            let separately_evaluated_aggregate = if matches!(
                                 ast_item,
                                 ast::SelectItem::SingleColumn(column)
                                     if self.expr_contains_aggregate(&column.expression)
-                                    && !crate::analysis::expr_identity::expression_can_share_evaluation(&ir_item.expr)
-                            );
+                            ) {
+                                !self
+                                    .scalar_effects()
+                                    .typed(&ir_item.expr)
+                                    .map_err(crate::analysis::scalar_effects::as_analyze_error)?
+                                    .can_share()
+                            } else {
+                                false
+                            };
                             if ast_expr_text == ob_text && !separately_evaluated_aggregate {
                                 matched_alias = Some(ir_item.expr.clone());
                                 break;
@@ -4746,7 +4755,7 @@ mod tests {
                 SqlScanKind::Metadata { .. } => 4,
                 SqlScanKind::Delta { .. } => 5,
                 SqlScanKind::MvTargetState { .. } => 6,
-                SqlScanKind::MvTargetLocator { .. } => 7,
+                SqlScanKind::MvContentTarget { .. } => 9,
             }])
         {
             ordinal = ordinal.wrapping_mul(16_777_619) ^ u32::from(byte);
