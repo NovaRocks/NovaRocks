@@ -922,8 +922,9 @@ class ScratchSweeper:
             if self._protected(warehouse, deletion=True):
                 raise runtime.RuntimeFailure("InvalidScratchScope", "warehouse overlaps protected data")
             bucket, key = s3_parts(warehouse)
-            for row in self._mc(["ls", "store/" + bucket + ("/" + key if key else "") + "/"], deadline, absent_ok=True):
-                component = self._folder_component(row)
+            target = "store/" + bucket + ("/" + key if key else "") + "/"
+            for row in self._mc(["ls", target], deadline, absent_ok=True):
+                component = self._folder_component(row, target)
                 if component is None:
                     continue
                 owner = namespace_run(component)
@@ -933,11 +934,17 @@ class ScratchSweeper:
                     self._observe(report, "s3-prefix", uri, owner)
 
     @staticmethod
-    def _folder_component(row):
+    def _folder_component(row, target):
         child = row.get("key")
         if row.get("type") not in {"folder", "file"} or not isinstance(child, str):
             raise runtime.RuntimeFailure("InvalidMcResponse", "invalid S3 object listing")
         if row["type"] == "file":
+            return None
+        # mc lists a zero-byte marker for the prefix itself as "/". Only a
+        # marker for this exact listing target can be omitted from its children.
+        if (child == "/" and row.get("status") == "success" and type(row.get("size")) is int
+                and row["size"] == 0
+                and row.get("url") == "http://minio:9000/" + quote(target.removeprefix("store/"), safe="/")):
             return None
         component = child[:-1] if child.endswith("/") else ""
         if not component or "/" in component or component in {".", ".."}:
@@ -1120,10 +1127,11 @@ class ScratchSweeper:
                         self._check(deadline)
                         # Keep only requested-run presence from each fresh
                         # listing, never the full rows of multiple parents.
-                        rows = self._mc(["ls", "store/" + bucket + "/" + parent + "/"], deadline, absent_ok=True)
+                        target = "store/" + bucket + "/" + parent + "/"
+                        rows = self._mc(["ls", target], deadline, absent_ok=True)
                         for row in rows:
                             self._check(deadline)
-                            run = self._folder_component(row)
+                            run = self._folder_component(row, target)
                             if run in requested:
                                 self._identity_fact(ScratchIdentity(run, requested[run]))
                         del rows
@@ -1172,13 +1180,8 @@ class ScratchSweeper:
                 target = "store/" + bucket + ("/" + key if key else "") + "/"
                 for row in self._mc(["ls", target], deadline, absent_ok=True):
                     self._check(deadline)
-                    child = row.get("key")
-                    if row.get("type") not in {"folder", "file"} or not isinstance(child, str):
-                        raise runtime.RuntimeFailure("InvalidMcResponse", "invalid S3 object listing")
-                    if row["type"] == "folder":
-                        component = child[:-1] if child.endswith("/") else ""
-                        if not component or "/" in component or component in {".", ".."}:
-                            raise runtime.RuntimeFailure("InvalidMcResponse", "unsafe listed S3 prefix")
+                    component = self._folder_component(row, target)
+                    if component is not None:
                         child_uri = canonical_s3(uri + "/" + component)
                         if not self._protected(child_uri):
                             children.append(child_uri)
