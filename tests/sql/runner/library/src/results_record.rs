@@ -1512,7 +1512,9 @@ mod lifecycle_tests {
                     "--results-file",
                     path.to_str().unwrap(),
                     "--cluster-mode",
-                    "all-in-one",
+                    "cross-process",
+                    "--cluster-size",
+                    "3",
                     "--cluster-launch-profile",
                     "performance",
                     "-j",
@@ -1617,6 +1619,10 @@ mod lifecycle_tests {
                                 ("503 Service Unavailable", "TrinoError { name=NOT_SUPPORTED type=USER_ERROR code=13 }: body text cannot establish a query failure".into())
                             } else if query.contains("trc2_query_failure") {
                                 ("200 OK", r#"{"id":"setup","error":{"message":"[sql.analyze.no_table] forced ordinary query failure","errorName":"TABLE_NOT_FOUND","errorType":"USER_ERROR","errorCode":46}}"#.into())
+                            } else if query
+                                == "SELECT node_id FROM system.runtime.nodes WHERE coordinator"
+                            {
+                                ("200 OK", r#"{"id":"setup","columns":[{"name":"node_id","type":"varchar","typeSignature":{"rawType":"varchar","arguments":[]}}],"data":[["unit-coordinator"]]}"#.into())
                             } else if query.to_ascii_uppercase().starts_with("SELECT") {
                                 let (ty, value) = if query.contains("1.05") {
                                     ("double", "1.05")
@@ -1861,10 +1867,12 @@ mod lifecycle_tests {
                     ("within", "0.1", 0, "pass"),
                     ("outside", "0.001", 1, "fail"),
                 ] {
-                    let peer = TrinoSetupPeer::start();
-                    let port = peer.port.to_string();
-                    let path = root.join(format!("{name}.jsonl"));
-                    let cli = crate::Cli::try_parse_from([
+                    let base_fe = root.join(format!("{name}-base-fe.toml"));
+                    fs::write(&base_fe, "").unwrap();
+                    let launch_dir = root.join(format!("{name}-launch"));
+                    fs::create_dir(&launch_dir).unwrap();
+                    let failure_dir = root.join("failures");
+                    let common = [
                         "sql-test",
                         "--suite",
                         "session",
@@ -1874,27 +1882,75 @@ mod lifecycle_tests {
                         sql_dir.to_str().unwrap(),
                         "--result-dir",
                         result_dir.to_str().unwrap(),
-                        "--results-file",
-                        path.to_str().unwrap(),
                         "--cluster-mode",
                         "all-in-one",
-                        "--host",
-                        "127.0.0.1",
-                        "--trino-port",
-                        &port,
                         "--target-session-sql",
                         "SET SESSION pipeline_dop = 2",
                         "--float-epsilon",
                         epsilon,
                         "--failure-artifact-dir",
-                        root.join("failures").to_str().unwrap(),
+                        failure_dir.to_str().unwrap(),
                         "-j",
                         "1",
-                    ])
+                    ];
+                    let prepare_output = root.join(format!("{name}-prepare.jsonl"));
+                    let cli = crate::Cli::try_parse_from(common.into_iter().chain([
+                        "--prepare-fixture-catalogs",
+                        launch_dir.to_str().unwrap(),
+                        "--external-fe-config",
+                        base_fe.to_str().unwrap(),
+                        "--results-file",
+                        prepare_output.to_str().unwrap(),
+                    ]))
+                    .unwrap();
+                    // This test isolates its environment and the previous peer has joined.
+                    unsafe {
+                        std::env::remove_var(
+                            novarocks_cluster_harness::fixture_run::RUN_CONTEXT_ENV,
+                        )
+                    };
+                    assert_eq!(crate::run_cli(cli).unwrap(), 0);
+                    let prepared = launch_dir.join("prepared.json");
+                    let value: Value =
+                        serde_json::from_slice(&fs::read(&prepared).unwrap()).unwrap();
+                    unsafe {
+                        std::env::set_var(
+                            novarocks_cluster_harness::fixture_run::RUN_CONTEXT_ENV,
+                            value["run_context"].to_string(),
+                        );
+                    }
+                    let peer = TrinoSetupPeer::start();
+                    let port = peer.port.to_string();
+                    let proof = launch_dir.join("proof.json");
+                    fs::write(
+                        &proof,
+                        json!({
+                            "prepared":prepared, "host":"127.0.0.1", "port":peer.port,
+                            "pid":std::process::id(), "node_id":"unit-coordinator"
+                        })
+                        .to_string(),
+                    )
+                    .unwrap();
+                    let path = root.join(format!("{name}.jsonl"));
+                    let cli = crate::Cli::try_parse_from(common.into_iter().chain([
+                        "--results-file",
+                        path.to_str().unwrap(),
+                        "--host",
+                        "127.0.0.1",
+                        "--trino-port",
+                        &port,
+                        "--external-fixture-proof",
+                        proof.to_str().unwrap(),
+                    ]))
                     .unwrap();
                     assert_eq!(crate::run_cli(cli).unwrap(), expected_code);
+                    let queries = peer.finish();
+                    assert_eq!(
+                        queries.first().map(String::as_str),
+                        Some("SELECT node_id FROM system.runtime.nodes WHERE coordinator")
+                    );
                     assert!(
-                        peer.finish()
+                        queries
                             .iter()
                             .any(|query| query == "SET SESSION pipeline_dop = 2")
                     );

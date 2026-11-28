@@ -33,7 +33,6 @@ shell: test "${fixture_object_store_kind}" = minio
 
 -- query 2
 -- @skip_result_check=true
-CREATE SCHEMA ice_hadoop.${case_db};
 USE ice_hadoop.${case_db};
 
 -- query 3
