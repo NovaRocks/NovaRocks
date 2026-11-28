@@ -17,7 +17,8 @@
 
 use super::mv_recovery::control_plan::{self, FeLaunchIntent};
 use super::mv_uea7::{
-    ManagedMvRestFixture, assert_rows, execute, full_refresh_orders, property, require_property,
+    ManagedMvRestFixture, assert_rows, configure_mv_startup_settlement, execute,
+    full_refresh_orders, property, require_fresh_preconfigured_mv_catalog, require_property,
     require_three_backends, select_catalog_and_namespace, status, wait_for_status_phase,
 };
 use super::mv_uea7::{mv_properties, mv_public_error, mv_text_lines};
@@ -62,7 +63,8 @@ impl Scenario for MvStorageContract {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (rest, launch) = ManagedMvRestFixture::start_recorded(scenario_root, CATALOG)?;
+        let (rest, mut launch) = ManagedMvRestFixture::start_recorded(scenario_root, CATALOG)?;
+        configure_mv_startup_settlement(&mut launch)?;
         let barrier_dir = scenario_root.join("mv-rewrite-final-barrier");
         fs::create_dir_all(&barrier_dir).context("create final MV rewrite barrier directory")?;
         let mut fixture = self
@@ -105,7 +107,7 @@ impl Scenario for MvStorageContract {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let (create_catalog_sql, rest_uri) = {
+        let rest_uri = {
             let fixture = self
                 .fixture
                 .lock()
@@ -113,19 +115,11 @@ impl Scenario for MvStorageContract {
             let fixture = fixture
                 .as_ref()
                 .context("managed MV fixture is missing after cluster launch")?;
-            (
-                fixture.create_catalog_sql().to_owned(),
-                fixture.rest_uri().to_owned(),
-            )
+            fixture.rest_uri().to_owned()
         };
 
         let mut conn = connect(context)?;
-        execute(
-            context,
-            &mut conn,
-            "create private REST catalog",
-            &create_catalog_sql,
-        )?;
+        require_fresh_preconfigured_mv_catalog(context, &mut conn, CATALOG)?;
         execute(
             context,
             &mut conn,

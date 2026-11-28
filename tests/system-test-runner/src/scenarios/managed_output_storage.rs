@@ -45,9 +45,8 @@ use crate::scenario::{
 };
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
-use super::iceberg_delete_applicability::{
-    CATALOG, create_catalog_sql_from_parts, delete_launch_config,
-};
+use super::iceberg_delete_applicability::{CATALOG, delete_launch_config};
+use super::mv_uea7::require_preconfigured_catalog;
 use super::native_sql_controls::{SqlIntentOwner, StatementSpec};
 use super::writer_statement_actor::{WriterActor, combine};
 
@@ -139,7 +138,6 @@ impl Scenario for ManagedOutputStorage {
         budget.check_work()?;
         let rest = IsolatedIcebergRestFixture::start_with_shared_minio(root, budget)
             .context("start managed output storage scratch")?;
-        let config = delete_launch_config(&rest, false);
         let proxy = S3WriteFault::start(
             &rest.endpoints().minio_endpoint,
             Duration::from_millis(REQUEST_TIMEOUT_MS),
@@ -147,11 +145,28 @@ impl Scenario for ManagedOutputStorage {
         let identity = rest.runtime_identity();
         let mut slot = self.fixture.lock().expect("managed output fixture lock");
         ensure!(slot.is_none(), "managed output fixture launched twice");
-        *slot = Some(Fixture {
+        let fixture = slot.insert(Fixture {
             root: root.to_owned(),
             rest,
             proxy,
         });
+        let config = delete_launch_config(
+            root,
+            &fixture.rest,
+            false,
+            fixture.proxy.endpoint(),
+            [
+                ("aws.s3.max_retries".into(), RETRIES.to_string()),
+                ("aws.s3.retry_min_delay_ms".into(), RETRY_MIN_MS.to_string()),
+                ("aws.s3.retry_max_delay_ms".into(), RETRY_MAX_MS.to_string()),
+                (
+                    "aws.s3.request_timeout_ms".into(),
+                    REQUEST_TIMEOUT_MS.to_string(),
+                ),
+                ("aws.s3.io_timeout_ms".into(), IO_TIMEOUT_MS.to_string()),
+            ]
+            .into(),
+        )?;
         std::fs::write(
             root.join("managed-output-runtime.json"),
             serde_json::to_vec_pretty(&json!({
@@ -929,22 +944,7 @@ fn native_writes(
 ) -> Result<()> {
     let baseline = resource_baseline(context)?;
     let mut sql = SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-    let endpoints = fixture.rest.endpoints();
-    let catalog = create_catalog_sql_from_parts(
-        &endpoints.rest_uri,
-        &endpoints.rest_warehouse,
-        fixture.proxy.endpoint(),
-    );
-    let retry_properties = format!(
-        r#", "aws.s3.max_retries" = '{RETRIES}', "aws.s3.retry_min_delay_ms" = '{RETRY_MIN_MS}', "aws.s3.retry_max_delay_ms" = '{RETRY_MAX_MS}', "aws.s3.request_timeout_ms" = '{REQUEST_TIMEOUT_MS}', "aws.s3.io_timeout_ms" = '{IO_TIMEOUT_MS}')"#
-    );
-    sql.execute(format!(
-        "{}{}",
-        catalog
-            .strip_suffix(')')
-            .context("REST catalog SQL layout changed")?,
-        retry_properties
-    ))?;
+    require_preconfigured_catalog(&mut sql, CATALOG, context.deadline())?;
     sql.execute(format!("CREATE SCHEMA {CATALOG}.managed_objects"))?;
     sql.execute("SET SESSION pipeline_dop = 1")?;
     let table = format!("{CATALOG}.{SOURCE}");
@@ -990,7 +990,7 @@ fn native_writes(
         .as_ref()
         .context("native PUT omitted its creation marker")?;
     let digest = runtime.block_on(async {
-        let cfg = config(fixture, &endpoints.minio_endpoint);
+        let cfg = config(fixture, &fixture.rest.endpoints().minio_endpoint);
         let pool = ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default())?;
         let access = access(&cfg, &pool, &location)?;
         let op = access.operator();

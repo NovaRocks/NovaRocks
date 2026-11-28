@@ -17,15 +17,14 @@
 //! CTAS completion counts use the original fenced REST publication fixture.
 //! Literal rows and counts are independent of the returned completion carrier.
 
+use super::catalog_publication::{publication_catalog_binding, publication_role_config};
+use super::mv_uea7::{install_static_catalogs, require_preconfigured_catalog};
 use crate::{
     actors::{sql, trino_protocol::TrinoClient},
     scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig},
 };
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::{
-    CrossProcessChildEnvironment, CrossProcessConfigOverlay, LaunchProfile, TestClusterOwner,
-    publication::PublicationFixture,
-};
+use novarocks_cluster_harness::{LaunchProfile, TestClusterOwner, publication::PublicationFixture};
 use std::{path::Path, sync::Mutex};
 
 const CATALOG: &str = "trc3_ctas_count";
@@ -71,38 +70,11 @@ impl Scenario for SharedCtasCount {
             "publication fixture was prepared more than once"
         );
         let fixture = PublicationFixture::start(root)?;
-        let identity = fixture.rest().static_s3_identity();
-        let mut environment = CrossProcessChildEnvironment::default();
-        for role in [&mut environment.fe, &mut environment.be] {
-            role.insert(
-                "NOVA_PUBLICATION_ACCESS_KEY".into(),
-                identity.access_key_id.clone(),
-            );
-            role.insert(
-                "NOVA_PUBLICATION_SECRET_KEY".into(),
-                identity.secret_access_key.clone(),
-            );
-        }
-        let credential = r#"
-[[connector.credentials]]
-purpose = "object-store-metadata"
-name = "publication-fixture"
-generation = "v1"
-kind = "s3"
-access_key_id = "${ENV:NOVA_PUBLICATION_ACCESS_KEY}"
-access_key_secret = "${ENV:NOVA_PUBLICATION_SECRET_KEY}"
-"#
-        .to_owned();
+        let catalog = publication_catalog_binding(&fixture, CATALOG, PUBLICATION_EVIDENCE_MS)?;
+        let mut launch = publication_role_config(&fixture);
+        install_static_catalogs(root, &mut launch, &[catalog])?;
         *slot = Some(fixture);
-        Ok(ScenarioLaunchConfig {
-            child_environment: environment,
-            config_overlay: CrossProcessConfigOverlay {
-                fe: Some(credential.clone()),
-                be: Some(credential.replace("object-store-metadata", "object-store-data")),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
+        Ok(launch)
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -110,20 +82,11 @@ access_key_secret = "${ENV:NOVA_PUBLICATION_SECRET_KEY}"
             context.handle().be_count() == 3,
             "shared-client CTAS count requires native 1FE+3BE"
         );
-        let fixture = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("publication fixture mutex poisoned"))?;
-        let fixture = fixture
-            .as_ref()
-            .context("publication fixture not prepared")?;
         let mut client =
             sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         let phase = (|| -> Result<()> {
-            context.action("CTAS setup: create isolated fenced REST catalog");
-            client
-                .execute(catalog_sql(fixture))
-                .context("create isolated fenced REST CTAS catalog")?;
+            context.action("CTAS setup: verify the preconfigured fenced REST catalog");
+            require_preconfigured_catalog(&mut client, CATALOG, context.deadline())?;
             client
                 .execute(format!("CREATE SCHEMA {CATALOG}.ns"))
                 .context("create isolated CTAS namespace")?;
@@ -182,7 +145,7 @@ access_key_secret = "${ENV:NOVA_PUBLICATION_SECRET_KEY}"
         })();
         // SQL cleanup precedes cluster shutdown. The runner calls teardown
         // only after the original cluster owner has observed actual role exit.
-        context.action("CTAS SQL cleanup: drop isolated table, namespace and catalog");
+        context.action("CTAS SQL cleanup: drop isolated tables and namespace");
         let cleanup = cleanup_sql(&mut client);
         if cleanup.is_ok() {
             context.action("CTAS SQL cleanup completed");
@@ -203,31 +166,12 @@ access_key_secret = "${ENV:NOVA_PUBLICATION_SECRET_KEY}"
     }
 }
 
-fn catalog_sql(fixture: &PublicationFixture) -> String {
-    let endpoints = fixture.rest().endpoints();
-    let sql_text = |value: &str| value.replace('\'', "''");
-    format!(
-        r#"CREATE CATALOG {CATALOG} USING iceberg WITH (
-        "iceberg.catalog.type" = 'rest', "uri" = '{}', "warehouse" = '{}',
-        "novarocks.publication.evidence-timeout-ms" = '{PUBLICATION_EVIDENCE_MS}',
-        "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = 'static',
-        "credential.object-store-metadata.name" = 'publication-fixture', "credential.object-store-metadata.generation" = 'v1',
-        "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = 'static',
-        "credential.object-store-data.name" = 'publication-fixture', "credential.object-store-data.generation" = 'v1',
-        "aws.s3.endpoint" = '{}', "aws.s3.region" = 'us-east-1', "aws.s3.enable_path_style_access" = 'true')"#,
-        sql_text(fixture.uri()),
-        sql_text(&endpoints.rest_warehouse),
-        sql_text(&endpoints.minio_endpoint)
-    )
-}
-
 fn cleanup_sql(client: &mut sql::SqlSession) -> Result<()> {
     let mut errors = Vec::new();
     for statement in [
         format!("DROP TABLE IF EXISTS {RAW_TABLE}"),
         format!("DROP TABLE IF EXISTS {TABLE}"),
         format!("DROP SCHEMA IF EXISTS {CATALOG}.ns"),
-        format!("DROP CATALOG IF EXISTS {CATALOG}"),
     ] {
         if let Err(error) = client.execute(&statement) {
             errors.push(format!("{statement}: {error}"));

@@ -19,13 +19,21 @@ use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoVal
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail};
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
+use novarocks_cluster_harness::preconfigured_catalog::{
+    PreconfiguredCatalog, PreconfiguredCatalogSnapshot,
+};
 use novarocks_cluster_harness::{
     CrossProcessChildEnvironment, CrossProcessConfigOverlay, TestClusterOwner,
 };
+use novarocks_spi::connector::{
+    CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
+    CredentialConsumerRole, StaticCredentialReference,
+};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A failed client reader is not a terminal server receipt. Retain the original
 /// typed SQL failure if cancellation or another physical cleanup also fails.
@@ -62,7 +70,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 /// A restarted FE must still see the same external catalog and object store.
 pub(super) struct ManagedMvRestFixture {
     rest: IsolatedIcebergRestFixture,
-    create_catalog_sql: String,
+    dynamic_catalog_sql: Option<String>,
     recording: Option<novarocks_cluster_harness::recording_rest_catalog::RecordingRestCatalog>,
 }
 
@@ -71,11 +79,47 @@ impl ManagedMvRestFixture {
         scenario_root: &Path,
         catalog: &str,
     ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let rest = IsolatedIcebergRestFixture::start(scenario_root)
-            .context("start private Iceberg REST and MinIO fixture for managed MV")?;
-        Self::from_private_rest(rest, catalog)
+        let fixture = Self::start_unbound(scenario_root)?;
+        let launch = fixture.static_launch(scenario_root, catalog, fixture.rest_uri())?;
+        Ok((fixture, launch))
     }
 
+    pub(super) fn start_for_mv(
+        scenario_root: &Path,
+        catalog: &str,
+    ) -> Result<(Self, ScenarioLaunchConfig)> {
+        let (fixture, mut launch) = Self::start(scenario_root, catalog)?;
+        configure_mv_startup_settlement(&mut launch)?;
+        Ok((fixture, launch))
+    }
+
+    pub(super) fn start_unbound(scenario_root: &Path) -> Result<Self> {
+        let rest = IsolatedIcebergRestFixture::start(scenario_root)
+            .context("start private Iceberg REST and MinIO fixture for managed MV")?;
+        Ok(Self {
+            rest,
+            dynamic_catalog_sql: None,
+            recording: None,
+        })
+    }
+
+    pub(super) fn start_static_with_budget(
+        scenario_root: &Path,
+        catalog: &str,
+        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<(Self, ScenarioLaunchConfig)> {
+        let (rest, _control) =
+            IsolatedIcebergRestFixture::start_private_with_budget(scenario_root, budget, false)?;
+        let fixture = Self {
+            rest,
+            dynamic_catalog_sql: None,
+            recording: None,
+        };
+        let launch = fixture.static_launch(scenario_root, catalog, fixture.rest_uri())?;
+        Ok((fixture, launch))
+    }
+
+    // Real REST listing retains its original dynamic admission sequence.
     pub(super) fn start_private_with_budget(
         scenario_root: &Path,
         catalog: &str,
@@ -83,16 +127,8 @@ impl ManagedMvRestFixture {
     ) -> Result<(Self, ScenarioLaunchConfig)> {
         let (rest, _control) =
             IsolatedIcebergRestFixture::start_private_with_budget(scenario_root, budget, false)?;
-        Self::from_private_rest(rest, catalog)
-    }
-
-    fn from_private_rest(
-        rest: IsolatedIcebergRestFixture,
-        catalog: &str,
-    ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let endpoints = rest.endpoints().clone();
-        let identity = rest.static_s3_identity();
-        let create_catalog_sql = format!(
+        let endpoints = rest.endpoints();
+        let dynamic_catalog_sql = format!(
             "CREATE CATALOG {catalog} USING iceberg WITH (\
              \"iceberg.catalog.type\"='rest',\
              \"uri\"='{}',\
@@ -110,6 +146,37 @@ impl ManagedMvRestFixture {
              \"aws.s3.enable_path_style_access\"='true')",
             endpoints.rest_uri, endpoints.rest_warehouse, endpoints.minio_endpoint,
         );
+        let fixture = Self {
+            rest,
+            dynamic_catalog_sql: Some(dynamic_catalog_sql),
+            recording: None,
+        };
+        let launch = fixture.role_config();
+        Ok((fixture, launch))
+    }
+
+    pub(super) fn static_launch(
+        &self,
+        scenario_root: &Path,
+        catalog: &str,
+        rest_uri: &str,
+    ) -> Result<ScenarioLaunchConfig> {
+        let endpoints = self.rest.endpoints();
+        let catalog = preconfigured_rest_catalog(
+            catalog,
+            rest_uri,
+            &endpoints.rest_warehouse,
+            &endpoints.minio_endpoint,
+            (CREDENTIAL_NAME, CREDENTIAL_GENERATION),
+            BTreeMap::new(),
+        )?;
+        let mut launch = self.role_config();
+        install_static_catalogs(scenario_root, &mut launch, &[catalog])?;
+        Ok(launch)
+    }
+
+    fn role_config(&self) -> ScenarioLaunchConfig {
+        let identity = self.rest.static_s3_identity();
         let mut child_environment = CrossProcessChildEnvironment::default();
         for child in [&mut child_environment.fe, &mut child_environment.be] {
             child.insert(ACCESS_KEY_ENV.to_string(), identity.access_key_id.clone());
@@ -131,7 +198,7 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
         );
         let data_credential =
             metadata_credential.replace("object-store-metadata", "object-store-data");
-        let launch = ScenarioLaunchConfig {
+        ScenarioLaunchConfig {
             child_environment,
             config_overlay: CrossProcessConfigOverlay {
                 fe: Some(metadata_credential),
@@ -139,32 +206,28 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
                 ..Default::default()
             },
             ..Default::default()
-        };
-        Ok((
-            Self {
-                rest,
-                create_catalog_sql,
-                recording: None,
-            },
-            launch,
-        ))
+        }
     }
 
     pub(super) fn start_recorded(
         scenario_root: &Path,
         catalog: &str,
     ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let (mut fixture, launch) = Self::start(scenario_root, catalog)?;
-        let recording =
+        let mut fixture = Self::start_unbound(scenario_root)?;
+        fixture.recording = Some(
             novarocks_cluster_harness::recording_rest_catalog::RecordingRestCatalog::start(
                 fixture.rest_uri(),
-            )?;
-        fixture.create_catalog_sql = fixture
-            .create_catalog_sql
-            .replace(fixture.rest_uri(), recording.uri());
-        fixture.recording = Some(recording);
+            )?,
+        );
+        let rest_uri = fixture
+            .recording
+            .as_ref()
+            .context("request recorder missing")?
+            .uri();
+        let launch = fixture.static_launch(scenario_root, catalog, rest_uri)?;
         Ok((fixture, launch))
     }
+
     pub(super) fn recorded_requests(
         &self,
     ) -> Result<Vec<novarocks_cluster_harness::recording_rest_catalog::RecordedRestRequest>> {
@@ -175,7 +238,9 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
     }
 
     pub(super) fn create_catalog_sql(&self) -> &str {
-        &self.create_catalog_sql
+        self.dynamic_catalog_sql
+            .as_deref()
+            .expect("only the legacy dynamic listing scenario requests catalog DDL")
     }
 
     pub(super) fn rest_fixture(&self) -> &IsolatedIcebergRestFixture {
@@ -194,6 +259,116 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
             .shutdown()
             .context("shutdown private managed MV REST fixture")
     }
+}
+
+pub(super) fn preconfigured_rest_catalog(
+    catalog: &str,
+    rest_uri: &str,
+    warehouse: &str,
+    endpoint: &str,
+    credential: (&str, &str),
+    mut properties: BTreeMap<String, String>,
+) -> Result<PreconfiguredCatalog> {
+    properties.extend([
+        ("iceberg.catalog.type".into(), "rest".into()),
+        ("uri".into(), rest_uri.into()),
+        ("warehouse".into(), warehouse.into()),
+        ("aws.s3.endpoint".into(), endpoint.into()),
+        ("aws.s3.region".into(), "us-east-1".into()),
+        ("aws.s3.enable_path_style_access".into(), "true".into()),
+    ]);
+    let reference = StaticCredentialReference::try_new(credential.0, credential.1)?;
+    let bindings = [
+        (
+            CatalogCredentialPurpose::ObjectStoreMetadata,
+            CredentialConsumerRole::Frontend,
+        ),
+        (
+            CatalogCredentialPurpose::ObjectStoreData,
+            CredentialConsumerRole::Backend,
+        ),
+    ]
+    .into_iter()
+    .map(|(purpose, role)| {
+        CatalogCredentialBinding::try_new(
+            purpose,
+            role,
+            CatalogCredentialMode::Static(reference.clone()),
+        )
+    })
+    .collect::<Result<Vec<_>, _>>()?;
+    PreconfiguredCatalog::new(catalog, "iceberg", properties, bindings)
+}
+
+pub(super) fn install_static_catalogs(
+    scenario_root: &Path,
+    launch: &mut ScenarioLaunchConfig,
+    catalogs: &[PreconfiguredCatalog],
+) -> Result<()> {
+    let snapshot =
+        PreconfiguredCatalogSnapshot::prepare(&scenario_root.join("catalogs.toml"), catalogs)?;
+    launch.config_overlay.fe =
+        Some(snapshot.apply_to_fe_config(launch.config_overlay.fe.as_deref().unwrap_or_default())?);
+    Ok(())
+}
+
+pub(super) fn require_preconfigured_catalog(
+    conn: &mut SqlSession,
+    catalog: &str,
+    deadline: Instant,
+) -> Result<()> {
+    let probe = format!("USE {catalog}.information_schema");
+    loop {
+        match conn.execute(&probe) {
+            Ok(_) => return Ok(()),
+            Err(StatementFailure::Trino(error))
+                if error.error_name == "SERVER_STARTING_UP" && Instant::now() < deadline =>
+            {
+                thread::sleep(
+                    POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
+                );
+            }
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("require preconfigured catalog {catalog} to be ready")
+                });
+            }
+        }
+    }
+}
+
+pub(super) fn configure_mv_startup_settlement(launch: &mut ScenarioLaunchConfig) -> Result<()> {
+    let mut overlay: toml::Table =
+        toml::from_str(launch.config_overlay.fe.as_deref().unwrap_or_default())
+            .context("parse managed MV FE overlay")?;
+    let standalone = overlay
+        .entry("standalone_server".to_owned())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+        .context("managed MV standalone_server overlay must be a table")?;
+    // Keep the restart fixture's maintenance cadence for consuming the
+    // settlement declaration, independently of automatic maintenance policy.
+    standalone
+        .entry("iceberg_maintenance_tick_interval_ms".to_owned())
+        .or_insert(toml::Value::Integer(1000));
+    launch.config_overlay.fe = Some(toml::to_string(&overlay)?);
+    Ok(())
+}
+
+pub(super) fn require_fresh_preconfigured_mv_catalog(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    catalog: &str,
+) -> Result<()> {
+    let deadline = context.deadline();
+    require_preconfigured_catalog(conn, catalog, deadline)?;
+    // Catalog projection may still be in flight during the initial MV sweep.
+    // The fresh private fixture owns every FE launch and has no earlier effects.
+    context.action("settle initial MV name startup for the private catalog");
+    context
+        .handle()
+        .declare_fe_mv_startup_effects_settled(deadline)
+        .context("settle the initial managed MV frontend launch")
 }
 
 #[derive(Default)]
@@ -220,7 +395,8 @@ impl Scenario for MvManagementReadmission {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (rest, launch) = ManagedMvRestFixture::start(scenario_root, "uea7_mv_readmission")?;
+        let (rest, launch) =
+            ManagedMvRestFixture::start_for_mv(scenario_root, "uea7_mv_readmission")?;
         let mut fixture = self
             .fixture
             .lock()
@@ -234,21 +410,8 @@ impl Scenario for MvManagementReadmission {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let create_catalog_sql = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .as_ref()
-            .context("managed MV fixture is missing after cluster launch")?
-            .create_catalog_sql()
-            .to_owned();
         let mut conn = connect(context)?;
-        execute(
-            context,
-            &mut conn,
-            "create private REST catalog",
-            &create_catalog_sql,
-        )?;
+        require_fresh_preconfigured_mv_catalog(context, &mut conn, "uea7_mv_readmission")?;
         execute(
             context,
             &mut conn,

@@ -17,8 +17,9 @@
 
 use super::mv_uea7::mv_public_error;
 use super::mv_uea7::{
-    ManagedMvRestFixture, assert_rows, connect, execute, property, require_status_phase,
-    require_three_backends, select_catalog_and_namespace, status,
+    ManagedMvRestFixture, assert_rows, connect, execute, property,
+    require_fresh_preconfigured_mv_catalog, require_status_phase, require_three_backends,
+    select_catalog_and_namespace, status,
 };
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
@@ -61,7 +62,7 @@ impl Scenario for MvIncarnationMismatch {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (rest, launch) = ManagedMvRestFixture::start(scenario_root, CATALOG)?;
+        let (rest, launch) = ManagedMvRestFixture::start_for_mv(scenario_root, CATALOG)?;
         let mut fixture = self
             .fixture
             .lock()
@@ -76,7 +77,7 @@ impl Scenario for MvIncarnationMismatch {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let (create_catalog_sql, rest_uri) = {
+        let rest_uri = {
             let fixture = self
                 .fixture
                 .lock()
@@ -84,18 +85,10 @@ impl Scenario for MvIncarnationMismatch {
             let fixture = fixture
                 .as_ref()
                 .context("managed MV fixture is missing after cluster launch")?;
-            (
-                fixture.create_catalog_sql().to_owned(),
-                fixture.rest_uri().to_owned(),
-            )
+            fixture.rest_uri().to_owned()
         };
         let mut conn = connect(context)?;
-        execute(
-            context,
-            &mut conn,
-            "create private REST catalog",
-            &create_catalog_sql,
-        )?;
+        require_fresh_preconfigured_mv_catalog(context, &mut conn, CATALOG)?;
         execute(
             context,
             &mut conn,

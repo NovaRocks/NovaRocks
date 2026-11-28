@@ -26,8 +26,7 @@ use crate::actors::sql::SqlSession;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::publication_catalog::{
-    FixtureControl, FixtureFaultEvidence, PublicationCatalogFixture, PublicationFault,
-    RetainedMvCommit,
+    FixtureControl, FixtureFaultEvidence, PublicationFault, RetainedMvCommit,
 };
 use serde_json::{Value, json};
 use std::{fs, path::Path};
@@ -75,56 +74,40 @@ impl Scenario for MvUnknownRegistration {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        self.fixture.launch_config(scenario_root)
+        self.fixture.launch_with_proxy_chain(
+            scenario_root,
+            matches!(self.effect, RegistrationEffect::PendingReleased),
+        )
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let (create_catalog, rest_uri, proxy_uri, control) = {
-            let fixture = self
+        let (rest_uri, inner, outer) = {
+            let slot = self
                 .fixture
                 .fixture
                 .lock()
                 .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
-            let (rest, proxy) = fixture.as_ref().context("managed MV fixture is missing")?;
+            let fixture = slot.as_ref().context("managed MV fixture is missing")?;
             (
-                rest.create_catalog_sql().to_owned(),
-                rest.rest_uri().to_owned(),
-                proxy.uri().to_owned(),
-                proxy.control()?,
+                fixture.rest.rest_uri().to_owned(),
+                fixture.inner.control()?,
+                fixture
+                    .outer
+                    .as_ref()
+                    .map(|proxy| proxy.control())
+                    .transpose()?,
             )
         };
         let mut conn = connect(context)?;
+        prepare_content_effect_source(context, &mut conn, CATALOG)?;
         match self.effect {
             RegistrationEffect::PendingReleased => {
-                // Separate controls own the definite publication refusal
-                // and the subsequent marker's lost success response.
-                let mut upstream = PublicationCatalogFixture::start(proxy_uri)?;
-                let result = (|| {
-                    prepare_content_effect_source(
-                        context,
-                        &mut conn,
-                        CATALOG,
-                        &create_catalog.replace(&rest_uri, upstream.uri()),
-                    )?;
-                    lose_pending_release(
-                        context,
-                        &mut conn,
-                        &rest_uri,
-                        &control,
-                        &upstream.control()?,
-                    )
-                })();
-                super::control_plan::with_cleanup(result, upstream.shutdown())
+                let outer = outer.context("release-marker proxy is missing")?;
+                lose_pending_release(context, &mut conn, &rest_uri, &inner, &outer)
             }
             RegistrationEffect::ManagementSlot => {
-                prepare_content_effect_source(
-                    context,
-                    &mut conn,
-                    CATALOG,
-                    &create_catalog.replace(&rest_uri, &proxy_uri),
-                )?;
-                lose_incarnation_registration(context, conn, &rest_uri, &control)
+                lose_incarnation_registration(context, conn, &rest_uri, &inner)
             }
         }
     }

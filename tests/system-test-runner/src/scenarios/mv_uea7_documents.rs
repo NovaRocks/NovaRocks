@@ -8,8 +8,8 @@ pub(super) mod wire;
 use super::mv_recovery::control_plan::{self, FeLaunchIntent};
 use super::mv_recovery::protobuf_bytes_field;
 use super::mv_uea7::{
-    ManagedMvRestFixture, assert_rows, execute, require_three_backends,
-    select_catalog_and_namespace,
+    ManagedMvRestFixture, assert_rows, configure_mv_startup_settlement, execute,
+    require_fresh_preconfigured_mv_catalog, require_three_backends, select_catalog_and_namespace,
 };
 use super::mv_uea7::{mv_public_error, mv_response_needs_cancel, mv_response_with_cleanup};
 use super::mv_uea7_storage::assert_full_refresh_snapshots;
@@ -103,6 +103,7 @@ impl Scenario for Documents {
             .fe
             .get_or_insert_with(String::new)
             .push_str("\n[standalone_server]\niceberg_maintenance_enabled = false\n");
+        configure_mv_startup_settlement(&mut launch)?;
         let mut slot = self
             .fixture
             .lock()
@@ -152,14 +153,13 @@ impl Scenario for Documents {
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let (create, rest, workspace, env) = {
+        let (rest, workspace, env) = {
             let fixture = self
                 .fixture
                 .lock()
                 .map_err(|_| anyhow::anyhow!("MV document fixture lock poisoned"))?;
             let f = fixture.as_ref().context("document fixture missing")?;
             (
-                f.create_catalog_sql().to_owned(),
                 f.rest_uri().to_owned(),
                 f.rest_fixture().workspace_root().to_owned(),
                 f.rest_fixture().runtime_env_file()?,
@@ -167,12 +167,7 @@ impl Scenario for Documents {
         };
         let catalog = self.catalog();
         let mut conn = connect(context)?;
-        execute(
-            context,
-            &mut conn,
-            "create private document catalog",
-            &create,
-        )?;
+        require_fresh_preconfigured_mv_catalog(context, &mut conn, catalog)?;
         execute(
             context,
             &mut conn,

@@ -4,7 +4,11 @@ mod unknown_registration;
 
 use novarocks_query_application::api::ExecutionFailurePresentation;
 
-use super::mv_uea7::{ManagedMvRestFixture, property, status, wait_for_status_phase};
+use super::mv_uea7::{
+    ManagedMvRestFixture, configure_mv_startup_settlement, property,
+    require_fresh_preconfigured_mv_catalog, require_preconfigured_catalog, status,
+    wait_for_status_phase,
+};
 use super::mv_uea7::{
     mv_public_error, mv_response_needs_cancel, mv_response_with_cleanup, mv_rows, mv_text_lines,
 };
@@ -35,16 +39,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
-const RESTART_MAINTENANCE_CADENCE: &str = "iceberg_maintenance_tick_interval_ms = 1000\n";
-
-fn configure_restart_maintenance_cadence(launch: &mut ScenarioLaunchConfig) {
-    // A restart can need one pass for catalog rediscovery and another after
-    // the fixture has proved settlement and supplied the declaration.
-    let overlay = launch.config_overlay.fe.get_or_insert_with(String::new);
-    overlay.push_str("\n[standalone_server]\n");
-    overlay.push_str(RESTART_MAINTENANCE_CADENCE);
-}
-
 /// The task protocol's only fault that fails a participant which was admitted,
 /// published RUNNING, and then failed on its own. It replaces the retired
 /// protocol's `start-ack-suppress` here because a suppressed start acknowledged
@@ -94,7 +88,71 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 
 #[derive(Default)]
 struct MvNameGraceRestart {
-    fixture: Mutex<Option<(ManagedMvRestFixture, PublicationCatalogFixture)>>,
+    fixture: Mutex<Option<MvNameGraceFixture>>,
+}
+
+struct MvNameGraceFixture {
+    rest: ManagedMvRestFixture,
+    inner: PublicationCatalogFixture,
+    outer: Option<PublicationCatalogFixture>,
+}
+
+impl MvNameGraceFixture {
+    fn shutdown(&mut self) -> Result<()> {
+        let outer = self
+            .outer
+            .as_mut()
+            .map(PublicationCatalogFixture::shutdown)
+            .transpose();
+        let inner = self.inner.shutdown();
+        let rest = self.rest.shutdown();
+        control_plan::with_cleanup(outer.map(|_| ()), control_plan::with_cleanup(inner, rest))
+    }
+}
+
+impl MvNameGraceRestart {
+    fn launch_with_proxy_chain(
+        &self,
+        scenario_root: &Path,
+        release_proxy: bool,
+    ) -> Result<ScenarioLaunchConfig> {
+        let mut slot = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
+        ensure!(slot.is_none(), "managed MV fixture was initialized twice");
+        let mut rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
+        let inner = match PublicationCatalogFixture::start(rest.rest_uri().to_owned()) {
+            Ok(proxy) => proxy,
+            Err(error) => return control_plan::with_cleanup(Err(error), rest.shutdown()),
+        };
+        let mut fixture = MvNameGraceFixture {
+            rest,
+            inner,
+            outer: None,
+        };
+        let prepare = (|| {
+            if release_proxy {
+                fixture.outer = Some(PublicationCatalogFixture::start(
+                    fixture.inner.uri().to_owned(),
+                )?);
+            }
+            let endpoint = fixture.outer.as_ref().unwrap_or(&fixture.inner).uri();
+            let mut launch =
+                fixture
+                    .rest
+                    .static_launch(scenario_root, "system_mv_name_grace", endpoint)?;
+            configure_mv_startup_settlement(&mut launch)?;
+            Ok(launch)
+        })();
+        match prepare {
+            Ok(launch) => {
+                *slot = Some(fixture);
+                Ok(launch)
+            }
+            Err(error) => control_plan::with_cleanup(Err(error), fixture.shutdown()),
+        }
+    }
 }
 
 impl Scenario for MvNameGraceRestart {
@@ -112,17 +170,7 @@ impl Scenario for MvNameGraceRestart {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (rest, mut launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_name_grace")?;
-        configure_restart_maintenance_cadence(&mut launch);
-        let proxy = PublicationCatalogFixture::start(rest.rest_uri().to_owned())?;
-        let mut slot = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
-        ensure!(slot.is_none(), "managed MV fixture was initialized twice");
-        *slot = Some((rest, proxy));
-        Ok(launch)
+        self.launch_with_proxy_chain(scenario_root, false)
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -133,23 +181,18 @@ impl Scenario for MvNameGraceRestart {
         const CREATE: &str = "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders";
         const READ: &str = "SELECT k1, v2 FROM orders_mv ORDER BY k1";
         require_three_backends(context)?;
-        let (create_catalog, rest_uri, proxy) = {
+        let (rest_uri, proxy) = {
             let fixture = self
                 .fixture
                 .lock()
                 .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
-            let (rest, proxy) = fixture
+            let fixture = fixture
                 .as_ref()
                 .context("managed MV fixture is missing after cluster launch")?;
-            (
-                rest.create_catalog_sql()
-                    .replace(rest.rest_uri(), proxy.uri()),
-                rest.rest_uri().to_owned(),
-                proxy.control()?,
-            )
+            (fixture.rest.rest_uri().to_owned(), fixture.inner.control()?)
         };
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, CATALOG, &create_catalog, true)?;
+        setup_orders_fixture_rest(context, &mut conn, CATALOG, true)?;
         execute(
             context,
             &mut conn,
@@ -269,8 +312,8 @@ impl Scenario for MvNameGraceRestart {
             .lock()
             .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?
             .take();
-        if let Some((mut rest, mut proxy)) = fixture {
-            control_plan::with_cleanup(proxy.shutdown(), rest.shutdown())
+        if let Some(mut fixture) = fixture {
+            fixture.shutdown()
         } else {
             Ok(())
         }
@@ -419,23 +462,18 @@ impl Scenario for MvContentEffect {
         const TARGET: &str = "orders_mv";
         const READ: &str = "SELECT k1, v2 FROM orders_mv ORDER BY k1";
         require_three_backends(context)?;
-        let (create_catalog, rest_uri, proxy) = {
+        let (rest_uri, proxy) = {
             let fixture = self
                 .owner
                 .fixture
                 .lock()
                 .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
-            let (rest, proxy) = fixture.as_ref().context("managed MV fixture is missing")?;
-            (
-                rest.create_catalog_sql()
-                    .replace(rest.rest_uri(), proxy.uri()),
-                rest.rest_uri().to_owned(),
-                proxy.control()?,
-            )
+            let fixture = fixture.as_ref().context("managed MV fixture is missing")?;
+            (fixture.rest.rest_uri().to_owned(), fixture.inner.control()?)
         };
 
         let mut conn = connect(context)?;
-        prepare_content_effect_source(context, &mut conn, CATALOG, &create_catalog)?;
+        prepare_content_effect_source(context, &mut conn, CATALOG)?;
 
         if self.kind == RetainedMvCommit::Retirement {
             self.run_refresh_with_missing_insert(context, &mut conn)?;
@@ -629,9 +667,8 @@ fn prepare_content_effect_source(
     context: &mut ScenarioContext,
     conn: &mut SqlSession,
     catalog: &str,
-    create_catalog: &str,
 ) -> Result<()> {
-    setup_orders_fixture_rest(context, conn, catalog, create_catalog, false)?;
+    setup_orders_fixture_rest(context, conn, catalog, false)?;
     execute(
         context,
         conn,
@@ -941,10 +978,19 @@ impl Scenario for MvContentPendingRecovery {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (fixture, mut launch) = ManagedMvRestFixture::start(scenario_root, Self::CATALOG)?;
-        if self.mode != ContentRecoveryMode::Budget {
-            configure_restart_maintenance_cadence(&mut launch);
-        }
+        let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
+        let proxy = if self.mode != ContentRecoveryMode::SlotChange {
+            Some(PublicationCatalogFixture::start(
+                rest.rest_uri().to_owned(),
+            )?)
+        } else {
+            None
+        };
+        let endpoint = proxy
+            .as_ref()
+            .map(PublicationCatalogFixture::uri)
+            .unwrap_or_else(|| rest.rest_uri());
+        let mut launch = rest.static_launch(scenario_root, Self::CATALOG, endpoint)?;
         if self.mode == ContentRecoveryMode::Budget {
             launch
                 .config_overlay
@@ -952,22 +998,13 @@ impl Scenario for MvContentPendingRecovery {
                 .get_or_insert_with(String::new)
                 .push_str("\n[runtime]\noptimizer_query_mem_limit_bytes = 1\n");
         }
-        let proxy = if self.mode != ContentRecoveryMode::SlotChange {
-            Some(PublicationCatalogFixture::start(
-                fixture.rest_uri().to_owned(),
-            )?)
-        } else {
-            None
-        };
+        configure_mv_startup_settlement(&mut launch)?;
         let mut slot = self
             .fixture
             .lock()
             .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
         ensure!(slot.is_none(), "managed MV fixture was initialized twice");
-        *slot = Some(ContentRecoveryFixture {
-            rest: fixture,
-            proxy,
-        });
+        *slot = Some(ContentRecoveryFixture { rest, proxy });
         Ok(launch)
     }
 
@@ -1018,7 +1055,7 @@ impl Scenario for MvContentPendingRecovery {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let (create_catalog_sql, rest_uri, proxy) = {
+        let (rest_uri, proxy) = {
             let fixture = self
                 .fixture
                 .lock()
@@ -1026,30 +1063,17 @@ impl Scenario for MvContentPendingRecovery {
             let fixture = fixture
                 .as_ref()
                 .context("managed MV fixture is missing after cluster launch")?;
-            let sql = fixture.rest.create_catalog_sql();
-            let rest_uri = fixture.rest.rest_uri();
-            let catalog_sql = match &fixture.proxy {
-                Some(proxy) => sql.replace(rest_uri, proxy.uri()),
-                None => sql.to_owned(),
-            };
             (
-                catalog_sql,
-                rest_uri.to_owned(),
+                fixture.rest.rest_uri().to_owned(),
                 fixture
                     .proxy
                     .as_ref()
-                    .map(|proxy| proxy.control())
+                    .map(PublicationCatalogFixture::control)
                     .transpose()?,
             )
         };
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(
-            context,
-            &mut conn,
-            Self::CATALOG,
-            &create_catalog_sql,
-            false,
-        )?;
+        setup_orders_fixture_rest(context, &mut conn, Self::CATALOG, false)?;
         execute(
             context,
             &mut conn,
@@ -1890,9 +1914,8 @@ impl Scenario for MvStateStoreRestart {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (fixture, mut launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_restart")?;
-        configure_restart_maintenance_cadence(&mut launch);
+        let (fixture, launch) =
+            ManagedMvRestFixture::start_for_mv(scenario_root, "system_mv_restart")?;
         let mut slot = self
             .fixture
             .lock()
@@ -1924,16 +1947,8 @@ impl Scenario for MvStateStoreRestart {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let catalog = "system_mv_restart";
-        let create_catalog_sql = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .as_ref()
-            .context("managed MV fixture is missing after cluster launch")?
-            .create_catalog_sql()
-            .to_owned();
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, true)?;
+        setup_orders_fixture_rest(context, &mut conn, catalog, true)?;
 
         execute(
             context,
@@ -2058,8 +2073,8 @@ mv_refresh_scheduler_failure_backoff_ms = 100
 mv_refresh_scheduler_max_failure_backoff_ms = 1000
 "#,
         );
-        fe_overlay.push_str(RESTART_MAINTENANCE_CADENCE);
         launch.config_overlay.fe = Some(fe_overlay);
+        configure_mv_startup_settlement(&mut launch)?;
         Ok(launch)
     }
 
@@ -2150,16 +2165,8 @@ mv_refresh_scheduler_max_failure_backoff_ms = 1000
         context.action("armed scheduler admission barrier");
 
         let catalog = "system_mv_scheduler";
-        let create_catalog_sql = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .as_ref()
-            .context("managed MV fixture is missing after cluster launch")?
-            .create_catalog_sql()
-            .to_owned();
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, false)?;
+        setup_orders_fixture_rest(context, &mut conn, catalog, false)?;
         execute(
             context,
             &mut conn,
@@ -2372,7 +2379,7 @@ impl Scenario for MvRewriteBindingBarrier {
             )
         })?;
         let (fixture, launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_rewrite_binding")?;
+            ManagedMvRestFixture::start_for_mv(scenario_root, "system_mv_rewrite_binding")?;
         let mut slot = self
             .fixture
             .lock()
@@ -2412,14 +2419,6 @@ impl Scenario for MvRewriteBindingBarrier {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let catalog = "system_mv_rewrite_binding";
-        let create_catalog_sql = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .as_ref()
-            .context("managed MV fixture is missing after cluster launch")?
-            .create_catalog_sql()
-            .to_owned();
         let barrier_dir = context.scenario_root().join("mv-rewrite-barrier");
         let hold_trigger = barrier_dir.join("mvx4-rewrite-hold.trigger");
         let frozen_marker = barrier_dir.join("mvx4-completed-mv-target-frozen.marker");
@@ -2427,7 +2426,7 @@ impl Scenario for MvRewriteBindingBarrier {
             fs::remove_file(&frozen_marker).context("remove stale completed MV target marker")?;
         }
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, false)?;
+        setup_orders_fixture_rest(context, &mut conn, catalog, false)?;
         execute(
             context,
             &mut conn,
@@ -2570,6 +2569,7 @@ mv_refresh_scheduler_max_concurrent = 1
 "#,
         );
         launch.config_overlay.fe = Some(fe_overlay);
+        configure_mv_startup_settlement(&mut launch)?;
         Ok(launch)
     }
 
@@ -2619,7 +2619,7 @@ mv_refresh_scheduler_max_concurrent = 1
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let catalog = "system_mv_config_interleaving";
-        let (create_catalog_sql, rest_uri) = {
+        let rest_uri = {
             let slot = self
                 .fixture
                 .lock()
@@ -2627,13 +2627,10 @@ mv_refresh_scheduler_max_concurrent = 1
             let fixture = slot
                 .as_ref()
                 .context("managed MV fixture is missing after cluster launch")?;
-            (
-                fixture.create_catalog_sql().to_owned(),
-                fixture.rest_uri().to_owned(),
-            )
+            fixture.rest_uri().to_owned()
         };
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, true)?;
+        setup_orders_fixture_rest(context, &mut conn, catalog, true)?;
         execute(
             context,
             &mut conn,
@@ -3508,7 +3505,7 @@ impl Scenario for MvCurrentDependencyRecheck {
         let fault_dir = scenario_root.join("mv-recovery-faults");
         fs::create_dir_all(&fault_dir)?;
         let (fixture, launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_dependency_recheck")?;
+            ManagedMvRestFixture::start_for_mv(scenario_root, "system_mv_dependency_recheck")?;
         let mut slot = self
             .fixture
             .lock()
@@ -3568,7 +3565,7 @@ impl Scenario for MvCurrentDependencyRecheck {
 
         require_three_backends(context)?;
         let catalog = "system_mv_dependency_recheck";
-        let (create_catalog_sql, rest_uri) = {
+        let rest_uri = {
             let slot = self
                 .fixture
                 .lock()
@@ -3576,13 +3573,10 @@ impl Scenario for MvCurrentDependencyRecheck {
             let fixture = slot
                 .as_ref()
                 .context("managed MV fixture is missing after cluster launch")?;
-            (
-                fixture.create_catalog_sql().to_owned(),
-                fixture.rest_uri().to_owned(),
-            )
+            fixture.rest_uri().to_owned()
         };
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, true)?;
+        setup_orders_fixture_rest(context, &mut conn, catalog, true)?;
         source_window_interleavings(context, &mut conn, catalog, &rest_uri)?;
         execute(
             context,
@@ -3705,7 +3699,7 @@ impl Scenario for MvLegacyInterpretationRebuild {
         scenario_root: &Path,
         budget: &novarocks_cluster_harness::fixture_run::RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
-        let (fixture, mut launch) = ManagedMvRestFixture::start_private_with_budget(
+        let (fixture, mut launch) = ManagedMvRestFixture::start_static_with_budget(
             scenario_root,
             "system_mv_legacy_interpretation",
             budget,
@@ -3722,7 +3716,7 @@ impl Scenario for MvLegacyInterpretationRebuild {
             frontend: ScenarioBinary::Compatible,
             backends: vec![ScenarioBinary::Compatible; 3],
         };
-        configure_restart_maintenance_cadence(&mut launch);
+        configure_mv_startup_settlement(&mut launch)?;
         let mut slot = self
             .fixture
             .lock()
@@ -3744,7 +3738,7 @@ impl Scenario for MvLegacyInterpretationRebuild {
 
         require_three_backends(context)?;
         let catalog = "system_mv_legacy_interpretation";
-        let (create_catalog_sql, rest_uri) = {
+        let rest_uri = {
             let slot = self
                 .fixture
                 .lock()
@@ -3752,10 +3746,7 @@ impl Scenario for MvLegacyInterpretationRebuild {
             let fixture = slot
                 .as_ref()
                 .context("managed MV fixture is missing after cluster launch")?;
-            (
-                fixture.create_catalog_sql().to_owned(),
-                fixture.rest_uri().to_owned(),
-            )
+            fixture.rest_uri().to_owned()
         };
         let old_launch = self
             .old_launch
@@ -3773,7 +3764,8 @@ impl Scenario for MvLegacyInterpretationRebuild {
                 old.runtime().fe_trino_port,
                 context.deadline(),
             )?;
-            setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, true)?;
+            require_preconfigured_catalog(&mut conn, catalog, context.deadline())?;
+            create_orders_fixture_tables(context, &mut conn, catalog, true)?;
             execute(
                 context,
                 &mut conn,
@@ -3807,14 +3799,6 @@ impl Scenario for MvLegacyInterpretationRebuild {
             }
         };
 
-        let mut conn = connect(context)?;
-        execute(
-            context,
-            &mut conn,
-            "attach only the old REST catalog to the fresh candidate StateStore",
-            &create_catalog_sql,
-        )?;
-        drop(conn);
         restart_frontend(
             context,
             "cold start the candidate with only lake discovery for the old MV",
@@ -4044,9 +4028,8 @@ impl Scenario for MvStagedPublishedRecovery {
         fs::create_dir_all(&fault_dir).with_context(|| {
             format!("create MV recovery fault directory {}", fault_dir.display())
         })?;
-        let (fixture, mut launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_recovery")?;
-        configure_restart_maintenance_cadence(&mut launch);
+        let (fixture, launch) =
+            ManagedMvRestFixture::start_for_mv(scenario_root, "system_mv_recovery")?;
         let mut slot = self
             .fixture
             .lock()
@@ -4099,16 +4082,8 @@ impl Scenario for MvStagedPublishedRecovery {
         require_three_backends(context)?;
         let fault_dir = context.scenario_root().join("mv-recovery-faults");
         let catalog = "system_mv_recovery";
-        let create_catalog_sql = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .as_ref()
-            .context("managed MV fixture is missing after cluster launch")?
-            .create_catalog_sql()
-            .to_owned();
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, true)?;
+        setup_orders_fixture_rest(context, &mut conn, catalog, true)?;
         execute(
             context,
             &mut conn,
@@ -4258,7 +4233,8 @@ impl Scenario for MvFirstRefreshStaging {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (fixture, launch) = ManagedMvRestFixture::start(scenario_root, "system_mv_staging")?;
+        let (fixture, launch) =
+            ManagedMvRestFixture::start_for_mv(scenario_root, "system_mv_staging")?;
         let mut slot = self
             .fixture
             .lock()
@@ -4284,16 +4260,8 @@ impl Scenario for MvFirstRefreshStaging {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let catalog = "system_mv_staging";
-        let create_catalog_sql = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .as_ref()
-            .context("managed MV fixture is missing after cluster launch")?
-            .create_catalog_sql()
-            .to_owned();
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, true)?;
+        setup_orders_fixture_rest(context, &mut conn, catalog, true)?;
 
         execute(
             context,
@@ -4457,9 +4425,8 @@ impl Scenario for MvBaseIdentityReplacement {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (fixture, mut launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_base_identity")?;
-        configure_restart_maintenance_cadence(&mut launch);
+        let (fixture, launch) =
+            ManagedMvRestFixture::start_for_mv(scenario_root, "system_mv_base_identity")?;
         let mut slot = self
             .fixture
             .lock()
@@ -4491,7 +4458,7 @@ impl Scenario for MvBaseIdentityReplacement {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let catalog = "system_mv_base_identity";
-        let (create_catalog_sql, rest_uri) = {
+        let rest_uri = {
             let fixture = self
                 .fixture
                 .lock()
@@ -4499,13 +4466,10 @@ impl Scenario for MvBaseIdentityReplacement {
             let fixture = fixture
                 .as_ref()
                 .context("managed MV fixture is missing after cluster launch")?;
-            (
-                fixture.create_catalog_sql().to_owned(),
-                fixture.rest_uri().to_owned(),
-            )
+            fixture.rest_uri().to_owned()
         };
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, true)?;
+        setup_orders_fixture_rest(context, &mut conn, catalog, true)?;
         execute(
             context,
             &mut conn,
@@ -4659,9 +4623,8 @@ impl Scenario for MvLakePublicationRestartRebuild {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (fixture, mut launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_lake_rebuild")?;
-        configure_restart_maintenance_cadence(&mut launch);
+        let (fixture, launch) =
+            ManagedMvRestFixture::start_for_mv(scenario_root, "system_mv_lake_rebuild")?;
         let mut slot = self
             .fixture
             .lock()
@@ -4705,16 +4668,8 @@ impl Scenario for MvLakePublicationRestartRebuild {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let catalog = "system_mv_lake_rebuild";
-        let create_catalog_sql = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .as_ref()
-            .context("managed MV fixture is missing after cluster launch")?
-            .create_catalog_sql()
-            .to_owned();
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, true)?;
+        setup_orders_fixture_rest(context, &mut conn, catalog, true)?;
         execute(
             context,
             &mut conn,
@@ -4836,15 +4791,18 @@ fn setup_orders_fixture_rest(
     context: &mut ScenarioContext,
     conn: &mut SqlSession,
     catalog: &str,
-    create_catalog_sql: &str,
     seed_rows: bool,
 ) -> Result<()> {
-    execute(
-        context,
-        conn,
-        "create private REST Iceberg catalog",
-        create_catalog_sql,
-    )?;
+    require_fresh_preconfigured_mv_catalog(context, conn, catalog)?;
+    create_orders_fixture_tables(context, conn, catalog, seed_rows)
+}
+
+fn create_orders_fixture_tables(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    catalog: &str,
+    seed_rows: bool,
+) -> Result<()> {
     execute(
         context,
         conn,

@@ -19,8 +19,9 @@ use super::mv_uea7::{mv_properties, mv_public_error};
 use crate::actors::sql::TrinoValue;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use crate::scenarios::mv_uea7::{
-    ManagedMvRestFixture, assert_rows, connect, execute, property, require_property,
-    require_status_phase, require_three_backends, select_catalog_and_namespace, status,
+    ManagedMvRestFixture, assert_rows, connect, execute, property,
+    require_fresh_preconfigured_mv_catalog, require_property, require_status_phase,
+    require_three_backends, select_catalog_and_namespace, status,
 };
 use anyhow::{Context, Result, bail};
 use novarocks_cluster_harness::TestClusterOwner;
@@ -54,7 +55,7 @@ impl Scenario for MvOwnerHandover {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (rest, launch) = ManagedMvRestFixture::start(scenario_root, CATALOG)?;
+        let (rest, launch) = ManagedMvRestFixture::start_for_mv(scenario_root, CATALOG)?;
         let mut fixture = self
             .fixture
             .lock()
@@ -68,21 +69,8 @@ impl Scenario for MvOwnerHandover {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let create_catalog_sql = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV handover fixture lock poisoned"))?
-            .as_ref()
-            .context("managed MV handover fixture is missing after cluster launch")?
-            .create_catalog_sql()
-            .to_owned();
         let mut conn = connect(context)?;
-        execute(
-            context,
-            &mut conn,
-            "create private REST catalog",
-            &create_catalog_sql,
-        )?;
+        require_fresh_preconfigured_mv_catalog(context, &mut conn, CATALOG)?;
         execute(
             context,
             &mut conn,
