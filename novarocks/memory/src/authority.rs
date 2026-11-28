@@ -270,6 +270,19 @@ impl MemoryAuthority {
     ) -> Result<Account, CapacityError> {
         self.root.create_child(kind, external)
     }
+    pub fn create_governed_work(
+        &self,
+        external: ExternalRef,
+        limit: std::num::NonZeroU64,
+    ) -> Result<Account, CapacityError> {
+        if limit.get() > self.config.capacity_bytes {
+            return Err(CapacityError::Invalid {
+                detail: "Work limit exceeds configured node capacity",
+            });
+        }
+        self.root.create_governed_work(external, limit)
+    }
+
     /// Precommit the floor before admitting work. Duplicate or late assembly
     /// is an error; a policy number alone never backs control traffic.
     pub fn install_control_branch(&self, bytes: u64) -> Result<&Account, CapacityError> {

@@ -39,6 +39,15 @@ fn bytes(r: novarocks_memory::lane::RecordRef) -> i64 {
     global_store().snapshot_ref(r).unwrap().tagged_bytes
 }
 
+fn assert_drained_or_reclaimed(reference: novarocks_memory::lane::RecordRef) {
+    // Another test can collect this global slot between the last free and
+    // sampling it. Collection itself requires zero backing and no live pins.
+    if let Some(snapshot) = global_store().snapshot_ref(reference) {
+        assert_eq!(snapshot.tagged_bytes, 0);
+        assert_eq!(snapshot.outstanding, 0);
+    }
+}
+
 #[test]
 fn same_and_cross_thread_release_preserve_source_after_owner_drop() {
     let a = std::sync::Arc::new(AttributingAllocator::new(System));
@@ -67,8 +76,7 @@ fn same_and_cross_thread_release_preserve_source_after_owner_drop() {
     std::thread::spawn(move || unsafe { block.release(&other) })
         .join()
         .unwrap();
-    assert_eq!(bytes(r), 0);
-    assert_eq!(global_store().snapshot_ref(r).unwrap().outstanding, 0);
+    assert_drained_or_reclaimed(r);
     global_store().reclaim(usize::MAX);
     assert!(global_store().snapshot_ref(r).is_none());
     assert_eq!(a.snapshot().live_bytes, 0);
@@ -97,7 +105,7 @@ fn tls_destructor_can_release_a_tagged_block() {
     })
     .join()
     .unwrap();
-    assert_eq!(bytes(r), 0);
+    assert_drained_or_reclaimed(r);
     assert_eq!(A.snapshot().live_bytes, 0);
 }
 #[test]

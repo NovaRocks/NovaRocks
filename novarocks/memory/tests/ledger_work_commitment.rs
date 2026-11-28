@@ -1,0 +1,163 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+#![cfg(not(loom))]
+mod common;
+use novarocks_memory::attribution::AttributingAllocator;
+use novarocks_memory::*;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::num::NonZeroU64;
+use std::sync::Barrier;
+
+const MIB: u64 = 1024 * 1024;
+
+fn governed(authority: &MemoryAuthority, cap: u64) -> Account {
+    authority
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(cap).unwrap())
+        .unwrap()
+}
+
+#[test]
+fn sibling_publications_use_the_same_checked_commitment_and_retain_first_stop() {
+    let authority = common::authority(160 * MIB);
+    let work = governed(&authority, 100 * MIB);
+    work.prefund(94 * MIB).unwrap();
+    let a = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align((6 * MIB - 8) as usize, 8).unwrap();
+    let barrier = Barrier::new(2);
+    let release_barrier = Barrier::new(2);
+    std::thread::scope(|scope| {
+        let submit = || {
+            let mut group = work.prepare_delivery_group().unwrap();
+            let backing = group.scope(|| unsafe { a.alloc(layout) }).unwrap();
+            assert!(!backing.is_null());
+            let prepared = PreparedPublication::new([group.seal()]);
+            barrier.wait();
+            let result = work.publish_delivery(prepared);
+            release_barrier.wait();
+            unsafe { a.dealloc(backing, layout) };
+            result
+        };
+        let first = scope.spawn(submit);
+        let second = scope.spawn(submit);
+        let results = [first.join().unwrap(), second.join().unwrap()];
+        assert_eq!(results.iter().filter(|entry| entry.is_ok()).count(), 1);
+        assert!(
+            results
+                .iter()
+                .any(|entry| matches!(entry, Ok(checked) if *checked == 100 * MIB))
+        );
+        let first_error = work.work_terminal_failure().unwrap();
+        let CapacityError::QueryLimit(refusal) = &first_error else {
+            panic!("{first_error:?}")
+        };
+        assert_eq!((refusal.committed, refusal.limit), (106 * MIB, 100 * MIB));
+        assert_eq!(work.work_committed_bytes(), Some(94 * MIB));
+        assert_eq!(work.prefund(1), Err(first_error));
+    });
+    assert_eq!(a.snapshot().live_bytes, 0);
+}
+
+#[test]
+fn ordinary_commitment_does_not_consume_shared_funding_and_prefund_refusal_is_local() {
+    let authority = common::authority(100 * MIB);
+    let first = governed(&authority, 100 * MIB);
+    let second = governed(&authority, 100 * MIB);
+    first.prefund(50 * MIB).unwrap();
+    let a = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align((40 * MIB - 8) as usize, 8).unwrap();
+    let mut group = first.prepare_delivery_group().unwrap();
+    let backing = group.scope(|| unsafe { a.alloc(layout) }).unwrap();
+    assert!(!backing.is_null());
+    assert_eq!(
+        first
+            .publish_delivery(PreparedPublication::new([group.seal()]))
+            .unwrap(),
+        90 * MIB
+    );
+    assert_eq!(first.committed_bytes(), 50 * MIB);
+    let rejected = first.prefund(20 * MIB).unwrap_err();
+    assert!(matches!(rejected, CapacityError::QueryLimit(refusal)
+        if refusal.committed == 110 * MIB && refusal.requested == 20 * MIB));
+    assert_eq!(first.work_terminal_failure(), None);
+    second.prefund(20 * MIB).unwrap();
+    assert_eq!(second.work_committed_bytes(), Some(20 * MIB));
+    unsafe { a.dealloc(backing, layout) };
+    assert_eq!(first.work_committed_bytes(), Some(50 * MIB));
+}
+
+#[test]
+fn actual_funded_overrun_is_retained_and_release_does_not_reopen_the_work() {
+    let authority = common::authority(65_536);
+    let work = governed(&authority, 2_048 + OWNER_METADATA_BYTES);
+    work.prefund(2_048 + OWNER_METADATA_BYTES).unwrap();
+    let domain = work.create_domain(2_048).unwrap();
+    assert_eq!(
+        work.work_committed_bytes(),
+        Some(2_048 + OWNER_METADATA_BYTES)
+    );
+    let mut scope = domain.activate(2_048, 0).unwrap();
+    let backing = scope.record_allocation(3_072);
+    let receipt = scope.finish();
+    assert_eq!(receipt.accepted_live, 3_072);
+    assert_eq!(receipt.debt, 1_024);
+    let first = receipt.next_step.unwrap_err();
+    assert!(matches!(&first, CapacityError::QueryLimit(refusal)
+        if refusal.committed == 3_072 + OWNER_METADATA_BYTES));
+    assert_eq!(
+        work.work_committed_bytes(),
+        Some(3_072 + OWNER_METADATA_BYTES)
+    );
+    common::free(backing, 3_072);
+    assert_eq!(domain.settle().next_step, Err(first.clone()));
+    assert_eq!(
+        work.work_committed_bytes(),
+        Some(2_048 + OWNER_METADATA_BYTES)
+    );
+    assert_eq!(work.work_terminal_failure(), Some(first));
+}
+
+#[test]
+fn retirement_fences_original_scopes_and_releases_an_already_published_backing() {
+    let authority = common::authority(65_536);
+    let work = governed(&authority, 20_000);
+    let a = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(600, 8).unwrap();
+    let mut group = work.prepare_delivery_group().unwrap();
+    let backing = group.scope(|| unsafe { a.alloc(layout) }).unwrap();
+    assert!(!backing.is_null());
+    work.publish_delivery(PreparedPublication::new([group.seal()]))
+        .unwrap();
+
+    let mut open = work.prepare_delivery_group().unwrap();
+    open.scope(|| {
+        assert!(matches!(
+            work.retire_after_owner_exit(),
+            Err(TeardownError::ActiveScope)
+        ));
+    })
+    .unwrap();
+    assert!(matches!(
+        open.scope(|| ()),
+        Err(lane::DeliveryError::WorkStopped)
+    ));
+    drop(open);
+    work.retire_after_owner_exit().unwrap();
+    assert_eq!(work.work_committed_bytes(), Some(608));
+    unsafe { a.dealloc(backing, layout) };
+    assert_eq!(work.work_committed_bytes(), Some(0));
+}

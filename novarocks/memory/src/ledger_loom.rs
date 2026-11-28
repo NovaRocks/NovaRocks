@@ -227,3 +227,26 @@ fn published_free_before_cover_cannot_mint_spare_under_freeze() {
         assert_eq!(authority.root().committed_bytes(), before - 2);
     });
 }
+
+#[test]
+fn governed_work_rechecks_the_exact_limit_for_concurrent_funded_growth() {
+    model(|| {
+        let authority = authority(1);
+        let work = authority
+            .create_governed_work(ExternalRef::NONE, std::num::NonZeroU64::new(100).unwrap())
+            .unwrap();
+        work.prefund(94).unwrap();
+        let sibling = work.clone();
+        let second = thread::spawn(move || sibling.prefund(6));
+        let first = work.prefund(6);
+        let second = second.join().unwrap();
+        assert_ne!(first.is_ok(), second.is_ok());
+        let error = first.err().or_else(|| second.err()).unwrap();
+        assert!(matches!(error, crate::CapacityError::QueryLimit(refusal)
+            if refusal.committed == 106 && refusal.limit == 100));
+        assert_eq!(work.work_committed_bytes(), Some(100));
+        assert!(work.work_terminal_failure().is_none());
+        assert_eq!(work.return_slack(6), 6);
+        assert_eq!(work.work_committed_bytes(), Some(94));
+    });
+}

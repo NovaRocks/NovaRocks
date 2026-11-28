@@ -30,8 +30,10 @@ pub enum DeliveryError {
     RecordsExhausted,
     RecordStorageUnavailable,
     BindingUnavailable,
+    WorkStopped,
     CommitmentOverflow,
     CoverageIncomplete,
+    DecisionRequired,
 }
 
 impl fmt::Display for DeliveryError {
@@ -40,8 +42,10 @@ impl fmt::Display for DeliveryError {
             Self::RecordsExhausted => "ordinary delivery record capacity is exhausted",
             Self::RecordStorageUnavailable => "ordinary delivery record storage is unavailable",
             Self::BindingUnavailable => "ordinary delivery scope cannot be installed",
+            Self::WorkStopped => "ordinary delivery Work no longer accepts production",
             Self::CommitmentOverflow => "ordinary delivery commitment is out of range",
             Self::CoverageIncomplete => "ordinary delivery did not cover all growth",
+            Self::DecisionRequired => "governed delivery must pass the original Work decision",
         })
     }
 }
@@ -57,11 +61,54 @@ pub struct DeliveryAccount(Arc<Commitment>);
 struct Commitment {
     bytes: AtomicU64,
     coverage_faults: AtomicU64,
+    governed: bool,
+    scopes: AtomicU64,
 }
 
 impl DeliveryAccount {
     pub fn new() -> Self {
         Self(Arc::new(Commitment::default()))
+    }
+
+    pub(crate) fn governed() -> Self {
+        Self(Arc::new(Commitment {
+            governed: true,
+            ..Commitment::default()
+        }))
+    }
+
+    pub(crate) fn charge(&self, bytes: u64, limit: u64) -> Result<u64, u64> {
+        let mut before = self.committed_bytes();
+        loop {
+            let Some(checked) = before.checked_add(bytes) else {
+                return Err(u64::MAX);
+            };
+            if checked > limit {
+                return Err(checked);
+            }
+            match self.0.bytes.compare_exchange_weak(
+                before,
+                checked,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(checked),
+                Err(current) => before = current,
+            }
+        }
+    }
+
+    pub(crate) fn refund(&self, bytes: u64) {
+        self.0.refund(bytes);
+    }
+
+    pub(crate) fn close_scopes(&self) {
+        // The high bit fences admission against the original retirement.
+        self.0.scopes.fetch_or(COMMITTED, Ordering::AcqRel);
+    }
+
+    pub(crate) fn has_active_scopes(&self) -> bool {
+        self.0.scopes.load(Ordering::Acquire) & BYTES != 0
     }
 
     pub fn committed_bytes(&self) -> u64 {
@@ -156,13 +203,9 @@ impl DeliveryRecord {
         }
     }
 
-    unsafe fn commit(&self) -> Result<u64, DeliveryError> {
+    unsafe fn commit(&self, mut reserved: u64) -> Result<u64, DeliveryError> {
         // SAFETY: the unique prepared owner retains this source through commit.
         let account = unsafe { self.account() };
-        if account.coverage_faults.load(Ordering::Acquire) != 0 {
-            return Err(DeliveryError::CoverageIncomplete);
-        }
-        let mut reserved = 0;
         loop {
             let live = self.status();
             debug_assert_eq!(live & COMMITTED, 0);
@@ -415,6 +458,22 @@ impl DeliveryGroup {
     /// Synchronous only. An independently published product takes another
     /// group. A nested borrow can continue the currently installed group.
     pub fn scope<R>(&mut self, run: impl FnOnce() -> R) -> Result<R, DeliveryError> {
+        let record = self.0.store.resolve(self.0.reference);
+        // SAFETY: the group's owner pin outlives this synchronous scope.
+        let account = unsafe { record.account() };
+        account
+            .scopes
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                (state < BYTES).then(|| state + 1)
+            })
+            .map_err(|_| DeliveryError::WorkStopped)?;
+        struct Exit<'a>(&'a AtomicU64);
+        impl Drop for Exit<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Release);
+            }
+        }
+        let _exit = Exit(&account.scopes);
         crate::attribution::with_delivery(self.0.reference, run)
     }
 
@@ -441,8 +500,29 @@ impl PreparedDelivery {
     }
 
     pub fn publish(self) -> Result<u64, DeliveryError> {
+        let record = self.0.store.resolve(self.0.reference);
         // SAFETY: this owns the unique sealed group and holds its source pin.
-        unsafe { self.0.store.resolve(self.0.reference).commit() }
+        let account = unsafe { record.account() };
+        if account.governed {
+            return Err(DeliveryError::DecisionRequired);
+        }
+        if account.coverage_faults.load(Ordering::Acquire) != 0 {
+            return Err(DeliveryError::CoverageIncomplete);
+        }
+        unsafe { record.commit(0) }
+    }
+
+    pub(crate) fn belongs_to(&self, account: &DeliveryAccount) -> bool {
+        // SAFETY: the prepared group retains the exact owner.
+        let origin = unsafe { self.0.store.resolve(self.0.reference).account() };
+        ptr::eq(origin, &*account.0)
+    }
+
+    /// The original Work holds the leaf through this conversion. Any credit
+    /// already charged to this exact group is included in reserved.
+    pub(crate) fn commit_reserved(self, reserved: u64) -> Result<u64, DeliveryError> {
+        // SAFETY: the original sealed owner can only be consumed once.
+        unsafe { self.0.store.resolve(self.0.reference).commit(reserved) }
     }
 }
 
@@ -464,7 +544,7 @@ mod tests {
             unsafe {
                 store.retain(reference);
                 store.adjust(reference, 520, true);
-                assert_eq!(store.resolve(reference).commit().unwrap(), 520);
+                assert_eq!(store.resolve(reference).commit(0).unwrap(), 520);
             }
             retained.push(reference);
         }
@@ -475,7 +555,7 @@ mod tests {
         unsafe {
             store.retain(b_group.reference);
             store.adjust(b_group.reference, 608, true);
-            assert_eq!(store.resolve(b_group.reference).commit().unwrap(), 608);
+            assert_eq!(store.resolve(b_group.reference).commit(0).unwrap(), 608);
         }
         assert_eq!(b.committed_bytes(), 608);
         assert!(matches!(
@@ -537,7 +617,7 @@ pub(crate) fn delivery_release_racing_commit() {
     });
     let publishing = Shared::clone(&store);
     let publish = thread::spawn(move || unsafe {
-        let _ = publishing.resolve(second_ref).commit().unwrap();
+        let _ = publishing.resolve(second_ref).commit(0).unwrap();
         publishing.release(second_ref);
     });
 
@@ -546,7 +626,7 @@ pub(crate) fn delivery_release_racing_commit() {
         store.acquire(&work),
         Err(DeliveryError::RecordsExhausted)
     ));
-    unsafe { store.resolve(first_ref).commit().unwrap() };
+    unsafe { store.resolve(first_ref).commit(0).unwrap() };
     drop(first);
     free.join().unwrap();
     publish.join().unwrap();

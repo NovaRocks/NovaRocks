@@ -107,6 +107,16 @@ impl Account {
         let members = self.close_members();
         // Closed membership cannot admit a new producer. Preflight every
         // captured issuing lane before any responsibility or funding handoff.
+        for account in &members.accounts {
+            if account
+                .0
+                .work
+                .as_ref()
+                .is_some_and(|work| work.has_active_scopes())
+            {
+                return Err(TeardownError::ActiveScope);
+            }
+        }
         for lane in &members.lanes {
             if lane.record().scope_active() {
                 return Err(TeardownError::ActiveScope);
@@ -213,7 +223,7 @@ impl FundingDomain {
             }
             let mut states = path.locks();
             let live = self.0.lane.live_bytes();
-            crate::settlement::adjust_commitment(&path, &mut states, s.committed, live);
+            let _ = crate::settlement::adjust_commitment(&path, &mut states, s.committed, live);
             let idle = s.authorized.saturating_sub(live);
             s.authorized = s.authorized.min(live);
             s.committed = live;
@@ -227,6 +237,11 @@ impl FundingDomain {
             // All source/target gates are held. Ancestor close and reception
             // share these gates, so no receiver can retire between acceptance
             // and releasing source liability. Common ancestors stay unchanged.
+            if let Some((index, _, work)) = path.work()
+                && index < receiver
+            {
+                work.refund_funded(obligation);
+            }
             for (i, state) in states.iter_mut().enumerate().take(receiver) {
                 let state = state.as_mut().unwrap();
                 state.committed -= obligation;
@@ -272,14 +287,14 @@ impl FundingDomain {
             let idle = s.authorized - retained_backing;
             if account.0.control.load(crate::sync::Ordering::Acquire) != 0 {
                 states[0].as_mut().unwrap().slack += idle;
-                crate::settlement::adjust_commitment(
+                let _ = crate::settlement::adjust_commitment(
                     &path,
                     &mut states,
                     s.committed,
                     live.checked_add(idle).expect("valid protected exposure"),
                 );
             } else {
-                crate::settlement::adjust_commitment(&path, &mut states, s.committed, live);
+                let _ = crate::settlement::adjust_commitment(&path, &mut states, s.committed, live);
             }
             s.committed = live;
             s.authorized = retained_backing;

@@ -45,12 +45,21 @@ impl FundingDomain {
                     || self.0.lane.production_state() != crate::lane::ProductionState::Producing)
             {
                 s.settled_live = live;
+                let account = self.affiliation();
+                let path = Path::new(&account);
+                let stopped = path.work().and_then(|(_, owner, work)| {
+                    work.settle_funded(owner, account.id(), desired, desired)
+                });
                 return receipt(
                     &s,
                     live,
-                    if self.0.lane.production_state() != crate::lane::ProductionState::Producing {
+                    if let Some(error) = stopped {
+                        Err(error)
+                    } else if self.0.lane.production_state()
+                        != crate::lane::ProductionState::Producing
+                    {
                         Err(CapacityError::Closed {
-                            account: self.affiliation().id(),
+                            account: account.id(),
                         })
                     } else {
                         s.blocked.clone().map_or(Ok(()), Err)
@@ -72,11 +81,12 @@ impl FundingDomain {
             let desired = s
                 .authorized
                 .max(live.checked_add(s.external).expect("valid live+external"));
-            adjust_commitment(&path, &mut states, s.committed, desired);
+            let work_stop = adjust_commitment(&path, &mut states, s.committed, desired);
             s.committed = desired;
             s.settled_live = live;
-            let next = if self.0.lane.production_state() != crate::lane::ProductionState::Producing
-            {
+            let next = if let Some(error) = work_stop {
+                Err(error)
+            } else if self.0.lane.production_state() != crate::lane::ProductionState::Producing {
                 Err(CapacityError::Closed {
                     account: account.id(),
                 })
@@ -120,7 +130,7 @@ impl FundingDomain {
             let desired = s
                 .authorized
                 .max(live.checked_add(s.external).expect("valid live+external"));
-            adjust_commitment(&path, &mut states, s.committed, desired);
+            let _ = adjust_commitment(&path, &mut states, s.committed, desired);
             s.committed = desired;
             s.settled_live = live;
             let debt = live.saturating_add(s.external).saturating_sub(s.authorized);
@@ -136,7 +146,7 @@ impl FundingDomain {
             states[0].as_mut().unwrap().slack -= amount;
             // The domain's existing commitment is unchanged; revoking account
             // slack removes a distinct obligation, rather than minting F.
-            adjust_commitment(&path, &mut states, amount, 0);
+            let _ = adjust_commitment(&path, &mut states, amount, 0);
             return amount;
         }
     }
@@ -191,9 +201,12 @@ pub(crate) fn adjust_commitment(
     states: &mut [Option<crate::account::LedgerGuard<'_>>; MAX_DEPTH],
     old: u64,
     new: u64,
-) {
+) -> Option<CapacityError> {
+    let stopped = path
+        .work()
+        .and_then(|(_, owner, work)| work.settle_funded(owner, path.node(0).id(), old, new));
     if old == new {
-        return;
+        return stopped;
     }
     for (i, state) in states.iter_mut().enumerate().take(path.len) {
         let state = state.as_mut().unwrap();
@@ -207,6 +220,7 @@ pub(crate) fn adjust_commitment(
         node_publish(path.node(i), state.committed);
         path.node(i).0.interactions.fetch_add(1, Ordering::Relaxed);
     }
+    stopped
 }
 fn receipt(s: &FundingState, live: u64, next_step: Result<(), CapacityError>) -> StepReceipt {
     StepReceipt {

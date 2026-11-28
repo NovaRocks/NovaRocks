@@ -178,6 +178,8 @@ impl Account {
         // ledger is held; prefix locks are sufficient for the exact demand.
         if growth != 0 {
             grow_locked(self, &path, &mut states, growth, true)?;
+        } else if let Some((_, owner, work)) = path.work() {
+            work.authorize_funded(owner, self.id(), authorized, 0)?;
         }
         states[0].as_mut().unwrap().slack -= need;
         if let Some(s) = &mut source_state {
