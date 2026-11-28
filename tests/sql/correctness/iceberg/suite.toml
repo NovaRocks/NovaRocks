@@ -16,6 +16,7 @@
 # under the License.
 
 explicit_only = false
+fixture_catalogs = ["ice_hadoop"]
 
 [impact]
 paths = ["novarocks/table-maintenance/**", "novarocks/frontend-application/src/query_execution/maintenance/**", "novarocks/frontend-application/src/table_maintenance/**",
@@ -94,3 +95,8 @@ paths = ["novarocks/table-maintenance/**", "novarocks/frontend-application/src/q
 [reuse]
 scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[fixture_case_catalogs]
+iceberg_v3_remove_orphan_files = ["ice_rest"]
+novarocks_full_metadata_depth64 = ["ice_rest"]
+novarocks_history_future_partition_source = ["ice_rest"]

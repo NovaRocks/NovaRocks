@@ -9,23 +9,22 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mvslot_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
 
 -- query 2
 -- @skip_result_check=true
-CREATE SCHEMA mvslot_${uuid0}.ns_${uuid0};
+CREATE SCHEMA ice_rest.ns_${uuid0};
 
 -- query 3
 -- @skip_result_check=true
-CREATE TABLE mvslot_${uuid0}.ns_${uuid0}.fact (k VARCHAR, v BIGINT) WITH (format_version = 3);
+CREATE TABLE ice_rest.ns_${uuid0}.fact (k VARCHAR, v BIGINT) WITH (format_version = 3);
 
 -- query 4
 -- @skip_result_check=true
-INSERT INTO mvslot_${uuid0}.ns_${uuid0}.fact VALUES ROW('east', 10);
+INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east', 10);
 
 -- query 5
 -- @skip_result_check=true
-USE mvslot_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW first_slot_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
 
 -- query 6
@@ -117,7 +116,7 @@ print("SLOT_BEFORE_SAVED")
 -- @skip_result_check=true
 -- @publication_catalog_fault=table-commit,before-requirement-check-hold-for-concurrent-shell
 -- @publication_catalog_concurrent_shell=base="${TMPDIR:-/tmp}/novarocks-slot-before-${uuid0}.json"; curl --silent --show-error --fail --request POST --header 'Content-Type: application/json' --data-binary "@$base.request" "${NOVAROCKS_ICEBERG_REST_URI:?missing direct fixture endpoint}/v1/namespaces/ns_${uuid0}/tables/conflict_slot_mv" > /dev/null
-USE mvslot_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 ALTER MATERIALIZED VIEW conflict_slot_mv SET PROPERTIES refresh_paused = true;
 
 -- query 15
@@ -173,7 +172,7 @@ REFRESH MATERIALIZED VIEW unknown_slot_mv;
 -- @result_rows_count=1
 -- @result_rows_expect=Value=Committed
 -- @result_not_contains=AWAITING_EFFECT_SETTLEMENT
-CALL novarocks_mv_management_status('mvslot_${uuid0}', 'ns_${uuid0}', 'unknown_slot_mv');
+CALL novarocks_mv_management_status('ice_rest', 'ns_${uuid0}', 'unknown_slot_mv');
 
 -- query 20
 -- @skip_result_check=true
@@ -181,17 +180,17 @@ CALL novarocks_mv_management_status('mvslot_${uuid0}', 'ns_${uuid0}', 'unknown_s
 -- @result_rows_count=1
 -- @result_rows_expect=Value=0
 -- @result_not_contains=AWAITING_EFFECT_SETTLEMENT
-CALL novarocks_mv_management_status('mvslot_${uuid0}', 'ns_${uuid0}', 'unknown_slot_mv');
+CALL novarocks_mv_management_status('ice_rest', 'ns_${uuid0}', 'unknown_slot_mv');
 
 -- query 21
 -- @cleanup=true
 -- @skip_result_check=true
-USE mvslot_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS first_slot_mv;
 DROP MATERIALIZED VIEW IF EXISTS conflict_slot_mv;
 DROP MATERIALIZED VIEW IF EXISTS unknown_slot_mv;
-DROP TABLE mvslot_${uuid0}.ns_${uuid0}.fact ;
-DROP SCHEMA mvslot_${uuid0}.ns_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.fact ;
+DROP SCHEMA ice_rest.ns_${uuid0};
 
 -- query 22
 -- @cleanup=true
@@ -202,4 +201,3 @@ shell: rm -f "${TMPDIR:-/tmp}/novarocks-slot-before-${uuid0}.json" "${TMPDIR:-/t
 -- Detach even if earlier object cleanup failed, before another case restarts FE.
 -- @cleanup=true
 -- @skip_result_check=true
-DROP CATALOG mvslot_${uuid0};

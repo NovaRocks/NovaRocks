@@ -16,6 +16,7 @@
 # under the License.
 
 explicit_only = false
+fixture_catalogs = ["ice_hadoop"]
 
 [impact]
 paths = [
@@ -33,3 +34,10 @@ paths = [
 [reuse]
 scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[fixture_case_catalogs]
+b7a_iceberg_row_schema = ["ice_rest"]
+trc7_jdbc_metadata = ["ice_rest"]
+trino_definition_column_names = ["ice_rest"]
+trino_information_schema_views = ["ice_rest"]
+trino_view_schema_contract = ["ice_rest"]

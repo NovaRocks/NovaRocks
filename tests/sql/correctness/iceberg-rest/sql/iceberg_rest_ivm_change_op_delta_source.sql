@@ -25,21 +25,21 @@
 
 -- query 1
 -- @skip_result_check=true
-DROP SCHEMA IF EXISTS iceberg_rest_${suite_uuid0}.ivm_${uuid0} CASCADE;
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.ivm_${uuid0};
-CREATE TABLE iceberg_rest_${suite_uuid0}.ivm_${uuid0}.orders_${uuid0} (
+DROP SCHEMA IF EXISTS ice_rest.ivm_${uuid0} CASCADE;
+CREATE SCHEMA ice_rest.ivm_${uuid0};
+CREATE TABLE ice_rest.ivm_${uuid0}.orders_${uuid0} (
   id INT NOT NULL,
   customer VARCHAR,
   amount BIGINT
 ) WITH (format_version = 3);
-INSERT INTO iceberg_rest_${suite_uuid0}.ivm_${uuid0}.orders_${uuid0} VALUES
+INSERT INTO ice_rest.ivm_${uuid0}.orders_${uuid0} VALUES
   ROW(1, 'Alice', 100),
   ROW(2, 'Bob', 40);
-USE iceberg_rest_${suite_uuid0}.ivm_${uuid0};
+USE ice_rest.ivm_${uuid0};
 CREATE MATERIALIZED VIEW orders_projection_mv_${uuid0} AS SELECT id, amount
-FROM iceberg_rest_${suite_uuid0}.ivm_${uuid0}.orders_${uuid0};
+FROM ice_rest.ivm_${uuid0}.orders_${uuid0};
 CREATE MATERIALIZED VIEW orders_sum_mv_${uuid0} AS SELECT customer, SUM(amount) AS total_amount
-FROM iceberg_rest_${suite_uuid0}.ivm_${uuid0}.orders_${uuid0}
+FROM ice_rest.ivm_${uuid0}.orders_${uuid0}
 GROUP BY customer;
 
 -- query 2
@@ -71,7 +71,7 @@ printf 'SPARK_BASE_OVERWRITE_OK\n'
 
 -- query 6
 SELECT id, customer, amount
-FROM iceberg_rest_${suite_uuid0}.ivm_${uuid0}.orders_${uuid0}
+FROM ice_rest.ivm_${uuid0}.orders_${uuid0}
 ORDER BY id;
 
 -- query 7
@@ -103,7 +103,7 @@ printf 'SPARK_BASE_OVERWRITE_OK\n'
 
 -- query 11
 SELECT id, customer, amount
-FROM iceberg_rest_${suite_uuid0}.ivm_${uuid0}.orders_${uuid0}
+FROM ice_rest.ivm_${uuid0}.orders_${uuid0}
 ORDER BY id;
 
 -- query 12
@@ -124,7 +124,7 @@ ORDER BY customer;
 -- query 15
 -- @cleanup=true
 -- @skip_result_check=true
-USE iceberg_rest_${suite_uuid0}.ivm_${uuid0};
+USE ice_rest.ivm_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ivm_${uuid0}.orders_sum_mv_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ivm_${uuid0}.orders_projection_mv_${uuid0};
-DROP SCHEMA IF EXISTS iceberg_rest_${suite_uuid0}.ivm_${uuid0} CASCADE;
+DROP SCHEMA IF EXISTS ice_rest.ivm_${uuid0} CASCADE;

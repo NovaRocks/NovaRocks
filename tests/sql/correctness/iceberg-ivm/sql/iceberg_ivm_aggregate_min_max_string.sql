@@ -27,20 +27,19 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG ice_ivm_minmax_string_db_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA ice_ivm_minmax_string_db_${uuid0}.ns_${uuid0};
-CREATE TABLE ice_ivm_minmax_string_db_${uuid0}.ns_${uuid0}.items (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.items (
   id BIGINT,
   region VARCHAR,
   name VARCHAR
 ) WITH (format_version = 3);
-USE ice_ivm_minmax_string_db_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
 -- 6 rows in 'east': 5 alphabetical names + 1 NULL to validate NULL is
 -- skipped from MIN/MAX (counted in COUNT(*) though).
-INSERT INTO ice_ivm_minmax_string_db_${uuid0}.ns_${uuid0}.items VALUES
+INSERT INTO ice_rest.ns_${uuid0}.items VALUES
   ROW(1, 'east', 'apple'),
   ROW(2, 'east', 'banana'),
   ROW(3, 'east', 'cherry'),
@@ -51,7 +50,7 @@ CREATE MATERIALIZED VIEW string_mv_${uuid0} AS SELECT region,
        MIN(name) AS mn,
        MAX(name) AS mx,
        COUNT(*) AS c
-FROM ice_ivm_minmax_string_db_${uuid0}.ns_${uuid0}.items
+FROM ice_rest.ns_${uuid0}.items
 GROUP BY region;
 REFRESH MATERIALIZED VIEW string_mv_${uuid0};
 
@@ -67,7 +66,7 @@ SELECT region,
        MIN(name) AS mn,
        MAX(name) AS mx,
        COUNT(*) AS c
-FROM ice_ivm_minmax_string_db_${uuid0}.ns_${uuid0}.items
+FROM ice_rest.ns_${uuid0}.items
 GROUP BY region
 ORDER BY region;
 
@@ -75,7 +74,7 @@ ORDER BY region;
 -- @skip_result_check=true
 -- DELETE id=1 (current MIN='apple'). REFRESH. Boundary DELETE re-derives
 -- visible MIN from the detail map.
-DELETE FROM ice_ivm_minmax_string_db_${uuid0}.ns_${uuid0}.items WHERE id = 1;
+DELETE FROM ice_rest.ns_${uuid0}.items WHERE id = 1;
 REFRESH MATERIALIZED VIEW string_mv_${uuid0};
 
 -- query 6
@@ -89,14 +88,14 @@ SELECT region,
        MIN(name) AS mn,
        MAX(name) AS mx,
        COUNT(*) AS c
-FROM ice_ivm_minmax_string_db_${uuid0}.ns_${uuid0}.items
+FROM ice_rest.ns_${uuid0}.items
 GROUP BY region
 ORDER BY region;
 
 -- query 8
 -- @skip_result_check=true
 -- DELETE id=5 (current MAX='elderberry'). REFRESH.
-DELETE FROM ice_ivm_minmax_string_db_${uuid0}.ns_${uuid0}.items WHERE id = 5;
+DELETE FROM ice_rest.ns_${uuid0}.items WHERE id = 5;
 REFRESH MATERIALIZED VIEW string_mv_${uuid0};
 
 -- query 9
@@ -110,14 +109,14 @@ SELECT region,
        MIN(name) AS mn,
        MAX(name) AS mx,
        COUNT(*) AS c
-FROM ice_ivm_minmax_string_db_${uuid0}.ns_${uuid0}.items
+FROM ice_rest.ns_${uuid0}.items
 GROUP BY region
 ORDER BY region;
 
 -- query 11
 -- @skip_result_check=true
 -- DELETE the NULL row. MIN/MAX unchanged; COUNT drops by 1.
-DELETE FROM ice_ivm_minmax_string_db_${uuid0}.ns_${uuid0}.items WHERE id = 6;
+DELETE FROM ice_rest.ns_${uuid0}.items WHERE id = 6;
 REFRESH MATERIALIZED VIEW string_mv_${uuid0};
 
 -- query 12
@@ -130,6 +129,5 @@ ORDER BY region;
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW string_mv_${uuid0};
-DROP TABLE ice_ivm_minmax_string_db_${uuid0}.ns_${uuid0}.items ;
-DROP SCHEMA ice_ivm_minmax_string_db_${uuid0}.ns_${uuid0};
-DROP CATALOG ice_ivm_minmax_string_db_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.items ;
+DROP SCHEMA ice_rest.ns_${uuid0};

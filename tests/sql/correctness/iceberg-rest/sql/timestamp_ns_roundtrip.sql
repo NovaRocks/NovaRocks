@@ -20,18 +20,18 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_tsns_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_rest_tsns_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_tsns_db_${uuid0}.t_tsns_${uuid0} (
+CREATE TABLE ice_rest.iceberg_rest_tsns_db_${uuid0}.t_tsns_${uuid0} (
   id BIGINT,
   ts TIMESTAMP(9)
 ) WITH (format_version = 3);
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO iceberg_rest_${suite_uuid0}.iceberg_rest_tsns_db_${uuid0}.t_tsns_${uuid0}
+INSERT INTO ice_rest.iceberg_rest_tsns_db_${uuid0}.t_tsns_${uuid0}
 VALUES
   ROW(1, TIMESTAMP '2024-01-02 03:04:05.123456789'),
   ROW(2, TIMESTAMP '2024-01-02 03:04:05.000000001'),
@@ -39,7 +39,7 @@ VALUES
 
 -- query 4
 SELECT id, ts
-  FROM iceberg_rest_${suite_uuid0}.iceberg_rest_tsns_db_${uuid0}.t_tsns_${uuid0}
+  FROM ice_rest.iceberg_rest_tsns_db_${uuid0}.t_tsns_${uuid0}
   ORDER BY id;
 
 -- query 5
@@ -49,28 +49,28 @@ SELECT id, ts
 -- If the predicate bound were rounded to microseconds (.000000), rows 1 and 2 would
 -- both pass (COUNT=2), proving the nanosecond path is exercised.
 SELECT COUNT(*) AS cnt
-  FROM iceberg_rest_${suite_uuid0}.iceberg_rest_tsns_db_${uuid0}.t_tsns_${uuid0}
+  FROM ice_rest.iceberg_rest_tsns_db_${uuid0}.t_tsns_${uuid0}
   WHERE ts > TIMESTAMP '2024-01-02 03:04:05.000000001';
 
 -- query 6
 -- Narrowing to TIMESTAMP(6) rounds once at the requested precision.
 SELECT id, CAST(ts AS TIMESTAMP(6)) AS micros
-  FROM iceberg_rest_${suite_uuid0}.iceberg_rest_tsns_db_${uuid0}.t_tsns_${uuid0}
+  FROM ice_rest.iceberg_rest_tsns_db_${uuid0}.t_tsns_${uuid0}
   ORDER BY id;
 
 -- query 7
 -- Fail-fast guard: a time-based partition transform on a nanosecond timestamp
 -- column must error rather than silently mis-derive partitions (IV3-7.1).
 -- @expect_error=nanosecond
-CREATE TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_tsns_db_${uuid0}.t_tsns_part_${uuid0} (
+CREATE TABLE ice_rest.iceberg_rest_tsns_db_${uuid0}.t_tsns_part_${uuid0} (
   id BIGINT,
   ts TIMESTAMP(9)
 ) WITH (partitioning = ARRAY['day(ts)'], format_version = 3);
 
 -- query 8
 -- @skip_result_check=true
-DROP TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_tsns_db_${uuid0}.t_tsns_${uuid0};
+DROP TABLE ice_rest.iceberg_rest_tsns_db_${uuid0}.t_tsns_${uuid0};
 
 -- query 9
 -- @skip_result_check=true
-DROP SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_tsns_db_${uuid0};
+DROP SCHEMA ice_rest.iceberg_rest_tsns_db_${uuid0};

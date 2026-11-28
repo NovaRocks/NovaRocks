@@ -38,16 +38,15 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mvrw_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
 
 -- query 2
 -- @skip_result_check=true
-CREATE SCHEMA mvrw_${uuid0}.ns_${uuid0};
+CREATE SCHEMA ice_rest.ns_${uuid0};
 
 -- query 3
 -- k1: 4 distinct dates; k6: small int driving the conditions; k9: payload
 -- @skip_result_check=true
-CREATE TABLE mvrw_${uuid0}.ns_${uuid0}.t1 (
+CREATE TABLE ice_rest.ns_${uuid0}.t1 (
   k1 VARCHAR,
   k6 INT,
   k9 BIGINT
@@ -55,7 +54,7 @@ CREATE TABLE mvrw_${uuid0}.ns_${uuid0}.t1 (
 
 -- query 4
 -- @skip_result_check=true
-INSERT INTO mvrw_${uuid0}.ns_${uuid0}.t1
+INSERT INTO ice_rest.ns_${uuid0}.t1
 SELECT
   concat('2023-08-', CAST(10 + (n % 4) AS VARCHAR)) AS k1,
   CAST(n % 5 AS INT) AS k6,
@@ -67,7 +66,7 @@ FROM TABLE(sequence(1, 2400)) t(n);
 
 -- query 6
 -- @skip_result_check=true
-USE mvrw_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 7
 -- plain-SUM MV grouped by (k1, k6): the conditional-derivation miss guard
@@ -182,21 +181,20 @@ SELECT k1, AVG(k9) AS a FROM t1 GROUP BY k1 ORDER BY k1;
 -- query 29
 -- @cleanup=true
 -- @skip_result_check=true
-USE mvrw_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.mv_cond;
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.mv_plain;
 
 -- query 30
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE IF EXISTS mvrw_${uuid0}.ns_${uuid0}.t1 ;
+DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.t1 ;
 
 -- query 31
 -- @cleanup=true
 -- @skip_result_check=true
-DROP SCHEMA IF EXISTS mvrw_${uuid0}.ns_${uuid0};
+DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};
 
 -- query 32
 -- @cleanup=true
 -- @skip_result_check=true
-DROP CATALOG IF EXISTS mvrw_${uuid0};

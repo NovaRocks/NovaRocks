@@ -22,10 +22,10 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA IF NOT EXISTS iceberg_compat_${suite_uuid0}.${case_db};
-CREATE TABLE iceberg_compat_${suite_uuid0}.${case_db}.mor_lineage_${uuid0} (id BIGINT, value INT) WITH (format_version = 3, extra_properties = MAP(ARRAY['novarocks.update.mode'], ARRAY['merge-on-read']));
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.mor_lineage_${uuid0} VALUES ROW(1,10),ROW(2,20),ROW(3,30),ROW(4,40);
-UPDATE iceberg_compat_${suite_uuid0}.${case_db}.mor_lineage_${uuid0} SET value = 220 WHERE id = 2;
+CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
+CREATE TABLE ice_rest_add_files.${case_db}.mor_lineage_${uuid0} (id BIGINT, value INT) WITH (format_version = 3, extra_properties = MAP(ARRAY['novarocks.update.mode'], ARRAY['merge-on-read']));
+INSERT INTO ice_rest_add_files.${case_db}.mor_lineage_${uuid0} VALUES ROW(1,10),ROW(2,20),ROW(3,30),ROW(4,40);
+UPDATE ice_rest_add_files.${case_db}.mor_lineage_${uuid0} SET value = 220 WHERE id = 2;
 
 -- query 2
 -- @result_contains=SPARK_MOR_UPDATE_LINEAGE_OK
@@ -47,7 +47,7 @@ printf '%s\n' "$spark_out" | grep -Fx 'SPARK_MOR_UPDATE_LINEAGE_OK'
 
 -- query 3
 -- @skip_result_check=true
-MERGE INTO iceberg_compat_${suite_uuid0}.${case_db}.mor_lineage_${uuid0} AS target
+MERGE INTO ice_rest_add_files.${case_db}.mor_lineage_${uuid0} AS target
 USING (SELECT 3 AS id, 330 AS value UNION ALL SELECT 5 AS id, 500 AS value) AS source
 ON target.id = source.id
 WHEN MATCHED THEN UPDATE SET value = source.value
@@ -73,7 +73,7 @@ printf '%s\n' "$spark_out" | grep -Fx 'SPARK_MOR_MERGE_LINEAGE_OK'
 
 -- query 5
 -- @skip_result_check=true
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.mor_lineage_${uuid0} VALUES ROW(6,600);
+INSERT INTO ice_rest_add_files.${case_db}.mor_lineage_${uuid0} VALUES ROW(6,600);
 
 -- query 6
 -- @result_contains=SPARK_MOR_APPEND_LINEAGE_OK
@@ -94,8 +94,8 @@ printf '%s\n' "$spark_out" | tee "$interop_dir/SPARK_MOR_APPEND_LINEAGE_OK.log"
 printf '%s\n' "$spark_out" | grep -Fx 'SPARK_MOR_APPEND_LINEAGE_OK'
 
 -- query 7
-SELECT id, value FROM iceberg_compat_${suite_uuid0}.${case_db}.mor_lineage_${uuid0} ORDER BY id;
+SELECT id, value FROM ice_rest_add_files.${case_db}.mor_lineage_${uuid0} ORDER BY id;
 
 -- query 8
 -- @skip_result_check=true
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.mor_lineage_${uuid0} ;
+DROP TABLE ice_rest_add_files.${case_db}.mor_lineage_${uuid0} ;

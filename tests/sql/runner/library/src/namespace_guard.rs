@@ -32,6 +32,7 @@ use std::time::Instant;
 pub(crate) enum Catalog {
     Rest(String),
     Hadoop(String),
+    ReadyDataset,
     Other,
 }
 #[derive(Debug)]
@@ -172,7 +173,8 @@ pub(crate) struct NamespaceGuard {
     facts: CatalogFacts,
     catalog: Option<String>,
     namespace: Option<String>,
-    case_scope: Option<(BTreeSet<String>, BTreeSet<String>)>,
+    case_scope: Option<BTreeSet<(String, String)>>,
+    add_files_targets: BTreeSet<(String, String, String)>,
     deadline: Instant,
 }
 impl NamespaceGuard {
@@ -190,30 +192,39 @@ impl NamespaceGuard {
             catalog: conn.catalog.clone(),
             namespace: conn.db.clone(),
             case_scope: None,
+            add_files_targets: BTreeSet::new(),
             deadline,
         }
     }
-    pub(crate) fn with_case_scope(
-        mut self,
-        catalogs: BTreeSet<String>,
-        schemas: BTreeSet<String>,
-    ) -> Self {
-        self.case_scope = Some((catalogs, schemas));
+    pub(crate) fn with_case_scope(mut self, owned: BTreeSet<(String, String)>) -> Self {
+        self.case_scope = Some(owned);
         self
     }
     pub(crate) fn has_case_scope(&self) -> bool {
         self.case_scope.is_some()
     }
+
+    pub(crate) fn with_add_files_targets(
+        mut self,
+        targets: BTreeSet<(String, String, String)>,
+    ) -> Self {
+        self.add_files_targets = targets;
+        self
+    }
     fn require_case_scope(&self, catalog: &str, schema: &str) -> Result<()> {
-        if let Some((catalogs, schemas)) = &self.case_scope {
+        if let Some(owned) = &self.case_scope {
             ensure!(
-                catalogs.contains(catalog) && schemas.contains(schema),
+                owned.contains(&(catalog.to_owned(), schema.to_owned())),
                 "case does not own catalog schema {catalog}.{schema}"
             );
         }
         Ok(())
     }
-    pub(crate) fn require_case_cleanup(&self, schema: &str) -> Result<()> {
+    pub(crate) fn require_case_cleanup(
+        &self,
+        connection: &ConnectionConfig,
+        schema: &str,
+    ) -> Result<()> {
         if self.case_scope.is_some() {
             ensure!(
                 Instant::now() < self.deadline,
@@ -223,7 +234,12 @@ impl NamespaceGuard {
                 .catalog
                 .as_deref()
                 .context("case cleanup requires an exact bound catalog")?;
+            ensure!(
+                connection.catalog.as_deref() == Some(catalog),
+                "case cleanup connection differs from its bound catalog"
+            );
             self.require_case_scope(catalog, schema)?;
+            self.require_writable_catalog(catalog, schema)?;
         }
         Ok(())
     }
@@ -309,11 +325,16 @@ impl NamespaceGuard {
             return Ok(());
         };
         self.require_case_scope(&catalog, &namespace)?;
-        match self.catalog_fact(&catalog)? {
+        self.require_writable_catalog(&catalog, &namespace)
+    }
+
+    fn require_writable_catalog(&self, catalog: &str, namespace: &str) -> Result<()> {
+        match self.catalog_fact(catalog)? {
+            Some(Catalog::ReadyDataset) => anyhow::bail!("prepared Hadoop warehouse is read-only"),
             Some(Catalog::Rest(base)) => {
                 if !self.facts.private_rest(&base)? {
                     ensure!(
-                        self.owned(&namespace),
+                        self.owned(namespace),
                         "shared REST write requires an exact namespace of the admitted run"
                     );
                 }
@@ -369,7 +390,13 @@ impl NamespaceGuard {
             }
             CreateSchema(value) => (&value.schema_name, true),
             DropSchema(value) => (&value.schema_name, true),
-            RenameSchema(value) => (&value.source, true),
+            RenameSchema(value) => {
+                if let Some((catalog, _, _)) = self.target(&value.source, true)? {
+                    self.require_case_scope(&catalog, &value.target.value)?;
+                    self.require_writable_catalog(&catalog, &value.target.value)?;
+                }
+                (&value.source, true)
+            }
             CreateTable(value) => return self.prepare_verify(&value.name, "tables"),
             CreateTableAsSelect(value) => return self.prepare_verify(&value.name, "tables"),
             CreateView(value) => return self.prepare_verify(&value.name, "views"),
@@ -394,7 +421,20 @@ impl NamespaceGuard {
                 };
                 (&table.name, false)
             }
-            TableExecute(value) => (&value.table.name, false),
+            TableExecute(value) => {
+                if !value.procedure_name.quoted
+                    && value.procedure_name.value.eq_ignore_ascii_case("add_files")
+                    && let Some((catalog, schema, Some(table))) =
+                        self.target(&value.table.name, false)?
+                    && self
+                        .add_files_targets
+                        .contains(&(catalog.clone(), schema.clone(), table))
+                {
+                    self.require_writable_catalog(&catalog, &schema)?;
+                    return Ok(PreparedTrinoNamespace::None);
+                }
+                (&value.table.name, false)
+            }
             RenameTable(value) => {
                 self.ensure_write(&value.target, false)?;
                 (&value.source, false)
@@ -522,6 +562,7 @@ impl NamespaceGuard {
         let catalog = catalog
             .or(self.catalog.as_deref())
             .context("orphan fixture has no bound catalog")?;
+        self.require_case_scope(catalog, namespace)?;
         let Some(Catalog::Rest(base)) = self.catalog_fact(catalog)? else {
             anyhow::bail!("orphan fixture catalog {catalog} is not a bound REST catalog");
         };
@@ -561,6 +602,7 @@ impl NamespaceGuard {
             "Iceberg view fixture must address a namespace declared by the original case"
         );
         let catalog = self.view_fixture_catalog(target)?;
+        self.require_case_scope(catalog, namespace)?;
         let Some(Catalog::Rest(base)) = self.catalog_fact(catalog)? else {
             anyhow::bail!("Iceberg view fixture catalog {catalog} is not a bound REST catalog");
         };

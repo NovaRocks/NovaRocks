@@ -34,15 +34,14 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mvsc_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
 
 -- query 2
 -- @skip_result_check=true
-CREATE SCHEMA mvsc_${uuid0}.ns_${uuid0};
+CREATE SCHEMA ice_rest.ns_${uuid0};
 
 -- query 3
 -- @skip_result_check=true
-CREATE TABLE mvsc_${uuid0}.ns_${uuid0}.moves (
+CREATE TABLE ice_rest.ns_${uuid0}.moves (
   account VARCHAR,
   peer VARCHAR,
   amount BIGINT
@@ -54,7 +53,7 @@ CREATE TABLE mvsc_${uuid0}.ns_${uuid0}.moves (
 -- one incoming one. The join then pairs each account's two mentions one to
 -- one, which keeps the numbers below about the pins rather than about join
 -- multiplicity.
-INSERT INTO mvsc_${uuid0}.ns_${uuid0}.moves VALUES
+INSERT INTO ice_rest.ns_${uuid0}.moves VALUES
   ROW('a', 'b', 10), ROW('b', 'c', 4), ROW('c', 'a', 6);
 
 -- query 5
@@ -62,7 +61,7 @@ INSERT INTO mvsc_${uuid0}.ns_${uuid0}.moves VALUES
 
 -- query 6
 -- @skip_result_check=true
-USE mvsc_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 7
 -- Two occurrences of `moves`: outgoing and the incoming it is matched against.
@@ -76,12 +75,12 @@ GROUP BY out.account;
 -- @skip_result_check=true
 -- @result_contains=move_balance
 -- @result_contains=MANAGEABLE
-USE mvsc_${uuid0}.ns_${uuid0};
-SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'mvsc_${uuid0}' AND schema_name = 'ns_${uuid0}';
+USE ice_rest.ns_${uuid0};
+SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 9
 -- @skip_result_check=true
-USE mvsc_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 REFRESH MATERIALIZED VIEW move_balance;
 
 -- query 10
@@ -89,17 +88,16 @@ REFRESH MATERIALIZED VIEW move_balance;
 -- received 4. Every row reads both mentions, so a collapsed pin would put one
 -- mention's numbers on both columns.
 SELECT account, sent, received
-FROM mvsc_${uuid0}.ns_${uuid0}.move_balance
+FROM ice_rest.ns_${uuid0}.move_balance
 ORDER BY account;
 
 -- query 11
 -- @skip_result_check=true
-USE mvsc_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW move_balance;
-DROP TABLE mvsc_${uuid0}.ns_${uuid0}.moves ;
-DROP SCHEMA mvsc_${uuid0}.ns_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.moves ;
+DROP SCHEMA ice_rest.ns_${uuid0};
 -- Dropping the attachment matters: two attachments onto one warehouse make the
 -- same physical MV discoverable under two catalog names, and its management
 -- binds to whichever attachment discovered it first -- so the next case's
 -- status query, which names its own catalog, would find nothing.
-DROP CATALOG mvsc_${uuid0};

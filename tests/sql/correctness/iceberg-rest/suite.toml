@@ -16,6 +16,9 @@
 # under the License.
 
 explicit_only = false
+fixture_catalogs = ["ice_rest"]
+
+fixture_case_catalogs = { iceberg_rest_view_materialized_view_guard = ["ice_rest_mv"] }
 
 [impact]
 paths = [

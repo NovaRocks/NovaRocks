@@ -55,14 +55,14 @@ printf 'SPARK_SQL_OK\n'
 SELECT ref_name, row_count, metric_sum
 FROM (
   SELECT 'backup' AS ref_name, COUNT(*) AS row_count, SUM(metric) AS metric_sum
-  FROM iceberg_compat_${suite_uuid0}.${case_db}.spark_v3_refs_${uuid0}
+  FROM ice_rest_add_files.${case_db}.spark_v3_refs_${uuid0}
   FOR VERSION AS OF 'backup'
   UNION ALL
   SELECT 'main' AS ref_name, COUNT(*) AS row_count, SUM(metric) AS metric_sum
-  FROM iceberg_compat_${suite_uuid0}.${case_db}.spark_v3_refs_${uuid0}
+  FROM ice_rest_add_files.${case_db}.spark_v3_refs_${uuid0}
 ) refs
 ORDER BY ref_name;
 
 -- query 3
-DROP BRANCH backup IN TABLE iceberg_compat_${suite_uuid0}.${case_db}.spark_v3_refs_${uuid0};
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.spark_v3_refs_${uuid0} ;
+DROP BRANCH backup IN TABLE ice_rest_add_files.${case_db}.spark_v3_refs_${uuid0};
+DROP TABLE ice_rest_add_files.${case_db}.spark_v3_refs_${uuid0} ;

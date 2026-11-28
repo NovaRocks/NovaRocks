@@ -237,18 +237,16 @@ fn runtime_typed_binding_does_not_bind_legacy_metadata_twice() {
 
 #[test]
 fn native_mv_management_status_cases_use_the_owned_namespace() {
-    for (case, source, catalog) in [
+    for (case, source) in [
         (
             "mv_atomic_repartition",
             include_str!(
                 "../../../../correctness/lnp-3d-mv-accelerator/sql/mv_atomic_repartition.sql"
             ),
-            "lnp3d_repart",
         ),
         (
             "mv_retain_restart",
             include_str!("../../../../correctness/lnp-3d-mv-accelerator/sql/mv_retain_restart.sql"),
-            "lnp3d_retain",
         ),
     ] {
         let vars =
@@ -258,10 +256,7 @@ fn native_mv_management_status_cases_use_the_owned_namespace() {
         let map = namespace_mapping(&rendered, &vars).unwrap();
         let expected = &map[&old];
         let rewritten = rewrite_namespaces(&rendered, &vars).unwrap();
-        assert!(rewritten.contains(&format!(
-            "'{catalog}_{}', '{expected}', 'orders_mv'",
-            vars["uuid0"]
-        )));
+        assert!(rewritten.contains(&format!("'ice_rest', '{expected}', 'orders_mv'")));
         assert!(!rewritten.contains(&format!("'{old}', 'orders_mv'")));
         assert!(rewritten.contains(&format!(".{expected}.")));
     }

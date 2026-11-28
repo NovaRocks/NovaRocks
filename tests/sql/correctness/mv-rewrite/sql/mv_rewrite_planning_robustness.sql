@@ -34,19 +34,18 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mvrw_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
 
 -- query 2
 -- @skip_result_check=true
-CREATE SCHEMA mvrw_${uuid0}.ns_${uuid0};
+CREATE SCHEMA ice_rest.ns_${uuid0};
 
 -- query 3
 -- @skip_result_check=true
-CREATE SCHEMA mvrw_${uuid0}.ns2_${uuid0};
+CREATE SCHEMA ice_rest.ns2_${uuid0};
 
 -- query 4
 -- @skip_result_check=true
-CREATE TABLE mvrw_${uuid0}.ns_${uuid0}.sales_data (
+CREATE TABLE ice_rest.ns_${uuid0}.sales_data (
   customer_id BIGINT,
   order_id BIGINT,
   category_l1 VARCHAR,
@@ -55,7 +54,7 @@ CREATE TABLE mvrw_${uuid0}.ns_${uuid0}.sales_data (
 
 -- query 5
 -- @skip_result_check=true
-INSERT INTO mvrw_${uuid0}.ns_${uuid0}.sales_data
+INSERT INTO ice_rest.ns_${uuid0}.sales_data
 SELECT
   CAST(10000 + (n % 50) AS BIGINT) AS customer_id,
   CAST(n AS BIGINT) AS order_id,
@@ -68,7 +67,7 @@ FROM TABLE(sequence(1, 2400)) t(n);
 
 -- query 7
 -- @skip_result_check=true
-USE mvrw_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 8
 -- full-projection SPJ MV over the wide base table
@@ -112,7 +111,7 @@ USE ns2_${uuid0};
 -- query 14
 -- @skip_result_check=true
 CREATE MATERIALIZED VIEW xns_mv AS SELECT category_l1, COUNT(*) AS c, SUM(sales_amount) AS s
-FROM mvrw_${uuid0}.ns_${uuid0}.sales_data GROUP BY category_l1;
+FROM ice_rest.ns_${uuid0}.sales_data GROUP BY category_l1;
 
 -- query 15
 -- @skip_result_check=true
@@ -123,16 +122,16 @@ REFRESH MATERIALIZED VIEW xns_mv;
 -- serves it
 -- @skip_result_check=true
 -- @explain_contains=rewritten with mv: xns_mv
-SELECT category_l1, COUNT(*), SUM(sales_amount) FROM mvrw_${uuid0}.ns_${uuid0}.sales_data GROUP BY category_l1;
+SELECT category_l1, COUNT(*), SUM(sales_amount) FROM ice_rest.ns_${uuid0}.sales_data GROUP BY category_l1;
 
 -- query 17
 SELECT category_l1, COUNT(*) AS c, SUM(sales_amount) AS s
-FROM mvrw_${uuid0}.ns_${uuid0}.sales_data GROUP BY category_l1 ORDER BY category_l1;
+FROM ice_rest.ns_${uuid0}.sales_data GROUP BY category_l1 ORDER BY category_l1;
 
 -- query 18
 -- partitioned base table as rewrite source
 -- @skip_result_check=true
-CREATE TABLE mvrw_${uuid0}.ns_${uuid0}.part_sales (
+CREATE TABLE ice_rest.ns_${uuid0}.part_sales (
   region VARCHAR,
   day VARCHAR,
   amount BIGINT
@@ -140,7 +139,7 @@ CREATE TABLE mvrw_${uuid0}.ns_${uuid0}.part_sales (
 
 -- query 19
 -- @skip_result_check=true
-INSERT INTO mvrw_${uuid0}.ns_${uuid0}.part_sales
+INSERT INTO ice_rest.ns_${uuid0}.part_sales
 SELECT
   CASE n % 3 WHEN 0 THEN 'east' WHEN 1 THEN 'west' ELSE 'north' END AS region,
   CASE WHEN n % 2 = 0 THEN 'd1' ELSE 'd2' END AS day,
@@ -170,7 +169,7 @@ SELECT region, SUM(amount) AS s FROM part_sales GROUP BY region ORDER BY region;
 -- query 25
 -- @cleanup=true
 -- @skip_result_check=true
-USE mvrw_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.part_mv;
 
 -- query 26
@@ -180,7 +179,7 @@ USE ns2_${uuid0};
 -- query 27
 -- @cleanup=true
 -- @skip_result_check=true
-USE mvrw_${uuid0}.ns2_${uuid0};
+USE ice_rest.ns2_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ns2_${uuid0}.xns_mv;
 
 -- query 28
@@ -190,30 +189,29 @@ USE ns_${uuid0};
 -- query 29
 -- @cleanup=true
 -- @skip_result_check=true
-USE mvrw_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.sales_full_mv;
 
 -- query 30
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE IF EXISTS mvrw_${uuid0}.ns_${uuid0}.part_sales ;
+DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.part_sales ;
 
 -- query 31
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE IF EXISTS mvrw_${uuid0}.ns_${uuid0}.sales_data ;
+DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.sales_data ;
 
 -- query 32
 -- @cleanup=true
 -- @skip_result_check=true
-DROP SCHEMA IF EXISTS mvrw_${uuid0}.ns2_${uuid0};
+DROP SCHEMA IF EXISTS ice_rest.ns2_${uuid0};
 
 -- query 33
 -- @cleanup=true
 -- @skip_result_check=true
-DROP SCHEMA IF EXISTS mvrw_${uuid0}.ns_${uuid0};
+DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};
 
 -- query 34
 -- @cleanup=true
 -- @skip_result_check=true
-DROP CATALOG IF EXISTS mvrw_${uuid0};

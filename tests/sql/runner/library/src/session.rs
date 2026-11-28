@@ -674,7 +674,7 @@ pub(crate) fn drop_case_database_until(
 ) -> Result<()> {
     let guard = guard.filter(crate::namespace_guard::NamespaceGuard::has_case_scope);
     if let Some(guard) = &guard {
-        guard.require_case_cleanup(db_name)?;
+        guard.require_case_cleanup(conn, db_name)?;
     }
     let mut sql = String::new();
     let namespace = quote_identifier(db_name);
@@ -903,7 +903,7 @@ mod splitter_tests {
             &connection,
             deadline,
         )
-        .with_case_scope(["ice_hadoop".into()].into(), ["a".into()].into());
+        .with_case_scope([("ice_hadoop".into(), "a".into())].into());
         for cleanup in [
             super::reset_case_database_scoped_until,
             super::drop_case_database_until,
@@ -921,6 +921,24 @@ mod splitter_tests {
                 error
                     .to_string()
                     .contains("case does not own catalog schema ice_hadoop.b")
+            );
+            let wrong_catalog = ConnectionConfig {
+                catalog: Some("ice_rest".into()),
+                ..connection.clone()
+            };
+            let error = cleanup(
+                &wrong_catalog,
+                1,
+                "a",
+                "target",
+                Some(deadline),
+                Some(guard.clone()),
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("connection differs from its bound catalog")
             );
         }
         assert_eq!(
@@ -2177,7 +2195,7 @@ mod session_tests {
             fixture_storage: None,
             fixture_writers_settled: Arc::new(AtomicBool::new(true)),
             namespace_catalogs: Default::default(),
-            fixture_catalogs: Vec::new(),
+            fixture_manifest: crate::suite_manifest::SuiteManifest::default(),
             suite_name: "boundary".into(),
             controls: None,
             mode,

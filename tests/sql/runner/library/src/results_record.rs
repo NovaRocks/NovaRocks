@@ -76,6 +76,7 @@ pub(crate) struct ResultsWriter {
     file: Mutex<File>,
     error: Mutex<Option<String>>,
     input_files: Mutex<BTreeMap<PathBuf, String>>,
+    batch: AtomicU64,
 }
 impl ResultsWriter {
     pub fn create(root: &Path, explicit: Option<&str>) -> Result<Arc<Self>> {
@@ -113,6 +114,7 @@ impl ResultsWriter {
             file: Mutex::new(file),
             error: Mutex::new(None),
             input_files: Mutex::new(BTreeMap::new()),
+            batch: AtomicU64::new(0),
         }))
     }
     pub fn capture_configuration(
@@ -217,7 +219,15 @@ impl ResultsWriter {
             .iter()
             .all(|(path, digest)| hash_file(path).is_ok_and(|value| value == *digest))
     }
-    pub fn write(&self, record: Value) -> Result<()> {
+    pub fn select_batch(&self, batch: u64) {
+        self.batch.store(batch, Ordering::Relaxed);
+    }
+
+    pub fn write(&self, mut record: Value) -> Result<()> {
+        let batch = self.batch.load(Ordering::Relaxed);
+        if batch != 0 {
+            record["batch"] = json!(batch);
+        }
         let mut bytes = serde_json::to_vec(&record)?;
         bytes.push(b'\n');
         let mut file = self
@@ -985,7 +995,7 @@ mod lifecycle_tests {
             fixture_storage: None,
             fixture_writers_settled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             namespace_catalogs: crate::namespace_guard::CatalogFacts::default(),
-            fixture_catalogs: Vec::new(),
+            fixture_manifest: crate::suite_manifest::SuiteManifest::default(),
             fixture_budget: novarocks_cluster_harness::fixture_run::RunBudget::from_environment(
                 3600,
             )

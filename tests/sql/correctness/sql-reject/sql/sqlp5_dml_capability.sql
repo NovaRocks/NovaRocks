@@ -54,18 +54,16 @@ CREATE TABLE reject_table LIKE stable_source;
 
 -- query 12
 -- @skip_result_check=true
-CREATE CATALOG IF NOT EXISTS "sqlp5_delete_${uuid0}" USING iceberg WITH ("iceberg.catalog.type" = '${iceberg_catalog_type}', "iceberg.catalog.warehouse" = '${iceberg_catalog_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA "sqlp5_delete_${uuid0}".reject_ns;
-CREATE TABLE "sqlp5_delete_${uuid0}".reject_ns.target (id INT);
+CREATE SCHEMA "ice_hadoop".reject_ns;
+CREATE TABLE "ice_hadoop".reject_ns.target (id INT);
 
 -- query 13
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-DELETE FROM "sqlp5_delete_${uuid0}".reject_ns.target
-WHERE id IN (SELECT id FROM "sqlp5_delete_${uuid0}".reject_ns.target);
+DELETE FROM "ice_hadoop".reject_ns.target
+WHERE id IN (SELECT id FROM "ice_hadoop".reject_ns.target);
 
 -- query 14
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE IF EXISTS "sqlp5_delete_${uuid0}".reject_ns.target;
-DROP SCHEMA IF EXISTS "sqlp5_delete_${uuid0}".reject_ns;
-DROP CATALOG IF EXISTS "sqlp5_delete_${uuid0}";
+DROP TABLE IF EXISTS "ice_hadoop".reject_ns.target;
+DROP SCHEMA IF EXISTS "ice_hadoop".reject_ns;

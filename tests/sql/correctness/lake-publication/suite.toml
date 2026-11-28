@@ -1,6 +1,9 @@
 # Publication faults alter a live external Catalog outcome and therefore run
 # only through the runner-owned 1FE+3BE topology.
 explicit_only = true
+fixture_catalogs = ["ice_rest"]
+
+fixture_case_catalogs = { rwm17a_ctas_contracts = ["ice_rest_no_warehouse"] }
 heavy = { reason = "fixture", detail = "Requires a controlled publication Catalog fault fixture, native 1FE+3BE and serial execution." }
 
 [impact]

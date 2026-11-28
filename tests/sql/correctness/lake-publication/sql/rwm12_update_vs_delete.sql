@@ -22,13 +22,13 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA lake_publication_${suite_uuid0}.ns_${uuid0};
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test (id BIGINT, value BIGINT)
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.rows_under_test (id BIGINT, value BIGINT)
 WITH (format_version = 3, max_commit_retry = 3,
       extra_properties = MAP(
         ARRAY['commit.retry.min-wait-ms', 'commit.retry.max-wait-ms', 'write.delete.mode', 'write.update.mode', 'write.merge.mode', 'write.delete.isolation-level'],
         ARRAY['0', '0', 'merge-on-read', 'merge-on-read', 'merge-on-read', 'serializable']));
-INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test VALUES ROW(1, 10), ROW(2, 20), ROW(3, 30);
+INSERT INTO ice_rest.ns_${uuid0}.rows_under_test VALUES ROW(1, 10), ROW(2, 20), ROW(3, 30);
 
 -- query 2
 -- @result_contains=RWM12_TRAFFIC_BASELINE_OK
@@ -39,10 +39,10 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/lake-public
 -- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/rwm12-companion-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' 'DELETE FROM ice_rest.ns_${uuid0}.rows_under_test WHERE id = 2;' > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 -- @expect_error=Failed to commit the transaction during write: Found new conflicting delete files
-UPDATE lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test SET value = 11 WHERE id = 1;
+UPDATE ice_rest.ns_${uuid0}.rows_under_test SET value = 11 WHERE id = 1;
 
 -- query 4
-SELECT id, value FROM lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test ORDER BY id, value;
+SELECT id, value FROM ice_rest.ns_${uuid0}.rows_under_test ORDER BY id, value;
 
 -- query 5
 -- @result_contains=RWM12_SPARK_READBACK_OK
@@ -51,4 +51,4 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/lake-public
 -- query 6
 -- @cleanup=true
 -- @skip_result_check=true
-DROP SCHEMA IF EXISTS lake_publication_${suite_uuid0}.ns_${uuid0} CASCADE;
+DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0} CASCADE;

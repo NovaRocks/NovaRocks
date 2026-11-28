@@ -261,7 +261,6 @@ impl RunNames {
         suites: &BTreeMap<String, SuiteConfig>,
     ) -> Result<()> {
         let mut rendered = Vec::new();
-        let mut deferred_hms_catalog_uses = Vec::new();
         let machine = config
             .values
             .get("fixture_env_file")
@@ -274,8 +273,6 @@ impl RunNames {
             .transpose()?
             .unwrap_or(false);
         let hms = hms_producer_command()?;
-        let input_meta = Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$")?;
-        let input_marker = Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$")?;
         for (suite, files) in sources {
             if machine && suites[suite].manifest.case_input.is_some() {
                 self.hms_warehouses
@@ -317,26 +314,20 @@ impl RunNames {
                 if suites[suite].manifest.case_input.is_some() {
                     ensure!(
                         suite == crate::hms_case_input::SUITE
-                            && case == crate::hms_case_input::CASE,
-                        "HMS declaration projection escaped its closed unit"
+                            && case == crate::hms_case_input::CASE
+                            && suites[suite]
+                                .manifest
+                                .catalogs_for_case(case)
+                                .any(|purpose| purpose
+                                    == crate::preconfigured_catalogs::CatalogPurpose::Hms),
+                        "HMS deferred q12 requires its selected preconfigured catalog"
                     );
-                    let definition =
-                        crate::hms_case_input::Definition::load(file, &input_meta, &input_marker)?;
-                    let projection = definition.catalog_definition_projection()?;
-                    deferred_hms_catalog_uses.push(projection.referenced_catalog(&variables)?);
-                    rendered.push(render_expected(projection.source(), &variables));
                 } else {
                     rendered.push(render_expected(&std::fs::read_to_string(file)?, &variables));
                 }
             }
         }
         self.catalogs = crate::catalog_symbol::CatalogSymbols::seal(&self.run_id, &rendered)?;
-        for catalog in deferred_hms_catalog_uses {
-            ensure!(
-                self.catalogs.lookup(&catalog).is_some(),
-                "HMS deferred q12 catalog must be owned by its actual q2 declaration"
-            );
-        }
         Ok(())
     }
     pub fn extend_suite_variables(
@@ -603,14 +594,49 @@ pub(crate) fn selected_sources(
 /// The unfiltered listing still supplies stable run ordinals.
 pub(crate) struct SelectedSources {
     pub files: BTreeMap<String, Vec<std::path::PathBuf>>,
+    pub load_failures: BTreeMap<String, Vec<crate::CaseLoadFailure>>,
     pub available_case_ids: std::collections::HashSet<String>,
+}
+
+pub(crate) fn external_selection_digest(
+    selection: &SelectedSources,
+    ordinal_sources: &BTreeMap<String, Vec<std::path::PathBuf>>,
+    suites: &BTreeMap<String, SuiteConfig>,
+) -> Result<String> {
+    let mut hash = Sha256::new();
+    fn field(hash: &mut Sha256, bytes: &[u8]) {
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    field(&mut hash, b"novarocks-external-sql-selection-v1");
+    for (suite, sources) in ordinal_sources {
+        field(&mut hash, suite.as_bytes());
+        let input = crate::results_record::suite_inputs(&suites[suite])?;
+        field(&mut hash, &serde_json::to_vec(&input)?);
+        for file in sources {
+            field(&mut hash, file.as_os_str().as_encoded_bytes());
+            field(&mut hash, &std::fs::read(file)?);
+        }
+        for file in &selection.files[suite] {
+            field(&mut hash, file.as_os_str().as_encoded_bytes());
+        }
+        for failure in &selection.load_failures[suite] {
+            field(&mut hash, failure.case_id.as_bytes());
+            field(&mut hash, failure.error.as_bytes());
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 pub(crate) fn filter_selected_sources(
     cli: &crate::Cli,
     sources: &BTreeMap<String, Vec<std::path::PathBuf>>,
+    suites: &BTreeMap<String, SuiteConfig>,
+    meta_re: &Regex,
+    marker_re: &Regex,
 ) -> Result<SelectedSources> {
     let mut selected = BTreeMap::new();
+    let mut load_failures = BTreeMap::new();
     let mut available = std::collections::HashSet::new();
     for (suite, files) in sources {
         let cases = files
@@ -627,17 +653,119 @@ pub(crate) fn filter_selected_sources(
         let only = crate::runner::parse_selector_list(cli.only.as_deref(), &case_ids, "--only")?;
         let skip = crate::runner::parse_selector_list(cli.skip.as_deref(), &case_ids, "--skip")?;
         available.extend(case_ids);
-        let files = cases
-            .into_iter()
-            .filter(|(id, _)| (only.is_empty() || only.contains(*id)) && !skip.contains(*id))
-            .map(|(_, file)| file.clone())
-            .collect();
-        selected.insert(suite.clone(), files);
+        let mut executable = Vec::new();
+        let mut failures = Vec::new();
+        for (id, file) in cases {
+            if (!only.is_empty() && !only.contains(id)) || skip.contains(id) {
+                continue;
+            }
+            let hms = suites[suite].manifest.case_input.is_some();
+            let definition = if hms {
+                crate::hms_case_input::Definition::load(file, meta_re, marker_re)
+                    .map(|_| ())
+                    .context("HMS input definition")
+            } else {
+                let definition = || -> Result<()> {
+                    let source = std::fs::read_to_string(file)
+                        .with_context(|| format!("read SQL case {}", file.display()))?;
+                    let definition =
+                        crate::parser::extract_case_source_definition(&source, meta_re, marker_re)?;
+                    ensure!(
+                        definition
+                            .steps
+                            .iter()
+                            .any(|step| !step.native_sql.is_empty()),
+                        "SQL case contains no executable steps"
+                    );
+                    Ok(())
+                };
+                definition()
+            };
+            match definition {
+                Ok(()) if cli.limit.is_none_or(|limit| executable.len() < limit) => {
+                    executable.push(file.clone());
+                }
+                Ok(()) => {}
+                Err(error) => failures.push(crate::CaseLoadFailure {
+                    case_id: id.to_owned(),
+                    source_file: file.clone(),
+                    error: format!("{error:#}"),
+                }),
+            }
+        }
+        selected.insert(suite.clone(), executable);
+        load_failures.insert(suite.clone(), failures);
     }
     Ok(SelectedSources {
         files: selected,
+        load_failures,
         available_case_ids: available,
     })
+}
+
+/// Assign each allocated case schema to the catalog where the case declares it.
+/// The original automatic reset and single-catalog producer paths use the case default.
+pub(crate) fn case_owned_schemas(
+    case: &crate::types::SqlCase,
+    catalogs: &BTreeSet<String>,
+    default_catalog: Option<&str>,
+    automatic_schemas: &[String],
+) -> BTreeSet<(String, String)> {
+    use novarocks_parser::{ast::TrinoStatement, parser};
+    let names = case
+        .namespace_rewrites
+        .values()
+        .chain(automatic_schemas)
+        .collect::<BTreeSet<_>>();
+    let mut owners = BTreeSet::new();
+    if let Some(catalog) = default_catalog.filter(|catalog| catalogs.contains(*catalog)) {
+        let bound = if catalogs.len() == 1 {
+            names.iter().copied().collect::<Vec<_>>()
+        } else {
+            automatic_schemas.iter().collect()
+        };
+        owners.extend(
+            bound
+                .into_iter()
+                .map(|schema| (catalog.to_owned(), schema.clone())),
+        );
+    }
+    if catalogs.len() < 2 {
+        return owners;
+    }
+    let mut session_catalog = default_catalog.map(str::to_owned);
+    for step in case
+        .steps
+        .iter()
+        .filter(|step| !crate::shell::is_shell_step(&step.sql))
+    {
+        let Ok(statements) = crate::session::split_trino_sql_statements(&step.sql) else {
+            continue;
+        };
+        for statement in statements {
+            match parser::parse_statement(&statement) {
+                Ok(TrinoStatement::Use(value)) => {
+                    if let Some(catalog) = value.catalog {
+                        session_catalog = Some(catalog.value);
+                    }
+                }
+                Ok(TrinoStatement::CreateSchema(value)) => {
+                    let (catalog, schema) = match value.schema_name.parts.as_slice() {
+                        [schema] => (session_catalog.as_deref(), &schema.value),
+                        [catalog, schema] => (Some(catalog.value.as_str()), &schema.value),
+                        _ => continue,
+                    };
+                    if let Some(catalog) = catalog.filter(|name| catalogs.contains(*name))
+                        && names.contains(schema)
+                    {
+                        owners.insert((catalog.into(), schema.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    owners
 }
 
 /// Replace owned namespace identifiers, control metadata and shell references.
@@ -911,13 +1039,10 @@ fn rewrite_namespaces_with_owner(
         let mapped = mapping
             .get(original)
             .ok_or(TrinoNamespaceBoundary::HmsUri)?;
-        let uuid = variables
-            .get("uuid0")
-            .ok_or(TrinoNamespaceBoundary::HmsUri)?;
         let edits = [crate::hms_case_input::bind_trino_q40_uri(
             &result,
             warehouse,
-            &format!("ice_hms_{uuid}"),
+            crate::hms_case_input::CATALOG,
             original,
             mapped,
         )

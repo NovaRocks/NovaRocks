@@ -2359,7 +2359,7 @@ mod opt5_directive_tests {
         assert!(fault.meta.restart_fe_after_step);
         assert!(fault.meta.skip_result_check);
         assert_eq!(fault.sql.trim(), "SELECT 1;");
-        assert!(case.steps[0].sql.contains("lnp3d_pkg_${uuid0}.ns_${uuid0}"));
+        assert!(case.steps[0].sql.contains("ice_rest.ns_${uuid0}"));
     }
 
     #[test]

@@ -35,7 +35,7 @@ SELECT name, refresh_policy, refresh_interval_ms, refresh_paused,
        base_tables[1] = concat(catalog_name, '.', schema_name, '.state_base') AS base_identity_matches,
        upstream_materialized_views
 FROM system.runtime.materialized_view_states
-WHERE catalog_name = 'materialized_view_cat_${suite_uuid0}' AND schema_name = '${case_db}'
+WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}'
 ORDER BY name;
 
 -- query 3
@@ -45,7 +45,7 @@ ALTER MATERIALIZED VIEW state_interval SET PROPERTIES refresh_paused = true;
 -- query 4
 SELECT name, refresh_policy, refresh_interval_ms, refresh_paused
 FROM system.runtime.materialized_view_states
-WHERE catalog_name = 'materialized_view_cat_${suite_uuid0}' AND schema_name = '${case_db}' AND name = 'state_interval';
+WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}' AND name = 'state_interval';
 
 -- query 5
 -- @skip_result_check=true
@@ -54,7 +54,7 @@ REFRESH MATERIALIZED VIEW state_manual;
 -- query 6
 SELECT name, last_refresh_time IS NOT NULL AS has_publication_prepared_time, last_refresh_rows
 FROM system.runtime.materialized_view_states
-WHERE catalog_name = 'materialized_view_cat_${suite_uuid0}' AND schema_name = '${case_db}' AND name = 'state_manual';
+WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}' AND name = 'state_manual';
 
 -- query 7
 SELECT table_name FROM system.information_schema.tables

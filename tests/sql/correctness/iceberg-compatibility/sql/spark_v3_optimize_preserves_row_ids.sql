@@ -35,7 +35,7 @@ SPARK_SCALA
 
 -- query 2
 -- @skip_result_check=true
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.optimize_assigned_lineage_${uuid0} EXECUTE optimize;
+ALTER TABLE ice_rest_add_files.${case_db}.optimize_assigned_lineage_${uuid0} EXECUTE optimize;
 
 -- query 3
 -- @result_contains=SPARK_OPTIMIZE_LINEAGE_VERIFIED
@@ -53,8 +53,8 @@ SPARK_SCALA
 
 -- query 4
 SELECT count(*) AS rewritten_rows
-FROM iceberg_compat_${suite_uuid0}.${case_db}.optimize_assigned_lineage_${uuid0};
+FROM ice_rest_add_files.${case_db}.optimize_assigned_lineage_${uuid0};
 
 -- query 5
 -- @skip_result_check=true
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.optimize_assigned_lineage_${uuid0};
+DROP TABLE ice_rest_add_files.${case_db}.optimize_assigned_lineage_${uuid0};

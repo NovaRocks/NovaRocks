@@ -31,41 +31,41 @@ grep -E '^IRU9_(SHREDDED_OK|FIXTURE_COMPLETE)' "$receipt_dir/run.log"
 -- query 2
 -- @expect_error_tier=drift
 -- @expect_error=Iceberg Variant writes are not supported
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0} VALUES ROW(9,json_parse('1'));
+INSERT INTO ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} VALUES ROW(9,json_parse('1'));
 
 -- query 3
 -- @expect_error_tier=drift
 -- @expect_error=Iceberg Variant writes are not supported
-UPDATE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0} SET id=99 WHERE id=1;
+UPDATE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} SET id=99 WHERE id=1;
 
 -- query 4
 -- @expect_error_tier=drift
 -- @expect_error=Iceberg Variant writes are not supported
-MERGE INTO iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0} t USING (SELECT 1 AS id) s ON t.id=s.id WHEN NOT MATCHED THEN INSERT (id,v) VALUES (s.id,NULL);
+MERGE INTO ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} t USING (SELECT 1 AS id) s ON t.id=s.id WHEN NOT MATCHED THEN INSERT (id,v) VALUES (s.id,NULL);
 
 -- query 5
 -- OPTIMIZE reports the provider schema refusal within the statement.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0} EXECUTE optimize;
+ALTER TABLE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} EXECUTE optimize;
 
 -- query 6
 -- ADD FILES checks the target format version before inspecting the source or the schema.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0} EXECUTE add_files(location => 's3://warehouse/iru9-does-not-exist-${uuid0}', format => 'PARQUET');
+ALTER TABLE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} EXECUTE add_files(location => 's3://warehouse/iru9-does-not-exist-${uuid0}', format => 'PARQUET');
 
 -- query 7
 -- The ordinary id column has no Variant semantics. REST staging admission
 -- must still reject this property before probing or staging the target.
 -- @expect_error_tier=drift
 -- @expect_error=write.parquet.variant-shredding.
-CREATE TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_shredding_ctas_rejected_${uuid0} WITH (extra_properties = MAP(ARRAY['write.parquet.variant-shredding.payload'], ARRAY['a:int'])) AS SELECT 1 AS id;
+CREATE TABLE ice_rest_add_files.${case_db}.java_shredding_ctas_rejected_${uuid0} WITH (extra_properties = MAP(ARRAY['write.parquet.variant-shredding.payload'], ARRAY['a:int'])) AS SELECT 1 AS id;
 
 -- query 8
 -- REST staged creation must refuse the actual logical Variant result type
 -- obtained from the external Java table before staging a new target.
 -- @expect_error_tier=drift
 -- @expect_error=Iceberg Variant writes are not supported
-CREATE TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_ctas_rejected_${uuid0} WITH (format_version = 3) AS SELECT id,v FROM iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0};
+CREATE TABLE ice_rest_add_files.${case_db}.java_variant_ctas_rejected_${uuid0} WITH (format_version = 3) AS SELECT id,v FROM ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0};
 
 -- query 9
 -- @result_contains=IRU9_UNCHANGED_OK
@@ -78,47 +78,47 @@ receipt_dir="$(mktemp -d "$receipt_parent/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
 -- query 10
 -- LIKE keeps the external logical declaration and refuses its new target.
 -- @expect_error_tier=drift
--- @expect_error=Iceberg Variant writes are not supported yet: table iceberg_compat_${suite_uuid0}.${case_db}.java_variant_like_rejected_${uuid0}, column v
-CREATE TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_like_rejected_${uuid0} (LIKE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0});
+-- @expect_error=Iceberg Variant writes are not supported yet: table ice_rest_add_files.${case_db}.java_variant_like_rejected_${uuid0}, column v
+CREATE TABLE ice_rest_add_files.${case_db}.java_variant_like_rejected_${uuid0} (LIKE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0});
 
 -- query 11
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0} ADD COLUMN extra_variant VARIANT;
+ALTER TABLE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} ADD COLUMN extra_variant VARIANT;
 
 -- query 12
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0} ADD COLUMN extra_struct ROW(v VARIANT);
+ALTER TABLE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} ADD COLUMN extra_struct ROW(v VARIANT);
 
 -- query 13
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0} ALTER COLUMN id SET DATA TYPE VARIANT;
+ALTER TABLE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} ALTER COLUMN id SET DATA TYPE VARIANT;
 
 -- query 14
 -- Default-format CTAS refuses the same logical Variant as explicit-v3 query9.
 -- @expect_error_tier=drift
 -- @expect_error=Iceberg Variant writes are not supported yet: table ${case_db}.java_variant_default_ctas_rejected_${uuid0}, column v
-CREATE TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_default_ctas_rejected_${uuid0} AS SELECT id,v FROM iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0};
+CREATE TABLE ice_rest_add_files.${case_db}.java_variant_default_ctas_rejected_${uuid0} AS SELECT id,v FROM ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0};
 
 -- query 15
 -- Existing external Variant permits ordinary metadata changes.
 -- @skip_result_check=true
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0} ADD COLUMN note_text VARCHAR;
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0} RENAME COLUMN note_text TO note_renamed;
-COMMENT ON COLUMN iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0}.note_renamed IS 'ordinary metadata remains supported';
-COMMENT ON COLUMN iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0}.v IS 'external Variant remains readable';
+ALTER TABLE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} ADD COLUMN note_text VARCHAR;
+ALTER TABLE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} RENAME COLUMN note_text TO note_renamed;
+COMMENT ON COLUMN ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0}.note_renamed IS 'ordinary metadata remains supported';
+COMMENT ON COLUMN ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0}.v IS 'external Variant remains readable';
 
 -- query 16
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0} ALTER COLUMN v SET DATA TYPE VARIANT;
+ALTER TABLE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} ALTER COLUMN v SET DATA TYPE VARIANT;
 
 -- query 17
-SELECT id,note_renamed FROM iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0} ORDER BY id;
+SELECT id,note_renamed FROM ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} ORDER BY id;
 
 -- query 18
 -- @skip_result_check=true
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0} DROP COLUMN note_renamed;
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0} SET PROPERTIES extra_properties = MAP(ARRAY['iru9.metadata-control'], ARRAY['allowed']);
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0} EXECUTE unset_extra_properties(keys => ARRAY['iru9.metadata-control'], if_exists => false);
+ALTER TABLE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} DROP COLUMN note_renamed;
+ALTER TABLE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} SET PROPERTIES extra_properties = MAP(ARRAY['iru9.metadata-control'], ARRAY['allowed']);
+ALTER TABLE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} EXECUTE unset_extra_properties(keys => ARRAY['iru9.metadata-control'], if_exists => false);
 
 -- query 19
 -- @result_contains=IRU9_UNCHANGED_OK
@@ -130,4 +130,4 @@ receipt_dir="$(mktemp -d "$receipt_parent/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
 
 -- query 20
 -- @skip_result_check=true
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_rejected_${uuid0} ;
+DROP TABLE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} ;

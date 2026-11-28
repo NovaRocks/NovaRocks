@@ -10,3 +10,6 @@ scope = "suite"
 initial_state = "isolated"
 basis = "The SQL runner starts and shuts down a private REST Catalog and MinIO for this suite; its Server and fixture lifecycle is recorded."
 env_inputs = []
+
+[fixture_case_catalogs]
+mv_lake_wipe_rebuild = ["ice_rest"]

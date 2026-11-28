@@ -30,6 +30,7 @@ use std::{
 };
 
 pub(crate) const SUITE: &str = "iceberg-hms";
+pub(crate) const CATALOG: &str = "ice_hms";
 pub(crate) const CASE: &str = "iceberg_hms_read_only_compatibility";
 pub(crate) const KIND: &str = "hms-read-only-compatibility-v1";
 const PRODUCER: &str = "tests/sql/fixtures/iceberg-hms/fixture.py";
@@ -103,18 +104,10 @@ pub(crate) struct Definition {
 /// A non-executable view for FE catalog ownership only. It cannot become a SqlCase.
 pub(crate) struct CatalogDefinitionProjection {
     source: String,
-    catalog_template: &'static str,
 }
 impl CatalogDefinitionProjection {
     pub(crate) fn source(&self) -> &str {
         &self.source
-    }
-    pub(crate) fn referenced_catalog(&self, variables: &HashMap<String, String>) -> Result<String> {
-        crate::config::substitute_placeholders(
-            self.catalog_template,
-            variables,
-            "HMS deferred numeric VERSION catalog reference",
-        )
     }
 }
 
@@ -131,7 +124,7 @@ impl Definition {
         // Definition::load has already admitted this exact closed q12 shape.
         // Only its runtime selector is deferred. Catalog/table/column/order uses
         // remain in the symbol-only view; the template is never changed.
-        let numeric = "SELECT id, p FROM ice_hms_${uuid0}.iru7_${uuid0}.v2 FOR VERSION AS OF ${hms_first_snapshot_id} ORDER BY id;";
+        let numeric = "SELECT id, p FROM ice_hms.iru7_${uuid0}.v2 FOR VERSION AS OF ${hms_first_snapshot_id} ORDER BY id;";
         ensure!(
             source.matches(numeric).count() == 1,
             "HMS deferred VERSION use is not exact"
@@ -139,10 +132,9 @@ impl Definition {
         Ok(CatalogDefinitionProjection {
             source: source.replacen(
                 numeric,
-                "SELECT id, p FROM ice_hms_${uuid0}.iru7_${uuid0}.v2 ORDER BY id;",
+                "SELECT id, p FROM ice_hms.iru7_${uuid0}.v2 ORDER BY id;",
                 1,
             ),
-            catalog_template: "ice_hms_${uuid0}",
         })
     }
     fn bind_ready_case(
@@ -216,7 +208,7 @@ impl Definition {
                 Err(error)
             })?
             .context("bound HMS input has no executable case")?;
-        ensure!(case.steps.len() == 59, "bound HMS case changed step count");
+        ensure!(case.steps.len() == 58, "bound HMS case changed step count");
         // The existing loader above rewrites/parses the complete real SQL with
         // the sealed owned catalog. The declaration projection never reaches here.
         ensure!(
@@ -260,13 +252,17 @@ impl Definition {
         )?
         .context("HMS input definition has no steps")?;
         ensure!(
-            case.steps.len() == 59 && case.sequential,
-            "HMS recipe requires its sequential 59 steps"
+            case.steps.len() == 58 && case.sequential,
+            "HMS recipe requires its sequential 58 steps"
+        );
+        ensure!(
+            case.steps[1].sql == "SHOW CATALOGS LIKE 'ice_hms';",
+            "HMS definition must observe its preconfigured catalog"
         );
         // Queries 1-52 retain their original ordinals. Retired SHOW OPTIMIZE
         // and SHOW ANALYZE observations are removed; the original inventory,
         // rows, MV listing and table/view listings now occupy queries 53-57.
-        // The same two owned cleanup steps remain last, at queries 58-59.
+        // Spark cleanup at query 58 retains its original owner.
         ensure!(
             case.steps
                 .iter()
@@ -312,14 +308,14 @@ impl Definition {
         ensure!(
             matches!(
                 case.steps[10].sql.as_str(),
-                "SELECT snapshot_id FROM ice_hms_${uuid0}.iru7_${uuid0}.v2$snapshots ORDER BY committed_at LIMIT 1;"
-                    | "SELECT snapshot_id FROM ice_hms_${uuid0}.iru7_${uuid0}.\"v2$snapshots\" ORDER BY committed_at LIMIT 1;"
+                "SELECT snapshot_id FROM ice_hms.iru7_${uuid0}.v2$snapshots ORDER BY committed_at LIMIT 1;"
+                    | "SELECT snapshot_id FROM ice_hms.iru7_${uuid0}.\"v2$snapshots\" ORDER BY committed_at LIMIT 1;"
             ),
             "HMS metadata observation changed"
         );
         ensure!(
             case.steps[11].sql
-                == "SELECT id, p FROM ice_hms_${uuid0}.iru7_${uuid0}.v2 FOR VERSION AS OF ${hms_first_snapshot_id} ORDER BY id;",
+                == "SELECT id, p FROM ice_hms.iru7_${uuid0}.v2 FOR VERSION AS OF ${hms_first_snapshot_id} ORDER BY id;",
             "HMS numeric VERSION observation changed"
         );
         Ok(Self {
@@ -1006,19 +1002,14 @@ mod tests {
         assert!(TEMPLATE.contains("FOR VERSION AS OF ${hms_first_snapshot_id}"));
         assert!(
             view.source()
-                .contains("SELECT id, p FROM ice_hms_${uuid0}.iru7_${uuid0}.v2 ORDER BY id;")
+                .contains("SELECT id, p FROM ice_hms.iru7_${uuid0}.v2 ORDER BY id;")
         );
         assert!(
             !view
                 .source()
                 .contains("FOR VERSION AS OF ${hms_first_snapshot_id}")
         );
-        assert!(view.source().contains("CREATE CATALOG ice_hms_${uuid0}"));
-        assert_eq!(
-            view.referenced_catalog(&HashMap::from([("uuid0".into(), "definition_only".into())]))
-                .unwrap(),
-            "ice_hms_definition_only"
-        );
+        assert!(view.source().contains("SHOW CATALOGS LIKE 'ice_hms';"));
     }
     #[test]
     fn hms_definition_rejects_receipt_or_numeric_slot_escape_before_production() {
@@ -1278,7 +1269,7 @@ print(json.dumps({'empty': {'remaining_objects':empty},
         let family = format!("iru7_{}", case.expected_variables["uuid0"]);
         assert_eq!(case.namespace_rewrites[&family], namespace);
         assert_eq!(case.namespace_rewrites[&format!("{family}_new")], sibling);
-        assert_eq!(case.steps.len(), 59);
+        assert_eq!(case.steps.len(), 58);
         assert_eq!(
             case.steps
                 .iter()
@@ -1315,16 +1306,8 @@ print(json.dumps({'empty': {'remaining_objects':empty},
         );
         let expected_uri = format!("{root}/v1/data");
         assert_eq!(q40_location(&case.steps[39].sql).unwrap(), expected_uri);
-        let sealed =
-            crate::catalog_symbol::CatalogSymbols::from_variables(&case.expected_variables)
-                .unwrap();
-        let old_catalog = format!("ice_hms_{}", case.expected_variables["uuid0"]);
-        let catalog = sealed.lookup(&old_catalog).unwrap();
-        assert!(
-            case.steps[1]
-                .sql
-                .contains(&format!("CREATE CATALOG {catalog}"))
-        );
+        let catalog = "ice_hms";
+        assert_eq!(case.steps[1].sql, "SHOW CATALOGS LIKE 'ice_hms';");
         assert!(
             case.steps[39]
                 .sql
@@ -1335,7 +1318,7 @@ print(json.dumps({'empty': {'remaining_objects':empty},
                 .iter()
                 .map(|step| step.query_number)
                 .collect::<Vec<_>>(),
-            (1..=59).collect::<Vec<_>>()
+            (1..=58).collect::<Vec<_>>()
         );
         assert!(
             case.steps[55]
@@ -1379,8 +1362,6 @@ print(json.dumps({'empty': {'remaining_objects':empty},
                 .sql
                 .contains(&format!(" cleanup {namespace}"))
         );
-        assert!(case.steps[58].meta.cleanup);
-        assert_eq!(case.steps[58].sql, format!("DROP CATALOG {catalog};"));
         let attempt = read(&evidence.join("input.binding-attempt.json")).unwrap();
         assert_eq!(attempt["actual_uri"], expected_uri);
         assert_eq!(attempt["expected_uri"], expected_uri);
@@ -1870,7 +1851,7 @@ else:
                     let mut owner = model.register();
                     assert_eq!(model.actions("prepare"), 0);
                     let case = model.prepare(&mut owner).unwrap();
-                    assert_eq!(case.steps.len(), 59);
+                    assert_eq!(case.steps.len(), 58);
                     assert_eq!(
                         case.steps[10].meta.result_rows_where,
                         vec![("snapshot_id".into(), "731".into())]
@@ -2263,7 +2244,7 @@ else:
                         fixture_storage: Some(model.storage.clone()),
                         fixture_writers_settled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                         namespace_catalogs: crate::namespace_guard::CatalogFacts::default(),
-                        fixture_catalogs: Vec::new(),
+                        fixture_manifest: crate::suite_manifest::SuiteManifest::default(),
                         suite_name: SUITE.into(),
                         controls: None,
                         mode: crate::Mode::Verify,

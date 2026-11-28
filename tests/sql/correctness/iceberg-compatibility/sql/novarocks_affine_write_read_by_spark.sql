@@ -20,10 +20,10 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA IF NOT EXISTS iceberg_compat_${suite_uuid0}.${case_db};
-CREATE TABLE iceberg_compat_${suite_uuid0}.${case_db}.rwm13_affine_${uuid0}
+CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
+CREATE TABLE ice_rest_add_files.${case_db}.rwm13_affine_${uuid0}
   (id BIGINT, region VARCHAR) WITH (partitioning = ARRAY['region']);
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.rwm13_affine_${uuid0}
+INSERT INTO ice_rest_add_files.${case_db}.rwm13_affine_${uuid0}
 VALUES ROW(1, 'east'), ROW(2, 'east'), ROW(3, 'west'), ROW(4, 'west');
 
 -- query 2
@@ -61,4 +61,4 @@ printf 'SPARK_AFFINE_WRITE_OK\n'
 -- query 3
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.rwm13_affine_${uuid0} ;
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.rwm13_affine_${uuid0} ;

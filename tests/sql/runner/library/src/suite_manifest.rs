@@ -30,6 +30,10 @@ pub struct SuiteManifest {
     pub explicit_only: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fixture_catalogs: Vec<crate::preconfigured_catalogs::CatalogPurpose>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub fixture_case_catalogs: BTreeMap<String, Vec<crate::preconfigured_catalogs::CatalogPurpose>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub fixture_case_add_files_targets: BTreeMap<String, Vec<AddFilesTarget>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub case_input: Option<CaseInputRecipe>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -41,6 +45,13 @@ pub struct SuiteManifest {
     pub reuse: ReuseDeclaration,
     #[serde(skip_serializing_if = "SuiteSessionDefaults::is_empty")]
     pub session: SuiteSessionDefaults,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AddFilesTarget {
+    pub catalog: crate::preconfigured_catalogs::CatalogPurpose,
+    pub table: String,
 }
 
 /// Closed fixture-owned input recipes. No commands or capture expressions are accepted.
@@ -170,9 +181,36 @@ impl DatasetName {
 }
 
 impl SuiteManifest {
+    pub(crate) fn catalogs_for_case(
+        &self,
+        case: &str,
+    ) -> impl Iterator<Item = crate::preconfigured_catalogs::CatalogPurpose> + '_ {
+        self.fixture_catalogs.iter().copied().chain(
+            self.fixture_case_catalogs
+                .get(case)
+                .into_iter()
+                .flatten()
+                .copied(),
+        )
+    }
+
+    pub(crate) fn has_preconfigured_catalogs(&self) -> bool {
+        !self.fixture_catalogs.is_empty() || !self.fixture_case_catalogs.is_empty()
+    }
+
     pub fn parse(content: &str) -> Result<Self> {
         let manifest: Self = toml::from_str(content).context("failed to parse suite manifest")?;
         manifest.session.validate()?;
+        for (case, targets) in &manifest.fixture_case_add_files_targets {
+            for target in targets {
+                anyhow::ensure!(
+                    manifest
+                        .catalogs_for_case(case)
+                        .any(|catalog| catalog == target.catalog),
+                    "ADD FILES comparison target requires a declared case catalog"
+                );
+            }
+        }
         anyhow::ensure!(
             manifest.reference_inputs.is_empty()
                 || (manifest.explicit_only && manifest.heavy.is_some()),

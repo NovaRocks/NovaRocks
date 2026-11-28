@@ -23,28 +23,27 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mvincr_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
 
 -- query 2
 -- @skip_result_check=true
-CREATE SCHEMA mvincr_${uuid0}.ns_${uuid0};
+CREATE SCHEMA ice_rest.ns_${uuid0};
 
 -- query 3
 -- @skip_result_check=true
-CREATE TABLE mvincr_${uuid0}.ns_${uuid0}.fact (
+CREATE TABLE ice_rest.ns_${uuid0}.fact (
     k VARCHAR, v BIGINT, cold_a VARBINARY, cold_b VARBINARY
 ) WITH (format_version = 3);
 -- Keep 24 MiB of distinct digest bytes outside the tiny append window.
 -- The complete source remains more expensive without changing the MV rows.
-INSERT INTO mvincr_${uuid0}.ns_${uuid0}.fact
+INSERT INTO ice_rest.ns_${uuid0}.fact
 SELECT 'cold', -n, sha512(to_utf8(CAST(n AS VARCHAR))),
        sha512(to_utf8('second-' || CAST(n AS VARCHAR)))
 FROM TABLE(sequence(1, 196608)) AS cold(n);
-INSERT INTO mvincr_${uuid0}.ns_${uuid0}.fact (k, v) VALUES ROW('east', 10);
+INSERT INTO ice_rest.ns_${uuid0}.fact (k, v) VALUES ROW('east', 10);
 
 -- query 4
 -- @skip_result_check=true
-USE mvincr_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW target_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact WHERE v > 0;
 
 -- query 5
@@ -57,7 +56,7 @@ REFRESH MATERIALIZED VIEW target_mv;
 -- @result_contains=MV refresh: AppendOnly
 -- @result_contains=MV optimizer cost AppendOnly:
 -- @result_contains=MV optimizer cost FullReplace:
-INSERT INTO mvincr_${uuid0}.ns_${uuid0}.fact (k, v) VALUES ROW('west', 20);
+INSERT INTO ice_rest.ns_${uuid0}.fact (k, v) VALUES ROW('west', 20);
 EXPLAIN REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 7
@@ -68,7 +67,7 @@ curl --silent --show-error --fail '${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}
 
 -- query 8
 -- Make the already-dispatched incremental write lose to a physical advance.
--- @db=mvincr_${uuid0}.ns_${uuid0}
+-- @db=ice_rest.ns_${uuid0}
 -- @publication_service_hold=ns_${uuid0}.target_mv
 -- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-occ-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "DELETE FROM ice_rest.ns_${uuid0}.target_mv WHERE k = 'east';" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
@@ -112,7 +111,6 @@ shell: rm -f "${TMPDIR:-/tmp}/novarocks-mv-incremental-${uuid0}.json"
 -- query 11
 -- @cleanup=true
 -- @skip_result_check=true
-DROP MATERIALIZED VIEW IF EXISTS mvincr_${uuid0}.ns_${uuid0}.target_mv;
-DROP TABLE IF EXISTS mvincr_${uuid0}.ns_${uuid0}.fact;
-DROP SCHEMA IF EXISTS mvincr_${uuid0}.ns_${uuid0};
-DROP CATALOG IF EXISTS mvincr_${uuid0};
+DROP MATERIALIZED VIEW IF EXISTS ice_rest.ns_${uuid0}.target_mv;
+DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.fact;
+DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};

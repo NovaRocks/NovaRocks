@@ -38,13 +38,13 @@ SELECT id, v FROM b8a_effect_view;
 -- query 4
 SELECT count(*) AS rejected_in_system
 FROM system.metadata.materialized_views
-WHERE catalog_name = 'materialized_view_cat_${suite_uuid0}'
+WHERE catalog_name = 'ice_rest'
   AND schema_name = '${case_db}'
   AND name IN ('b8a_rejected_direct', 'b8a_rejected_view');
 
 -- query 5
 SELECT count(*) AS rejected_in_catalog
-FROM materialized_view_cat_${suite_uuid0}.information_schema.tables
+FROM ice_rest.information_schema.tables
 WHERE table_schema = '${case_db}'
   AND table_name IN ('b8a_rejected_direct', 'b8a_rejected_view');
 

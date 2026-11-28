@@ -40,15 +40,14 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mvrw_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
 
 -- query 2
 -- @skip_result_check=true
-CREATE SCHEMA mvrw_${uuid0}.ns_${uuid0};
+CREATE SCHEMA ice_rest.ns_${uuid0};
 
 -- query 3
 -- @skip_result_check=true
-CREATE TABLE mvrw_${uuid0}.ns_${uuid0}.t1 (
+CREATE TABLE ice_rest.ns_${uuid0}.t1 (
   k2 VARCHAR,
   k3 BIGINT,
   k4 VARCHAR,
@@ -58,7 +57,7 @@ CREATE TABLE mvrw_${uuid0}.ns_${uuid0}.t1 (
 -- query 4
 -- k2 cycles a/b/NULL; k4 covers two months; k3 has 3 buckets
 -- @skip_result_check=true
-INSERT INTO mvrw_${uuid0}.ns_${uuid0}.t1
+INSERT INTO ice_rest.ns_${uuid0}.t1
 SELECT
   CASE WHEN n % 3 = 0 THEN 'a' WHEN n % 3 = 1 THEN 'b' ELSE NULL END AS k2,
   CAST(n % 3 AS BIGINT) AS k3,
@@ -71,7 +70,7 @@ FROM TABLE(sequence(1, 2400)) t(n);
 
 -- query 6
 -- @skip_result_check=true
-USE mvrw_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 7
 -- alias-qualified definition; select list deliberately unordered: an
@@ -133,7 +132,7 @@ SELECT k3, SUM(v1) AS sv FROM t1 WHERE k2 = 'b' GROUP BY k3 ORDER BY k3;
 -- query 18
 -- freshness: base insert advances the snapshot -> miss
 -- @skip_result_check=true
-INSERT INTO mvrw_${uuid0}.ns_${uuid0}.t1 VALUES ROW('a', 0, '2024-07-15', 5);
+INSERT INTO ice_rest.ns_${uuid0}.t1 VALUES ROW('a', 0, '2024-07-15', 5);
 
 -- query 19
 -- @skip_result_check=true
@@ -147,20 +146,19 @@ FROM t1 WHERE k2 = 'a' GROUP BY k3, substring(k4, 1, 7) ORDER BY k3, month;
 -- query 21
 -- @cleanup=true
 -- @skip_result_check=true
-USE mvrw_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.month_mv;
 
 -- query 22
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE IF EXISTS mvrw_${uuid0}.ns_${uuid0}.t1 ;
+DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.t1 ;
 
 -- query 23
 -- @cleanup=true
 -- @skip_result_check=true
-DROP SCHEMA IF EXISTS mvrw_${uuid0}.ns_${uuid0};
+DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};
 
 -- query 24
 -- @cleanup=true
 -- @skip_result_check=true
-DROP CATALOG IF EXISTS mvrw_${uuid0};

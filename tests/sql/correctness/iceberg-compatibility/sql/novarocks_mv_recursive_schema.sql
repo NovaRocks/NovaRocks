@@ -33,7 +33,7 @@ workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 
 -- query 2
 -- @skip_result_check=true
-USE iceberg_compat_${suite_uuid0}.${case_db};
+USE ice_rest_add_files.${case_db};
 SET SESSION enable_materialized_view_rewrite = false;
 CREATE MATERIALIZED VIEW recursive_mv WITH (refresh_policy = 'MANUAL') AS
 SELECT label, payload, ordered FROM recursive_source;
@@ -71,9 +71,9 @@ workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 
 -- query 7
 -- @skip_result_check=true
-SET SESSION "iceberg_compat_${suite_uuid0}".incremental_refresh_enabled = false;
+SET SESSION "ice_rest_add_files".incremental_refresh_enabled = false;
 REFRESH MATERIALIZED VIEW recursive_mv;
-RESET SESSION "iceberg_compat_${suite_uuid0}".incremental_refresh_enabled;
+RESET SESSION "ice_rest_add_files".incremental_refresh_enabled;
 
 -- query 8
 -- @skip_result_check=true
@@ -86,5 +86,5 @@ workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 -- query 9
 -- @cleanup=true
 -- @skip_result_check=true
-DROP MATERIALIZED VIEW IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.recursive_mv;
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.recursive_source;
+DROP MATERIALIZED VIEW IF EXISTS ice_rest_add_files.${case_db}.recursive_mv;
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.recursive_source;

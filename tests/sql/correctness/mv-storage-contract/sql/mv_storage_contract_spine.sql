@@ -35,15 +35,14 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mvsc_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
 
 -- query 2
 -- @skip_result_check=true
-CREATE SCHEMA mvsc_${uuid0}.ns_${uuid0};
+CREATE SCHEMA ice_rest.ns_${uuid0};
 
 -- query 3
 -- @skip_result_check=true
-CREATE TABLE mvsc_${uuid0}.ns_${uuid0}.orders (
+CREATE TABLE ice_rest.ns_${uuid0}.orders (
   region VARCHAR,
   channel VARCHAR,
   amount BIGINT
@@ -53,7 +52,7 @@ CREATE TABLE mvsc_${uuid0}.ns_${uuid0}.orders (
 -- Four groups over a few thousand rows, so the aggregate view is a decisive
 -- cost win and the rewrite proof below does not turn on file layout.
 -- @skip_result_check=true
-INSERT INTO mvsc_${uuid0}.ns_${uuid0}.orders
+INSERT INTO ice_rest.ns_${uuid0}.orders
 SELECT
   CASE WHEN n % 2 = 0 THEN 'east' ELSE 'west' END,
   CASE WHEN n % 3 = 0 THEN 'online' ELSE 'store' END,
@@ -65,7 +64,7 @@ FROM TABLE(sequence(1, 4000)) t(n);
 
 -- query 6
 -- @skip_result_check=true
-USE mvsc_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 7
 -- @skip_result_check=true
@@ -87,13 +86,13 @@ GROUP BY region, channel;
 -- @result_rows_expect=base_identity_matches=true
 -- @result_contains=MANUAL
 -- @result_contains=MANAGEABLE
-SELECT name, refresh_policy, manageability, base_tables[1] = concat(catalog_name, '.', schema_name, '.orders') AS base_identity_matches FROM system.runtime.materialized_view_states WHERE catalog_name = 'mvsc_${uuid0}' AND schema_name = 'ns_${uuid0}';
+SELECT name, refresh_policy, manageability, base_tables[1] = concat(catalog_name, '.', schema_name, '.orders') AS base_identity_matches FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 
 -- query 9
 -- @result_contains=SUM(amount)
 -- @skip_result_check=true
-SELECT definition FROM system.metadata.materialized_views WHERE catalog_name = 'mvsc_${uuid0}' AND schema_name = 'ns_${uuid0}' AND name = 'orders_rollup';
+SELECT definition FROM system.metadata.materialized_views WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'orders_rollup';
 
 -- query 10
 -- @skip_result_check=true
@@ -111,7 +110,7 @@ SELECT region, channel, SUM(amount) FROM orders GROUP BY region, channel;
 -- query 13
 -- Clear this fixture's Accelerator and restart the frontend. Everything below
 -- can only come from REST Catalog and MinIO.
--- @imv_accelerator_wipe_restart=orders_rollup,catalog=mvsc_${uuid0}
+-- @imv_accelerator_wipe_restart=orders_rollup,catalog=ice_rest
 -- @skip_result_check=true
 SELECT 1;
 
@@ -119,7 +118,7 @@ SELECT 1;
 -- @retry_count=40
 -- @retry_interval_ms=250
 SELECT region, channel, total, rows_in
-FROM mvsc_${uuid0}.ns_${uuid0}.orders_rollup
+FROM ice_rest.ns_${uuid0}.orders_rollup
 ORDER BY region, channel;
 
 -- query 15
@@ -127,7 +126,7 @@ ORDER BY region, channel;
 -- below name their catalog again rather than relying on a session that no
 -- longer exists.
 -- @skip_result_check=true
-USE mvsc_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 16
 -- The restart left a barrier: the previous process could have had a dispatch
@@ -140,7 +139,7 @@ USE mvsc_${uuid0}.ns_${uuid0};
 -- @skip_result_check=true
 -- @result_contains=AWAITING_EFFECT_SETTLEMENT
 -- @result_contains=UnsettledEffects
-CALL novarocks_mv_management_status('mvsc_${uuid0}', 'ns_${uuid0}', 'orders_rollup');
+CALL novarocks_mv_management_status('ice_rest', 'ns_${uuid0}', 'orders_rollup');
 
 -- query 17
 -- Reading is unaffected; writing is not this process's to do yet.
@@ -149,20 +148,20 @@ CALL novarocks_mv_management_status('mvsc_${uuid0}', 'ns_${uuid0}', 'orders_roll
 -- @skip_result_check=true
 -- @result_contains=orders_rollup
 -- @result_contains=READ_ONLY
-SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'mvsc_${uuid0}' AND schema_name = 'ns_${uuid0}';
+SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 18
 -- @skip_result_check=true
 -- @expect_error_tier=drift
 -- @expect_error=MV target requires a successful fresh Current observation
-USE mvsc_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 REFRESH MATERIALIZED VIEW orders_rollup;
 
 -- query 19
 -- The operator declares the previous process isolated. The directive reads the
 -- challenge and the incarnation out of the status above and then runs the real
 -- command, so nothing here is a shortcut around it.
--- @mv_resume_management=orders_rollup,catalog=mvsc_${uuid0},database=ns_${uuid0}
+-- @mv_resume_management=orders_rollup,catalog=ice_rest,database=ns_${uuid0}
 -- @skip_result_check=true
 SELECT 1;
 
@@ -170,31 +169,30 @@ SELECT 1;
 -- @skip_result_check=true
 -- @result_contains=MANAGEABLE
 -- @mv_rest_document_graph=ns_${uuid0}.orders_rollup,publications=1,slot-changes=1,table-commits=3,full-refreshes=1
-SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'mvsc_${uuid0}' AND schema_name = 'ns_${uuid0}';
+SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 21
 -- @skip_result_check=true
-INSERT INTO mvsc_${uuid0}.ns_${uuid0}.orders VALUES ROW('east', 'online', 1000), ROW('west', 'store', 2000);
+INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW('east', 'online', 1000), ROW('west', 'store', 2000);
 
 -- query 22
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.orders_rollup,publications=2,slot-changes=1,table-commits=4,full-refreshes=2,full-refresh-last=true
-USE mvsc_${uuid0}.ns_${uuid0};
-SET SESSION "mvsc_${uuid0}".incremental_refresh_enabled = false;
+USE ice_rest.ns_${uuid0};
+SET SESSION "ice_rest".incremental_refresh_enabled = false;
 REFRESH MATERIALIZED VIEW orders_rollup;
-RESET SESSION "mvsc_${uuid0}".incremental_refresh_enabled;
+RESET SESSION "ice_rest".incremental_refresh_enabled;
 
 -- query 23
 SELECT region, channel, total, rows_in FROM orders_rollup ORDER BY region, channel;
 
 -- query 24
 -- @skip_result_check=true
-USE mvsc_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW orders_rollup;
-DROP TABLE mvsc_${uuid0}.ns_${uuid0}.orders ;
-DROP SCHEMA mvsc_${uuid0}.ns_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.orders ;
+DROP SCHEMA ice_rest.ns_${uuid0};
 -- Dropping the attachment matters: two attachments onto one warehouse make the
 -- same physical MV discoverable under two catalog names, and its management
 -- binds to whichever attachment discovered it first -- so the next case's
 -- status query, which names its own catalog, would find nothing.
-DROP CATALOG mvsc_${uuid0};

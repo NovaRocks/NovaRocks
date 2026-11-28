@@ -33,9 +33,8 @@ shell: test "${fixture_object_store_kind}" = minio
 
 -- query 2
 -- @skip_result_check=true
-CREATE CATALOG hadoopmetadata64_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'hadoop', "iceberg.catalog.warehouse" = '${iceberg_test_warehouse}/metadata64_hadoop_${uuid0}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA hadoopmetadata64_${uuid0}.${case_db};
-USE hadoopmetadata64_${uuid0}.${case_db};
+CREATE SCHEMA ice_hadoop.${case_db};
+USE ice_hadoop.${case_db};
 
 -- query 3
 -- @skip_result_check=true
@@ -76,7 +75,7 @@ cat "$workspace/tests/sql/fixtures/iceberg-delete-applicability/generate.scala" 
 cat >> "$scala_file" <<'SCALA'
 try {
   DeleteApplicabilityFixture.initialize(org.apache.spark.sql.SparkSession.active, "${case_db}", "hadoop_read_policy")
-  MetadataHistoryFixture.hadoopObserve("${case_db}", "${iceberg_test_warehouse}/metadata64_hadoop_${uuid0}")
+  MetadataHistoryFixture.hadoopObserve("${case_db}", "${iceberg_catalog_warehouse}")
 } catch { case failure: Throwable => failure.printStackTrace(); System.exit(1) }
 SCALA
 if ! "$workspace/docker/iceberg-rest/spark-shell.sh" "$scala_file" > "$receipts/hadoop-observe.log" 2>&1; then tail -80 "$receipts/hadoop-observe.log" >&2; exit 1; fi
@@ -98,7 +97,6 @@ DROP TABLE metadata_depth_rejected;
 -- query 13
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE IF EXISTS hadoopmetadata64_${uuid0}.${case_db}.metadata_depth_rejected ;
-DROP TABLE IF EXISTS hadoopmetadata64_${uuid0}.${case_db}.metadata_depth_native ;
-DROP SCHEMA hadoopmetadata64_${uuid0}.${case_db};
-DROP CATALOG hadoopmetadata64_${uuid0};
+DROP TABLE IF EXISTS ice_hadoop.${case_db}.metadata_depth_rejected ;
+DROP TABLE IF EXISTS ice_hadoop.${case_db}.metadata_depth_native ;
+DROP SCHEMA ice_hadoop.${case_db};

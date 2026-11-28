@@ -22,42 +22,42 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_tt_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_rest_tt_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0} (id INT, v INT);
+CREATE TABLE ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0} (id INT, v INT);
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO iceberg_rest_${suite_uuid0}.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0} VALUES ROW(1, 10), ROW(2, 20);
+INSERT INTO ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0} VALUES ROW(1, 10), ROW(2, 20);
 
 -- query 4
 -- @skip_result_check=true
 -- Pin the current state under a backup branch.
-CREATE BRANCH backup IN TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0};
+CREATE BRANCH backup IN TABLE ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0};
 
 -- query 5
 -- @skip_result_check=true
 -- Advance main with a third row.
-INSERT INTO iceberg_rest_${suite_uuid0}.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0} VALUES ROW(3, 30);
+INSERT INTO ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0} VALUES ROW(3, 30);
 
 -- query 6
 -- Default SELECT sees latest main: 3 rows.
 SELECT id, v
-  FROM iceberg_rest_${suite_uuid0}.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0}
+  FROM ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0}
   ORDER BY id;
 
 -- query 7
 -- FOR VERSION AS OF 'main': 3 rows.
 SELECT id, v
-  FROM iceberg_rest_${suite_uuid0}.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0}
+  FROM ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0}
   FOR VERSION AS OF 'main' ORDER BY id;
 
 -- query 8
 -- FOR VERSION AS OF 'backup': only the pre-third-row state (2 rows).
 SELECT id, v
-  FROM iceberg_rest_${suite_uuid0}.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0}
+  FROM ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0}
   FOR VERSION AS OF 'backup' ORDER BY id;
 
 -- query 9
@@ -65,16 +65,16 @@ SELECT id, v
 SELECT
   m.id AS main_id, m.v AS main_v,
   b.id AS bak_id, b.v AS bak_v
-  FROM iceberg_rest_${suite_uuid0}.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0}
+  FROM ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0}
        FOR VERSION AS OF 'main' m
-  LEFT JOIN iceberg_rest_${suite_uuid0}.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0}
+  LEFT JOIN ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0}
        FOR VERSION AS OF 'backup' b
     ON m.id = b.id
   ORDER BY m.id;
 
 -- query 10
 -- @skip_result_check=true
-PREPARE tt_prepared FROM SELECT id, v FROM iceberg_rest_${suite_uuid0}.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0} FOR VERSION AS OF ? ORDER BY id;
+PREPARE tt_prepared FROM SELECT id, v FROM ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0} FOR VERSION AS OF ? ORDER BY id;
 
 -- query 11
 EXECUTE tt_prepared USING 'backup';
@@ -96,12 +96,12 @@ DEALLOCATE PREPARE tt_prepared;
 
 -- query 16
 -- @skip_result_check=true
-DROP BRANCH backup IN TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0};
+DROP BRANCH backup IN TABLE ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0};
 
 -- query 17
 -- @skip_result_check=true
-DROP TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0};
+DROP TABLE ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0};
 
 -- query 18
 -- @skip_result_check=true
-DROP SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_tt_db_${uuid0};
+DROP SCHEMA ice_rest.iceberg_rest_tt_db_${uuid0};

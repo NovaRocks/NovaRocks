@@ -21,13 +21,13 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA IF NOT EXISTS iceberg_compat_${suite_uuid0}.${case_db};
+CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE iceberg_compat_${suite_uuid0}.${case_db}.rwm18_spark_v2_${uuid0} (id BIGINT, part INTEGER, score INTEGER)
+CREATE TABLE ice_rest_add_files.${case_db}.rwm18_spark_v2_${uuid0} (id BIGINT, part INTEGER, score INTEGER)
 WITH (partitioning = ARRAY['part'], format_version = 2);
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.rwm18_spark_v2_${uuid0} VALUES ROW(1, 10, 10), ROW(2, 10, 20), ROW(3, 30, 30);
+INSERT INTO ice_rest_add_files.${case_db}.rwm18_spark_v2_${uuid0} VALUES ROW(1, 10, 10), ROW(2, 10, 20), ROW(3, 30, 30);
 
 -- query 3
 -- @skip_result_check=true
@@ -35,7 +35,7 @@ INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.rwm18_spark_v2_${uuid0} VAL
 -- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
 -- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
 -- @be_log_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
-DELETE FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm18_spark_v2_${uuid0} WHERE id = 1;
+DELETE FROM ice_rest_add_files.${case_db}.rwm18_spark_v2_${uuid0} WHERE id = 1;
 
 -- query 4
 -- @skip_result_check=true
@@ -43,16 +43,16 @@ DELETE FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm18_spark_v2_${uuid0} WHE
 -- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
 -- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
 -- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
-DELETE FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm18_spark_v2_${uuid0} WHERE part = 10;
+DELETE FROM ice_rest_add_files.${case_db}.rwm18_spark_v2_${uuid0} WHERE part = 10;
 
 -- query 5
-SELECT id, part, score FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm18_spark_v2_${uuid0} ORDER BY id;
+SELECT id, part, score FROM ice_rest_add_files.${case_db}.rwm18_spark_v2_${uuid0} ORDER BY id;
 
 -- query 6
 -- @skip_result_check=true
-CREATE TABLE iceberg_compat_${suite_uuid0}.${case_db}.rwm18_spark_v3_${uuid0} (id BIGINT, part INTEGER, score INTEGER)
+CREATE TABLE ice_rest_add_files.${case_db}.rwm18_spark_v3_${uuid0} (id BIGINT, part INTEGER, score INTEGER)
 WITH (partitioning = ARRAY['part'], format_version = 3);
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.rwm18_spark_v3_${uuid0} VALUES ROW(1, 10, 10), ROW(2, 10, 20), ROW(3, 30, 30);
+INSERT INTO ice_rest_add_files.${case_db}.rwm18_spark_v3_${uuid0} VALUES ROW(1, 10, 10), ROW(2, 10, 20), ROW(3, 30, 30);
 
 -- query 7
 -- @skip_result_check=true
@@ -60,7 +60,7 @@ INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.rwm18_spark_v3_${uuid0} VAL
 -- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
 -- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
 -- @be_log_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
-DELETE FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm18_spark_v3_${uuid0} WHERE id = 1;
+DELETE FROM ice_rest_add_files.${case_db}.rwm18_spark_v3_${uuid0} WHERE id = 1;
 
 -- query 8
 -- @skip_result_check=true
@@ -68,10 +68,10 @@ DELETE FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm18_spark_v3_${uuid0} WHE
 -- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
 -- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
 -- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
-DELETE FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm18_spark_v3_${uuid0} WHERE part = 10;
+DELETE FROM ice_rest_add_files.${case_db}.rwm18_spark_v3_${uuid0} WHERE part = 10;
 
 -- query 9
-SELECT id, part, score FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm18_spark_v3_${uuid0} ORDER BY id;
+SELECT id, part, score FROM ice_rest_add_files.${case_db}.rwm18_spark_v3_${uuid0} ORDER BY id;
 
 -- query 10
 -- @skip_result_check=true
@@ -130,5 +130,5 @@ grep -Fx "RWM18_SPARK_METADATA_DELETE_OK" "$evidence/spark-readback.log"
 -- query 11
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.rwm18_spark_v2_${uuid0};
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.rwm18_spark_v3_${uuid0};
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.rwm18_spark_v2_${uuid0};
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.rwm18_spark_v3_${uuid0};

@@ -42,7 +42,7 @@ CREATE MATERIALIZED VIEW ${case_db}.orders_shape_mv AS SELECT k1, v2 FROM ${case
 -- @result_contains=orders_shape_mv
 -- @result_contains=MANUAL
 -- @result_contains=false
-SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'materialized_view_cat_${suite_uuid0}' AND schema_name = '${case_db}';
+SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}';
 
 -- query 5
 -- @cleanup=true

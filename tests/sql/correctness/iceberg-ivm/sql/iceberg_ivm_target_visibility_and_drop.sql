@@ -25,17 +25,16 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG ice_ivm_target_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA ice_ivm_target_${uuid0}.ns_${uuid0};
-CREATE TABLE ice_ivm_target_${uuid0}.ns_${uuid0}.base_orders (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.base_orders (
   order_id INT,
   amount BIGINT
 ) WITH (format_version = 3);
-INSERT INTO ice_ivm_target_${uuid0}.ns_${uuid0}.base_orders VALUES
+INSERT INTO ice_rest.ns_${uuid0}.base_orders VALUES
   ROW(1, 10),
   ROW(2, 20);
 
-USE ice_ivm_target_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 CREATE MATERIALIZED VIEW target_mv AS SELECT order_id, amount FROM base_orders;
 
@@ -46,7 +45,7 @@ SELECT order_id, amount FROM target_mv ORDER BY order_id;
 
 -- query 3
 -- @result_contains=target_mv
-SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_ivm_target_${uuid0}';
+SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 4
 SELECT COUNT() FROM target_mv;
@@ -66,6 +65,5 @@ SELECT COUNT() FROM target_mv;
 -- query 7
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE ice_ivm_target_${uuid0}.ns_${uuid0}.base_orders ;
-DROP SCHEMA ice_ivm_target_${uuid0}.ns_${uuid0};
-DROP CATALOG ice_ivm_target_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.base_orders ;
+DROP SCHEMA ice_rest.ns_${uuid0};

@@ -23,27 +23,26 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG ice_ivm_reject_v2_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA ice_ivm_reject_v2_${uuid0}.ns_${uuid0};
+CREATE SCHEMA ice_rest.ns_${uuid0};
 -- Default Iceberg format (currently v2, no row-lineage).
-CREATE TABLE ice_ivm_reject_v2_${uuid0}.ns_${uuid0}.orders_v2 (
+CREATE TABLE ice_rest.ns_${uuid0}.orders_v2 (
   order_id INT,
   amount BIGINT
 );
-INSERT INTO ice_ivm_reject_v2_${uuid0}.ns_${uuid0}.orders_v2 VALUES ROW(1, 10);
+INSERT INTO ice_rest.ns_${uuid0}.orders_v2 VALUES ROW(1, 10);
 -- Explicit v3 base without any lineage property.
-CREATE TABLE ice_ivm_reject_v2_${uuid0}.ns_${uuid0}.orders_v3_no_lineage (
+CREATE TABLE ice_rest.ns_${uuid0}.orders_v3_no_lineage (
   order_id INT,
   amount BIGINT
 ) WITH (format_version = 3);
-INSERT INTO ice_ivm_reject_v2_${uuid0}.ns_${uuid0}.orders_v3_no_lineage VALUES ROW(1, 10);
-CREATE TABLE ice_ivm_reject_v2_${uuid0}.ns_${uuid0}.orders_v1 (
+INSERT INTO ice_rest.ns_${uuid0}.orders_v3_no_lineage VALUES ROW(1, 10);
+CREATE TABLE ice_rest.ns_${uuid0}.orders_v1 (
   order_id INT,
   amount BIGINT
 ) WITH (format_version = 1);
-INSERT INTO ice_ivm_reject_v2_${uuid0}.ns_${uuid0}.orders_v1 VALUES ROW(1, 10);
+INSERT INTO ice_rest.ns_${uuid0}.orders_v1 VALUES ROW(1, 10);
 
-USE ice_ivm_reject_v2_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
@@ -71,8 +70,7 @@ DROP MATERIALIZED VIEW IF EXISTS mv_aggregate_over_v2;
 DROP MATERIALIZED VIEW IF EXISTS mv_over_v1;
 DROP MATERIALIZED VIEW IF EXISTS mv_over_v2;
 DROP MATERIALIZED VIEW IF EXISTS mv_over_v3_no_lineage;
-DROP TABLE ice_ivm_reject_v2_${uuid0}.ns_${uuid0}.orders_v1;
-DROP TABLE ice_ivm_reject_v2_${uuid0}.ns_${uuid0}.orders_v2 ;
-DROP TABLE ice_ivm_reject_v2_${uuid0}.ns_${uuid0}.orders_v3_no_lineage ;
-DROP SCHEMA ice_ivm_reject_v2_${uuid0}.ns_${uuid0};
-DROP CATALOG ice_ivm_reject_v2_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.orders_v1;
+DROP TABLE ice_rest.ns_${uuid0}.orders_v2 ;
+DROP TABLE ice_rest.ns_${uuid0}.orders_v3_no_lineage ;
+DROP SCHEMA ice_rest.ns_${uuid0};

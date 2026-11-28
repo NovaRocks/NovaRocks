@@ -25,19 +25,18 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mvfrozen_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA mvfrozen_${uuid0}.ns_${uuid0};
-CREATE TABLE mvfrozen_${uuid0}.ns_${uuid0}.fact (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.fact (
     k VARCHAR, v BIGINT, cold_a VARBINARY, cold_b VARBINARY
 ) WITH (format_version = 3);
 -- Keep 24 MiB of distinct digest bytes outside the tiny append window.
 -- The complete source remains more expensive without changing the MV rows.
-INSERT INTO mvfrozen_${uuid0}.ns_${uuid0}.fact
+INSERT INTO ice_rest.ns_${uuid0}.fact
 SELECT 'cold', -n, sha512(to_utf8(CAST(n AS VARCHAR))),
        sha512(to_utf8('second-' || CAST(n AS VARCHAR)))
 FROM TABLE(sequence(1, 196608)) AS cold(n);
-INSERT INTO mvfrozen_${uuid0}.ns_${uuid0}.fact (k, v) VALUES ROW('east', 10);
-USE mvfrozen_${uuid0}.ns_${uuid0};
+INSERT INTO ice_rest.ns_${uuid0}.fact (k, v) VALUES ROW('east', 10);
+USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW target_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact WHERE v > 0;
 REFRESH MATERIALIZED VIEW target_mv;
 
@@ -80,7 +79,7 @@ print("MV_EXTERNAL_REQUEST_FROZEN", snapshot)
 -- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,slot-changes=0,metadata-only-last=true,failed-table-commits=1,full-refreshes=1
 -- @publication_service_hold=ns_${uuid0}.target_mv,actor=shell
 -- @publication_catalog_concurrent_shell=request_file="${TMPDIR:-/tmp}/novarocks-mv-frozen-main-${uuid0}.json"; response_file="${TMPDIR:-/tmp}/novarocks-mv-frozen-main-${uuid0}.response.json"; status="$(curl --silent --show-error --output "$response_file" --write-out '%{http_code}' --request POST --header 'Content-Type: application/json' --data-binary "@$request_file" '${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables/target_mv')"; if [ "$status" != 409 ]; then printf 'frozen external status=%s\n' "$status" >&2; python3 -c 'import json,sys; body=json.load(open(sys.argv[1])); print(str(body.get("error", {}).get("message", "unexpected success"))[:400], file=sys.stderr)' "$response_file"; exit 1; fi
-USE mvfrozen_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 5
@@ -121,9 +120,8 @@ SELECT k, v FROM target_mv ORDER BY k;
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW target_mv;
-DROP TABLE mvfrozen_${uuid0}.ns_${uuid0}.fact ;
-DROP SCHEMA mvfrozen_${uuid0}.ns_${uuid0};
-DROP CATALOG mvfrozen_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.fact ;
+DROP SCHEMA ice_rest.ns_${uuid0};
 
 -- query 8
 -- @cleanup=true

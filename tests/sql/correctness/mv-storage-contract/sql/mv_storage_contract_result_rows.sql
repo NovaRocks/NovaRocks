@@ -9,28 +9,27 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mvrows_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
 
 -- query 2
 -- @skip_result_check=true
-CREATE SCHEMA mvrows_${uuid0}.ns_${uuid0};
+CREATE SCHEMA ice_rest.ns_${uuid0};
 
 -- query 3
 -- @skip_result_check=true
-CREATE TABLE mvrows_${uuid0}.ns_${uuid0}.fact (k VARCHAR, v BIGINT, payload VARCHAR)
+CREATE TABLE ice_rest.ns_${uuid0}.fact (k VARCHAR, v BIGINT, payload VARCHAR)
 WITH (format_version = 3, partitioning = ARRAY['k']);
 
 -- query 4
 -- @skip_result_check=true
 -- Keep unchanged filtered rows in files outside the small refresh window.
-INSERT INTO mvrows_${uuid0}.ns_${uuid0}.fact
+INSERT INTO ice_rest.ns_${uuid0}.fact
 SELECT 'excluded', -id, to_hex(sha256(to_utf8(CAST(id AS VARCHAR))))
 FROM TABLE(sequence(1, 4096)) AS cold(id);
-INSERT INTO mvrows_${uuid0}.ns_${uuid0}.fact (k, v) VALUES ROW('east', 10), ROW('west', 20), ROW('discard', -4097);
+INSERT INTO ice_rest.ns_${uuid0}.fact (k, v) VALUES ROW('east', 10), ROW('west', 20), ROW('discard', -4097);
 
 -- query 5
 -- @skip_result_check=true
-USE mvrows_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW rows_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact WHERE v > 0;
 REFRESH MATERIALIZED VIEW rows_mv;
 
@@ -54,16 +53,16 @@ REFRESH MATERIALIZED VIEW rows_mv;
 -- @result_rows_where=name=rows_mv
 -- @result_rows_count=1
 -- @result_rows_expect=last_refresh_rows=1
-SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'mvrows_${uuid0}';
+SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 10
 SELECT k, v FROM rows_mv ORDER BY k;
 
 -- query 11
 -- @skip_result_check=true
-INSERT INTO mvrows_${uuid0}.ns_${uuid0}.fact (k, v) VALUES ROW('north', 30);
+INSERT INTO ice_rest.ns_${uuid0}.fact (k, v) VALUES ROW('north', 30);
 -- Keep a signed window without changing the visible append.
-DELETE FROM mvrows_${uuid0}.ns_${uuid0}.fact WHERE k = 'discard';
+DELETE FROM ice_rest.ns_${uuid0}.fact WHERE k = 'discard';
 
 -- query 12
 -- @result_contains=MV refresh: ContentLocate
@@ -80,7 +79,7 @@ REFRESH MATERIALIZED VIEW rows_mv;
 -- @result_rows_where=name=rows_mv
 -- @result_rows_count=1
 -- @result_rows_expect=last_refresh_rows=2
-SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'mvrows_${uuid0}';
+SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 15
 SELECT k, v FROM rows_mv ORDER BY k;
@@ -97,7 +96,7 @@ REFRESH MATERIALIZED VIEW rows_mv;
 -- @result_rows_where=name=rows_mv
 -- @result_rows_count=1
 -- @result_rows_expect=last_refresh_rows=2
-SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'mvrows_${uuid0}';
+SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 18
 SELECT k, v FROM rows_mv ORDER BY k;
@@ -121,7 +120,7 @@ REFRESH MATERIALIZED VIEW rows_mv;
 -- @result_rows_where=name=rows_mv
 -- @result_rows_count=1
 -- @result_rows_expect=last_refresh_rows=0
-SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'mvrows_${uuid0}';
+SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 23
 SELECT COUNT() AS row_count FROM rows_mv;
@@ -197,8 +196,7 @@ SPARK_SCALA
 -- query 25
 -- @cleanup=true
 -- @skip_result_check=true
-USE mvrows_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS rows_mv;
-DROP TABLE mvrows_${uuid0}.ns_${uuid0}.fact ;
-DROP SCHEMA mvrows_${uuid0}.ns_${uuid0};
-DROP CATALOG mvrows_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.fact ;
+DROP SCHEMA ice_rest.ns_${uuid0};

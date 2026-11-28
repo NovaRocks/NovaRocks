@@ -25,50 +25,49 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG ice_mv_apply_agg_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA ice_mv_apply_agg_${uuid0}.ns_${uuid0};
-CREATE TABLE ice_mv_apply_agg_${uuid0}.ns_${uuid0}.orders_${uuid0} (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.orders_${uuid0} (
   id BIGINT NOT NULL,
   region VARCHAR,
   amount BIGINT
 ) WITH (format_version = 3);
-CREATE TABLE ice_mv_apply_agg_${uuid0}.ns_${uuid0}.fact_${uuid0} (
+CREATE TABLE ice_rest.ns_${uuid0}.fact_${uuid0} (
   id BIGINT NOT NULL,
   dim_id BIGINT,
   amount BIGINT
 ) WITH (format_version = 3);
-CREATE TABLE ice_mv_apply_agg_${uuid0}.ns_${uuid0}.dim_${uuid0} (
+CREATE TABLE ice_rest.ns_${uuid0}.dim_${uuid0} (
   id BIGINT NOT NULL,
   region VARCHAR
 ) WITH (format_version = 3);
-CREATE TABLE ice_mv_apply_agg_${uuid0}.ns_${uuid0}.t1_${uuid0} (
+CREATE TABLE ice_rest.ns_${uuid0}.t1_${uuid0} (
   id BIGINT NOT NULL,
   region VARCHAR,
   amount BIGINT
 ) WITH (format_version = 3);
-CREATE TABLE ice_mv_apply_agg_${uuid0}.ns_${uuid0}.t2_${uuid0} (
+CREATE TABLE ice_rest.ns_${uuid0}.t2_${uuid0} (
   id BIGINT NOT NULL,
   region VARCHAR,
   amount BIGINT
 ) WITH (format_version = 3);
-USE ice_mv_apply_agg_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-INSERT INTO ice_mv_apply_agg_${uuid0}.ns_${uuid0}.orders_${uuid0} VALUES
+INSERT INTO ice_rest.ns_${uuid0}.orders_${uuid0} VALUES
   ROW(1, 'east', 10),
   ROW(2, 'east', -10),
   ROW(3, 'west', 5);
-INSERT INTO ice_mv_apply_agg_${uuid0}.ns_${uuid0}.dim_${uuid0} VALUES
+INSERT INTO ice_rest.ns_${uuid0}.dim_${uuid0} VALUES
   ROW(10, 'east'),
   ROW(20, 'west');
-INSERT INTO ice_mv_apply_agg_${uuid0}.ns_${uuid0}.fact_${uuid0} VALUES
+INSERT INTO ice_rest.ns_${uuid0}.fact_${uuid0} VALUES
   ROW(1, 10, 100),
   ROW(2, 20, 50);
-INSERT INTO ice_mv_apply_agg_${uuid0}.ns_${uuid0}.t1_${uuid0} VALUES
+INSERT INTO ice_rest.ns_${uuid0}.t1_${uuid0} VALUES
   ROW(1, 'k1', 10),
   ROW(2, 'k2', 5);
-INSERT INTO ice_mv_apply_agg_${uuid0}.ns_${uuid0}.t2_${uuid0} VALUES
+INSERT INTO ice_rest.ns_${uuid0}.t2_${uuid0} VALUES
   ROW(3, 'k1', 100),
   ROW(4, 'k3', 7);
 CREATE MATERIALIZED VIEW agg_apply_mv_${uuid0} AS SELECT region, COUNT(*) AS c, SUM(amount) AS s
@@ -96,16 +95,16 @@ ORDER BY region;
 
 -- query 4
 SELECT region, COUNT(*) AS c, SUM(amount) AS s
-FROM ice_mv_apply_agg_${uuid0}.ns_${uuid0}.orders_${uuid0}
+FROM ice_rest.ns_${uuid0}.orders_${uuid0}
 GROUP BY region
 ORDER BY region;
 
 -- query 5
 -- @skip_result_check=true
-INSERT INTO ice_mv_apply_agg_${uuid0}.ns_${uuid0}.orders_${uuid0} VALUES
+INSERT INTO ice_rest.ns_${uuid0}.orders_${uuid0} VALUES
   ROW(4, 'east', 0),
   ROW(5, 'north', 7);
-DELETE FROM ice_mv_apply_agg_${uuid0}.ns_${uuid0}.orders_${uuid0}
+DELETE FROM ice_rest.ns_${uuid0}.orders_${uuid0}
 WHERE region = 'west';
 
 -- query 6
@@ -122,7 +121,7 @@ ORDER BY region;
 
 -- query 8
 SELECT region, COUNT(*) AS c, SUM(amount) AS s
-FROM ice_mv_apply_agg_${uuid0}.ns_${uuid0}.orders_${uuid0}
+FROM ice_rest.ns_${uuid0}.orders_${uuid0}
 GROUP BY region
 ORDER BY region;
 
@@ -133,21 +132,21 @@ ORDER BY region;
 
 -- query 10
 SELECT d.region, COUNT(*) AS c, SUM(f.amount) AS s
-FROM ice_mv_apply_agg_${uuid0}.ns_${uuid0}.fact_${uuid0} AS f
-JOIN ice_mv_apply_agg_${uuid0}.ns_${uuid0}.dim_${uuid0} AS d ON f.dim_id = d.id
+FROM ice_rest.ns_${uuid0}.fact_${uuid0} AS f
+JOIN ice_rest.ns_${uuid0}.dim_${uuid0} AS d ON f.dim_id = d.id
 GROUP BY d.region
 ORDER BY d.region;
 
 -- query 11
 -- @skip_result_check=true
-UPDATE ice_mv_apply_agg_${uuid0}.ns_${uuid0}.dim_${uuid0}
+UPDATE ice_rest.ns_${uuid0}.dim_${uuid0}
 SET region = 'north'
 WHERE id = 10;
-DELETE FROM ice_mv_apply_agg_${uuid0}.ns_${uuid0}.fact_${uuid0}
+DELETE FROM ice_rest.ns_${uuid0}.fact_${uuid0}
 WHERE id = 2;
-INSERT INTO ice_mv_apply_agg_${uuid0}.ns_${uuid0}.dim_${uuid0} VALUES
+INSERT INTO ice_rest.ns_${uuid0}.dim_${uuid0} VALUES
   ROW(30, 'south');
-INSERT INTO ice_mv_apply_agg_${uuid0}.ns_${uuid0}.fact_${uuid0} VALUES
+INSERT INTO ice_rest.ns_${uuid0}.fact_${uuid0} VALUES
   ROW(3, 30, 70);
 
 -- query 12
@@ -164,8 +163,8 @@ ORDER BY region;
 
 -- query 14
 SELECT d.region, COUNT(*) AS c, SUM(f.amount) AS s
-FROM ice_mv_apply_agg_${uuid0}.ns_${uuid0}.fact_${uuid0} AS f
-JOIN ice_mv_apply_agg_${uuid0}.ns_${uuid0}.dim_${uuid0} AS d ON f.dim_id = d.id
+FROM ice_rest.ns_${uuid0}.fact_${uuid0} AS f
+JOIN ice_rest.ns_${uuid0}.dim_${uuid0} AS d ON f.dim_id = d.id
 GROUP BY d.region
 ORDER BY d.region;
 
@@ -178,20 +177,20 @@ ORDER BY region, s;
 SELECT region, c, s
 FROM (
   SELECT region, COUNT(*) AS c, SUM(amount) AS s
-  FROM ice_mv_apply_agg_${uuid0}.ns_${uuid0}.t1_${uuid0}
+  FROM ice_rest.ns_${uuid0}.t1_${uuid0}
   GROUP BY region
   UNION ALL
   SELECT region, COUNT(*) AS c, SUM(amount) AS s
-  FROM ice_mv_apply_agg_${uuid0}.ns_${uuid0}.t2_${uuid0}
+  FROM ice_rest.ns_${uuid0}.t2_${uuid0}
   GROUP BY region
 ) u
 ORDER BY region, s;
 
 -- query 17
 -- @skip_result_check=true
-DELETE FROM ice_mv_apply_agg_${uuid0}.ns_${uuid0}.t2_${uuid0}
+DELETE FROM ice_rest.ns_${uuid0}.t2_${uuid0}
 WHERE region = 'k1';
-INSERT INTO ice_mv_apply_agg_${uuid0}.ns_${uuid0}.t1_${uuid0} VALUES
+INSERT INTO ice_rest.ns_${uuid0}.t1_${uuid0} VALUES
   ROW(5, 'k1', 50);
 
 -- query 18
@@ -209,11 +208,11 @@ ORDER BY region, s;
 SELECT region, c, s
 FROM (
   SELECT region, COUNT(*) AS c, SUM(amount) AS s
-  FROM ice_mv_apply_agg_${uuid0}.ns_${uuid0}.t1_${uuid0}
+  FROM ice_rest.ns_${uuid0}.t1_${uuid0}
   GROUP BY region
   UNION ALL
   SELECT region, COUNT(*) AS c, SUM(amount) AS s
-  FROM ice_mv_apply_agg_${uuid0}.ns_${uuid0}.t2_${uuid0}
+  FROM ice_rest.ns_${uuid0}.t2_${uuid0}
   GROUP BY region
 ) u
 ORDER BY region, s;
@@ -224,10 +223,9 @@ ORDER BY region, s;
 DROP MATERIALIZED VIEW branch_agg_apply_mv_${uuid0};
 DROP MATERIALIZED VIEW join_agg_apply_mv_${uuid0};
 DROP MATERIALIZED VIEW agg_apply_mv_${uuid0};
-DROP TABLE ice_mv_apply_agg_${uuid0}.ns_${uuid0}.t2_${uuid0} ;
-DROP TABLE ice_mv_apply_agg_${uuid0}.ns_${uuid0}.t1_${uuid0} ;
-DROP TABLE ice_mv_apply_agg_${uuid0}.ns_${uuid0}.dim_${uuid0} ;
-DROP TABLE ice_mv_apply_agg_${uuid0}.ns_${uuid0}.fact_${uuid0} ;
-DROP TABLE ice_mv_apply_agg_${uuid0}.ns_${uuid0}.orders_${uuid0} ;
-DROP SCHEMA ice_mv_apply_agg_${uuid0}.ns_${uuid0};
-DROP CATALOG ice_mv_apply_agg_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.t2_${uuid0} ;
+DROP TABLE ice_rest.ns_${uuid0}.t1_${uuid0} ;
+DROP TABLE ice_rest.ns_${uuid0}.dim_${uuid0} ;
+DROP TABLE ice_rest.ns_${uuid0}.fact_${uuid0} ;
+DROP TABLE ice_rest.ns_${uuid0}.orders_${uuid0} ;
+DROP SCHEMA ice_rest.ns_${uuid0};

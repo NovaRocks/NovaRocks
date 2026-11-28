@@ -26,24 +26,24 @@ receipt_dir="$(mktemp -d "${TMPDIR:-/tmp}/novarocks-delete-applicability-XXXXXX"
 
 -- query 2
 SELECT id, p, value
-FROM iceberg_compat_${suite_uuid0}.${case_db}.g02_${uuid0}_same_commit_position
+FROM ice_rest_add_files.${case_db}.g02_${uuid0}_same_commit_position
 ORDER BY id, value;
 
 -- query 3
 SELECT id, p, value
-FROM iceberg_compat_${suite_uuid0}.${case_db}.g02_${uuid0}_same_commit_equality
+FROM ice_rest_add_files.${case_db}.g02_${uuid0}_same_commit_equality
 ORDER BY id, value;
 
 -- query 4
 SELECT id, p, value
-FROM iceberg_compat_${suite_uuid0}.${case_db}.g02_${uuid0}_same_commit_dv
+FROM ice_rest_add_files.${case_db}.g02_${uuid0}_same_commit_dv
 ORDER BY id, value;
 
 -- query 5
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.g02_${uuid0}_same_commit_position ;
+DROP TABLE ice_rest_add_files.${case_db}.g02_${uuid0}_same_commit_position ;
 
 -- query 6
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.g02_${uuid0}_same_commit_equality ;
+DROP TABLE ice_rest_add_files.${case_db}.g02_${uuid0}_same_commit_equality ;
 
 -- query 7
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.g02_${uuid0}_same_commit_dv ;
+DROP TABLE ice_rest_add_files.${case_db}.g02_${uuid0}_same_commit_dv ;
