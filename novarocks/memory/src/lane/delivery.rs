@@ -240,7 +240,7 @@ impl DeliveryRecord {
 }
 
 const SLOTS: usize = if cfg!(loom) { 4 } else { 256 };
-const SEGMENTS: usize = if cfg!(loom) { 2 } else { 256 };
+const SEGMENTS: usize = if cfg!(loom) { 2 } else { 1024 };
 pub(crate) const RECORD_CAPACITY: u32 = (SLOTS * SEGMENTS) as u32;
 type Segment = [DeliveryRecord; SLOTS];
 const FREE_WORDS: usize = (RECORD_CAPACITY as usize).div_ceil(u64::BITS as usize);

@@ -529,7 +529,8 @@ mod lifetime_tests {
         assert_eq!(small.root().committed_bytes(), original.committed_bytes);
 
         let mut config = small.config();
-        config.capacity_bytes = 4 * 1024 * 1024;
+        config.capacity_bytes =
+            original.committed_bytes + crate::lane::delivery::DELIVERY_METADATA_BUDGET_BYTES;
         config.process_bound_bytes = config.capacity_bytes;
         let process = MemoryAuthority::new(config).unwrap();
         let original = process.root().snapshot();
