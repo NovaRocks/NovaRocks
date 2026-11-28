@@ -255,7 +255,10 @@ impl NativeQueryContextRuntime {
 pub(crate) enum NativeTaskAdmissionError {
     Limit(novarocks_execution::runtime::mem_tracker::MemTrackerLimitInstallError),
     InvalidLimit(i64),
-    WorkLimitMismatch { expected: Option<u64>, actual: Option<u64> },
+    WorkLimitMismatch {
+        expected: Option<u64>,
+        actual: Option<u64>,
+    },
     MemoryAccount(QueryMemoryAccountError),
     Binding(QueryMemoryBindingError),
 }
