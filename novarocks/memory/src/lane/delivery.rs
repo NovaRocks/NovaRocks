@@ -245,6 +245,19 @@ const CAPACITY: u32 = (SLOTS * SEGMENTS) as u32;
 type Segment = [DeliveryRecord; SLOTS];
 const FREE_WORDS: usize = (CAPACITY as usize).div_ceil(u64::BITS as usize);
 
+/// A bounded-prefix observation. Allocator threads can release backing while
+/// this sample is in progress.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DeliveryRecordSnapshot {
+    pub capacity: u32,
+    pub issued: u32,
+    pub pinned: u32,
+    pub backed: u32,
+    pub retired_with_backing: u32,
+    pub pins: u64,
+    pub requested_bytes: u64,
+}
+
 pub(crate) struct DeliveryStore {
     segments: [AtomicPtr<Segment>; SEGMENTS],
     retired: [AtomicU64; FREE_WORDS],
@@ -428,9 +441,15 @@ impl DeliveryStore {
     }
 
     #[cfg(not(loom))]
-    fn sample_tagged_bytes(&self) -> [i128; 3] {
+    fn sample(&self) -> ([i128; 3], DeliveryRecordSnapshot) {
         let upper = self.control.lock().unwrap().published;
-        let mut result = [0; 3];
+        let mut tagged = [0; 3];
+        let mut records = DeliveryRecordSnapshot {
+            capacity: self.capacity,
+            issued: upper,
+            requested_bytes: self.metadata_bytes() as u64,
+            ..DeliveryRecordSnapshot::default()
+        };
         for start in (0..upper).step_by(SLOTS) {
             // Pin the serialized record ownership for one segment at a time.
             // Hooks publish their independent byte samples without this lock.
@@ -438,10 +457,14 @@ impl DeliveryStore {
             let end = upper.min(start + SLOTS as u32);
             for index in start..end {
                 let record = self.slot(index).expect("published delivery record");
+                let pins = record.pins.load(Ordering::Acquire);
+                records.pins += pins;
+                records.pinned += u32::from(pins != 0);
                 let bytes = record.status() & BYTES;
                 if bytes == 0 {
                     continue;
                 }
+                records.backed += 1;
                 // SAFETY: the control lock prevents replacement of the
                 // installed account until this sample leaves the segment.
                 let account = unsafe { record.account() };
@@ -450,10 +473,11 @@ impl DeliveryStore {
                 } else {
                     2
                 };
-                result[class] += i128::from(bytes);
+                records.retired_with_backing += u32::from(class == 1);
+                tagged[class] += i128::from(bytes);
             }
         }
-        result
+        (tagged, records)
     }
 }
 
@@ -531,10 +555,16 @@ pub fn delivery_metadata_bytes() -> usize {
 }
 
 #[cfg(not(loom))]
-pub(crate) fn delivery_readout() -> ([i128; 3], usize) {
+pub(crate) const DELIVERY_METADATA_BUDGET_BYTES: u64 =
+    (size_of::<DeliveryStore>() + SEGMENTS * size_of::<Segment>()) as u64;
+
+#[cfg(not(loom))]
+pub(crate) fn delivery_readout() -> ([i128; 3], DeliveryRecordSnapshot, usize) {
+    let (tagged, records) = DELIVERY_STORE.sample();
     (
-        DELIVERY_STORE.sample_tagged_bytes(),
-        DELIVERY_STORE.segment_bytes(),
+        tagged,
+        records,
+        records.requested_bytes as usize - size_of::<DeliveryStore>(),
     )
 }
 
@@ -588,12 +618,14 @@ mod tests {
         let group = store.acquire(&owner).unwrap();
         unsafe { store.adjust(group.reference, 520, true) };
         owner.close_scopes();
-        assert_eq!(store.sample_tagged_bytes(), [520, 0, 0]);
+        assert_eq!(store.sample().0, [520, 0, 0]);
         owner.mark_retired();
-        assert_eq!(store.sample_tagged_bytes(), [0, 520, 0]);
+        assert_eq!(store.sample().0, [0, 520, 0]);
+        assert_eq!(store.sample().1.retired_with_backing, 1);
         unsafe { store.adjust(group.reference, -520, true) };
         drop(group);
-        assert_eq!(store.sample_tagged_bytes(), [0, 0, 0]);
+        assert_eq!(store.sample().0, [0, 0, 0]);
+        assert_eq!(store.sample().1.pins, 0);
     }
 
     #[test]

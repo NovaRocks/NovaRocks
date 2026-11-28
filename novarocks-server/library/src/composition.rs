@@ -420,9 +420,13 @@ pub fn compose_backend_server_config(
         .memory
         .explicit_query_work_limit(memory_authority.config().capacity_bytes)?;
     if let Some(limit) = query_work_limit {
+        let delivery_record_metadata_budget_bytes = memory_authority
+            .install_delivery_metadata_budget()
+            .map_err(|error| anyhow!("fund BE delivery record metadata: {error}"))?;
         tracing::info!(
             query_max_memory_per_node_bytes = limit.get(),
             source = "configured",
+            delivery_record_metadata_budget_bytes,
             "resolved BE query memory limit"
         );
     }

@@ -62,6 +62,8 @@ pub struct AttributionSnapshot {
     /// Requested backing of published record segments; excludes inline
     /// records/control storage and is not resident size.
     pub record_segment_requested_bytes: u64,
+    /// Ordinary delivery has its own bounded record supply and pin lifetime.
+    pub delivery_records: Option<crate::lane::DeliveryRecordSnapshot>,
     /// The reporting authority's observation-control storage estimate. None
     /// means no authority supplied it. S1 never adds this diagnostic to C.
     pub observation_metadata_bytes: Option<u64>,
@@ -93,6 +95,7 @@ impl Default for AttributionSnapshot {
             record_high_water: 0,
             draining_records: 0,
             record_segment_requested_bytes: 0,
+            delivery_records: None,
             observation_metadata_bytes: None,
             faults: FaultSnapshot::default(),
             attribution_threshold_bytes: ATTRIBUTION_THRESHOLD_BYTES,
@@ -129,12 +132,13 @@ impl AttributionSnapshot {
             }
         }
         if std::ptr::eq(store, crate::lane::global_store()) {
-            let ([query, residual, unattributed], segment_bytes) =
+            let ([query, residual, unattributed], delivery_records, segment_bytes) =
                 crate::lane::delivery::delivery_readout();
             result.classified[0].tagged_bytes += query;
             result.classified[1].tagged_bytes += residual;
             result.unattributed_by_role[0] += unattributed;
             result.record_segment_requested_bytes = segment_bytes as u64;
+            result.delivery_records = Some(delivery_records);
         }
         result.unattributed_tagged_bytes = result.unattributed_by_role.iter().sum();
         let tagged_sum = result

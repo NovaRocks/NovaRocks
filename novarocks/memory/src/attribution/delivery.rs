@@ -256,10 +256,10 @@ impl DeliveryResize {
         }
         let new_parts = self.new.map_or([None; 2], |new| new.parts(self.new_user));
         // Record the exact coverage failure separately from physical success.
-        if self.unowned_growth {
-            if let Some(old) = self.old {
-                unsafe { DELIVERY_STORE.flag_coverage(old.original) };
-            }
+        if self.unowned_growth
+            && let Some(old) = self.old
+        {
+            unsafe { DELIVERY_STORE.flag_coverage(old.original) };
         }
         for (source, bytes) in new_parts.into_iter().flatten() {
             match old_parts

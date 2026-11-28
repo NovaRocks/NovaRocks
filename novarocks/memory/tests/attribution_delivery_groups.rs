@@ -16,12 +16,15 @@
 // under the License.
 
 #![cfg(not(loom))]
+use novarocks_memory::attribution::readout::AttributionSnapshot;
 use novarocks_memory::attribution::{AttributingAllocator, binding};
 use novarocks_memory::lane::{
     DeliveryAccount, DeliveryError, DeliveryGroup, RecordRegion, RecordStorePin,
     ResponsibilityClass, global_store,
 };
+use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority, PreparedPublication};
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::num::NonZeroU64;
 
 fn layout(bytes: usize) -> Layout {
     Layout::from_size_align(bytes, 8).unwrap()
@@ -86,4 +89,82 @@ fn growth_without_original_scope_preserves_physical_facts_and_flags_publication(
     );
     unsafe { a.dealloc(p, layout(680)) };
     assert_eq!(account.committed_bytes(), 0);
+}
+
+#[test]
+fn two_work_accounts_pin_released_producers_across_record_segments() {
+    struct Backing(*mut u8);
+    // SAFETY: each value uniquely owns one live allocation until it is freed.
+    unsafe impl Send for Backing {}
+    impl Backing {
+        fn free(self, allocator: &AttributingAllocator<System>) {
+            // SAFETY: this consumes the only pointer with its original layout.
+            unsafe { allocator.dealloc(self.0, layout(512)) };
+        }
+    }
+
+    const STEPS_PER_WORK: usize = 300;
+    let authority = MemoryAuthority::new(AuthorityConfig::new(16 << 20, 16 << 20, 0)).unwrap();
+    let capacity_bytes = authority.install_delivery_metadata_budget().unwrap();
+    let accounts = [0, 1].map(|_| {
+        authority
+            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(1 << 20).unwrap())
+            .unwrap()
+    });
+    let allocator = AttributingAllocator::new(System);
+    let observe = || {
+        AttributionSnapshot::sample(global_store(), allocator.band_snapshot())
+            .delivery_records
+            .unwrap()
+    };
+    let before = observe();
+    let mut retained = Vec::with_capacity(2 * STEPS_PER_WORK);
+    for step in 1..=STEPS_PER_WORK {
+        for work in &accounts {
+            let mut group = work.prepare_delivery_group().unwrap();
+            let ptr = group
+                .scope(|| unsafe { allocator.alloc(layout(512)) })
+                .unwrap();
+            assert!(!ptr.is_null());
+            let prepared = group.seal();
+            assert_eq!(prepared.live_bytes(), 520);
+            assert_eq!(
+                work.publish_delivery(PreparedPublication::new([prepared]))
+                    .unwrap(),
+                (step * 520) as u64
+            );
+            retained.push(Backing(ptr));
+        }
+    }
+    let live = observe();
+    assert!(live.pinned >= 2 * STEPS_PER_WORK as u32);
+    assert!(live.backed >= 2 * STEPS_PER_WORK as u32);
+    assert!(live.requested_bytes > before.requested_bytes);
+    assert!(live.requested_bytes <= capacity_bytes);
+    for work in &accounts {
+        assert_eq!(
+            work.work_committed_bytes(),
+            Some((STEPS_PER_WORK * 520) as u64)
+        );
+        work.retire_after_owner_exit().unwrap();
+    }
+    let retired = observe();
+    assert_eq!(retired.retired_with_backing, 2 * STEPS_PER_WORK as u32);
+    std::thread::scope(|threads| {
+        let allocator = &allocator;
+        threads.spawn(move || {
+            for backing in retained {
+                backing.free(allocator);
+            }
+        });
+    });
+    let released = observe();
+    assert_eq!(released.retired_with_backing, 0);
+    assert_eq!(released.requested_bytes, live.requested_bytes);
+    for work in &accounts {
+        assert_eq!(work.work_committed_bytes(), Some(0));
+    }
+    eprintln!(
+        "delivery records: baseline={before:?} live={live:?} retired={retired:?} released={released:?}"
+    );
 }

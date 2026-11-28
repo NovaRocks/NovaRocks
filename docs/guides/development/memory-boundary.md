@@ -40,7 +40,7 @@ U=ΣC_query，只统计当前执行责任；`residual_query_committed` 只诊断
 
 Server 的 `GLOBAL` 已安装 `AttributingAllocator<Jemalloc>`；`--no-default-features` 使用同一协议的 `AttributingAllocator<System>` 诊断构建。`CountingAllocator` 保留为进程计数对照，`AllocatorSnapshot` 原字段继续有效。选择在链接期固定，jemalloc 配置、RSS/cgroup 和读数质量由 [ADR-0163](../../adr/ADR-0163-jemalloc-process-allocator-and-cgroup-memory-bound.md) 保持独立。
 
-请求 <512 B 只计进程 small 段，不读 TLS；≥512 B 保持原对齐，在用户请求尾部增加 8 B token，tagged 请求事实含 token。底层 allocate/free/realloc 使用匹配的原始或扩展 Layout；失败保留旧块与事实。普通小对象跨入 tagged 时选择 explicit > ambient > unattributed，tagged 内部 resize 保留原来源。
+请求 <512 B 只计进程 small 段，不读 TLS。≥512 B 保持原对齐，在用户请求尾部增加 8 B token。已交付普通 backing 在另一个交付组中成功扩容时，24 B 尾部记录原来源、新增长来源及两段边界。tagged 请求事实包含实际尾部。底层 allocate/free/realloc 使用匹配的 Layout，失败保留旧块和原事实。普通小对象跨入 tagged 时依序使用 explicit、当前交付组、ambient、unattributed。
 
 TLS 是无需析构的 const `Cell`，线程只有一个 Q=1 MiB 槽。切槽、同步作用域退出、没有 outer ambient 的显式 helper 退出及达到 Q 时直接发布或 flush。hook 返回后余额 <Q；在途的一笔操作没有先验大小上界。`Q × sampled pins` 排除了在途项，又是独立采样，不能当作瞬时物理峰值上界或结清证明。字节/序号先发布，count/unpin 合成最后一次状态更新。
 
