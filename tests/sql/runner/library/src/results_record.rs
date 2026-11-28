@@ -985,6 +985,7 @@ mod lifecycle_tests {
             fixture_storage: None,
             fixture_writers_settled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             namespace_catalogs: crate::namespace_guard::CatalogFacts::default(),
+            fixture_catalogs: Vec::new(),
             fixture_budget: novarocks_cluster_harness::fixture_run::RunBudget::from_environment(
                 3600,
             )

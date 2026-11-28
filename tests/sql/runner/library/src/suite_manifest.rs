@@ -28,6 +28,8 @@ use std::path::Path;
 #[serde(default, deny_unknown_fields)]
 pub struct SuiteManifest {
     pub explicit_only: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fixture_catalogs: Vec<crate::preconfigured_catalogs::CatalogPurpose>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub case_input: Option<CaseInputRecipe>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

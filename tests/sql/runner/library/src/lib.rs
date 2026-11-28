@@ -38,6 +38,7 @@ mod iceberg_view_fixture;
 mod mv_rest_document_graph;
 mod namespace_guard;
 mod parser;
+mod preconfigured_catalogs;
 mod publication_catalog;
 mod publication_service;
 mod query_stats_contract;
@@ -63,9 +64,9 @@ mod engine_error_codes;
 
 use crate::cluster::{ClusterMode, TestClusterOwner, launch_server, validate_cluster_args};
 use crate::config::{
-    FixtureEndpoints, build_suite_configs, env_optional, list_sql_files, load_runner_config,
-    placeholder_variables, project_fixture_value, resolve_config_path, resolve_path,
-    resolve_repo_root, resolve_target_port, suite_default_query_timeout,
+    FixtureEndpoints, build_suite_configs, env_optional, load_runner_config, placeholder_variables,
+    project_fixture_value, resolve_config_path, resolve_path, resolve_repo_root,
+    resolve_target_port, suite_default_query_timeout,
 };
 use crate::failure_artifacts::{FailureArtifactContext, FailureArtifactRecorder};
 use crate::parser::load_suite_hook;
@@ -77,7 +78,7 @@ use crate::results::{
 };
 use crate::runner::{
     error_message_matches, extract_engine_error_code, extract_sql_error_code,
-    extract_sql_error_location, parse_selector_list, summarize_connection,
+    extract_sql_error_location, summarize_connection,
 };
 use crate::session::TrinoCaseSession;
 use crate::sql_error_codes::{
@@ -668,6 +669,7 @@ struct SuiteRunContext {
     fixture_storage: Option<novarocks_cluster_harness::fixture_run::RunStorageScope>,
     fixture_writers_settled: Arc<AtomicBool>,
     namespace_catalogs: namespace_guard::CatalogFacts,
+    fixture_catalogs: Vec<preconfigured_catalogs::CatalogPurpose>,
     suite_name: String,
     controls: Option<Arc<control_plan::SqlControlExecution>>,
     mode: Mode,
@@ -3471,6 +3473,24 @@ fn run_case_observed(
         db: None,
         ..ctx.target_conn_base.clone()
     };
+    let case_guard = |connection: &ConnectionConfig, cleanup| {
+        let guard = ctx.namespace_guard(connection, cleanup);
+        if ctx.fixture_catalogs.is_empty() {
+            return guard;
+        }
+        guard.with_case_scope(
+            ctx.fixture_catalogs
+                .iter()
+                .map(|purpose| purpose.name().to_owned())
+                .collect(),
+            case_dbs
+                .iter()
+                .chain(case.namespace_rewrites.values())
+                .cloned()
+                .collect(),
+        )
+    };
+    let cleanup_guard = case_guard(&target_case_db_admin_conn, true);
 
     // Helper closure: drop all case databases (best-effort).
     let drop_all_case_dbs = |ctx: &SuiteRunContext, dbs: &[String], log: &mut String| {
@@ -3482,6 +3502,7 @@ fn run_case_observed(
                     db,
                     role,
                     Some(ctx.cleanup_deadline()),
+                    Some(cleanup_guard.clone()),
                 ) {
                     let _ = writeln!(
                         log,
@@ -3499,7 +3520,7 @@ fn run_case_observed(
             db_name,
             "target",
             Some(ctx.work_deadline()),
-            Some(ctx.namespace_guard(&target_case_db_admin_conn, false)),
+            Some(case_guard(&target_case_db_admin_conn, false)),
         ) {
             preserve_case_failure_snapshot(ctx, &case.case_id, None, &mut log);
             drop_all_case_dbs(ctx, &case_dbs, &mut log);
@@ -3557,7 +3578,7 @@ fn run_case_observed(
     };
 
     target_session.set_conversion_mode(ctx.convert_legacy);
-    target_session.set_namespace_guard(ctx.namespace_guard(&case_target_conn, false));
+    target_session.set_namespace_guard(case_guard(&case_target_conn, false));
 
     if let Err(error) = execute_target_session_sql_with(
         &mut target_session,
@@ -5408,6 +5429,7 @@ fn run_case_observed(
             db_name,
             "target",
             Some(ctx.cleanup_deadline()),
+            Some(cleanup_guard.clone()),
         ) {
             case_failed = true;
             evidence.record_case_cleanup_failure(
@@ -6639,7 +6661,45 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         println!("❌ ERROR: {error}");
         return Ok(1);
     }
+    let multi_suite = suite_names.len() > 1;
+    if multi_suite && (cli.sql_dir.is_some() || cli.result_dir.is_some() || cli.sql_glob.is_some())
+    {
+        println!(
+            "❌ ERROR: --sql-dir, --result-dir, --sql-glob cannot be used with multiple suites"
+        );
+        return Ok(1);
+    }
+    if cli.float_epsilon.is_some_and(|epsilon| epsilon <= 0.0) {
+        println!("❌ ERROR: --float-epsilon must be > 0");
+        return Ok(1);
+    }
+    let naming_sources =
+        fixture_context::selected_sources(&cli, &base_dir, &suite_names, &suite_configs)?;
+    let selected_sources = fixture_context::filter_selected_sources(&cli, &naming_sources)?;
+    let all_available_case_ids = &selected_sources.available_case_ids;
+    let selected_suites = suite_names
+        .iter()
+        .filter(|name| !selected_sources.files[*name].is_empty())
+        .collect::<Vec<_>>();
+    let catalog_purposes = selected_suites
+        .iter()
+        .flat_map(|name| {
+            suite_configs[*name]
+                .manifest
+                .fixture_catalogs
+                .iter()
+                .copied()
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    ensure!(
+        catalog_purposes.is_empty()
+            || selected_suites
+                .iter()
+                .all(|name| !suite_configs[*name].manifest.fixture_catalogs.is_empty()),
+        "a suite with dynamic catalog setup cannot share a preconfigured catalog launch"
+    );
     FixtureEndpoints::preflight_cloud(&runner_config, &suite_names)?;
+    FixtureEndpoints::reject_unsupported_sources(&runner_config, &selected_sources.files)?;
     let owns_fixture_run =
         std::env::var_os(novarocks_cluster_harness::fixture_run::RUN_CONTEXT_ENV).is_none();
     let original_fixture_env = runner_config
@@ -6667,9 +6727,6 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         }
         _ => None,
     };
-    let naming_sources =
-        fixture_context::selected_sources(&cli, &base_dir, &suite_names, &suite_configs)?;
-    FixtureEndpoints::reject_unsupported_sources(&runner_config, &naming_sources)?;
     let mut case_input_units = std::collections::BTreeSet::new();
     for (name, suite) in &suite_configs {
         if suite.manifest.case_input.is_some() && suite_names.contains(name) {
@@ -6835,24 +6892,13 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             .as_ref()
             .map(publication_catalog::PublicationCatalogFixture::control)
             .transpose()?;
-
-        // Validate: per-suite path overrides conflict with multi-suite
-        let multi_suite = suite_names.len() > 1;
-        if multi_suite
-            && (cli.sql_dir.is_some() || cli.result_dir.is_some() || cli.sql_glob.is_some())
-        {
-            println!(
-                "❌ ERROR: --sql-dir, --result-dir, --sql-glob cannot be used with multiple suites"
-            );
-            return Ok(1);
-        }
-
-        if let Some(eps) = cli.float_epsilon
-            && eps <= 0.0
-        {
-            println!("❌ ERROR: --float-epsilon must be > 0");
-            return Ok(1);
-        }
+        let fixture_catalogs = preconfigured_catalogs::FixtureCatalogs::prepare(
+            catalog_purposes,
+            &fixture_endpoints,
+            &runner_config,
+            &fixture_budget.identity().scope_root,
+            &namespace_catalogs,
+        )?;
 
         let verify_enabled_override = verify_override(&cli);
         let actual_artifact_dir = resolve_path(cli.write_actual_dir.as_deref(), &base_dir);
@@ -6869,7 +6915,6 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         };
 
         let mut prepared_inputs: Vec<PreparedSqlInputs> = Vec::new();
-        let mut all_available_case_ids = HashSet::new();
         for suite_name in &suite_names {
             let suite = suite_configs
                 .get(suite_name)
@@ -6928,6 +6973,13 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             let catalog = suite_init_hook
                 .as_ref()
                 .and_then(|hook| hook.catalog.clone())
+                .or_else(|| {
+                    suite
+                        .manifest
+                        .fixture_catalogs
+                        .first()
+                        .map(|purpose| purpose.name().into())
+                })
                 .unwrap_or_else(|| suite.default_catalog.clone());
             let suite_catalog_override = Some(
                 runner_config
@@ -6960,8 +7012,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 return Ok(1);
             }
 
-            let sql_files = list_sql_files(&sql_dir, &sql_glob)?;
-            if sql_files.is_empty() {
+            if naming_sources[suite_name].is_empty() {
                 println!(
                     "❌ ERROR: no SQL files found in {} with pattern {} (suite {})",
                     sql_dir.display(),
@@ -6974,7 +7025,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             let mut cases: Vec<SqlCase> = Vec::new();
             let mut input_definitions = Vec::new();
             let mut load_failures: Vec<CaseLoadFailure> = Vec::new();
-            for sql_file in sql_files {
+            for sql_file in selected_sources.files[suite_name].iter().cloned() {
                 if suite.manifest.case_input.is_some() {
                     match hms_case_input::Definition::load(&sql_file, &meta_re, &marker_re) {
                         Ok(definition) => input_definitions.push(definition),
@@ -7024,39 +7075,12 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 }
             }
 
-            let available_case_ids: HashSet<String> = cases
-                .iter()
-                .map(|c| c.case_id.clone())
-                .chain(load_failures.iter().map(|f| f.case_id.clone()))
-                .chain(input_definitions.iter().map(|d| d.case_id().to_string()))
-                .collect();
-            all_available_case_ids.extend(available_case_ids.iter().cloned());
-            let only_set = parse_selector_list(cli.only.as_deref(), &available_case_ids, "--only")?;
-            let skip_set = parse_selector_list(cli.skip.as_deref(), &available_case_ids, "--skip")?;
-
-            cases.retain(|case| {
-                if !only_set.is_empty() && !only_set.contains(&case.case_id) {
-                    return false;
-                }
-                !skip_set.contains(&case.case_id)
-            });
-            load_failures.retain(|failure| {
-                if !only_set.is_empty() && !only_set.contains(&failure.case_id) {
-                    return false;
-                }
-                !skip_set.contains(&failure.case_id)
-            });
-
             if let Some(limit) = cli.limit
                 && cases.len() > limit
             {
                 cases.truncate(limit);
             }
 
-            input_definitions.retain(|d| {
-                (only_set.is_empty() || only_set.contains(d.case_id()))
-                    && !skip_set.contains(d.case_id())
-            });
             if let Some(limit) = cli.limit {
                 input_definitions.truncate(limit.saturating_sub(cases.len()));
             }
@@ -7306,7 +7330,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         results_writer.write(serde_json::json!({"kind":"selection",
         "fixture":{"env_file":fixture_env,"env_file_sha256":results_record::optional_hash(fixture_env.as_deref())?,
             "isolated_runtime":isolated_rest_catalog.as_ref().map(|f| f.runtime_identity()).transpose()?, "datasets":dataset_bindings},
-        "suites":selected_suites,
+        "suites":selected_suites, "preconfigured_catalogs": fixture_catalogs.as_ref().map(|catalogs| catalogs.evidence()),
         "unresolved_only":cli.only.as_deref().unwrap_or("").split(',').map(str::trim).filter(|id|!id.is_empty() && !all_available_case_ids.contains(*id)).collect::<Vec<_>>(),
         "unresolved_skip":cli.skip.as_deref().unwrap_or("").split(',').map(str::trim).filter(|id|!id.is_empty() && !all_available_case_ids.contains(*id)).collect::<Vec<_>>()}))?;
         selection_written.store(true, Ordering::Relaxed);
@@ -7408,6 +7432,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             launch_profile,
             test_sessions,
             &fixture_budget,
+            fixture_catalogs
+                .as_ref()
+                .filter(|_| !cli.dry_run)
+                .map(|catalogs| &catalogs.snapshot),
         )?;
         let launched_target_port = cluster_owner.target_port();
         let launched_target_host = cluster_owner.target_host().map(ToOwned::to_owned);
@@ -7438,6 +7466,19 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 .or_else(|| env_optional("NOVAROCKS_SQL_TEST_USER"))
                 .or_else(|| runner_config.cluster.get("user").cloned())
                 .unwrap_or_else(|| "root".to_string());
+            if let Some(catalogs) = fixture_catalogs.as_ref().filter(|_| !cli.dry_run) {
+                catalogs.require_serving(
+                    &ConnectionConfig {
+                        time_zone: corpus_session.time_zone.clone(),
+                        host: target_host.clone(),
+                        port: target_port.clone(),
+                        user: target_user.clone(),
+                        catalog: None,
+                        db: None,
+                    },
+                    fixture_budget.work_deadline(),
+                )?;
+            }
             // The execution pool consumes the frozen selection.
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(jobs)
@@ -7568,6 +7609,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     fixture_storage: fixture_storage.clone(),
                     fixture_writers_settled: Arc::clone(&fixture_writers_settled),
                     namespace_catalogs: namespace_catalogs.clone(),
+                    fixture_catalogs: suite.manifest.fixture_catalogs.clone(),
                     controls: controls.clone(),
                     suite_name: suite.name.clone(),
                     mode: cli.mode,
@@ -9749,6 +9791,7 @@ mod tests {
             fixture_storage: None,
             fixture_writers_settled: Arc::new(AtomicBool::new(true)),
             namespace_catalogs: crate::namespace_guard::CatalogFacts::default(),
+            fixture_catalogs: Vec::new(),
             fixture_budget: novarocks_cluster_harness::fixture_run::RunBudget::from_environment(
                 3600,
             )

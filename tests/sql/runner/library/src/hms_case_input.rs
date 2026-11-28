@@ -2263,6 +2263,7 @@ else:
                         fixture_storage: Some(model.storage.clone()),
                         fixture_writers_settled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                         namespace_catalogs: crate::namespace_guard::CatalogFacts::default(),
+                        fixture_catalogs: Vec::new(),
                         suite_name: SUITE.into(),
                         controls: None,
                         mode: crate::Mode::Verify,

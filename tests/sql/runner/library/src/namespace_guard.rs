@@ -24,7 +24,7 @@ use novarocks_parser::ast::{
     Expr, LiteralKind, ObjectName, Relation, TrinoCreateCatalog, TrinoStatement,
 };
 use novarocks_parser::parser;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -107,6 +107,19 @@ pub(crate) struct CatalogFacts(
     Arc<Mutex<BTreeMap<String, RestObjectStoreOwner>>>,
 );
 impl CatalogFacts {
+    pub(crate) fn bind_preconfigured(&self, name: &str, fact: Catalog) -> Result<()> {
+        let mut catalogs = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("SQL catalog facts lock poisoned"))?;
+        ensure!(
+            !catalogs.contains_key(name),
+            "fixture catalog {name} was bound more than once"
+        );
+        catalogs.insert(name.to_owned(), fact);
+        Ok(())
+    }
+
     pub fn bind_fixture_storage(&self, binding: &RestStorageBinding) -> Result<()> {
         self.bind_origins(&binding.rest_uris(), binding.owner())
     }
@@ -159,6 +172,7 @@ pub(crate) struct NamespaceGuard {
     facts: CatalogFacts,
     catalog: Option<String>,
     namespace: Option<String>,
+    case_scope: Option<(BTreeSet<String>, BTreeSet<String>)>,
     deadline: Instant,
 }
 impl NamespaceGuard {
@@ -175,8 +189,43 @@ impl NamespaceGuard {
             facts,
             catalog: conn.catalog.clone(),
             namespace: conn.db.clone(),
+            case_scope: None,
             deadline,
         }
+    }
+    pub(crate) fn with_case_scope(
+        mut self,
+        catalogs: BTreeSet<String>,
+        schemas: BTreeSet<String>,
+    ) -> Self {
+        self.case_scope = Some((catalogs, schemas));
+        self
+    }
+    pub(crate) fn has_case_scope(&self) -> bool {
+        self.case_scope.is_some()
+    }
+    fn require_case_scope(&self, catalog: &str, schema: &str) -> Result<()> {
+        if let Some((catalogs, schemas)) = &self.case_scope {
+            ensure!(
+                catalogs.contains(catalog) && schemas.contains(schema),
+                "case does not own catalog schema {catalog}.{schema}"
+            );
+        }
+        Ok(())
+    }
+    pub(crate) fn require_case_cleanup(&self, schema: &str) -> Result<()> {
+        if self.case_scope.is_some() {
+            ensure!(
+                Instant::now() < self.deadline,
+                "original SQL namespace clock expired"
+            );
+            let catalog = self
+                .catalog
+                .as_deref()
+                .context("case cleanup requires an exact bound catalog")?;
+            self.require_case_scope(catalog, schema)?;
+        }
+        Ok(())
     }
     pub fn for_cleanup(&self, deadline: Instant) -> Self {
         let mut guard = self.clone();
@@ -253,8 +302,13 @@ impl NamespaceGuard {
     }
     fn ensure_write(&self, name: &ObjectName, database: bool) -> Result<()> {
         let Some((catalog, namespace, _)) = self.target(name, database)? else {
+            ensure!(
+                self.case_scope.is_none(),
+                "case write requires an exact bound catalog and schema"
+            );
             return Ok(());
         };
+        self.require_case_scope(&catalog, &namespace)?;
         match self.catalog_fact(&catalog)? {
             Some(Catalog::Rest(base)) => {
                 if !self.facts.private_rest(&base)? {

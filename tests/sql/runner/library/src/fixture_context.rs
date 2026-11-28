@@ -599,6 +599,47 @@ pub(crate) fn selected_sources(
     Ok(result)
 }
 
+/// Resolve case selectors against native source identities before fixture admission.
+/// The unfiltered listing still supplies stable run ordinals.
+pub(crate) struct SelectedSources {
+    pub files: BTreeMap<String, Vec<std::path::PathBuf>>,
+    pub available_case_ids: std::collections::HashSet<String>,
+}
+
+pub(crate) fn filter_selected_sources(
+    cli: &crate::Cli,
+    sources: &BTreeMap<String, Vec<std::path::PathBuf>>,
+) -> Result<SelectedSources> {
+    let mut selected = BTreeMap::new();
+    let mut available = std::collections::HashSet::new();
+    for (suite, files) in sources {
+        let cases = files
+            .iter()
+            .map(|file| {
+                let id = file
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or("<unnamed>");
+                (id, file)
+            })
+            .collect::<Vec<_>>();
+        let case_ids = cases.iter().map(|(id, _)| (*id).to_owned()).collect();
+        let only = crate::runner::parse_selector_list(cli.only.as_deref(), &case_ids, "--only")?;
+        let skip = crate::runner::parse_selector_list(cli.skip.as_deref(), &case_ids, "--skip")?;
+        available.extend(case_ids);
+        let files = cases
+            .into_iter()
+            .filter(|(id, _)| (only.is_empty() || only.contains(*id)) && !skip.contains(*id))
+            .map(|(_, file)| file.clone())
+            .collect();
+        selected.insert(suite.clone(), files);
+    }
+    Ok(SelectedSources {
+        files: selected,
+        available_case_ids: available,
+    })
+}
+
 /// Replace owned namespace identifiers, control metadata and shell references.
 /// Ordinary SQL string values, column names and catalog prefixes are preserved.
 #[cfg(test)]
