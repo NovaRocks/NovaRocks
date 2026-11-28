@@ -624,14 +624,20 @@ fn replace_final_logical_source(plan: &mut PhysicalPlanNode, name: &str, ty: Val
 #[test]
 fn state_compat_nested_drift_and_nominal_drift_still_refuse_original_state_domain() {
     for final_type in [nested_type(false, "original"), nested_type(true, "foreign")] {
-        let mut source = typed_chain("min", nested_type(true, "original"), true);
-        replace_final_logical_source(&mut source, "min", final_type);
-        assert!(matches!(
-            authored(&source, &Control::default()),
-            Err(ContractLoweringError::InvalidAggregate {
-                detail: "state-consuming aggregate reads a state of another type"
-            })
-        ));
+        let mut source = typed_chain("any_value", nested_type(true, "original"), false);
+        replace_final_logical_source(&mut source, "any_value", final_type);
+        let error = authored(&source, &Control::default())
+            .err()
+            .expect("nested field drift cannot borrow the producer's state");
+        assert!(
+            matches!(
+                &error,
+                ContractLoweringError::InvalidAggregate {
+                    detail: "state-consuming aggregate reads a state of another type"
+                }
+            ),
+            "{error:?}"
+        );
     }
     let mut source = typed_chain(
         "any_value",

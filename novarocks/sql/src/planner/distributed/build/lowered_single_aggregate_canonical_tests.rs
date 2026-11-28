@@ -511,13 +511,19 @@ fn emitted_row_min_refusal_keeps_the_selected_overload_before_publication() {
         vec![],
         values(vec![input], vec![]),
     );
-    let Err(ContractLoweringError::FunctionBinding(
-        novarocks_functions::FunctionBindingError::UnavailableImplementation(overload),
-    )) = authored(&plan, &Control::default())
-    else {
-        panic!("expected the original typed MIN refusal with no published plan");
-    };
-    assert!(overload.as_str().contains("builtin.aggregate/min"));
+    let result = authored(&plan, &Control::default());
+    let error = result
+        .err()
+        .expect("ROW MIN cannot publish a physical plan");
+    assert!(
+        matches!(
+            &error,
+            ContractLoweringError::FunctionBinding(
+                novarocks_functions::FunctionBindingError::UnavailableImplementation(overload),
+            ) if overload.as_str() == "builtin.aggregate/min/derived-v1"
+        ),
+        "{error:?}"
+    );
 }
 
 #[test]
