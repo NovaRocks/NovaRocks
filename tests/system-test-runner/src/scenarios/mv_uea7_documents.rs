@@ -103,7 +103,12 @@ impl Scenario for Documents {
             .fe
             .get_or_insert_with(String::new)
             .push_str("\n[standalone_server]\niceberg_maintenance_enabled = false\n");
-        configure_mv_startup_settlement(&mut launch)?;
+        // The consistent-read audit includes every request in its SQL window.
+        // Keep its original cadence so background compaction observations use
+        // the same schedule as the original load-mode oracle.
+        if !matches!(self.kind, Kind::Consistent) {
+            configure_mv_startup_settlement(&mut launch)?;
+        }
         let mut slot = self
             .fixture
             .lock()
