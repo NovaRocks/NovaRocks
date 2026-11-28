@@ -463,6 +463,7 @@ mod tests {
         use std::alloc::{GlobalAlloc, Layout, System};
         use std::error::Error;
         use std::num::NonZeroU64;
+        use std::sync::atomic::AtomicPtr;
 
         let mut config = AuthorityConfig::new(128 * 1024, 64 * 1024, 64 * 1024);
         config.max_accounts = 32;
@@ -476,11 +477,11 @@ mod tests {
             .unwrap();
         let delivery = RuntimeFilterWorkDelivery::new(account.clone());
         let allocator = AttributingAllocator::new(System);
-        struct Backing<'a>(&'a AttributingAllocator<System>, *mut u8, Layout);
+        struct Backing<'a>(&'a AttributingAllocator<System>, AtomicPtr<u8>, Layout);
         impl Drop for Backing<'_> {
             fn drop(&mut self) {
                 // SAFETY: this unique guard owns the original allocation.
-                unsafe { self.0.dealloc(self.1, self.2) };
+                unsafe { self.0.dealloc(*self.1.get_mut(), self.2) };
             }
         }
         let allocate = |bytes| {
@@ -488,7 +489,7 @@ mod tests {
             // SAFETY: the layout is valid and the guard owns the result.
             let ptr = unsafe { allocator.alloc(layout) };
             assert!(!ptr.is_null());
-            Ok::<_, ()>(Arc::new(Backing(&allocator, ptr, layout)))
+            Ok::<_, ()>(Arc::new(Backing(&allocator, AtomicPtr::new(ptr), layout)))
         };
         let accepted = delivery
             .prepare(|| allocate(allocation_bytes))

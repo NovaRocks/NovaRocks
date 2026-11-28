@@ -144,40 +144,6 @@ impl<T> Sender<T> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn refused_publication_hides_value_and_returns_reserved_position() {
-        let (sender, mut receiver) = channel(1);
-        sender.prepare(None).unwrap();
-        let permit = sender.clone().try_reserve_owned().ok().unwrap();
-        assert_eq!(sender.capacity(), 0);
-        assert_eq!(permit.publish(7, || Err("refused")), Err("refused"));
-        assert_eq!(receiver.try_recv(), Err(error::TryRecvError::Empty));
-        assert_eq!(sender.capacity(), 1);
-        let permit = sender.clone().try_reserve_owned().ok().unwrap();
-        assert_eq!(permit.publish(9, || Ok::<_, ()>(())), Ok(true));
-        assert_eq!(receiver.try_recv(), Ok(9));
-        assert_eq!(sender.capacity(), 1);
-    }
-
-    #[test]
-    fn receiver_close_wins_before_original_publication_callback() {
-        let (sender, mut receiver) = channel(1);
-        sender.prepare(None).unwrap();
-        let permit = sender.clone().try_reserve_owned().ok().unwrap();
-        receiver.close();
-        assert_eq!(
-            permit.publish(7, || panic!("closed queue attempted publication")),
-            Ok::<_, ()>(false)
-        );
-        assert_eq!(receiver.try_recv(), Err(error::TryRecvError::Disconnected));
-        assert_eq!(sender.capacity(), 1);
-    }
-}
-
 impl<T> OwnedPermit<T> {
     /// Returns false when the receiver already closed. The original publish
     /// action runs with the exact position still owned and the queue guarded.
@@ -251,5 +217,39 @@ impl<T> Drop for Receiver<T> {
             std::mem::take(&mut state.values)
         };
         drop(values);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refused_publication_hides_value_and_returns_reserved_position() {
+        let (sender, mut receiver) = channel(1);
+        sender.prepare(None).unwrap();
+        let permit = sender.clone().try_reserve_owned().ok().unwrap();
+        assert_eq!(sender.capacity(), 0);
+        assert_eq!(permit.publish(7, || Err("refused")), Err("refused"));
+        assert_eq!(receiver.try_recv(), Err(error::TryRecvError::Empty));
+        assert_eq!(sender.capacity(), 1);
+        let permit = sender.clone().try_reserve_owned().ok().unwrap();
+        assert_eq!(permit.publish(9, || Ok::<_, ()>(())), Ok(true));
+        assert_eq!(receiver.try_recv(), Ok(9));
+        assert_eq!(sender.capacity(), 1);
+    }
+
+    #[test]
+    fn receiver_close_wins_before_original_publication_callback() {
+        let (sender, mut receiver) = channel(1);
+        sender.prepare(None).unwrap();
+        let permit = sender.clone().try_reserve_owned().ok().unwrap();
+        receiver.close();
+        assert_eq!(
+            permit.publish(7, || panic!("closed queue attempted publication")),
+            Ok::<_, ()>(false)
+        );
+        assert_eq!(receiver.try_recv(), Err(error::TryRecvError::Disconnected));
+        assert_eq!(sender.capacity(), 1);
     }
 }

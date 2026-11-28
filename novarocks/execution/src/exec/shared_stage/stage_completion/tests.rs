@@ -106,16 +106,17 @@ fn prepared_stage_backing_is_checked_only_when_original_demand_remains() {
     use novarocks_memory::{AuthorityConfig, CapacityError, ExternalRef, MemoryAuthority};
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::num::NonZeroU64;
+    use std::sync::atomic::AtomicPtr;
 
     struct Backing<'a> {
         allocator: &'a AttributingAllocator<System>,
-        pointer: *mut u8,
+        pointer: AtomicPtr<u8>,
         layout: Layout,
     }
     impl Drop for Backing<'_> {
         fn drop(&mut self) {
             // SAFETY: this value retains the original pointer and layout.
-            unsafe { self.allocator.dealloc(self.pointer, self.layout) };
+            unsafe { self.allocator.dealloc(*self.pointer.get_mut(), self.layout) };
         }
     }
 
@@ -139,7 +140,7 @@ fn prepared_stage_backing_is_checked_only_when_original_demand_remains() {
                 assert!(!pointer.is_null());
                 Ok(Arc::new(Backing {
                     allocator: &allocator,
-                    pointer,
+                    pointer: AtomicPtr::new(pointer),
                     layout,
                 }))
             })

@@ -199,11 +199,11 @@ fn run_multi_task_rejection(context: &mut ScenarioContext, intent: &SqlIntentOwn
             )?;
             Ok(())
         })();
-        let result = result.or_else(|primary| match cancel.delete(deadline) {
-            Ok(()) => Err(primary),
-            Err(cleanup) => Err(primary.context(format!(
+        let result = result.map_err(|primary| match cancel.delete(deadline) {
+            Ok(()) => primary,
+            Err(cleanup) => primary.context(format!(
                 "cancel exact JOIN after observation error: {cleanup}"
-            ))),
+            )),
         });
         let settled = context
             .handle()
