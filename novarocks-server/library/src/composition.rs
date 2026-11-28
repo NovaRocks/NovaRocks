@@ -416,20 +416,29 @@ pub fn compose_backend_server_config(
         port: control_endpoint.port(),
     };
     let runtime_config = &config.runtime;
+    let configured_capacity_bytes = memory_authority.config().capacity_bytes;
     let query_work_limit = runtime_config
         .memory
-        .explicit_query_work_limit(memory_authority.config().capacity_bytes)?;
-    if let Some(limit) = query_work_limit {
-        let delivery_record_metadata_budget_bytes = memory_authority
-            .install_delivery_metadata_budget()
-            .map_err(|error| anyhow!("fund BE delivery record metadata: {error}"))?;
-        tracing::info!(
-            query_max_memory_per_node_bytes = limit.get(),
-            source = "configured",
-            delivery_record_metadata_budget_bytes,
-            "resolved BE query memory limit"
-        );
-    }
+        .query_work_limit(configured_capacity_bytes)?;
+    let delivery_record_metadata_budget_bytes = memory_authority
+        .install_delivery_metadata_budget()
+        .map_err(|error| anyhow!("fund BE delivery record metadata: {error}"))?;
+    let source = if runtime_config
+        .memory
+        .query_max_memory_per_node_bytes
+        .is_some()
+    {
+        "configured"
+    } else {
+        "default"
+    };
+    tracing::info!(
+        query_max_memory_per_node_bytes = query_work_limit.get(),
+        configured_capacity_bytes,
+        source,
+        delivery_record_metadata_budget_bytes,
+        "resolved BE query memory limit"
+    );
     let frame_envelope = runtime_config.native_ingress.validate()?;
     tracing::info!(
         ordinary_frame_envelope_bytes = frame_envelope.ordinary_bytes,
@@ -468,7 +477,7 @@ pub fn compose_backend_server_config(
         native_compatibility_id,
         function_set,
         memory_authority: std::sync::Arc::clone(&memory_authority),
-        query_work_limit,
+        query_work_limit: Some(query_work_limit),
         native_transport: backend_native_transport(native_trust.transport()),
         native_ingress: runtime_config.native_ingress.to_adapter_config(),
         frontend_endpoint,

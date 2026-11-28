@@ -40,7 +40,7 @@ code-anchors:
 
 ## 裁决
 
-1. 原 Participation 为本 BE 的本次查询尝试开户。生效限额取节点上限与有效会话限额中的较小者。节点缺省以已配置的进程容量推导。原 Task 和独立的 Participation 工作从同一个 Work 取得裁决能力。
+1. 原 Participation 为本 BE 的本次查询尝试开户。生效限额取节点上限与有效会话限额中的较小者。节点缺省取已配置治理容量的四分之一，向下取整。BE 日志记录节点值、配置治理容量和上限来源。原 Task 和独立的 Participation 工作从同一个 Work 取得裁决能力。
 2. 原资金路径先完成共享资金资格检查，再由 Work 检查净增长。真实 allocator 拒绝保留原请求与错误。普通 backing 在原交付点用实际留存结算。
 3. Work 裁决是锁序的叶子。调用方在进入前完成 payload、布局和原队列资格准备。成功后才推进序号、交付或通知。普通交付越界封存第一原因，真实末次引用使用原来源退款。
 4. Root 构建、segment 和发送别名沿原结果 backing 信用延续。原 per-Root 与进程窗口保留真实背压。Native Exchange 维持完整单元、首次解码和重放语义。传输服务自己创建的编码缓冲沿 [ADR-0277](ADR-0277-third-party-encoding-buffers-use-transport-headroom.md) 记账。

@@ -284,9 +284,11 @@ impl RuntimeScalarWrapperForTest {
         let state = task_state(runtime, task, memory)?;
         let mut control = control(&state);
         if use_allocation_host {
-            control.bind_mem_tracker(state.mem_tracker().ok_or_else(|| {
-                fixture_failure("task state has no actual allocation tracker")
-            })?);
+            control.bind_mem_tracker(
+                state.mem_tracker().ok_or_else(|| {
+                    fixture_failure("task state has no actual allocation tracker")
+                })?,
+            );
         }
         let unit = program
             .unit(site.unit)
@@ -310,7 +312,8 @@ impl RuntimeScalarWrapperForTest {
                 "wrapper fixture scalar source is uncovered",
             ));
         }
-        let instance = ScalarEvaluationInstance::instantiate_with_allocator(prepared, control.allocator())?;
+        let instance =
+            ScalarEvaluationInstance::instantiate_with_allocator(prepared, control.allocator())?;
         Ok(Self {
             instance,
             control,

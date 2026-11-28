@@ -1778,7 +1778,8 @@ pub struct RuntimeMemoryConfig {
     /// allocation paths come under hard governance.
     #[serde(default)]
     pub headroom_bytes: Option<u64>,
-    /// Administrator cap for one query attempt on this BE.
+    /// Administrator cap for one query attempt on this BE. Absent uses one
+    /// quarter of the configured governed capacity.
     #[serde(default)]
     pub query_max_memory_per_node_bytes: Option<u64>,
 }
@@ -1805,8 +1806,19 @@ impl Default for RuntimeMemoryConfig {
 /// memory, so a quarter is a conservative but explicable starting point --
 /// and it is a default, not a constant of the design.
 const DEFAULT_HEADROOM_DIVISOR: u64 = 4;
+const DEFAULT_QUERY_WORK_SHARE_PPM: std::num::NonZeroU32 =
+    std::num::NonZeroU32::new(250_000).unwrap();
 
 impl RuntimeMemoryConfig {
+    pub fn query_work_limit(&self, configured_capacity: u64) -> Result<std::num::NonZeroU64> {
+        match self.explicit_query_work_limit(configured_capacity)? {
+            Some(limit) => Ok(limit),
+            None => {
+                Self::derive_query_work_limit(configured_capacity, DEFAULT_QUERY_WORK_SHARE_PPM)
+            }
+        }
+    }
+
     pub fn explicit_query_work_limit(
         &self,
         configured_capacity: u64,
@@ -5153,8 +5165,21 @@ mod query_work_limit_tests {
         );
         for invalid in [0, 101] {
             config.query_max_memory_per_node_bytes = Some(invalid);
-            assert!(config.explicit_query_work_limit(100).is_err());
+            assert!(config.query_work_limit(100).is_err());
         }
+    }
+
+    #[test]
+    fn default_node_query_limit_uses_one_quarter_of_configured_capacity() {
+        let mut config = RuntimeMemoryConfig::default();
+        assert_eq!(
+            config.query_work_limit(536_870_912).unwrap().get(),
+            134_217_728
+        );
+        assert_eq!(config.query_work_limit(101).unwrap().get(), 25);
+        assert!(config.query_work_limit(3).is_err());
+        config.query_max_memory_per_node_bytes = Some(99);
+        assert_eq!(config.query_work_limit(101).unwrap().get(), 99);
     }
 
     #[test]
