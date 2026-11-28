@@ -713,7 +713,8 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 debug/test 开关归启动进程环境。跨域 wire section 不因名字相似而整体归某一 kernel crate，Core 不拥有 application schema。
 
 - ADR-0087 — 进程 data runtime 为何由 Server 创建并经 role-local adapter 注入 FE/BE（active）
-- ADR-0107 — 静态 startup secret 为何由 Server exact resolve，并向 provider 投影 direct credential（active）
+- [ADR-0281](ADR-0281-role-local-trino-properties-preparation.md) — Trino Properties 为何按角色准备、按实际绑定与文件启用识别，并由能力 owner 投影保护及脱敏事实（active）
+- ADR-0107 — TOML startup secret 为何由 Server exact resolve，并向 provider 投影 direct credential（active；Trino Properties 语法见 ADR-0281）
 - ADR-0112 — native FE/BE role launch、management surface 与 ephemeral backend membership 为何保持同一启动路径（active）
 
 #### 历史

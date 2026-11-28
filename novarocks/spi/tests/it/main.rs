@@ -17,6 +17,7 @@
 
 mod change_window_facts;
 mod data_mutation;
+mod maintenance_values;
 mod scan_output_policy;
 mod write_arrival;
 
