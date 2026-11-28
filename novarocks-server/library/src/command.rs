@@ -514,18 +514,7 @@ fn build_information_value(
         .catalog
         .metadata()
         .checked_pure_installations()
-        .map(|entry| {
-            let record = entry.identity();
-            serde_json::json!({
-                "function": record.function.as_str(),
-                "kind": format!("{:?}", record.kind),
-                "overload": record.implementation.overload.as_str(),
-                "implementation": record.implementation.implementation.as_str(),
-                "abi": format!("{:?}", record.implementation.abi),
-                "state_format": record.aggregate_state_format.as_ref().map(|state| state.as_str()),
-                "support_version": entry.support_version(),
-            })
-        })
+        .map(|entry| entry.identity().implementation.overload.as_str())
         .collect();
     let declared_only_overloads: Vec<_> = seal
         .catalog
@@ -653,6 +642,23 @@ mod tests {
         assert_eq!(
             interpreter["pure_function_catalog_digest"],
             hex::encode(seal.catalog.digest())
+        );
+        let installed_overloads = interpreter["installed_overloads"].as_array().unwrap();
+        let actual: Vec<_> = installed_overloads
+            .iter()
+            .map(|overload| overload.as_str().unwrap())
+            .collect();
+        let expected: Vec<_> = seal
+            .catalog
+            .metadata()
+            .checked_pure_installations()
+            .map(|entry| entry.identity().implementation.overload.as_str())
+            .collect();
+        assert_eq!(actual, expected);
+        assert!(actual.contains(&"iceberg/theta-stat/binary/v1"));
+        assert!(
+            value.to_string().len() < 64 * 1024,
+            "native harness role capture reads a bounded 64 KiB build report"
         );
     }
 
