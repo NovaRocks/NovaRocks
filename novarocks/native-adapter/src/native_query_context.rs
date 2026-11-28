@@ -348,8 +348,6 @@ impl NativeTaskAdmissionResources {
             novarocks_execution::runtime::task::ExecutionFailure,
         >,
     ) -> LocalTaskPrepareContext {
-        #[cfg(novarocks_dev_controls)]
-        let query_tracker_witness = Arc::downgrade(&self.query_mem_tracker);
         let mut context = LocalTaskPrepareContext::new(
             profiler,
             Some(self.task_mem_tracker),
@@ -365,8 +363,6 @@ impl NativeTaskAdmissionResources {
         if let Some(guard) = self.query_task {
             context = context.with_query_task_guard(guard);
         }
-        #[cfg(novarocks_dev_controls)]
-        let context = context.with_query_tracker_witness(query_tracker_witness);
         context
     }
 }

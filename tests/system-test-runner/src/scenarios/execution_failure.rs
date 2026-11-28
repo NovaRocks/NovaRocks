@@ -692,6 +692,15 @@ fn assert_query_work_limit(terminal: &QueryLifecycleStructuredSnapshot, limit: u
     let fact = terminal
         .failure_fact
         .context("selected terminal omitted the authoritative canonical failure fact")?;
+    assert_query_work_limit_fact(fact, limit)?;
+    ensure!(
+        terminal.worker_participations_converged,
+        "selected attempt did not obtain actual Worker context convergence"
+    );
+    Ok(())
+}
+
+pub(super) fn assert_query_work_limit_fact(fact: FailureFact, limit: u64) -> Result<()> {
     ensure!(
         fact.class() == FailureClass::Resource
             && fact.evidence() == FailureEvidence::Originating
@@ -722,10 +731,6 @@ fn assert_query_work_limit(terminal: &QueryLifecycleStructuredSnapshot, limit: u
                 _ => false,
             },
         "Work limit lost the exact scope or the request's presence: {resource:?}"
-    );
-    ensure!(
-        terminal.worker_participations_converged,
-        "selected attempt did not obtain actual Worker context convergence"
     );
     Ok(())
 }

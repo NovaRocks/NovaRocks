@@ -308,9 +308,8 @@ impl MemTracker {
         self.limit.load(Ordering::Acquire)
     }
 
-    /// Read-only evidence for an original runtime owner, never a new limit.
-    #[cfg(novarocks_dev_controls)]
-    pub(crate) fn is_unique_limit_owner(&self, owner: &Self) -> bool {
+    #[cfg(all(test, novarocks_dev_controls))]
+    fn is_unique_limit_owner(&self, owner: &Self) -> bool {
         let limit = owner.limit();
         if limit <= 0 {
             return false;

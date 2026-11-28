@@ -51,8 +51,6 @@ pub struct LocalTaskPrepareContext {
     #[cfg(novarocks_dev_controls)]
     join_build_control:
         Option<Arc<dyn crate::runtime::join_test_control::JoinBuildPublicationControl>>,
-    #[cfg(novarocks_dev_controls)]
-    query_tracker_witness: std::sync::Weak<MemTracker>,
     result_writer: Arc<dyn TaskResultWriter>,
     root_result_session: Option<Arc<dyn crate::runtime::task::io::RootResultSession>>,
     event_sink: Arc<dyn TaskEventSink>,
@@ -2455,8 +2453,6 @@ impl Default for LocalTaskPrepareContext {
             task_protocol_test_observer: None,
             #[cfg(novarocks_dev_controls)]
             join_build_control: None,
-            #[cfg(novarocks_dev_controls)]
-            query_tracker_witness: std::sync::Weak::new(),
             edge_gates: None,
             result_writer: crate::runtime::task::io::result::discard_result_writer(),
             event_sink: Arc::new(NoopTaskEventSink),
@@ -2509,8 +2505,6 @@ impl LocalTaskPrepareContext {
             task_protocol_test_observer: None,
             #[cfg(novarocks_dev_controls)]
             join_build_control: None,
-            #[cfg(novarocks_dev_controls)]
-            query_tracker_witness: std::sync::Weak::new(),
             result_writer,
             event_sink,
             edge_gates: None,
@@ -2568,12 +2562,6 @@ impl LocalTaskPrepareContext {
             "one original completion role set"
         );
         self.completion_work = Some(admitted_work);
-        self
-    }
-
-    #[cfg(novarocks_dev_controls)]
-    pub fn with_query_tracker_witness(mut self, tracker: std::sync::Weak<MemTracker>) -> Self {
-        self.query_tracker_witness = tracker;
         self
     }
 

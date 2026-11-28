@@ -269,11 +269,7 @@ impl Scenario for JsonMembership {
                         "original capacity failure fact={fact:?} site={:?}",
                         snapshot.failure_site
                     ));
-                    ensure!(
-                        fact.class()
-                            == novarocks_execution_contract::failure::FailureClass::Resource,
-                        "capacity source has unexpected fact {fact:?}"
-                    );
+                    super::execution_failure::assert_query_work_limit_fact(fact, CAPACITY_BYTES)?;
                     let Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task {
                         identity,
                         ..
@@ -281,23 +277,6 @@ impl Scenario for JsonMembership {
                     else {
                         bail!("capacity refusal lacks its original Task");
                     };
-                    ensure!(
-                        fact.reason().domain()
-                            == novarocks_execution_contract::failure::domain::MEMORY.get()
-                            && fact.reason().code() == 8,
-                        "capacity refusal must preserve the original tracker limit fact: {fact:?}"
-                    );
-                    let resource = fact
-                        .resource()
-                        .context("query tracker refusal lacks resource facts")?;
-                    ensure!(
-                        resource.limit == Some(CAPACITY_BYTES)
-                            && resource
-                                .committed
-                                .is_some_and(|bytes| bytes > CAPACITY_BYTES)
-                            && resource.requested.is_some_and(|bytes| bytes > 0),
-                        "capacity refusal lacks the frozen query limit and original request: {resource:?}"
-                    );
                     assert_retained_query_owner(context, *identity)?;
                     ensure!(
                         matches!(
@@ -399,11 +378,11 @@ fn assert_retained_query_owner(
     context: &mut ScenarioContext,
     failure: novarocks_execution_contract::TaskIdentity,
 ) -> Result<()> {
-    // Different Tasks share this BE's one original query tracker. Its first
+    // Different Tasks share this BE's original query Work account. Its first
     // refusal may occur in a producer while another Task retains the build.
     let execution = format!("{}/", failure.query_execution_id().query_id());
     let process = format!("@{}", failure.backend_process_id());
-    let mut live_build_observed = false;
+    let mut work_account = None;
     for index in 0..context.handle().be_count() {
         let log = context.handle().be_log_contents(index)?;
         for line in log.lines().filter(|line| {
@@ -422,16 +401,18 @@ fn assert_retained_query_owner(
             if scalar(line, "attempt")? != failure.query_execution_id().attempt_id().get() {
                 continue;
             }
+            let account = scalar(line, "work_account")?;
             ensure!(
-                field(line, "unique_query_limit")? == "true"
+                account > 0
+                    && work_account.is_none_or(|original| original == account)
                     && scalar(line, "query_limit")? == CAPACITY_BYTES
                     && scalar(line, "input_slots")? == u64::from(CAPACITY_SETTINGS.pipeline_dop),
-                "original runtime ancestry does not identify the query's unique constraint owner"
+                "retained build does not identify the query's original Work account"
             );
             // This is an actual live key-page witness, not a byte estimate or
             // a share of the query budget. The failure keeps its original owner.
             if scalar(line, "retained_rows")? > 0 {
-                live_build_observed = true;
+                work_account = Some(account);
                 context.action(format!(
                     "original retained-key witness on BE[{index}]: {line}"
                 ));
@@ -439,7 +420,7 @@ fn assert_retained_query_owner(
         }
     }
     ensure!(
-        live_build_observed,
+        work_account.is_some(),
         "failure BE lacks actual retained mark build keys under the original query owner"
     );
     Ok(())
