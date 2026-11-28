@@ -63,6 +63,7 @@ pub use novarocks_constant_contract::{
     ConstantResourceFacts, ConstantTableError, ConstantValue,
 };
 pub use novarocks_function_contract::FunctionArgument as StaticFunctionArgument;
+pub use novarocks_function_contract::FunctionCandidate as StaticFunctionCandidate;
 pub use novarocks_type_contract::FunctionValueType as ValueType;
 pub use novarocks_type_contract::{
     AggregateStateFormatId, BucketLayoutAlgorithm, DecimalOverflowPolicy,
@@ -171,7 +172,9 @@ pub fn supports_result_content_key(data_type: &arrow_schema::DataType) -> bool {
 /// on main. The earlier F9 branch used revisions 48 and 49 for its own formats.
 /// Revision 50 combines content application with single-message RecordBatch
 /// constants and the explicit ordered aggregate Single contract.
-pub const PLAN_CONTRACT_REVISION: u32 = 50;
+/// Revision 51 freezes positioned argument demand, lexical Let and ordered
+/// candidate groups, and reserves the six retired expression kinds.
+pub const PLAN_CONTRACT_REVISION: u32 = 51;
 
 #[cfg(test)]
 mod tests;
@@ -185,4 +188,4 @@ use novarocks_expression_contract::{
 
 // Internal fixtures name the same neutral expression vocabulary directly.
 #[cfg(test)]
-use novarocks_expression_contract::{BinaryOperator, LegacyBindingMetadata, UnaryOperator};
+use novarocks_expression_contract::LegacyBindingMetadata;

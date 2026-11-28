@@ -104,7 +104,7 @@ impl LogicalRewriteRule for PushDownPredicateProject {
         // disappear with those rows.
         if proj.items.iter().any(|item| {
             let effects = arena.effects(item.expr);
-            !effects.expression.permits_boolean_reordering()
+            !effects.expression.permits_same_row_kernel_replay()
                 || !effects.permits_filter_row_elimination
                 || scalar_expr::is_internal_assertion(&arena, item.expr)
         }) {
@@ -211,6 +211,7 @@ fn remap_scalar(
     let node = arena.node(expr).clone();
     let value_type = arena.value_type(expr).clone();
     Ok(match node {
+        ScalarNode::Let { .. } | ScalarNode::LocalValue(_) => None,
         ScalarNode::ColumnRef(column_id) => bindings
             .get(&column_id)
             .copied()
@@ -219,28 +220,14 @@ fn remap_scalar(
         ScalarNode::LambdaParamRef { .. } | ScalarNode::Literal(_) | ScalarNode::Constant(_) => {
             Some(expr)
         }
-        ScalarNode::BinaryOp {
-            op,
-            left,
-            right,
-            decimal_overflow_policy,
-        } => {
+        ScalarNode::BooleanConnective { op, left, right } => {
             let left = candidate_or_none!(remap_scalar(arena, left, bindings, control)?);
             let right = candidate_or_none!(remap_scalar(arena, right, bindings, control)?);
             Some(arena.intern_observed(
-                ScalarNode::BinaryOp {
-                    op,
-                    left,
-                    right,
-                    decimal_overflow_policy,
-                },
+                ScalarNode::BooleanConnective { op, left, right },
                 value_type,
                 control,
             )?)
-        }
-        ScalarNode::UnaryOp { op, child } => {
-            let child = candidate_or_none!(remap_scalar(arena, child, bindings, control)?);
-            Some(arena.intern_observed(ScalarNode::UnaryOp { op, child }, value_type, control)?)
         }
         ScalarNode::FunctionCall {
             name,
@@ -324,60 +311,6 @@ fn remap_scalar(
                 control,
             )?)
         }
-        ScalarNode::InList {
-            child,
-            list,
-            negated,
-        } => {
-            let child = candidate_or_none!(remap_scalar(arena, child, bindings, control)?);
-            let list = candidate_or_none!(remap_scalar_vec(arena, list, bindings, control)?);
-            Some(arena.intern_observed(
-                ScalarNode::InList {
-                    child,
-                    list,
-                    negated,
-                },
-                value_type,
-                control,
-            )?)
-        }
-        ScalarNode::Between {
-            child,
-            low,
-            high,
-            negated,
-        } => {
-            let child = candidate_or_none!(remap_scalar(arena, child, bindings, control)?);
-            let low = candidate_or_none!(remap_scalar(arena, low, bindings, control)?);
-            let high = candidate_or_none!(remap_scalar(arena, high, bindings, control)?);
-            Some(arena.intern_observed(
-                ScalarNode::Between {
-                    child,
-                    low,
-                    high,
-                    negated,
-                },
-                value_type,
-                control,
-            )?)
-        }
-        ScalarNode::Like {
-            child,
-            pattern,
-            negated,
-        } => {
-            let child = candidate_or_none!(remap_scalar(arena, child, bindings, control)?);
-            let pattern = candidate_or_none!(remap_scalar(arena, pattern, bindings, control)?);
-            Some(arena.intern_observed(
-                ScalarNode::Like {
-                    child,
-                    pattern,
-                    negated,
-                },
-                value_type,
-                control,
-            )?)
-        }
         ScalarNode::Case {
             ieee_float_equality,
             operand,
@@ -401,22 +334,6 @@ fn remap_scalar(
                     operand,
                     when_then,
                     else_expr,
-                },
-                value_type,
-                control,
-            )?)
-        }
-        ScalarNode::IsTruthValue {
-            child,
-            value,
-            negated,
-        } => {
-            let child = candidate_or_none!(remap_scalar(arena, child, bindings, control)?);
-            Some(arena.intern_observed(
-                ScalarNode::IsTruthValue {
-                    child,
-                    value,
-                    negated,
                 },
                 value_type,
                 control,
@@ -594,27 +511,22 @@ mod tests {
     }
 
     fn eq(a: TypedExpr, b: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(a),
-                op: BinOp::Eq,
-                right: novarocks_parser::ast::AstBox::new(b),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-        }
+        crate::common::binary_operator::test_operator(
+            BinOp::Eq,
+            a,
+            b,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn and(a: TypedExpr, b: TypedExpr) -> TypedExpr {
         TypedExpr {
             value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
 
-            kind: ExprKind::BinaryOp {
+            kind: ExprKind::BooleanConnective {
                 left: novarocks_parser::ast::AstBox::new(a),
-                op: BinOp::And,
+                op: crate::common::BooleanOp::And,
                 right: novarocks_parser::ast::AstBox::new(b),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
         }
     }
@@ -822,16 +734,12 @@ mod tests {
         let x_id = col_id(2);
         let scan = scan_opt(&mut arena, &[("a", a_id)]);
         // Build: Project(Scan) with computed item x = a + 1.
-        let computed_expr = TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
-
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(col_ref("a", a_id)),
-                op: BinOp::Add,
-                right: novarocks_parser::ast::AstBox::new(int_lit(1)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-        };
+        let computed_expr = crate::common::binary_operator::test_operator(
+            BinOp::Add,
+            col_ref("a", a_id),
+            int_lit(1),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         let computed_id = crate::planner::optimizer_bridge::scalar::intern_typed(
             &mut arena,
             &computed_expr,
@@ -892,7 +800,7 @@ mod tests {
         }
     }
 
-    // Test 3: AND of a pass-through ref (a = 1) and a computed-expr ref (x = 5)
+    // Test 3: AND of a pass-through ref (a = 1) and a computed-expr ref (x = 1)
     // Expected shape: Filter(Project(Filter(Scan)))
     #[test]
     fn partial_pushdown_through_project() {
@@ -900,16 +808,12 @@ mod tests {
         let a_id = col_id(1);
         let x_id = col_id(2);
         let scan = scan_opt(&mut arena, &[("a", a_id)]);
-        let computed_expr = TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
-
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(col_ref("a", a_id)),
-                op: BinOp::Add,
-                right: novarocks_parser::ast::AstBox::new(int_lit(1)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-        };
+        let computed_expr = crate::common::binary_operator::test_operator(
+            BinOp::Add,
+            col_ref("a", a_id),
+            int_lit(1),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         let passthrough_id = crate::planner::optimizer_bridge::scalar::intern_typed(
             &mut arena,
             &col_ref("a", a_id),
@@ -944,10 +848,9 @@ mod tests {
         );
         let pred = and(
             eq(col_ref("a", a_id), int_lit(1)),
-            eq(col_ref("x", x_id), int_lit(5)),
+            eq(col_ref("x", x_id), int_lit(1)),
         );
         let filter = filter_opt(&mut arena, pred, project);
-
         let rule = PushDownPredicateProject;
         let mut ctx = make_ctx(arena);
         let result = rule.apply(filter, &mut ctx).unwrap();
@@ -956,15 +859,18 @@ mod tests {
         match result {
             RewriteResult::Changed(out) => match &out.op {
                 Operator::LogicalFilter(_) => match &out.children[0].op {
-                    Operator::LogicalProject(_) => match &out.children[0].children[0].op {
-                        Operator::LogicalFilter(_) => {
-                            match &out.children[0].children[0].children[0].op {
-                                Operator::LogicalScan(_) => {}
-                                other => panic!("expected Scan at bottom, got {:?}", other),
+                    Operator::LogicalProject(project) => {
+                        assert_eq!(project.items[1].expr, computed_id);
+                        match &out.children[0].children[0].op {
+                            Operator::LogicalFilter(_) => {
+                                match &out.children[0].children[0].children[0].op {
+                                    Operator::LogicalScan(_) => {}
+                                    other => panic!("expected Scan at bottom, got {:?}", other),
+                                }
                             }
+                            other => panic!("expected Filter under Project, got {:?}", other),
                         }
-                        other => panic!("expected Filter under Project, got {:?}", other),
-                    },
+                    }
                     other => panic!("expected Project under outer Filter, got {:?}", other),
                 },
                 other => panic!("expected outer Filter at top, got {:?}", other),
@@ -978,16 +884,12 @@ mod tests {
         let b = col_ref("b", col_id(2));
         let guard = eq(a, int_lit(3));
         let checked = eq(
-            TypedExpr {
-                value_type: b.value_type.clone(),
-                kind: ExprKind::BinaryOp {
-                    left: novarocks_parser::ast::AstBox::new(int_lit(12)),
-                    op: BinOp::Div,
-                    right: novarocks_parser::ast::AstBox::new(b),
-                    decimal_overflow_policy:
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-                },
-            },
+            crate::common::binary_operator::test_operator(
+                BinOp::Div,
+                int_lit(12),
+                b,
+                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            ),
             int_lit(4),
         );
         for (guard_first, predicate) in [

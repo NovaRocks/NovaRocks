@@ -70,8 +70,9 @@ fn construct(
 fn legacy_and_observed_constructor_preserve_exact_error_precedence() {
     use SemanticParameterValue::*;
     let id = SemanticParameterId::new(0);
+    let zone = TimeZone(crate::TimeZoneKey::parse("UTC").unwrap());
     let mut full: Vec<_> = (0..MAX_SEMANTIC_PARAMETERS as u32)
-        .map(|id| entry(id, AllowThrowException(false)))
+        .map(|id| entry(id, zone.clone()))
         .collect();
     let mut duplicate_full = full.clone();
     duplicate_full.push(entry(
@@ -85,7 +86,12 @@ fn legacy_and_observed_constructor_preserve_exact_error_precedence() {
     let cases = [
         (
             vec![
-                entry(0, AllowThrowException(true)),
+                entry(
+                    0,
+                    SemanticParameterValue::StatementStartUtc(
+                        crate::StatementStartUtc::try_new(1, 0).unwrap(),
+                    ),
+                ),
                 entry(0, TimeZone(crate::TimeZoneKey::parse("UTC").unwrap())),
             ],
             SemanticParameterError::DuplicateId(id),
@@ -147,11 +153,8 @@ fn scoped_raw_values_sparse_ids_and_canonical_zone_identity_are_retained() {
             StatementStartUtc(crate::StatementStartUtc::try_new(i64::MAX, 0).unwrap()),
         ),
         entry(15, TimeZone(original)),
-        entry(9, AllowThrowException(false)),
-        entry(8, AllowThrowException(true)),
-        entry(7, AllowThrowException(false)),
         entry(16, TimeZone(crate::TimeZoneKey::parse("UTC").unwrap())),
-        entry(19, AllowThrowException(true)),
+        entry(19, TimeZone(crate::TimeZoneKey::parse("UTC").unwrap())),
     ];
     let expected = SemanticParameters::try_new(entries.clone()).unwrap();
     let c = Control::default();
@@ -164,7 +167,13 @@ fn scoped_raw_values_sparse_ids_and_canonical_zone_identity_are_retained() {
     assert_eq!(zone.name(), "+08:00");
     assert_eq!(
         output.get(SemanticParameterId::new(19)),
-        Some(&AllowThrowException(true))
+        output.get(SemanticParameterId::new(16))
+    );
+    assert_eq!(
+        output.get(SemanticParameterId::new(0)),
+        Some(&StatementStartUtc(
+            crate::StatementStartUtc::try_new(i64::MAX, 0).unwrap()
+        ))
     );
     let trace = c.trace();
     assert_eq!(trace.first(), Some(&(CompilePhase::Decode, 0)));

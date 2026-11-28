@@ -497,14 +497,17 @@ fn collect_sort_items(items: &[SortItem], max_id: &mut u32) {
 fn collect_expr_column_ids(expr: &TypedExpr, max_id: &mut u32) {
     match &expr.kind {
         ExprKind::ColumnRef { column_id, .. } => collect_column_id(*column_id, max_id),
-        ExprKind::BinaryOp { left, right, .. } => {
+        ExprKind::BooleanConnective { left, right, .. }
+        | ExprKind::Let {
+            initializer: left,
+            body: right,
+            ..
+        } => {
             collect_expr_column_ids(left, max_id);
             collect_expr_column_ids(right, max_id);
         }
-        ExprKind::UnaryOp { expr, .. }
-        | ExprKind::Cast { expr, .. }
+        ExprKind::Cast { expr, .. }
         | ExprKind::IsNull { expr, .. }
-        | ExprKind::IsTruthValue { expr, .. }
         | ExprKind::Nested(expr)
         | ExprKind::Lambda { body: expr, .. }
         | ExprKind::LambdaFunction { body: expr, .. } => collect_expr_column_ids(expr, max_id),
@@ -518,23 +521,6 @@ fn collect_expr_column_ids(expr: &TypedExpr, max_id: &mut u32) {
                 collect_expr_column_ids(arg, max_id);
             }
             collect_sort_items(order_by, max_id);
-        }
-        ExprKind::InList { expr, list, .. } => {
-            collect_expr_column_ids(expr, max_id);
-            for item in list {
-                collect_expr_column_ids(item, max_id);
-            }
-        }
-        ExprKind::Between {
-            expr, low, high, ..
-        } => {
-            collect_expr_column_ids(expr, max_id);
-            collect_expr_column_ids(low, max_id);
-            collect_expr_column_ids(high, max_id);
-        }
-        ExprKind::Like { expr, pattern, .. } => {
-            collect_expr_column_ids(expr, max_id);
-            collect_expr_column_ids(pattern, max_id);
         }
         ExprKind::Case {
             operand,
@@ -567,7 +553,8 @@ fn collect_expr_column_ids(expr: &TypedExpr, max_id: &mut u32) {
             }
             collect_sort_items(order_by, max_id);
         }
-        ExprKind::LambdaParamRef { .. }
+        ExprKind::LocalValue(_)
+        | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)
         | ExprKind::Constant(_)
         | ExprKind::SubqueryPlaceholder { .. } => {}
@@ -1049,30 +1036,18 @@ pub(crate) mod tests {
             }),
             vec![LogicalPlanNode::new(
                 LogicalPlanKind::Filter(PlanFilterNode {
-                    predicate: TypedExpr {
-                        kind: ExprKind::BinaryOp {
-                            left: novarocks_parser::ast::AstBox::new(column_ref(
-                                first_id,
-                                "k",
-                                DataType::Int64,
+                    predicate: crate::common::binary_operator::test_operator(
+                        BinOp::Ge,
+                        column_ref(first_id, "k", DataType::Int64, false),
+                        TypedExpr {
+                            kind: ExprKind::Literal(LiteralValue::Int(0)),
+                            value_type: novarocks_type_contract::FunctionValueType::new(
+                                DataType::Int32,
                                 false,
-                            )),
-                            op: BinOp::Ge,
-                            right: novarocks_parser::ast::AstBox::new(TypedExpr {
-                                kind: ExprKind::Literal(LiteralValue::Int(0)),
-                                value_type: novarocks_type_contract::FunctionValueType::new(
-                                    DataType::Int32,
-                                    false,
-                                ),
-                            }),
-                            decimal_overflow_policy:
-                                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                            ),
                         },
-                        value_type: novarocks_type_contract::FunctionValueType::new(
-                            DataType::Boolean,
-                            false,
-                        ),
-                    },
+                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    ),
                 }),
                 vec![iceberg_scan_plan_with_column_id(first_id)],
                 None,
@@ -1942,19 +1917,12 @@ pub(crate) mod tests {
                 LogicalPlanKind::Join(LogicalJoinNode {
                     naa_author: None,
                     join_type: JoinKind::Inner,
-                    condition: Some(TypedExpr {
-                        kind: ExprKind::BinaryOp {
-                            left: novarocks_parser::ast::AstBox::new(column_expr(1, "k", false)),
-                            op: BinOp::Eq,
-                            right: novarocks_parser::ast::AstBox::new(column_expr(10, "k", false)),
-                            decimal_overflow_policy:
-                                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-                        },
-                        value_type: novarocks_type_contract::FunctionValueType::new(
-                            DataType::Boolean,
-                            false,
-                        ),
-                    }),
+                    condition: Some(crate::common::binary_operator::test_operator(
+                        BinOp::Eq,
+                        column_expr(1, "k", false),
+                        column_expr(10, "k", false),
+                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    )),
                 }),
                 vec![left, right],
                 None,
@@ -1970,19 +1938,12 @@ pub(crate) mod tests {
             LogicalPlanKind::Join(LogicalJoinNode {
                 naa_author: None,
                 join_type: JoinKind::Inner,
-                condition: Some(TypedExpr {
-                    kind: ExprKind::BinaryOp {
-                        left: novarocks_parser::ast::AstBox::new(column_expr(1, "k", false)),
-                        op: BinOp::Eq,
-                        right: novarocks_parser::ast::AstBox::new(column_expr(10, "k", false)),
-                        decimal_overflow_policy:
-                            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-                    },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
-                        DataType::Boolean,
-                        false,
-                    ),
-                }),
+                condition: Some(crate::common::binary_operator::test_operator(
+                    BinOp::Eq,
+                    column_expr(1, "k", false),
+                    column_expr(10, "k", false),
+                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                )),
             }),
             vec![left, right],
             None,
@@ -2022,44 +1983,30 @@ pub(crate) mod tests {
             LogicalPlanKind::Join(LogicalJoinNode {
                 naa_author: None,
                 join_type: JoinKind::Inner,
-                condition: Some(TypedExpr {
-                    kind: ExprKind::BinaryOp {
-                        left: novarocks_parser::ast::AstBox::new(column_expr(1, "k", false)),
-                        op: BinOp::Eq,
-                        right: novarocks_parser::ast::AstBox::new(column_expr(10, "k", false)),
-                        decimal_overflow_policy:
-                            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-                    },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
-                        DataType::Boolean,
-                        false,
-                    ),
-                }),
+                condition: Some(crate::common::binary_operator::test_operator(
+                    BinOp::Eq,
+                    column_expr(1, "k", false),
+                    column_expr(10, "k", false),
+                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                )),
             }),
             vec![left, right],
             None,
         );
         let filter = LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
-                predicate: TypedExpr {
-                    kind: ExprKind::BinaryOp {
-                        left: novarocks_parser::ast::AstBox::new(column_expr(1, "k", false)),
-                        op: BinOp::Gt,
-                        right: novarocks_parser::ast::AstBox::new(TypedExpr {
-                            kind: ExprKind::Literal(LiteralValue::Int(0)),
-                            value_type: novarocks_type_contract::FunctionValueType::new(
-                                DataType::Int64,
-                                false,
-                            ),
-                        }),
-                        decimal_overflow_policy:
-                            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                predicate: crate::common::binary_operator::test_operator(
+                    BinOp::Gt,
+                    column_expr(1, "k", false),
+                    TypedExpr {
+                        kind: ExprKind::Literal(LiteralValue::Int(0)),
+                        value_type: novarocks_type_contract::FunctionValueType::new(
+                            DataType::Int64,
+                            false,
+                        ),
                     },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
-                        DataType::Boolean,
-                        false,
-                    ),
-                },
+                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                ),
             }),
             vec![join],
             None,
@@ -2078,25 +2025,18 @@ pub(crate) mod tests {
         let left_scan = join_base_scan("l", 1, 22);
         let left_filter = LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
-                predicate: TypedExpr {
-                    kind: ExprKind::BinaryOp {
-                        left: novarocks_parser::ast::AstBox::new(column_expr(1, "k", false)),
-                        op: BinOp::Gt,
-                        right: novarocks_parser::ast::AstBox::new(TypedExpr {
-                            kind: ExprKind::Literal(LiteralValue::Int(0)),
-                            value_type: novarocks_type_contract::FunctionValueType::new(
-                                DataType::Int64,
-                                false,
-                            ),
-                        }),
-                        decimal_overflow_policy:
-                            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                predicate: crate::common::binary_operator::test_operator(
+                    BinOp::Gt,
+                    column_expr(1, "k", false),
+                    TypedExpr {
+                        kind: ExprKind::Literal(LiteralValue::Int(0)),
+                        value_type: novarocks_type_contract::FunctionValueType::new(
+                            DataType::Int64,
+                            false,
+                        ),
                     },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
-                        DataType::Boolean,
-                        false,
-                    ),
-                },
+                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                ),
             }),
             vec![left_scan],
             None,
@@ -2107,19 +2047,12 @@ pub(crate) mod tests {
             LogicalPlanKind::Join(LogicalJoinNode {
                 naa_author: None,
                 join_type: JoinKind::Inner,
-                condition: Some(TypedExpr {
-                    kind: ExprKind::BinaryOp {
-                        left: novarocks_parser::ast::AstBox::new(column_expr(1, "k", false)),
-                        op: BinOp::Eq,
-                        right: novarocks_parser::ast::AstBox::new(column_expr(10, "k", false)),
-                        decimal_overflow_policy:
-                            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-                    },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
-                        DataType::Boolean,
-                        false,
-                    ),
-                }),
+                condition: Some(crate::common::binary_operator::test_operator(
+                    BinOp::Eq,
+                    column_expr(1, "k", false),
+                    column_expr(10, "k", false),
+                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                )),
             }),
             vec![left, right],
             None,
@@ -3348,6 +3281,7 @@ pub(crate) mod tests {
 
         let pipeline = query_rewrite_pipeline();
         let mut ctx = RewriteContext::for_query(["FoldConstant".into()]);
+        ctx.set_function_catalog(crate::functions::test_function_catalog_snapshot());
         ctx.set_query_stats_input(
             crate::optimizer::stats_input::OptimizerStatsInput::from_test_table_statistics(
                 &HashMap::new(),
@@ -3551,7 +3485,12 @@ pub(crate) mod tests {
                     refs.insert(*column_id);
                 }
             }
-            ExprKind::BinaryOp { left, right, .. } => {
+            ExprKind::BooleanConnective { left, right, .. }
+            | ExprKind::Let {
+                initializer: left,
+                body: right,
+                ..
+            } => {
                 collect_column_refs(left, refs);
                 collect_column_refs(right, refs);
             }
@@ -3567,9 +3506,7 @@ pub(crate) mod tests {
             }
             ExprKind::Cast { expr, .. }
             | ExprKind::IsNull { expr, .. }
-            | ExprKind::UnaryOp { expr, .. }
-            | ExprKind::Nested(expr)
-            | ExprKind::IsTruthValue { expr, .. } => collect_column_refs(expr, refs),
+            | ExprKind::Nested(expr) => collect_column_refs(expr, refs),
             ExprKind::Case {
                 operand,
                 when_then,
@@ -3586,23 +3523,6 @@ pub(crate) mod tests {
                 if let Some(else_expr) = else_expr {
                     collect_column_refs(else_expr, refs);
                 }
-            }
-            ExprKind::InList { expr, list, .. } => {
-                collect_column_refs(expr, refs);
-                for item in list {
-                    collect_column_refs(item, refs);
-                }
-            }
-            ExprKind::Between {
-                expr, low, high, ..
-            } => {
-                collect_column_refs(expr, refs);
-                collect_column_refs(low, refs);
-                collect_column_refs(high, refs);
-            }
-            ExprKind::Like { expr, pattern, .. } => {
-                collect_column_refs(expr, refs);
-                collect_column_refs(pattern, refs);
             }
             ExprKind::WindowCall {
                 args,
@@ -3623,7 +3543,8 @@ pub(crate) mod tests {
             ExprKind::LambdaFunction { body, .. } | ExprKind::Lambda { body, .. } => {
                 collect_column_refs(body, refs);
             }
-            ExprKind::LambdaParamRef { .. }
+            ExprKind::LocalValue(_)
+            | ExprKind::LambdaParamRef { .. }
             | ExprKind::Literal(_)
             | ExprKind::Constant(_)
             | ExprKind::SubqueryPlaceholder { .. } => {}

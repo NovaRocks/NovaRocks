@@ -18,7 +18,7 @@
 use super::*;
 use crate::binding::SqlFunctionBinding;
 use crate::column_id::ColumnId;
-use crate::common::{JoinKind, LiteralValue, OutputColumn};
+use crate::common::{BinOp, JoinKind, LiteralValue, OutputColumn};
 use crate::optimizer::operator::{
     Operator, PhysicalNestLoopJoinOp, ProjectOp, ScalarProjectItem, ValuesOp,
 };
@@ -39,19 +39,7 @@ fn literal(arena: &mut ScalarArena, value: LiteralValue, ty: FunctionValueType) 
 }
 
 fn add(arena: &mut ScalarArena, left: ScalarId, right: ScalarId) -> ScalarId {
-    let ty = FunctionValueType::new(
-        DataType::Float64,
-        arena.nullable(left) || arena.nullable(right),
-    );
-    arena.intern(
-        ScalarNode::BinaryOp {
-            op: BinOp::Add,
-            left,
-            right,
-            decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-        },
-        ty,
-    )
+    arena.test_intern_operator(BinOp::Add, left, right, DecimalOverflowPolicy::OutputNull)
 }
 
 #[test]
@@ -67,15 +55,8 @@ fn truth_reader_and_value_reader_share_an_exact_nullable_boolean() {
         2,
         FunctionValueType::new(DataType::Float64, true),
     );
-    let common = arena.intern(
-        ScalarNode::BinaryOp {
-            op: BinOp::Gt,
-            left,
-            right,
-            decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-        },
-        FunctionValueType::new(DataType::Boolean, true),
-    );
+    let common =
+        arena.test_intern_operator(BinOp::Gt, left, right, DecimalOverflowPolicy::OutputNull);
 
     let sites = UseSites::inspect(
         &arena,
@@ -120,17 +101,21 @@ fn one_guarded_use_refuses_a_definition_wide_replacement() {
         },
         float,
     );
-    let sites = UseSites::inspect(
-        &arena,
-        [
-            UseRoot::value(common),
-            UseRoot::value(common),
-            UseRoot::value(case),
-        ],
-        test_optimizer_control(),
-    )
-    .unwrap();
-    assert!(!sites.candidates(&arena).contains(&common));
+    let comparison =
+        arena.test_intern_operator(BinOp::Eq, left, common, DecimalOverflowPolicy::OutputNull);
+    for guarded in [case, comparison] {
+        let sites = UseSites::inspect(
+            &arena,
+            [
+                UseRoot::value(common),
+                UseRoot::value(common),
+                UseRoot::value(guarded),
+            ],
+            test_optimizer_control(),
+        )
+        .unwrap();
+        assert!(!sites.candidates(&arena).contains(&common));
+    }
 }
 
 fn call(arena: &mut ScalarArena, name: &str, args: Vec<ScalarId>) -> ScalarId {
@@ -419,11 +404,10 @@ fn flattened_boolean_syntax_does_not_supply_another_runtime_use() {
     let third = column(&mut arena, 3, boolean.clone());
     let and = |arena: &mut ScalarArena, left, right| {
         arena.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::And,
+            ScalarNode::BooleanConnective {
+                op: BooleanOp::And,
                 left,
                 right,
-                decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
             },
             boolean.clone(),
         )

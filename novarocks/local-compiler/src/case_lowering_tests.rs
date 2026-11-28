@@ -179,6 +179,9 @@ fn original_request_sources(
             .arguments
             .iter()
             .map(|argument| match argument {
+                FunctionArgument::CandidateGroup { .. } => {
+                    panic!("CASE fixture has scalar branches")
+                }
                 FunctionArgument::Value {
                     value_type,
                     constant,
@@ -417,7 +420,7 @@ fn fixture(
     let flag_reference = if matches!(form, Form::Searched) || matches!(mode, Mode::IfArgument) {
         Some(
             builder
-                .fixture_definition(NodeId::new(0), boolean.clone(), ExprKind::Value(flag_value))
+                .fixture_definition(NodeId::new(0), boolean.clone(), ExprKind::input(flag_value))
                 .unwrap(),
         )
     } else {
@@ -428,7 +431,7 @@ fn fixture(
             .fixture_definition(
                 NodeId::new(0),
                 ty.clone(),
-                ExprKind::Value(operand_value.unwrap()),
+                ExprKind::input(operand_value.unwrap()),
             )
             .unwrap();
         let values = if matches!(form, Form::SimpleInteger) {
@@ -513,13 +516,13 @@ fn fixture(
             let first = call(
                 &mut builder,
                 &mut authors,
-                author(functions, "rand", vec![], ControlShape::Eager),
+                author(functions, "rand", vec![], ControlShape::OrderedNull),
                 vec![],
             );
             let second = call(
                 &mut builder,
                 &mut authors,
-                author(functions, "rand", vec![], ControlShape::Eager),
+                author(functions, "rand", vec![], ControlShape::OrderedNull),
                 vec![],
             );
             let ty = FunctionValueType::new(DataType::Float64, true);
@@ -542,7 +545,7 @@ fn fixture(
                 .fixture_definition(
                     NodeId::new(0),
                     decimal.clone(),
-                    ExprKind::Value(decimal_value.unwrap()),
+                    ExprKind::input(decimal_value.unwrap()),
                 )
                 .unwrap();
             let integer = FunctionValueType::new(DataType::Int32, false);
@@ -567,7 +570,7 @@ fn fixture(
                     argument(decimal.clone(), None),
                     argument(integer, Some(digit)),
                 ],
-                ControlShape::Eager,
+                ControlShape::OrderedNull,
             );
             let result_type = round.result();
             let rounded = call(&mut builder, &mut authors, round, vec![value, digits]);
@@ -1046,21 +1049,17 @@ fn searched_and_simple_case_keep_ordered_children_flags_root_types_and_demands()
                     }
                     let position = ordinal - usize::from(simple);
                     let (demand, guard) = if position == 4 {
-                        (parent_demand, GuardKind::CaseElse)
+                        (EvaluationDemand::Value, GuardKind::CaseElse)
                     } else if position.is_multiple_of(2) {
                         (
-                            if simple {
-                                EvaluationDemand::Value
-                            } else {
-                                EvaluationDemand::TruthOnly
-                            },
+                            EvaluationDemand::Value,
                             GuardKind::CaseWhen {
                                 arm: (position / 2) as u32,
                             },
                         )
                     } else {
                         (
-                            parent_demand,
+                            EvaluationDemand::Value,
                             GuardKind::CaseThen {
                                 arm: (position / 2) as u32,
                             },

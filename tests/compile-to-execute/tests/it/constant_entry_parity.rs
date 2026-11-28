@@ -85,7 +85,6 @@ enum Family {
     Operator(OperatorFunction),
     And,
     Or,
-    Not,
     Carrier,
     Call(&'static str),
 }
@@ -98,7 +97,6 @@ impl Family {
             }
             Self::And => matches!(kind, StaticExprKind::NaryAnd { .. }),
             Self::Or => matches!(kind, StaticExprKind::NaryOr { .. }),
-            Self::Not => matches!(kind, StaticExprKind::Not(_)),
             Self::Carrier => matches!(
                 kind,
                 StaticExprKind::PreparedCast {
@@ -402,6 +400,34 @@ fn decimal(value: Option<i128>, precision: u8, scale: i8) -> ArrayRef {
 }
 
 #[test]
+fn constant_entry_static_strict_argument_can_decide_a_late_null() {
+    let functions = shared_installed_builtin_owner_catalogue();
+    let fixture = Fixture::compile(
+        "10 / 0 = CAST(NULL AS INTEGER)",
+        Family::Constant,
+        "",
+        &functions,
+    );
+    fixture.assert_both(
+        &functions,
+        FoldOutcome::Folded,
+        Expected::Value(boolean(None)),
+    );
+
+    let fixture = Fixture::compile(
+        "concat_ws(',', CAST(NULL AS VARCHAR), 'kept')",
+        Family::Call("builtin.scalar/concat_ws/v1"),
+        "",
+        &functions,
+    );
+    fixture.assert_both(
+        &functions,
+        FoldOutcome::Folded,
+        Expected::Value(text("kept")),
+    );
+}
+
+#[test]
 fn constant_entry_every_family_matches_real_noop_sql_constant_root() {
     let functions = shared_installed_builtin_owner_catalogue();
     metadata_cv_source_cross_entry(&functions, false);
@@ -433,7 +459,12 @@ fn constant_entry_every_family_matches_real_noop_sql_constant_root() {
         ),
         ("FALSE AND TRUE", Family::And, false, boolean(Some(false))),
         ("TRUE OR FALSE", Family::Or, false, boolean(Some(true))),
-        ("NOT TRUE", Family::Not, false, boolean(Some(false))),
+        (
+            "NOT TRUE",
+            Family::Operator(OperatorFunction::BooleanNot),
+            false,
+            boolean(Some(false)),
+        ),
         (
             "CAST(42 AS TINYINT)",
             Family::Carrier,
@@ -536,7 +567,7 @@ fn constant_entry_every_family_matches_real_noop_sql_constant_root() {
         ),
         (
             "NOT CAST(NULL AS BOOLEAN)",
-            Family::Not,
+            Family::Constant,
             true,
             FoldOutcome::Folded,
             boolean(None),

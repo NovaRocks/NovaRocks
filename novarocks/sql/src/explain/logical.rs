@@ -23,9 +23,7 @@ use arrow::datatypes::DataType;
 
 use super::completed::{ExplainRenderBudget, ExplainRenderOutput, RenderDiagnostic};
 use super::{ExplainLevel, PlanNodeExplainStage};
-use crate::analysis::{
-    BinOp, ExprKind, JoinKind, LiteralValue, ProjectItem, SortItem, TypedExpr, UnOp,
-};
+use crate::analysis::{ExprKind, JoinKind, LiteralValue, ProjectItem, SortItem, TypedExpr};
 use crate::common::ApplyKind;
 use crate::common::negation::{typed_operand, typed_operand_has_lower_precedence, write_negation};
 use crate::planner::logical::{LogicalPlanKind, LogicalPlanNode};
@@ -661,7 +659,18 @@ fn expression(
         return Err(fmt::Error);
     }
     let next = depth + 1;
-    if let Some((operator, operands)) = crate::common::binary_operator::typed_operands(expr) {
+    if let Some((operator, mut operands)) = crate::common::binary_operator::typed_operands(expr) {
+        if matches!(
+            operator,
+            novarocks_type_contract::OperatorFunction::Equal
+                | novarocks_type_contract::OperatorFunction::Identical
+        ) && matches!(
+            operands[0].kind,
+            ExprKind::Literal(_) | ExprKind::Constant(_)
+        ) && matches!(operands[1].kind, ExprKind::ColumnRef { .. })
+        {
+            operands.swap(0, 1);
+        }
         for (ordinal, operand) in operands.into_iter().enumerate() {
             if ordinal == 1 {
                 write!(out, " {} ", operator.sql())?;
@@ -676,6 +685,11 @@ fn expression(
             }
         }
         return Ok(());
+    }
+    if let Some(operand) = crate::common::negation::typed_boolean_operand(expr) {
+        out.write_str("NOT (")?;
+        expression(out, operand, next, diagnostic)?;
+        return out.write_str(")");
     }
     if let Some(operand) = typed_operand(expr) {
         let needs_parentheses = typed_operand_has_lower_precedence(operand)
@@ -693,6 +707,18 @@ fn expression(
             }
             out.write_str(column)
         }
+        ExprKind::Let {
+            binding,
+            initializer,
+            body,
+        } => {
+            write!(out, "LET v{} = ", binding.0)?;
+            expression(out, initializer, next, diagnostic)?;
+            out.write_str(" IN (")?;
+            expression(out, body, next, diagnostic)?;
+            out.write_str(")")
+        }
+        ExprKind::LocalValue(binding) => write!(out, "v{}", binding.0),
         ExprKind::LambdaParamRef { name, .. } => out.write_str(name),
         ExprKind::Constant(value) => match diagnostic {
             Some(diagnostic) => diagnostic.constant(value, out),
@@ -714,42 +740,10 @@ fn expression(
                 out.write_str("'")
             }
         },
-        ExprKind::BinaryOp {
-            left, op, right, ..
-        } => {
-            let op_str = match op {
-                BinOp::Add => "+",
-                BinOp::Sub => "-",
-                BinOp::Mul => "*",
-                BinOp::Div => "/",
-                BinOp::Mod => "%",
-                BinOp::Eq => "=",
-                BinOp::Ne => "!=",
-                BinOp::Lt => "<",
-                BinOp::Le => "<=",
-                BinOp::Gt => ">",
-                BinOp::Ge => ">=",
-                BinOp::EqForNull => "<=>",
-                BinOp::And => "AND",
-                BinOp::Or => "OR",
-            };
-            let (left, right) = if matches!(op, BinOp::Eq | BinOp::EqForNull)
-                && matches!(left.kind, ExprKind::Literal(_) | ExprKind::Constant(_))
-                && matches!(right.kind, ExprKind::ColumnRef { .. })
-            {
-                (right.as_ref(), left.as_ref())
-            } else {
-                (left.as_ref(), right.as_ref())
-            };
+        ExprKind::BooleanConnective { left, op, right } => {
             expression(out, left, next, diagnostic)?;
-            write!(out, " {op_str} ")?;
+            write!(out, " {} ", op.sql())?;
             expression(out, right, next, diagnostic)
-        }
-        ExprKind::UnaryOp { op, expr } => {
-            out.write_str(match op {
-                UnOp::Not => "NOT ",
-            })?;
-            expression(out, expr, next, diagnostic)
         }
         ExprKind::FunctionCall {
             name,
@@ -809,54 +803,6 @@ fn expression(
         ExprKind::IsNull { expr, negated } => {
             expression(out, expr, next, diagnostic)?;
             out.write_str(if *negated { " IS NOT NULL" } else { " IS NULL" })
-        }
-        ExprKind::IsTruthValue {
-            expr,
-            value,
-            negated,
-        } => {
-            expression(out, expr, next, diagnostic)?;
-            write!(
-                out,
-                " IS{} {}",
-                if *negated { " NOT" } else { "" },
-                if *value { "TRUE" } else { "FALSE" }
-            )
-        }
-        ExprKind::InList {
-            expr,
-            list,
-            negated,
-        } => {
-            expression(out, expr, next, diagnostic)?;
-            out.write_str(if *negated { " NOT IN (" } else { " IN (" })?;
-            expressions(out, list, ", ", next, diagnostic)?;
-            out.write_char(')')
-        }
-        ExprKind::Between {
-            expr,
-            low,
-            high,
-            negated,
-        } => {
-            expression(out, expr, next, diagnostic)?;
-            out.write_str(if *negated {
-                " NOT BETWEEN "
-            } else {
-                " BETWEEN "
-            })?;
-            expression(out, low, next, diagnostic)?;
-            out.write_str(" AND ")?;
-            expression(out, high, next, diagnostic)
-        }
-        ExprKind::Like {
-            expr,
-            pattern,
-            negated,
-        } => {
-            expression(out, expr, next, diagnostic)?;
-            out.write_str(if *negated { " NOT LIKE " } else { " LIKE " })?;
-            expression(out, pattern, next, diagnostic)
         }
         ExprKind::Case {
             operand,
@@ -955,14 +901,13 @@ fn validate_expression_depth(expr: &TypedExpr, depth: usize, visited: &mut usize
     *visited += 1;
     let next = depth + 1;
     match &expr.kind {
-        ExprKind::BinaryOp { left, right, .. } => {
+        ExprKind::BooleanConnective { left, right, .. } => {
             validate_expression_depth(left, next, visited)?;
             validate_expression_depth(right, next, visited)?;
         }
-        ExprKind::UnaryOp { expr, .. }
-        | ExprKind::IsNull { expr, .. }
-        | ExprKind::IsTruthValue { expr, .. }
-        | ExprKind::Nested(expr) => validate_expression_depth(expr, next, visited)?,
+        ExprKind::IsNull { expr, .. } | ExprKind::Nested(expr) => {
+            validate_expression_depth(expr, next, visited)?
+        }
         ExprKind::Cast { expr, target, .. } => {
             validate_type_depth(target, 0)?;
             validate_expression_depth(expr, next, visited)?;
@@ -976,23 +921,6 @@ fn validate_expression_depth(expr: &TypedExpr, depth: usize, visited: &mut usize
         }
         ExprKind::LambdaFunction { body, .. } | ExprKind::Lambda { body, .. } => {
             validate_expression_depth(body, next, visited)?
-        }
-        ExprKind::InList { expr, list, .. } => {
-            validate_expression_depth(expr, next, visited)?;
-            for expr in list {
-                validate_expression_depth(expr, next, visited)?;
-            }
-        }
-        ExprKind::Between {
-            expr, low, high, ..
-        } => {
-            validate_expression_depth(expr, next, visited)?;
-            validate_expression_depth(low, next, visited)?;
-            validate_expression_depth(high, next, visited)?;
-        }
-        ExprKind::Like { expr, pattern, .. } => {
-            validate_expression_depth(expr, next, visited)?;
-            validate_expression_depth(pattern, next, visited)?;
         }
         ExprKind::Case {
             operand,

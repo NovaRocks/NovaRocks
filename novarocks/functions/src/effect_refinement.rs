@@ -33,6 +33,10 @@ pub const MAX_CALL_EFFECT_ARGUMENTS: usize = 4096;
 #[derive(Clone, Copy, Debug)]
 pub enum CallArgumentUses<'a> {
     SelectedChannels(&'a [Option<novarocks_type_contract::ExpressionUseId>]),
+    CandidateGroup {
+        probe: novarocks_type_contract::ExpressionUseId,
+        candidates: &'a [novarocks_type_contract::ExpressionUseId],
+    },
     TemporalSources {
         facts: &'a novarocks_type_contract::TemporalSourceFacts,
         channels: &'a [crate::TemporalSourceChannel<'a>],
@@ -53,6 +57,16 @@ impl CallArgumentUses<'_> {
             (Self::SelectedChannels(left), Self::SelectedChannels(right)) => {
                 std::ptr::eq(left, right)
             }
+            (
+                Self::CandidateGroup {
+                    probe: left,
+                    candidates: lc,
+                },
+                Self::CandidateGroup {
+                    probe: right,
+                    candidates: rc,
+                },
+            ) => left == right && std::ptr::eq(lc, rc),
             (
                 Self::TemporalSources {
                     facts: left,
@@ -212,6 +226,12 @@ impl<E: Error> fmt::Display for CallEffectRefinementError<E> {
 }
 impl<E: Error> Error for CallEffectRefinementError<E> {}
 
+impl<E: Error> From<EffectContractError> for CallEffectRefinementError<E> {
+    fn from(error: EffectContractError) -> Self {
+        Self::Contract(error)
+    }
+}
+
 /// Recompute local call effects from the exact implementation. A BE compares
 /// this result with frozen call facts, rather than trusting a FE never-fails bit.
 pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
@@ -241,6 +261,14 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
         }
         let selected_shape = match input.argument_uses {
             CallArgumentUses::SelectedChannels(uses) => uses.len() == input.request.arguments.len(),
+            CallArgumentUses::CandidateGroup { candidates, .. } => {
+                input.kind == FunctionKind::Scalar
+                    && matches!(
+                        input.request.arguments,
+                        [crate::FunctionArgument::Value { .. }, crate::FunctionArgument::CandidateGroup { members, .. }]
+                            if !members.is_empty() && members.len() == candidates.len()
+                    )
+            }
             CallArgumentUses::TemporalSources { facts, channels } => {
                 input.kind == FunctionKind::Scalar
                     && facts.validate().is_ok()
@@ -293,6 +321,7 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
         validate_input_types(input, &mut work)?;
         let merge_state = match input.argument_uses {
             CallArgumentUses::SelectedChannels(_)
+            | CallArgumentUses::CandidateGroup { .. }
             | CallArgumentUses::TemporalSources { .. }
             | CallArgumentUses::MaterializedInput { .. } => None,
             CallArgumentUses::AggregateMerge {
@@ -319,8 +348,12 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
         let declaration = owner
             .declaration(input.function_id, input.selected)
             .map_err(CallEffectRefinementError::Owner)?;
+        declaration.validate_observed(input.kind, || {
+            work.step().map_err(CallEffectRefinementError::Control)
+        })?;
         declaration
-            .validate(input.kind)
+            .null_behavior
+            .validate_arity(input.request.logical_argument_count)
             .map_err(CallEffectRefinementError::Contract)?;
         let selected_control = owner
             .selected_argument_control_observed(
@@ -387,9 +420,10 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                 if matches!(
                     declaration.argument_control,
                     novarocks_type_contract::ArgumentControl::TemporalSource(_)
+                        | novarocks_type_contract::ArgumentControl::CandidateGroup
                 ) {
                     return Err(CallEffectRefinementError::InvalidInput(
-                        "temporal source fact is absent",
+                        "call requires its exact source argument protocol",
                     ));
                 }
                 for use_id in uses {
@@ -404,6 +438,16 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                             "call argument demand differs from its exact owner control",
                         ));
                     }
+                    work.step().map_err(CallEffectRefinementError::Control)?;
+                }
+            }
+            CallArgumentUses::CandidateGroup { candidates, .. } => {
+                if selected_control != novarocks_type_contract::ArgumentControl::CandidateGroup {
+                    return Err(CallEffectRefinementError::InvalidInput(
+                        "candidate group differs from its exact owner control",
+                    ));
+                }
+                for _ in candidates {
                     work.step().map_err(CallEffectRefinementError::Control)?;
                 }
             }
@@ -607,6 +651,27 @@ fn validate_input_types<E: Error>(
                     return Err(CallEffectRefinementError::InvalidInput(
                         "call value argument differs from its already-coerced selected domain",
                     ));
+                }
+            }
+            (
+                FunctionArgument::CandidateGroup {
+                    element_type,
+                    members,
+                },
+                FunctionArgumentType::CandidateGroup {
+                    element_type: selected_element,
+                },
+            ) => {
+                validate(element_type, work)?;
+                validate(selected_element, work)?;
+                if !exact(element_type, selected_element, work)? {
+                    return Err(CallEffectRefinementError::InvalidInput(
+                        "candidate group differs from its exact selected domain",
+                    ));
+                }
+                for member in members {
+                    work.step().map_err(CallEffectRefinementError::Control)?;
+                    validate(&member.value_type, work)?;
                 }
             }
             (
@@ -849,8 +914,8 @@ impl ScopedExpressionEffects {
             ..self
         })
     }
-    /// The complete typed ScalarInvocationV1 specialization is the ONE source
-    /// of this own capability. It never changes row-error or NULL behavior.
+    /// A typed preparation attaches this capability when its selected owner
+    /// performs operations that can raise Data for the whole invocation.
     pub(crate) const fn with_invocation_data_capability(mut self) -> Self {
         self.effects.may_raise_invocation_data = true;
         self
@@ -957,7 +1022,7 @@ mod tests {
                     argument_control: ArgumentControl::Eager,
                     instance_state: FunctionInstanceState::None,
                     observable_effects: ObservableEffects::NONE,
-                    environment_dependencies: vec![SemanticParameterKey::AllowThrowException]
+                    environment_dependencies: vec![SemanticParameterKey::StatementStartUtc]
                         .into_boxed_slice(),
                 },
                 calls: AtomicUsize::new(0),
@@ -1002,7 +1067,7 @@ mod tests {
                 .into());
             }
             let reference = input.environment[0];
-            let Some(SemanticParameterValue::AllowThrowException(strict)) =
+            let Some(SemanticParameterValue::StatementStartUtc(strict)) =
                 input.parameters.get(reference.id)
             else {
                 return Err(FunctionBindingError::InvalidBinding(
@@ -1012,13 +1077,13 @@ mod tests {
             };
             Ok(CallEffects {
                 value_stability: self.declaration.value_stability,
-                own_row_error: if *strict {
+                own_row_error: if strict.seconds() != 0 {
                     FunctionIntrinsicRowError::MayRaise
                 } else {
                     FunctionIntrinsicRowError::NoRowError
                 },
                 failure_behavior: self.declaration.failure_behavior,
-                null_behavior: self.declaration.null_behavior,
+                null_behavior: self.declaration.null_behavior.clone(),
                 argument_control: self.declaration.argument_control,
                 instance_state: self.declaration.instance_state,
                 observable_effects: self.declaration.observable_effects,
@@ -1063,11 +1128,13 @@ mod tests {
         }];
         let environment = [SemanticParameterRef {
             id: SemanticParameterId::new(u32::MAX),
-            expected_key: SemanticParameterKey::AllowThrowException,
+            expected_key: SemanticParameterKey::StatementStartUtc,
         }];
         let parameters = SemanticParameters::try_new([(
             environment[0].id,
-            SemanticParameterValue::AllowThrowException(true),
+            SemanticParameterValue::StatementStartUtc(
+                novarocks_type_contract::StatementStartUtc::try_new(1, 0).unwrap(),
+            ),
         )])
         .unwrap();
         let argument_uses = [Some(novarocks_type_contract::ExpressionUseId::new(1))];
@@ -1320,7 +1387,9 @@ mod tests {
         }
         let relaxed = SemanticParameters::try_new([(
             environment[0].id,
-            SemanticParameterValue::AllowThrowException(false),
+            SemanticParameterValue::StatementStartUtc(
+                novarocks_type_contract::StatementStartUtc::try_new(0, 0).unwrap(),
+            ),
         )])
         .unwrap();
         let relaxed_input = CallEffectInput {
@@ -1414,7 +1483,8 @@ mod tests {
     }
     #[test]
     fn same_key_in_two_lexical_refs_is_not_one_call_environment() {
-        let owner = Owner::new();
+        let mut owner = Owner::new();
+        owner.declaration.environment_dependencies = Box::new([SemanticParameterKey::TimeZone]);
         let id = FunctionId::try_new("fixture/effect").unwrap();
         let selected = selected();
         let args = [FunctionArgument::Value {
@@ -1427,21 +1497,25 @@ mod tests {
         let environment = [
             SemanticParameterRef {
                 id: SemanticParameterId::new(1),
-                expected_key: SemanticParameterKey::AllowThrowException,
+                expected_key: SemanticParameterKey::TimeZone,
             },
             SemanticParameterRef {
                 id: SemanticParameterId::new(2),
-                expected_key: SemanticParameterKey::AllowThrowException,
+                expected_key: SemanticParameterKey::TimeZone,
             },
         ];
         let parameters = SemanticParameters::try_new([
             (
                 environment[0].id,
-                SemanticParameterValue::AllowThrowException(true),
+                SemanticParameterValue::TimeZone(
+                    novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                ),
             ),
             (
                 environment[1].id,
-                SemanticParameterValue::AllowThrowException(false),
+                SemanticParameterValue::TimeZone(
+                    novarocks_type_contract::TimeZoneKey::parse("Asia/Shanghai").unwrap(),
+                ),
             ),
         ])
         .unwrap();
@@ -1467,7 +1541,12 @@ mod tests {
             decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
             proof_scope: CallProofScope::Unconditional,
         };
-        assert!(refine_call_effects(&owner, input, &Control(false)).is_err());
+        assert!(matches!(
+            refine_call_effects(&owner, input, &Control(false)),
+            Err(CallEffectRefinementError::InvalidInput(
+                "call effect environment is not an exact frozen declared dependency",
+            ))
+        ));
         assert_eq!(owner.calls.load(Ordering::Relaxed), 0);
     }
 
@@ -1500,11 +1579,13 @@ mod tests {
         }];
         let environment = [SemanticParameterRef {
             id: SemanticParameterId::new(1),
-            expected_key: SemanticParameterKey::AllowThrowException,
+            expected_key: SemanticParameterKey::StatementStartUtc,
         }];
         let parameters = SemanticParameters::try_new([(
             environment[0].id,
-            SemanticParameterValue::AllowThrowException(true),
+            SemanticParameterValue::StatementStartUtc(
+                novarocks_type_contract::StatementStartUtc::try_new(1, 0).unwrap(),
+            ),
         )])
         .unwrap();
         let uses = [Some(novarocks_type_contract::ExpressionUseId::new(1))];

@@ -189,7 +189,7 @@ impl Owner {
             value_stability: declaration.value_stability,
             own_row_error: declaration.own_row_error,
             failure_behavior: declaration.failure_behavior,
-            null_behavior: declaration.null_behavior,
+            null_behavior: declaration.null_behavior.clone(),
             argument_control: declaration.argument_control,
             instance_state: declaration.instance_state,
             observable_effects: declaration.observable_effects,
@@ -331,7 +331,10 @@ impl<'owner> Call<'owner> {
                     value_type: value_type.clone(),
                     constant: None,
                 },
-                FunctionArgumentType::Lambda { .. } => unreachable!("typed fixture uses values"),
+                FunctionArgumentType::Lambda { .. }
+                | FunctionArgumentType::CandidateGroup { .. } => {
+                    unreachable!("typed fixture uses ordinary values")
+                }
             })
             .collect();
         Self {
@@ -1609,7 +1612,7 @@ fn c02_p1_preparation_by_domains_follow_the_same_registered_owner_use_point() {
                     value_stability: declaration.value_stability,
                     own_row_error: declaration.own_row_error,
                     failure_behavior: declaration.failure_behavior,
-                    null_behavior: declaration.null_behavior,
+                    null_behavior: declaration.null_behavior.clone(),
                     argument_control: declaration.argument_control,
                     instance_state: declaration.instance_state,
                     observable_effects: declaration.observable_effects,

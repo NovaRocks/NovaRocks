@@ -190,7 +190,7 @@ impl Owner {
             value_stability: self.declaration.value_stability,
             own_row_error: self.declaration.own_row_error,
             failure_behavior: self.declaration.failure_behavior,
-            null_behavior: self.declaration.null_behavior,
+            null_behavior: self.declaration.null_behavior.clone(),
             argument_control: self.declaration.argument_control,
             instance_state: self.declaration.instance_state,
             observable_effects: self.declaration.observable_effects,
@@ -373,8 +373,9 @@ fn argument_summary(input: CallEffectInput<'_>) -> ScopedExpressionEffects {
                 | crate::CallArgumentUses::MaterializedInput { .. } => {
                     panic!("scalar fixture has aggregate merge channels")
                 }
-                crate::CallArgumentUses::TemporalSources { .. } => {
-                    panic!("eager scalar fixture has temporal source channels")
+                crate::CallArgumentUses::TemporalSources { .. }
+                | crate::CallArgumentUses::CandidateGroup { .. } => {
+                    panic!("eager scalar fixture has dedicated source channels")
                 }
             },
             ..input.context.expression().unwrap()
@@ -501,7 +502,7 @@ fn every_frozen_effect_field_and_environment_reference_is_compared_before_prepar
             facts.environment[0].id = SemanticParameterId::new(8)
         }),
         ("environment key", |facts| {
-            facts.environment[0].expected_key = SemanticParameterKey::AllowThrowException
+            facts.environment[0].expected_key = SemanticParameterKey::StatementStartUtc
         }),
         ("environment additional", |facts| {
             facts.environment = Box::from([facts.environment[0], facts.environment[0]])

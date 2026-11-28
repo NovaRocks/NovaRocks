@@ -984,10 +984,20 @@ impl ExprText<'_> {
             formatter.write_str("(")?;
         }
         match &node.kind {
-            ExprKind::Value(value) => self
+            ExprKind::Value(novarocks_expression_contract::ValueAddress::Input(value)) => self
                 .context
                 .value_name(self.fragment.id(), *value)
                 .fmt(formatter),
+            ExprKind::Value(novarocks_expression_contract::ValueAddress::Local(binder)) => {
+                write!(formatter, "local{}", binder.get())
+            }
+            ExprKind::Let { value, body } => write!(
+                formatter,
+                "let(local{} = {}, {})",
+                node.id.get(),
+                inner(*value),
+                inner(*body)
+            ),
             ExprKind::Constant(reference) => match &self.context.diagnostic {
                 Some(diagnostic) => {
                     diagnostic.plan_constant(self.context.plan, *reference, &node.ty, formatter)
@@ -1001,21 +1011,7 @@ impl ExprText<'_> {
             },
             ExprKind::LambdaParameter { ordinal, .. } => write!(formatter, "arg{ordinal}"),
             ExprKind::Lambda { body, .. } => write!(formatter, "-> {}", inner(*body)),
-            ExprKind::Unary { op, expr } => {
-                use novarocks_expression_contract::UnaryOperator;
-                match op {
-                    UnaryOperator::Not => write!(formatter, "NOT {}", operand(*expr)),
-                }
-            }
-            ExprKind::Binary {
-                left, op, right, ..
-            } => write!(
-                formatter,
-                "{} {} {}",
-                operand(*left),
-                binary_operator_text(*op),
-                operand(*right)
-            ),
+
             ExprKind::Conjunction { args } => {
                 write_joined(formatter, args, " AND ", |arg| inner(*arg))
             }
@@ -1037,58 +1033,9 @@ impl ExprText<'_> {
                 operand(*expr),
                 if *negated { "NOT " } else { "" }
             ),
-            ExprKind::IsTruthValue {
-                expr,
-                value,
-                negated,
-            } => write!(
-                formatter,
-                "{} IS {}{}",
-                operand(*expr),
-                if *negated { "NOT " } else { "" },
-                if *value { "TRUE" } else { "FALSE" }
-            ),
             ExprKind::Cast { expr, target, .. } => {
                 write!(formatter, "CAST({} AS {target})", inner(*expr))
             }
-            ExprKind::InList {
-                expr,
-                list,
-                negated,
-            } => {
-                write!(
-                    formatter,
-                    "{} {}IN (",
-                    operand(*expr),
-                    if *negated { "NOT " } else { "" }
-                )?;
-                write_joined(formatter, list, ", ", |item| inner(*item))?;
-                write!(formatter, ")")
-            }
-            ExprKind::Between {
-                expr,
-                low,
-                high,
-                negated,
-            } => write!(
-                formatter,
-                "{} {}BETWEEN {} AND {}",
-                operand(*expr),
-                if *negated { "NOT " } else { "" },
-                operand(*low),
-                operand(*high)
-            ),
-            ExprKind::Like {
-                expr,
-                pattern,
-                negated,
-            } => write!(
-                formatter,
-                "{} {}LIKE {}",
-                operand(*expr),
-                if *negated { "NOT " } else { "" },
-                operand(*pattern)
-            ),
             ExprKind::Case {
                 operand,
                 when_then,
@@ -1116,13 +1063,50 @@ impl ExprText<'_> {
                     .and_then(|unit| unit.definition(*operand))
                     .ok_or(fmt::Error)?
                     .kind;
-                let needs_parentheses = matches!(
-                    operand_kind,
-                    ExprKind::Binary { .. } | ExprKind::Lambda { .. }
-                ) || needs_operand_group(operand_kind);
+                let needs_parentheses = matches!(operand_kind, ExprKind::Lambda { .. })
+                    || needs_operand_group(operand_kind);
                 write_negation(formatter, needs_parentheses, |out| {
                     write!(out, "{}", inner(*operand))
                 })
+            }
+            ExprKind::FunctionCall { function, args }
+                if crate::common::negation::is_boolean_not(&function.function_id) =>
+            {
+                let [argument] = args.as_ref() else {
+                    return Err(fmt::Error);
+                };
+                write!(formatter, "NOT ({})", inner(*argument))
+            }
+            ExprKind::FunctionCall { function, args }
+                if novarocks_type_contract::OperatorFunction::from_function_id(
+                    &function.function_id,
+                ) == Some(novarocks_type_contract::OperatorFunction::Like) =>
+            {
+                match args.as_ref() {
+                    [input, pattern] => {
+                        write!(formatter, "{} LIKE {}", operand(*input), operand(*pattern))
+                    }
+                    [input, pattern, escape] => write!(
+                        formatter,
+                        "{} LIKE {} ESCAPE {}",
+                        operand(*input),
+                        operand(*pattern),
+                        operand(*escape),
+                    ),
+                    _ => Err(fmt::Error),
+                }
+            }
+            ExprKind::FunctionCall { function, args }
+                if novarocks_type_contract::OperatorFunction::from_function_id(
+                    &function.function_id,
+                ) == Some(novarocks_type_contract::OperatorFunction::InList) =>
+            {
+                let Some((probe, candidates)) = args.split_first() else {
+                    return Err(fmt::Error);
+                };
+                write!(formatter, "{} IN (", operand(*probe))?;
+                write_joined(formatter, candidates, ", ", |candidate| inner(*candidate))?;
+                write!(formatter, ")")
             }
             ExprKind::FunctionCall { function, args }
                 if novarocks_type_contract::OperatorFunction::from_function_id(
@@ -1159,7 +1143,6 @@ impl ExprText<'_> {
 }
 
 fn needs_operand_group(kind: &ExprKind) -> bool {
-    use novarocks_expression_contract::BinaryOperator;
     use novarocks_type_contract::OperatorFunction;
 
     match kind {
@@ -1170,23 +1153,8 @@ fn needs_operand_group(kind: &ExprKind) -> bool {
                     || operator.is_null_safe_comparison()
             })
         }
-        ExprKind::Binary { op, .. } => matches!(
-            op,
-            BinaryOperator::Eq
-                | BinaryOperator::EqForNull
-                | BinaryOperator::NotEq
-                | BinaryOperator::Lt
-                | BinaryOperator::LtEq
-                | BinaryOperator::Gt
-                | BinaryOperator::GtEq
-        ),
-        ExprKind::Unary { .. }
-        | ExprKind::Conjunction { .. }
-        | ExprKind::IsNull { .. }
-        | ExprKind::IsTruthValue { .. }
-        | ExprKind::InList { .. }
-        | ExprKind::Between { .. }
-        | ExprKind::Like { .. } => true,
+
+        ExprKind::Conjunction { .. } | ExprKind::IsNull { .. } => true,
         // Disjunction already groups at non-root rendering depth.
         _ => false,
     }
@@ -1230,24 +1198,6 @@ fn function_text(function: &novarocks_physical_plan::FunctionId) -> &str {
     // wrote the middle part and that is what names it here.
     let id = function.as_str();
     id.split('/').nth(1).unwrap_or(id)
-}
-
-fn binary_operator_text(op: novarocks_expression_contract::BinaryOperator) -> &'static str {
-    use novarocks_expression_contract::BinaryOperator;
-    match op {
-        BinaryOperator::Eq => "=",
-        BinaryOperator::EqForNull => "<=>",
-        BinaryOperator::NotEq => "!=",
-        BinaryOperator::Lt => "<",
-        BinaryOperator::LtEq => "<=",
-        BinaryOperator::Gt => ">",
-        BinaryOperator::GtEq => ">=",
-        BinaryOperator::Add => "+",
-        BinaryOperator::Subtract => "-",
-        BinaryOperator::Multiply => "*",
-        BinaryOperator::Divide => "/",
-        BinaryOperator::Modulo => "%",
-    }
 }
 
 fn sort_items_text<'a>(

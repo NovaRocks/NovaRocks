@@ -121,7 +121,7 @@ impl LogicalRewriteRule for PushDownPredicateAggregate {
         let mut arena = arena_rc.borrow_mut();
         if agg.group_by.iter().any(|&key| {
             let effects = arena.effects(key);
-            !effects.expression.permits_boolean_reordering()
+            !effects.expression.permits_same_row_kernel_replay()
                 || !effects.permits_filter_row_elimination
         }) {
             return Ok(RewriteResult::Unchanged);
@@ -289,16 +289,12 @@ mod tests {
     }
 
     fn eq_expr(a: TypedExpr, b: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(a),
-                op: BinOp::Eq,
-                right: novarocks_parser::ast::AstBox::new(b),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-        }
+        crate::common::binary_operator::test_operator(
+            BinOp::Eq,
+            a,
+            b,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn output_col(name: &str) -> OutputColumn {
@@ -474,16 +470,12 @@ mod tests {
             let aggregate = make_agg(&mut arena, scan);
             let total = col_typed_expr("sum_b");
             let checked = eq_expr(
-                TypedExpr {
-                    value_type: total.value_type.clone(),
-                    kind: ExprKind::BinaryOp {
-                        left: novarocks_parser::ast::AstBox::new(int_lit_expr(12)),
-                        op: BinOp::Div,
-                        right: novarocks_parser::ast::AstBox::new(total),
-                        decimal_overflow_policy:
-                            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-                    },
-                },
+                crate::common::binary_operator::test_operator(
+                    BinOp::Div,
+                    int_lit_expr(12),
+                    total,
+                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                ),
                 int_lit_expr(4),
             );
             let control = crate::optimizer::rewrite::context::unbounded_rewrite_test_control();

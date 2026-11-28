@@ -19,7 +19,7 @@
 //! frame. Kernel calls temporarily borrow one stable domain, then erase that
 //! borrow into owned values before resuming the parent continuation.
 use super::boolean_region::BooleanRows;
-use super::node_recipes::{ComparisonPosition, NodeRecipes, UnitNodeRecipes};
+use super::node_recipes::{NodeRecipes, UnitNodeRecipes};
 use super::*;
 use crate::primitives::PreparedNodeComparison;
 use arrow::array::{Array, BooleanArray};
@@ -30,6 +30,8 @@ use novarocks_functions::{
 use novarocks_type_contract::EvaluationDemand;
 use std::{cell::RefCell, rc::Rc};
 
+mod candidate_group;
+mod lexical_binding;
 mod ordered_null;
 mod regexp;
 
@@ -69,6 +71,13 @@ impl OwnedValue {
         match self {
             Self::Continued(value, _) => value.uncontinued(),
             _ => self,
+        }
+    }
+    fn row_errors(&self) -> &[RowDataError] {
+        match self.uncontinued() {
+            Self::Selected(_, errors) => errors,
+            Self::Mapped(value) => value.errors(),
+            _ => &[],
         }
     }
     fn continuation(&self) -> Option<input_source::ArrayContinuation> {
@@ -378,8 +387,7 @@ pub(super) struct Frame<K = ExpressionUseId> {
     errors: BTreeMap<usize, RowDataError>,
     boolean: Option<BooleanRows>,
     temporal: Option<TemporalValues>,
-    membership: Option<novarocks_functions::native_inlist::InRows>,
-    json_probe: Option<novarocks_functions::native_inlist::JsonProbeKeys>,
+    candidate_group: Option<candidate_group::GroupRows>,
     _body_memory: Option<BodyFrameMemory>,
 }
 impl<K> Frame<K> {
@@ -405,6 +413,8 @@ impl<K> Frame<K> {
             ControlShape::Coalesce
                 | ControlShape::NullIf
                 | ControlShape::OrderedNull
+                | ControlShape::Let
+                | ControlShape::CandidateGroup
                 | ControlShape::Conjunction
                 | ControlShape::Disjunction
                 | ControlShape::Case { .. }
@@ -425,16 +435,12 @@ impl<K> Frame<K> {
             let choice_rows = if tracks_choices { actual } else { 0 };
             let remaining_rows = if tracks_remaining { actual } else { 0 };
             let route_rows = if shape == ControlShape::If { actual } else { 0 };
-            let boolean_rows = if matches!(
-                shape,
-                ControlShape::Conjunction
-                    | ControlShape::Disjunction
-                    | ControlShape::Between { .. }
-            ) {
-                actual
-            } else {
-                0
-            };
+            let boolean_rows =
+                if matches!(shape, ControlShape::Conjunction | ControlShape::Disjunction) {
+                    actual
+                } else {
+                    0
+                };
             let matched_rows = if matches!(shape, ControlShape::NullIf | ControlShape::Case { .. })
             {
                 actual
@@ -498,11 +504,6 @@ impl<K> Frame<K> {
         } else {
             None
         };
-        let boolean = if matches!(shape, ControlShape::Between { .. }) {
-            Some(BooleanRows::new(rows.len(), work)?)
-        } else {
-            None
-        };
         Ok(Self {
             occurrence,
             activation,
@@ -518,10 +519,9 @@ impl<K> Frame<K> {
             operand: None,
             choices,
             errors: BTreeMap::new(),
-            boolean,
+            boolean: None,
             temporal,
-            membership: None,
-            json_probe: None,
+            candidate_group: None,
             _body_memory: body_memory,
         })
     }
@@ -529,7 +529,6 @@ impl<K> Frame<K> {
         &mut self,
         shape: ControlShape,
         arity: usize,
-        next_is_pure: bool,
         batch_rows: usize,
         work: &mut Work<'_, '_, impl Sized>,
     ) -> Result<Option<Vec<usize>>, KernelFailure> {
@@ -537,12 +536,6 @@ impl<K> Frame<K> {
             && self.boolean.is_none()
         {
             self.boolean = Some(BooleanRows::new(self.rows.len(), work)?);
-        }
-        if matches!(shape, ControlShape::Conjunction | ControlShape::Disjunction) && !next_is_pure {
-            self.boolean
-                .as_mut()
-                .ok_or_else(|| internal("missing Boolean continuation"))?
-                .boundary(&mut self.errors, &mut self.remaining, work)?;
         }
         if self.rows.is_empty()
             && self.activation == novarocks_functions::ScalarInvocationActivation::Activated
@@ -557,6 +550,8 @@ impl<K> Frame<K> {
                 ControlShape::Coalesce
                     | ControlShape::NullIf
                     | ControlShape::OrderedNull
+                    | ControlShape::Let
+                    | ControlShape::CandidateGroup
                     | ControlShape::Conjunction
                     | ControlShape::Disjunction
             ) && self.remaining.is_empty())
@@ -574,37 +569,6 @@ impl<K> Frame<K> {
                     return Ok(None);
                 }
                 return regexp::pattern_ordinals(self, work);
-            }
-            ControlShape::Membership { .. } => {
-                if self.next > 0 && self.rows.is_empty() {
-                    return Ok(None);
-                }
-                for ordinal in 0..self.rows.len() {
-                    if !self.errors.contains_key(&ordinal) {
-                        ordinals.push(ordinal);
-                    }
-                    work.step()?;
-                }
-                if !self.rows.is_empty() && ordinals.is_empty() {
-                    return Ok(None);
-                }
-            }
-            ControlShape::Between { .. } => {
-                // Original Value AND/OR demands the second comparison even
-                // after a deciding lower value. Only earlier data errors are
-                // terminal in this exact current invocation domain.
-                for ordinal in 0..self.rows.len() {
-                    if !self.errors.contains_key(&ordinal) {
-                        ordinals.push(ordinal);
-                    }
-                    work.step()?;
-                }
-                if !self.rows.is_empty() && ordinals.is_empty() {
-                    work.flush()?;
-                    self.children.clear();
-                    work.flush()?;
-                    return Ok(None);
-                }
             }
             ControlShape::TemporalSource(source_shape) => {
                 if source_shape == novarocks_type_contract::TemporalSourceShape::SecondsCastOther
@@ -658,6 +622,8 @@ impl<K> Frame<K> {
             ControlShape::Coalesce
             | ControlShape::NullIf
             | ControlShape::OrderedNull
+            | ControlShape::Let
+            | ControlShape::CandidateGroup
             | ControlShape::Conjunction
             | ControlShape::Disjunction => {
                 for &ordinal in &self.remaining {
@@ -746,284 +712,6 @@ impl<K> Frame<K> {
         }
         work.flush()?;
         drop(output);
-        work.flush()?;
-        Ok(())
-    }
-    fn attach_between(
-        &mut self,
-        child: Child,
-        recipes: &dyn NodeRecipes,
-        negated: bool,
-        batch_rows: usize,
-        work: &mut Work<'_, '_, impl Sized>,
-    ) -> Result<(), KernelFailure> {
-        let ordinal = self
-            .next
-            .checked_sub(1)
-            .ok_or_else(|| internal("BETWEEN child completed before its continuation"))?;
-        if ordinal >= 4 {
-            return Err(invalid("BETWEEN has exactly four source uses"));
-        }
-        let mut child_rows = Vec::with_capacity(child.ordinals.len());
-        for &parent in &child.ordinals {
-            child_rows.push(self.rows[parent]);
-            work.step()?;
-        }
-        let selection = Selection::try_sparse_observed(batch_rows, &child_rows, || work.step())?;
-        let value = child.value.into_value(selection, work)?;
-        let ty = value.data_type()?.clone();
-        let output = value.materialize(selection, &ty, work)?;
-        for error in output.errors() {
-            let parent = *child
-                .ordinals
-                .get(error.selected_ordinal())
-                .ok_or_else(|| invalid("BETWEEN child error has no source ordinal"))?;
-            self.errors
-                .entry(parent)
-                .or_insert_with(|| error.with_selected_ordinal(parent));
-            work.step()?;
-        }
-        self.children.push(Child {
-            ordinals: child.ordinals,
-            ordinal_storage: child.ordinal_storage,
-            value: OwnedValue::from_materialized(output),
-        });
-        if ordinal.is_multiple_of(2) {
-            return Ok(());
-        }
-        if self.children.len() != 2 {
-            return Err(invalid(
-                "BETWEEN comparison requires its ordered operand and bound",
-            ));
-        }
-        // Finish the comparison before asking for the next use occurrence.
-        // Source addresses remain separate even when both definitions coincide.
-        let mut pair = std::mem::take(&mut self.children).into_iter();
-        let left = pair
-            .next()
-            .ok_or_else(|| internal("missing BETWEEN operand"))?;
-        let right = pair
-            .next()
-            .ok_or_else(|| internal("missing BETWEEN bound"))?;
-        let mut parent_ordinals = Vec::with_capacity(right.ordinals.len());
-        let mut rows = Vec::with_capacity(right.ordinals.len());
-        for &parent in &right.ordinals {
-            if !self.errors.contains_key(&parent) {
-                parent_ordinals.push(parent);
-                rows.push(self.rows[parent]);
-            }
-            work.step()?;
-        }
-        let selection = Selection::try_sparse_observed(batch_rows, &rows, || work.step())?;
-        let left = between_comparison_operand(
-            left,
-            &parent_ordinals,
-            &self.rows,
-            selection,
-            batch_rows,
-            work,
-        )?;
-        let right = between_comparison_operand(
-            right,
-            &parent_ordinals,
-            &self.rows,
-            selection,
-            batch_rows,
-            work,
-        )?;
-        let site = if ordinal == 1 {
-            ComparisonPosition::BetweenLower
-        } else {
-            ComparisonPosition::BetweenUpper
-        };
-        let recipe = recipes
-            .comparison_recipe(site)
-            .ok_or_else(|| invalid("missing exact BETWEEN bound comparison recipe"))?;
-        let output = evaluate_comparison(
-            ComparisonRecipe::Ordinary(recipe),
-            &left,
-            &right,
-            selection,
-            work,
-        )?;
-        let connective = novarocks_type_contract::NativeBetweenPlan::new(negated).connective();
-        let _ = self
-            .boolean
-            .as_mut()
-            .ok_or_else(|| internal("missing BETWEEN Boolean continuation"))?
-            .consume(
-                &output,
-                &parent_ordinals,
-                connective,
-                EvaluationDemand::Value,
-                true,
-                &mut self.errors,
-                work,
-            )?;
-        // The existing Boolean author owns 3VL. Its dominance result is not an
-        // authorization to suppress original upper/volatile source invocations.
-        work.flush()?;
-        drop(output);
-        drop(left);
-        drop(right);
-        work.flush()?;
-        Ok(())
-    }
-    fn attach_membership(
-        &mut self,
-        child: Child,
-        recipes: &dyn NodeRecipes,
-        batch_rows: usize,
-        work: &mut Work<'_, '_, impl Sized>,
-        allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
-        proven_constant: Option<(
-            &novarocks_functions::ConstantValue,
-            &mut novarocks_functions::native_inlist::JsonConstantKeyCache,
-        )>,
-    ) -> Result<(), KernelFailure> {
-        use novarocks_functions::native_inlist::InRows;
-        let ordinal = self
-            .next
-            .checked_sub(1)
-            .ok_or_else(|| internal("IN completed before its source phase"))?;
-        let recipe = recipes
-            .native_inlist_recipe()
-            .ok_or_else(|| invalid("missing exact IN recipe"))?;
-        let mut rows = Vec::with_capacity(child.ordinals.len());
-        for &parent in &child.ordinals {
-            rows.push(self.rows[parent]);
-            work.step()?;
-        }
-        let selection = Selection::try_sparse_observed(batch_rows, &rows, || work.step())?;
-        let value = child.value.into_value(selection, work)?;
-        let ty = value.data_type()?.clone();
-        let output = value.materialize(selection, &ty, work)?;
-        let expected = if ordinal == 0 {
-            recipe.source_type()
-        } else {
-            recipe
-                .candidate_types()
-                .get(ordinal - 1)
-                .ok_or_else(|| invalid("IN candidate phase exceeds its recipe"))?
-        };
-        work.flush()?;
-        validate_membership_phase(&output, selection, expected, work)?;
-        for error in output.errors() {
-            let parent = *child
-                .ordinals
-                .get(error.selected_ordinal())
-                .ok_or_else(|| invalid("IN child error has no source ordinal"))?;
-            self.errors
-                .entry(parent)
-                .or_insert_with(|| error.with_selected_ordinal(parent));
-            work.step()?;
-        }
-        if ordinal == 0 {
-            self.membership = Some(in_observed(InRows::begin_observed(
-                output.values(),
-                &mut |event| in_event(event, work),
-            ))?);
-            if recipe.uses_json_keys() {
-                work.flush()?;
-                if let Some(host) = work.scalar_host.as_deref() {
-                    host.validate_frame_allocator(allocator)?;
-                }
-                self.json_probe = Some(novarocks_functions::native_inlist::JsonProbeKeys::prepare(
-                    output.values(),
-                    allocator.cloned(),
-                    work.control,
-                )?);
-            }
-            self.children.push(Child {
-                ordinals: child.ordinals,
-                ordinal_storage: child.ordinal_storage,
-                value: OwnedValue::from_materialized(output),
-            });
-            return Ok(());
-        }
-        if self.children.len() != 1 {
-            return Err(invalid("IN lost its original source phase"));
-        }
-        let right = Child {
-            ordinals: child.ordinals,
-            ordinal_storage: child.ordinal_storage,
-            value: OwnedValue::from_materialized(output),
-        };
-        let mut parents = Vec::with_capacity(right.ordinals.len());
-        let mut rows = Vec::with_capacity(right.ordinals.len());
-        for &parent in &right.ordinals {
-            if !self.errors.contains_key(&parent) {
-                parents.push(parent);
-                rows.push(self.rows[parent]);
-            }
-            work.step()?;
-        }
-        let selection = Selection::try_sparse_observed(batch_rows, &rows, || work.step())?;
-        let left = if self.json_probe.is_none() {
-            let left = duplicate_child(&self.children[0], work)?;
-            Some(between_comparison_operand(
-                left, &parents, &self.rows, selection, batch_rows, work,
-            )?)
-        } else {
-            None
-        };
-        let right =
-            between_comparison_operand(right, &parents, &self.rows, selection, batch_rows, work)?;
-        let left = left
-            .map(|left| left.materialize(selection, expected.data_type(), work))
-            .transpose()?;
-        let right = right.materialize(selection, expected.data_type(), work)?;
-        let state = self
-            .membership
-            .as_mut()
-            .ok_or_else(|| internal("missing IN continuation"))?;
-        in_observed(state.candidate_nulls_selected_observed(
-            right.values(),
-            &parents,
-            &mut |event| in_event(event, work),
-        ))?;
-        work.flush()?;
-        if let Some(host) = work.scalar_host.as_deref() {
-            host.validate_frame_allocator(allocator)?;
-        }
-        let control = work.control;
-        let equalities = if let Some(probe) = self.json_probe.as_mut() {
-            in_observed(recipe.json_equalities_observed(
-                probe,
-                right.values(),
-                &parents,
-                proven_constant,
-                allocator.cloned(),
-                control,
-                &mut |event| in_event(event, work),
-            ))?
-        } else {
-            let left = left.as_ref().ok_or_else(|| internal("missing IN probe"))?;
-            in_observed(recipe.membership_equalities_observed(
-                left.values(),
-                right.values(),
-                allocator.cloned(),
-                control,
-                &mut |event| in_event(event, work),
-            ))?
-        };
-        in_observed(
-            equalities
-                .apply_to_selected_observed(state, &parents, &mut |event| in_event(event, work)),
-        )?;
-        for error in equalities.errors() {
-            let parent = *parents
-                .get(error.selected_ordinal())
-                .ok_or_else(|| internal("IN comparison returned an error outside its demand"))?;
-            self.errors
-                .insert(parent, error.with_selected_ordinal(parent));
-            work.step()?;
-        }
-        // A match never suppresses the next original candidate invocation.
-        work.flush()?;
-        drop(equalities);
-        drop(left);
-        drop(right);
         work.flush()?;
         Ok(())
     }
@@ -1178,17 +866,29 @@ impl<K> Frame<K> {
         recipes: &dyn NodeRecipes,
         shape: ControlShape,
         demand: EvaluationDemand,
-        child_is_pure: bool,
         batch_rows: usize,
         work: &mut Work<'_, '_, impl Sized>,
         allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
-        proven_constant: Option<(
-            &novarocks_functions::ConstantValue,
-            &mut novarocks_functions::native_inlist::JsonConstantKeyCache,
-        )>,
     ) -> Result<(), KernelFailure> {
+        if shape == ControlShape::Let {
+            return self.attach_lexical_binding(child, work);
+        }
+        if shape == ControlShape::CandidateGroup {
+            let Some(PreparedPureKernel::Membership(prepared)) = recipes.prepared_call() else {
+                return Err(invalid("candidate group has no selected membership owner"));
+            };
+            return self.attach_candidate_group(child, prepared, allocator, work);
+        }
         if shape == ControlShape::OrderedNull {
-            return self.attach_ordered_null(child, batch_rows, work);
+            let Some(PreparedPureKernel::Scalar(prepared)) = recipes.prepared_call() else {
+                return Err(invalid("ordered scalar occurrence has no prepared kernel"));
+            };
+            let rejects_null = prepared
+                .contract()
+                .effects()
+                .null_behavior
+                .rejects_null_at(self.children.len());
+            return self.attach_ordered_null(child, rejects_null, batch_rows, work);
         }
         if shape == ControlShape::NullIf {
             let Some(PreparedPureKernel::NullIf(prepared)) = recipes.prepared_call() else {
@@ -1197,19 +897,6 @@ impl<K> Frame<K> {
                 ));
             };
             return self.attach_null_if(child, prepared, batch_rows, work, allocator);
-        }
-        if let ControlShape::Membership { .. } = shape {
-            return self.attach_membership(
-                child,
-                recipes,
-                batch_rows,
-                work,
-                allocator,
-                proven_constant,
-            );
-        }
-        if let ControlShape::Between { negated } = shape {
-            return self.attach_between(child, recipes, negated, batch_rows, work);
         }
         if let ControlShape::TemporalSource(source_shape) = shape {
             return self.attach_temporal(child, source_shape, batch_rows, work);
@@ -1258,7 +945,6 @@ impl<K> Frame<K> {
                         &child.ordinals,
                         shape,
                         demand,
-                        child_is_pure,
                         &mut self.errors,
                         work,
                     )?;
@@ -1514,7 +1200,6 @@ impl<K> Frame<K> {
                     &child.ordinals,
                     shape,
                     demand,
-                    child_is_pure,
                     &mut self.errors,
                     work,
                 )?;
@@ -1593,42 +1278,20 @@ impl<K> Frame<K> {
 
 #[derive(Clone, Copy)]
 pub(super) enum CompletionKind {
-    Like {
-        negated: bool,
-    },
-    InList {
-        is_not_in: bool,
-    },
-    Between {
-        plan: novarocks_type_contract::NativeBetweenPlan,
-    },
     Boolean,
     Cast,
-    Arithmetic,
-    Comparison {
-        null_safe: bool,
-    },
     Case,
+    Let,
     Unary(super::unary::UnaryIntrinsic),
     Call,
 }
 impl CompletionKind {
     fn from_static(kind: &StaticExprKind) -> Option<Self> {
         Some(match kind {
-            StaticExprKind::PreparedLike { negated, .. } => Self::Like { negated: *negated },
-            StaticExprKind::PreparedInList { is_not_in, .. } => Self::InList {
-                is_not_in: *is_not_in,
-            },
-            StaticExprKind::PreparedBetween { plan, .. } => Self::Between { plan: *plan },
             StaticExprKind::NaryAnd { .. } | StaticExprKind::NaryOr { .. } => Self::Boolean,
             StaticExprKind::PreparedCast { .. } => Self::Cast,
-            StaticExprKind::PreparedArithmetic { .. } => Self::Arithmetic,
-            StaticExprKind::PreparedNullSafeComparison { .. } => {
-                Self::Comparison { null_safe: true }
-            }
-            kind if kind.ordinary_comparison().is_some() => Self::Comparison { null_safe: false },
             StaticExprKind::Case { .. } => Self::Case,
-            StaticExprKind::Not(_) => Self::Unary(super::unary::UnaryIntrinsic::Not),
+            StaticExprKind::Let { .. } => Self::Let,
             StaticExprKind::IsNull(_) => Self::Unary(super::unary::UnaryIntrinsic::IsNull),
             StaticExprKind::IsNotNull(_) => Self::Unary(super::unary::UnaryIntrinsic::IsNotNull),
             StaticExprKind::BoundCall { .. } => Self::Call,
@@ -1655,104 +1318,6 @@ fn complete_node<'a, R, K: Ord + Clone>(
     work: &mut Work<'_, '_, R>,
 ) -> Result<OwnedValue, ExprEvaluationFailure<R>> {
     Ok(match kind {
-        CompletionKind::Like { negated } => {
-            if frame.children.len() != 2 {
-                return Err(invalid("LIKE requires its original ordered operands").into());
-            }
-            let mut children = std::mem::take(&mut frame.children).into_iter();
-            let text = children
-                .next()
-                .ok_or_else(|| internal("missing original LIKE source"))?
-                .value
-                .into_value(local_selection, work)?;
-            let pattern = children
-                .next()
-                .ok_or_else(|| internal("missing original LIKE pattern"))?
-                .value
-                .into_value(local_selection, work)?;
-            let recipe = recipes
-                .native_like_recipe()
-                .ok_or_else(|| invalid("missing exact LIKE recipe"))?;
-            if recipe.negated() != *negated {
-                return Err(invalid("LIKE negative expansion differs from original source").into());
-            }
-            work.flush()?;
-            let output = recipe.evaluate_selected(
-                text.argument()?,
-                pattern.argument()?,
-                local_selection,
-                demand == EvaluationDemand::TruthOnly,
-                work.control,
-            )?;
-            work.flush()?;
-            OwnedValue::from_selected(output)
-        }
-        CompletionKind::InList { is_not_in } => {
-            let recipe = recipes
-                .native_inlist_recipe()
-                .ok_or_else(|| invalid("missing IN completion recipe"))?;
-            if recipe.negated() != *is_not_in || frame.children.len() != 1 {
-                return Err(invalid("IN completion differs from its ordered source").into());
-            }
-            let source = frame
-                .children
-                .pop()
-                .ok_or_else(|| internal("missing original IN source"))?;
-            let source = source.value.into_value(local_selection, work)?;
-            let output =
-                source.materialize(local_selection, recipe.source_type().data_type(), work)?;
-            let mut failed = Vec::with_capacity(frame.errors.len());
-            for &row in frame.errors.keys() {
-                failed.push(row);
-                work.step()?;
-            }
-            let state = frame
-                .membership
-                .take()
-                .ok_or_else(|| internal("missing IN state at completion"))?;
-            let result = in_observed(state.finish_selected_observed(
-                output.values(),
-                *is_not_in,
-                demand == EvaluationDemand::TruthOnly,
-                &failed,
-                &mut |event| in_event(event, work),
-            ))?;
-            let mut errors = Vec::with_capacity(frame.errors.len());
-            for (_, error) in std::mem::take(&mut frame.errors) {
-                errors.push(error);
-                work.step()?;
-            }
-            work.flush()?;
-            OwnedValue::from_selected(SelectedValues::try_new_observed(
-                local_selection,
-                result_type.data_type(),
-                Arc::new(result),
-                errors.into_boxed_slice(),
-                || work.step(),
-            )?)
-        }
-        CompletionKind::Between { plan } => {
-            if !frame.children.is_empty() {
-                return Err(invalid("BETWEEN comparison phase was not completed").into());
-            }
-            let state = frame
-                .boolean
-                .take()
-                .ok_or_else(|| internal("missing BETWEEN Boolean continuation"))?;
-            let (array, errors) = state.finish(
-                plan.connective(),
-                demand,
-                std::mem::take(&mut frame.errors),
-                work,
-            )?;
-            OwnedValue::from_selected(SelectedValues::try_new_observed(
-                local_selection,
-                result_type.data_type(),
-                array,
-                errors,
-                || work.step(),
-            )?)
-        }
         CompletionKind::Boolean => {
             let state = frame
                 .boolean
@@ -1799,67 +1364,8 @@ fn complete_node<'a, R, K: Ord + Clone>(
                 )?)
             }
         }
-        CompletionKind::Arithmetic => {
-            if frame.children.len() != 2 {
-                return Err(invalid("arithmetic requires its exact ordered operands").into());
-            }
-            let mut children = std::mem::take(&mut frame.children).into_iter();
-            let left = children
-                .next()
-                .ok_or_else(|| internal("missing arithmetic left operand"))?
-                .value
-                .into_value(local_selection, work)?;
-            let right = children
-                .next()
-                .ok_or_else(|| internal("missing arithmetic right operand"))?
-                .value
-                .into_value(local_selection, work)?;
-            let recipe = recipes
-                .arithmetic_recipe()
-                .ok_or_else(|| invalid("missing exact arithmetic recipe"))?;
-            OwnedValue::from_selected(evaluate_arithmetic(
-                recipe,
-                &left,
-                &right,
-                local_selection,
-                work,
-            )?)
-        }
-        CompletionKind::Comparison { null_safe } => {
-            if frame.children.len() != 2 {
-                return Err(invalid("comparison requires its exact ordered operands").into());
-            }
-            let mut children = std::mem::take(&mut frame.children).into_iter();
-            let left = children
-                .next()
-                .ok_or_else(|| internal("missing comparison left operand"))?
-                .value
-                .into_value(local_selection, work)?;
-            let right = children
-                .next()
-                .ok_or_else(|| internal("missing comparison right operand"))?
-                .value
-                .into_value(local_selection, work)?;
-            let recipe = if *null_safe {
-                ComparisonRecipe::NullSafe(
-                    recipes
-                        .null_safe_comparison_recipe()
-                        .ok_or_else(|| invalid("missing exact null-safe comparison recipe"))?,
-                )
-            } else {
-                ComparisonRecipe::Ordinary(
-                    recipes
-                        .comparison_recipe(ComparisonPosition::Binary)
-                        .ok_or_else(|| invalid("missing exact comparison recipe"))?,
-                )
-            };
-            OwnedValue::from_selected(evaluate_comparison(
-                recipe,
-                &left,
-                &right,
-                local_selection,
-                work,
-            )?)
+        CompletionKind::Let => {
+            frame.complete_lexical_binding(local_selection, result_type.data_type(), work)?
         }
         CompletionKind::Case => assemble(
             &frame.children,
@@ -1889,9 +1395,22 @@ fn complete_node<'a, R, K: Ord + Clone>(
             let prepared_call = recipes
                 .prepared_call()
                 .ok_or_else(|| invalid("missing prepared node call"))?;
+            let parent_row = |row| {
+                lambda
+                    .and_then(|lambda| lambda.rows.parent_row(row))
+                    .ok_or_else(|| invalid("leaf row has no actual lambda parent"))
+            };
+            let parent = lambda.map(|_| &parent_row as scalar_groups::ParentRow<'_>);
             match prepared_call {
                 PreparedPureKernel::Scalar(prepared) if shape == ControlShape::OrderedNull => frame
-                    .complete_ordered_null(prepared, local_selection, instances, allocator, work)?,
+                    .complete_ordered_null(
+                        prepared,
+                        local_selection,
+                        parent,
+                        instances,
+                        allocator,
+                        work,
+                    )?,
                 PreparedPureKernel::Scalar(_) | PreparedPureKernel::ScalarInvocation(_) => {
                     let prepared = match prepared_call {
                         PreparedPureKernel::Scalar(p) => scalar_invocation::PreparedCall::Kernel(p),
@@ -1923,13 +1442,6 @@ fn complete_node<'a, R, K: Ord + Clone>(
                             children.push(child.value.into_value_mapped(local_selection, work)?);
                             work.step()?;
                         }
-                        let parent = |row| {
-                            lambda
-                                .and_then(|lambda| lambda.rows.parent_row(row))
-                                .ok_or_else(|| invalid("leaf row has no actual lambda parent"))
-                        };
-                        let parent = lambda
-                            .map(|_| &parent as &dyn Fn(usize) -> Result<usize, KernelFailure>);
                         OwnedValue::from_selected(evaluate_scalar::<R, K>(
                             frame.occurrence.clone(),
                             prepared,
@@ -1999,7 +1511,7 @@ fn complete_node<'a, R, K: Ord + Clone>(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "Keep the checked root, exact input port, selected domain, use-owned state/effects and caller control explicit"
+    reason = "Keep the checked root, exact input port, selected domain, use-owned state and caller control explicit"
 )]
 pub(super) fn evaluate_tree<'a, R>(
     program: &CompiledExprSet,
@@ -2012,7 +1524,6 @@ pub(super) fn evaluate_tree<'a, R>(
     instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
     json_constants: &mut novarocks_functions::native_inlist::JsonConstantKeyCache,
     allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
-    effects: &BTreeMap<ExpressionUseId, ScopedExpressionEffects>,
     work: &mut Work<'_, '_, R>,
 ) -> Result<Value<'a>, ExprEvaluationFailure<R>> {
     let flow = program.control_flow();
@@ -2112,7 +1623,6 @@ pub(super) fn evaluate_tree<'a, R>(
         input,
         input_scope,
         allocator,
-        effects,
         needs_original,
         source_captured: false,
         source_custody: None,
@@ -2145,7 +1655,6 @@ struct TreeDriver<'s, 'input> {
     input: FrameInput<'input>,
     input_scope: RootScope,
     allocator: Option<&'s Arc<dyn novarocks_functions::AggregateStateAllocator>>,
-    effects: &'s BTreeMap<ExpressionUseId, ScopedExpressionEffects>,
     needs_original: BTreeSet<ExpressionUseId>,
     source_captured: bool,
     source_custody: Option<input_source::CapturedInputSource>,
@@ -2285,10 +1794,24 @@ impl TreeDriver<'_, '_> {
         }
         if !missing.is_empty() {
             #[cfg(test)]
-            super::lambda_observation::record(|| super::lambda_observation::Event::Reuse {
-                scope,
-                use_id,
-                rows: missing.clone(),
+            super::lambda_observation::record(|| {
+                let rows = match ancestor {
+                    Some(frame) => missing
+                        .iter()
+                        .map(|&row| {
+                            frame
+                                .batch
+                                .parameter_position(0, row)
+                                .expect("observed ancestor row retains its source position")
+                        })
+                        .collect(),
+                    None => missing.clone(),
+                };
+                super::lambda_observation::Event::Reuse {
+                    scope,
+                    use_id,
+                    rows,
+                }
             });
             let invocation = &self.program.control_flow().uses()[&use_id];
             let body_memory = allocator
@@ -2609,7 +2132,6 @@ impl TreeDriver<'_, '_> {
         let input = self.input;
         let input_scope = self.input_scope;
         let allocator = self.allocator;
-        let effects = self.effects;
         let batch_rows = lambda.map_or(input.num_rows(), |frame| frame.rows.element_rows());
         let flow = program.control_flow();
         let definitions = program.definitions();
@@ -2661,20 +2183,6 @@ impl TreeDriver<'_, '_> {
             {
                 None
             } else {
-                let next_is_pure = invocation
-                    .arguments
-                    .get(frame.next)
-                    .map(|child| {
-                        let occurrence = *child;
-                        effects
-                            .get(&occurrence)
-                            .ok_or_else(|| invalid("missing exact operand effects"))?
-                            .for_use(flow.uses()[child].context)
-                            .map_err(|_| invalid("operand effect context differs"))
-                            .map(|summary| summary.permits_boolean_reordering())
-                    })
-                    .transpose()?
-                    .unwrap_or(true);
                 if frame.next < invocation.arguments.len()
                     && let Some(memory) = &frame._body_memory
                 {
@@ -2686,7 +2194,6 @@ impl TreeDriver<'_, '_> {
                 frame.next_ordinals(
                     invocation.control,
                     invocation.arguments.len(),
-                    next_is_pure,
                     batch_rows,
                     work,
                 )?
@@ -2710,11 +2217,14 @@ impl TreeDriver<'_, '_> {
                 };
                 let (rows, child_domain, child_activation) =
                     child_context(&frame, invocation.control, &ordinals, original_domain, work)?;
-                let child_domain = if matches!(
+                let guarded_domain = matches!(
                     invocation.control,
-                    ControlShape::OrderedRegexp | ControlShape::OrderedNull
-                ) && self.needs_original.contains(&child_use)
-                {
+                    ControlShape::OrderedRegexp
+                        | ControlShape::OrderedNull
+                        | ControlShape::CandidateGroup
+                ) || invocation.control == ControlShape::Let
+                    && frame.next == 2;
+                let child_domain = if guarded_domain && self.needs_original.contains(&child_use) {
                     child_domain.filtered(&rows, work.control)?
                 } else {
                     child_domain
@@ -2754,6 +2264,11 @@ impl TreeDriver<'_, '_> {
             let child_sources = frame
                 .children
                 .iter()
+                // The initializer is retained by actual LocalValue aliases.
+                .skip(usize::from(matches!(
+                    invocation.control,
+                    ControlShape::Let | ControlShape::CandidateGroup
+                )))
                 .filter_map(|child| child.value.continuation())
                 .collect();
             let value = if let Some((lambda, scope)) = reuse {
@@ -2832,6 +2347,44 @@ impl TreeDriver<'_, '_> {
                         } else {
                             OwnedValue::Source(array, frame.domain.clone()).with_continuation(owner)
                         }
+                    }
+                    StaticExprKind::BoundCall { .. }
+                        if invocation.control == ControlShape::CandidateGroup =>
+                    {
+                        let PreparedPureKernel::Membership(prepared) =
+                            program.calls()[&frame.occurrence].prepared()
+                        else {
+                            return Err(
+                                invalid("candidate group has a different prepared owner").into()
+                            );
+                        };
+                        frame.complete_candidate_group(
+                            prepared,
+                            &completion_rows,
+                            local_selection,
+                            invocation.context.demand,
+                            self.json_constants,
+                            allocator,
+                            work,
+                        )?
+                    }
+                    StaticExprKind::LocalValue { binder } => {
+                        let binding = frames
+                            .iter()
+                            .rev()
+                            .find(|ancestor| {
+                                let actual = &flow.uses()[&ancestor.occurrence];
+                                definitions.node(actual.definition).is_some_and(|node| {
+                                    matches!(node.kind(), StaticExprKind::Let { binder: owner, .. } if owner == binder)
+                                })
+                            })
+                            .ok_or_else(|| invalid("local value has no active lexical binding"))?;
+                        binding.read_lexical_binding(
+                            &completion_rows,
+                            result_type.data_type(),
+                            allocator,
+                            work,
+                        )?
                     }
                     StaticExprKind::LambdaParameter {
                         lambda: definition,
@@ -2956,20 +2509,6 @@ impl TreeDriver<'_, '_> {
                 let parent_invocation = &flow.uses()[&parent.occurrence];
                 let shape = parent_invocation.control;
 
-                let child_is_pure = effects
-                    .get(&frame.occurrence)
-                    .ok_or_else(|| invalid("missing actual child effects"))?
-                    .for_use(invocation.context)
-                    .map_err(|_| invalid("child effects differ from actual occurrence"))?
-                    .permits_boolean_reordering();
-                let proven_constant = if matches!(shape, ControlShape::Membership { .. })
-                    && parent.next > 1
-                    && let StaticExprKind::Constant(constant) = definition.kind()
-                {
-                    Some((constant, &mut *self.json_constants))
-                } else {
-                    None
-                };
                 parent.attach(
                     Child {
                         ordinals: frame.parent_ordinals,
@@ -2985,11 +2524,9 @@ impl TreeDriver<'_, '_> {
                     },
                     shape,
                     parent_invocation.context.demand,
-                    child_is_pure,
                     batch_rows,
                     work,
                     allocator,
-                    proven_constant,
                 )?;
             } else {
                 return Ok(value);
@@ -3296,7 +2833,7 @@ fn assemble_mapped(
 
 /// Re-address one retained phase result through the existing selected COPY
 /// author. Nothing reads an inactive original batch row or supplies a new FVT.
-fn between_comparison_operand<'a>(
+fn project_comparison_operand<'a>(
     child: Child,
     parent_ordinals: &[usize],
     parent_rows: &[usize],
@@ -3318,7 +2855,7 @@ fn between_comparison_operand<'a>(
         let index = child
             .ordinals
             .binary_search(&parent)
-            .map_err(|_| invalid("BETWEEN comparison row is absent from its source phase"))?;
+            .map_err(|_| invalid("comparison row is absent from its source phase"))?;
         indices.push(Some(
             u64::try_from(index).map_err(|_| KernelFailure::ResourceExhausted)?,
         ));
@@ -3340,304 +2877,6 @@ fn between_comparison_operand<'a>(
         Some(owner) => value.retaining_continuation(owner, work),
         None => Ok(value),
     }
-}
-
-/// The shared Boolean journal/assembly is independent of the numeric algorithm.
-/// Null-safe comparison retains its own prepared recipe and scalar semantics.
-enum ComparisonRecipe<'a> {
-    Ordinary(&'a novarocks_functions::PreparedComparisonRecipe),
-    NullSafe(&'a novarocks_functions::PreparedNullSafeComparisonRecipe),
-}
-
-fn evaluate_comparison<'a>(
-    recipe: ComparisonRecipe<'_>,
-    left: &Value<'_>,
-    right: &Value<'_>,
-    selection: Selection<'a>,
-    work: &mut Work<'_, '_, impl Sized>,
-) -> Result<SelectedValues<'a>, KernelFailure> {
-    // Borrow the original callback; a nested comparison's footer cannot
-    // observe again after any of its seven originating refusal categories.
-    let observed = novarocks_functions::KernelControlObservation::new(work.control);
-    let mut left_errors = left.errors().iter().peekable();
-    let mut right_errors = right.errors().iter().peekable();
-    // Representation accounting precedes fallible reservations. It is not a
-    // formal host memory grant or an Arrow allocation-origin guarantee.
-    selection
-        .len()
-        .checked_mul(
-            std::mem::size_of::<Option<bool>>()
-                + std::mem::size_of::<RowDataError>()
-                + novarocks_functions::MAX_ROW_ERROR_MESSAGE_BYTES,
-        )
-        .and_then(|n| {
-            selection
-                .len()
-                .checked_add(7)
-                .and_then(|bits| n.checked_add(bits / 8))
-        })
-        .filter(|n| *n <= isize::MAX as usize)
-        .ok_or(KernelFailure::ResourceExhausted)?;
-    work.flush()?;
-    let mut errors = Vec::new();
-    let mut values = Vec::new();
-    errors
-        .try_reserve_exact(selection.len())
-        .map_err(|_| KernelFailure::ResourceExhausted)?;
-    values
-        .try_reserve_exact(selection.len())
-        .map_err(|_| KernelFailure::ResourceExhausted)?;
-    work.flush()?;
-    for (ordinal, row) in selection.iter().enumerate() {
-        let l = if left_errors
-            .peek()
-            .is_some_and(|error| error.selected_ordinal() == ordinal)
-        {
-            left_errors.next()
-        } else {
-            None
-        };
-        let r = if right_errors
-            .peek()
-            .is_some_and(|error| error.selected_ordinal() == ordinal)
-        {
-            right_errors.next()
-        } else {
-            None
-        };
-        if let Some(error) = l.or(r) {
-            errors.push(error.clone());
-            values.push(None);
-        } else {
-            work.flush()?;
-            let compared = match recipe {
-                ComparisonRecipe::Ordinary(recipe) => recipe.compare_rows(
-                    left.argument()?,
-                    ordinal,
-                    row,
-                    right.argument()?,
-                    ordinal,
-                    row,
-                    &observed,
-                )?,
-                ComparisonRecipe::NullSafe(recipe) => Some(recipe.compare_rows(
-                    left.argument()?,
-                    ordinal,
-                    row,
-                    right.argument()?,
-                    ordinal,
-                    row,
-                    &observed,
-                )?),
-            };
-            values.push(compared);
-        }
-        work.step()?;
-    }
-    work.flush()?;
-    let array = Arc::new(BooleanArray::from(values));
-    work.flush()?;
-    SelectedValues::try_new_observed(
-        selection,
-        &DataType::Boolean,
-        array,
-        errors.into_boxed_slice(),
-        || work.step(),
-    )
-}
-
-fn evaluate_arithmetic<'a>(
-    recipe: &novarocks_functions::PreparedArithmeticRecipe,
-    left: &Value<'_>,
-    right: &Value<'_>,
-    selection: Selection<'a>,
-    work: &mut Work<'_, '_, impl Sized>,
-) -> Result<SelectedValues<'a>, KernelFailure> {
-    use arrow::array::{
-        Decimal128Array, Decimal256Array, Float64Array, Int8Array, Int16Array, Int32Array,
-        Int64Array, builder::FixedSizeBinaryBuilder,
-    };
-    use arrow::datatypes::i256;
-    use novarocks_functions::ArithmeticRowResult as R;
-    let ty = &recipe.result_type().data_type();
-    // This is a checked representation bound and fallible capacity reservation,
-    // not a host Account grant or an Arrow allocation-origin receipt.
-    let bitmap = selection
-        .len()
-        .checked_add(7)
-        .map(|n| n / 8)
-        .and_then(|n| n.checked_add(63))
-        .map(|n| n / 64 * 64)
-        .ok_or(KernelFailure::ResourceExhausted)?;
-    selection
-        .len()
-        .checked_mul(
-            std::mem::size_of::<Option<i256>>()
-                + 32
-                + std::mem::size_of::<RowDataError>()
-                + novarocks_functions::MAX_ROW_ERROR_MESSAGE_BYTES,
-        )
-        .and_then(|n| n.checked_add(bitmap))
-        .filter(|bytes| *bytes <= isize::MAX as usize)
-        .ok_or(KernelFailure::ResourceExhausted)?;
-    work.flush()?;
-    enum Output {
-        I8(Vec<Option<i8>>),
-        I16(Vec<Option<i16>>),
-        I32(Vec<Option<i32>>),
-        I64(Vec<Option<i64>>),
-        Float(Vec<Option<f64>>),
-        Decimal128(Vec<Option<i128>>),
-        Decimal256(Vec<Option<i256>>),
-        LargeInt(FixedSizeBinaryBuilder),
-    }
-    let mut output = match ty {
-        DataType::Int8 => Output::I8(Vec::new()),
-        DataType::Int16 => Output::I16(Vec::new()),
-        DataType::Int32 => Output::I32(Vec::new()),
-        DataType::Int64 => Output::I64(Vec::new()),
-        DataType::Float64 => Output::Float(Vec::new()),
-        DataType::Decimal128(..) => Output::Decimal128(Vec::new()),
-        DataType::Decimal256(..) => Output::Decimal256(Vec::new()),
-        DataType::FixedSizeBinary(16)
-            if recipe.result_type().logical_type()
-                == novarocks_type_contract::ValueLogicalType::LargeInt =>
-        {
-            Output::LargeInt(FixedSizeBinaryBuilder::with_capacity(selection.len(), 16))
-        }
-        _ => {
-            return Err(internal(
-                "arithmetic recipe has an unsupported frozen result carrier",
-            ));
-        }
-    };
-    match &mut output {
-        Output::I8(values) => values.try_reserve_exact(selection.len()),
-        Output::I16(values) => values.try_reserve_exact(selection.len()),
-        Output::I32(values) => values.try_reserve_exact(selection.len()),
-        Output::I64(values) => values.try_reserve_exact(selection.len()),
-        Output::Float(values) => values.try_reserve_exact(selection.len()),
-        Output::Decimal128(values) => values.try_reserve_exact(selection.len()),
-        Output::Decimal256(values) => values.try_reserve_exact(selection.len()),
-        Output::LargeInt(_) => Ok(()),
-    }
-    .map_err(|_| KernelFailure::ResourceExhausted)?;
-    let mut errors = Vec::new();
-    errors
-        .try_reserve_exact(selection.len())
-        .map_err(|_| KernelFailure::ResourceExhausted)?;
-    work.flush()?;
-    let mut left_errors = left.errors().iter().peekable();
-    let mut right_errors = right.errors().iter().peekable();
-    for (ordinal, row) in selection.iter().enumerate() {
-        let l = if left_errors
-            .peek()
-            .is_some_and(|e| e.selected_ordinal() == ordinal)
-        {
-            left_errors.next()
-        } else {
-            None
-        };
-        let r = if right_errors
-            .peek()
-            .is_some_and(|e| e.selected_ordinal() == ordinal)
-        {
-            right_errors.next()
-        } else {
-            None
-        };
-        let result = if let Some(error) = l.or(r) {
-            R::RowError(error.clone())
-        } else {
-            work.flush()?;
-            recipe.evaluate_row(
-                left.argument()?,
-                ordinal,
-                row,
-                right.argument()?,
-                ordinal,
-                row,
-                work.control,
-            )?
-        };
-        let result = match result {
-            R::RowError(error) => {
-                errors.push(error.with_selected_ordinal(ordinal));
-                R::Null
-            }
-            result => result,
-        };
-        match (&mut output, result) {
-            (Output::I8(values), R::Signed(value)) => {
-                values.push(Some(i8::try_from(value).map_err(|_| {
-                    internal("checked signed arithmetic returned an out-of-range Int8")
-                })?))
-            }
-            (Output::I16(values), R::Signed(value)) => {
-                values.push(Some(i16::try_from(value).map_err(|_| {
-                    internal("checked signed arithmetic returned an out-of-range Int16")
-                })?))
-            }
-            (Output::I32(values), R::Signed(value)) => {
-                values.push(Some(i32::try_from(value).map_err(|_| {
-                    internal("checked signed arithmetic returned an out-of-range Int32")
-                })?))
-            }
-            (Output::I64(values), R::Signed(value)) => values.push(Some(value)),
-            (Output::Float(values), R::Float(value)) => values.push(Some(value)),
-            (Output::Decimal128(values), R::Decimal128(value)) => values.push(Some(value)),
-            (Output::Decimal256(values), R::Decimal256(value)) => values.push(Some(value)),
-            (Output::LargeInt(values), R::LargeInt(value)) => values
-                .append_value(value.to_be_bytes())
-                .map_err(|_| internal("LargeInt result differs from its fixed carrier width"))?,
-            (Output::I8(values), R::Null) => values.push(None),
-            (Output::I16(values), R::Null) => values.push(None),
-            (Output::I32(values), R::Null) => values.push(None),
-            (Output::I64(values), R::Null) => values.push(None),
-            (Output::Float(values), R::Null) => values.push(None),
-            (Output::Decimal128(values), R::Null) => values.push(None),
-            (Output::Decimal256(values), R::Null) => values.push(None),
-            (Output::LargeInt(values), R::Null) => values.append_null(),
-            _ => {
-                return Err(internal(
-                    "arithmetic body returned a foreign frozen result carrier",
-                ));
-            }
-        }
-        work.step()?;
-    }
-    work.flush()?;
-    let array: ArrayRef = match (ty, output) {
-        (DataType::Int8, Output::I8(values)) => Arc::new(Int8Array::from(values)),
-        (DataType::Int16, Output::I16(values)) => Arc::new(Int16Array::from(values)),
-        (DataType::Int32, Output::I32(values)) => Arc::new(Int32Array::from(values)),
-        (DataType::Int64, Output::I64(values)) => Arc::new(Int64Array::from(values)),
-        (DataType::Float64, Output::Float(values)) => Arc::new(Float64Array::from(values)),
-        (DataType::Decimal128(precision, scale), Output::Decimal128(values)) => Arc::new(
-            Decimal128Array::from(values)
-                .with_precision_and_scale(*precision, *scale)
-                .map_err(|_| {
-                    internal("Decimal128 result metadata differs from its prepared type")
-                })?,
-        ),
-        (DataType::Decimal256(precision, scale), Output::Decimal256(values)) => Arc::new(
-            Decimal256Array::from(values)
-                .with_precision_and_scale(*precision, *scale)
-                .map_err(|_| {
-                    internal("Decimal256 result metadata differs from its prepared type")
-                })?,
-        ),
-        (DataType::FixedSizeBinary(16), Output::LargeInt(mut values)) => Arc::new(values.finish()),
-        _ => {
-            return Err(internal(
-                "arithmetic recipe has an unsupported frozen result carrier",
-            ));
-        }
-    };
-    work.flush()?;
-    SelectedValues::try_new_observed(selection, ty, array, errors.into_boxed_slice(), || {
-        work.step()
-    })
 }
 
 fn evaluate_cast<'a>(
@@ -4003,67 +3242,6 @@ fn duplicate_child(
 }
 
 /// RowDataError placeholders are results, not error-free kernel arguments.
-/// Validate every successful selected row through the original COPY and exact
-/// argument authors. The original error journal/phase value stays intact.
-fn validate_membership_phase(
-    output: &SelectedValues<'_>,
-    selection: Selection<'_>,
-    expected: &novarocks_type_contract::FunctionValueType,
-    work: &mut Work<'_, '_, impl Sized>,
-) -> Result<(), KernelFailure> {
-    if output.errors().is_empty() {
-        return novarocks_functions::validate_evaluated_argument_observed(
-            EvaluatedArgument::SelectedColumn(output),
-            selection,
-            expected,
-            work.control,
-        );
-    }
-    if !output
-        .selection()
-        .same_rows_observed(selection, || work.step())?
-    {
-        return Err(invalid("IN phase result has a foreign selected domain"));
-    }
-    let mut errors = output.errors().iter().peekable();
-    let mut rows = Vec::with_capacity(selection.len());
-    let mut indices = Vec::with_capacity(selection.len());
-    for (ordinal, row) in selection.iter().enumerate() {
-        work.step()?;
-        if errors
-            .peek()
-            .is_some_and(|error| error.selected_ordinal() == ordinal)
-        {
-            errors.next();
-        } else {
-            rows.push(row);
-            indices.push(Some(
-                u64::try_from(ordinal).map_err(|_| KernelFailure::ResourceExhausted)?,
-            ));
-        }
-    }
-    let selected = Selection::try_sparse_observed(selection.batch_rows(), &rows, || work.step())?;
-    let values = gather(output.values(), &indices, work)?;
-    let successful = SelectedValues::try_new_observed(
-        selected,
-        expected.data_type(),
-        values,
-        Box::default(),
-        || work.step(),
-    )?;
-    work.flush()?;
-    novarocks_functions::validate_evaluated_argument_observed(
-        EvaluatedArgument::SelectedColumn(&successful),
-        selected,
-        expected,
-        work.control,
-    )?;
-    work.flush()?;
-    drop(successful);
-    work.flush()?;
-    Ok(())
-}
-
 fn complete_constant_leaf(
     constant: &novarocks_functions::ConstantValue,
     result: &novarocks_functions::FunctionValueType,

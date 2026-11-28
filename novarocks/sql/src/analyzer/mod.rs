@@ -54,6 +54,8 @@ mod control_expression_tests;
 pub(crate) mod declaration_widening;
 mod definition_effects;
 mod expression_typing;
+pub(crate) use expression_typing::type_optimizer_operator;
+
 pub(crate) use definition_effects::FinalizedAnalysisCall;
 use definition_effects::{BindingFinalizer, DefinitionEffects};
 #[cfg(any(test, novarocks_dev_controls))]
@@ -828,7 +830,6 @@ impl<'a> AnalyzerContext<'a> {
     fn scalar_effects(&self) -> crate::analysis::scalar_effects::ScalarEffectQuery<'_> {
         crate::analysis::scalar_effects::ScalarEffectQuery {
             functions: Some(self.function_catalog),
-            allow_throw_exception: self.sql_semantics.sql_mode().allow_throw_exception(),
             control: self.control,
         }
     }
@@ -1962,15 +1963,10 @@ impl<'a> AnalyzerContext<'a> {
                 }
                 expr
             }
-            ExprKind::BinaryOp {
-                left,
-                op,
-                right,
-                decimal_overflow_policy,
-            } => TypedExpr {
+            ExprKind::BooleanConnective { left, op, right } => TypedExpr {
                 value_type: expr.value_type.clone(),
 
-                kind: ExprKind::BinaryOp {
+                kind: ExprKind::BooleanConnective {
                     left: novarocks_parser::ast::AstBox::new(
                         self.substitute_select_aliases_for_select_inner(
                             left.into_inner(),
@@ -1983,22 +1979,6 @@ impl<'a> AnalyzerContext<'a> {
                     right: novarocks_parser::ast::AstBox::new(
                         self.substitute_select_aliases_for_select_inner(
                             right.into_inner(),
-                            projection,
-                            from_scope,
-                            inside_agg,
-                        ),
-                    ),
-                    decimal_overflow_policy,
-                },
-            },
-            ExprKind::UnaryOp { op, expr: inner } => TypedExpr {
-                value_type: expr.value_type.clone(),
-
-                kind: ExprKind::UnaryOp {
-                    op,
-                    expr: novarocks_parser::ast::AstBox::new(
-                        self.substitute_select_aliases_for_select_inner(
-                            inner.into_inner(),
                             projection,
                             from_scope,
                             inside_agg,
@@ -2140,26 +2120,6 @@ impl<'a> AnalyzerContext<'a> {
                     negated,
                 },
             },
-            ExprKind::IsTruthValue {
-                expr: inner,
-                value,
-                negated,
-            } => TypedExpr {
-                value_type: expr.value_type.clone(),
-
-                kind: ExprKind::IsTruthValue {
-                    expr: novarocks_parser::ast::AstBox::new(
-                        self.substitute_select_aliases_for_select_inner(
-                            inner.into_inner(),
-                            projection,
-                            from_scope,
-                            inside_agg,
-                        ),
-                    ),
-                    value,
-                    negated,
-                },
-            },
             ExprKind::Case {
                 ieee_float_equality,
                 operand,
@@ -2235,15 +2195,10 @@ impl<'a> AnalyzerContext<'a> {
                 }
                 expr
             }
-            ExprKind::BinaryOp {
-                left,
-                op,
-                right,
-                decimal_overflow_policy,
-            } => TypedExpr {
+            ExprKind::BooleanConnective { left, op, right } => TypedExpr {
                 value_type: expr.value_type.clone(),
 
-                kind: ExprKind::BinaryOp {
+                kind: ExprKind::BooleanConnective {
                     left: novarocks_parser::ast::AstBox::new(self.substitute_select_aliases_inner(
                         left.into_inner(),
                         projection,
@@ -2257,19 +2212,6 @@ impl<'a> AnalyzerContext<'a> {
                             inside_agg,
                         ),
                     ),
-                    decimal_overflow_policy,
-                },
-            },
-            ExprKind::UnaryOp { op, expr: inner } => TypedExpr {
-                value_type: expr.value_type.clone(),
-
-                kind: ExprKind::UnaryOp {
-                    op,
-                    expr: novarocks_parser::ast::AstBox::new(self.substitute_select_aliases_inner(
-                        inner.into_inner(),
-                        projection,
-                        inside_agg,
-                    )),
                 },
             },
             ExprKind::FunctionCall {
@@ -2378,23 +2320,6 @@ impl<'a> AnalyzerContext<'a> {
                         projection,
                         inside_agg,
                     )),
-                    negated,
-                },
-            },
-            ExprKind::IsTruthValue {
-                expr: inner,
-                value,
-                negated,
-            } => TypedExpr {
-                value_type: expr.value_type.clone(),
-
-                kind: ExprKind::IsTruthValue {
-                    expr: novarocks_parser::ast::AstBox::new(self.substitute_select_aliases_inner(
-                        inner.into_inner(),
-                        projection,
-                        inside_agg,
-                    )),
-                    value,
                     negated,
                 },
             },
@@ -3609,6 +3534,23 @@ impl<'a> AnalyzerContext<'a> {
             mut value_type,
         } = expr;
         let kind = match kind {
+            ExprKind::Let {
+                binding,
+                initializer,
+                body,
+            } => ExprKind::Let {
+                binding,
+                initializer: novarocks_parser::ast::AstBox::new(self.rebind_order_by_agg_args(
+                    initializer.into_inner(),
+                    from_scope,
+                    inside_agg,
+                )),
+                body: novarocks_parser::ast::AstBox::new(self.rebind_order_by_agg_args(
+                    body.into_inner(),
+                    from_scope,
+                    inside_agg,
+                )),
+            },
             ExprKind::ColumnRef {
                 column_id,
                 qualifier,
@@ -3658,12 +3600,7 @@ impl<'a> AnalyzerContext<'a> {
                     .collect(),
                 resolved,
             },
-            ExprKind::BinaryOp {
-                left,
-                op,
-                right,
-                decimal_overflow_policy,
-            } => ExprKind::BinaryOp {
+            ExprKind::BooleanConnective { left, op, right } => ExprKind::BooleanConnective {
                 left: novarocks_parser::ast::AstBox::new(self.rebind_order_by_agg_args(
                     left.into_inner(),
                     from_scope,
@@ -3672,15 +3609,6 @@ impl<'a> AnalyzerContext<'a> {
                 op,
                 right: novarocks_parser::ast::AstBox::new(self.rebind_order_by_agg_args(
                     right.into_inner(),
-                    from_scope,
-                    inside_agg,
-                )),
-                decimal_overflow_policy,
-            },
-            ExprKind::UnaryOp { op, expr: inner } => ExprKind::UnaryOp {
-                op,
-                expr: novarocks_parser::ast::AstBox::new(self.rebind_order_by_agg_args(
-                    inner.into_inner(),
                     from_scope,
                     inside_agg,
                 )),
@@ -3727,78 +3655,9 @@ impl<'a> AnalyzerContext<'a> {
                 )),
                 negated,
             },
-            ExprKind::IsTruthValue {
-                expr: inner,
-                value,
-                negated,
-            } => ExprKind::IsTruthValue {
-                expr: novarocks_parser::ast::AstBox::new(self.rebind_order_by_agg_args(
-                    inner.into_inner(),
-                    from_scope,
-                    inside_agg,
-                )),
-                value,
-                negated,
-            },
             ExprKind::Nested(inner) => ExprKind::Nested(novarocks_parser::ast::AstBox::new(
                 self.rebind_order_by_agg_args(inner.into_inner(), from_scope, inside_agg),
             )),
-            ExprKind::InList {
-                expr: inner,
-                list,
-                negated,
-            } => ExprKind::InList {
-                expr: novarocks_parser::ast::AstBox::new(self.rebind_order_by_agg_args(
-                    inner.into_inner(),
-                    from_scope,
-                    inside_agg,
-                )),
-                list: list
-                    .into_iter()
-                    .map(|item| self.rebind_order_by_agg_args(item, from_scope, inside_agg))
-                    .collect(),
-                negated,
-            },
-            ExprKind::Between {
-                expr: inner,
-                low,
-                high,
-                negated,
-            } => ExprKind::Between {
-                expr: novarocks_parser::ast::AstBox::new(self.rebind_order_by_agg_args(
-                    inner.into_inner(),
-                    from_scope,
-                    inside_agg,
-                )),
-                low: novarocks_parser::ast::AstBox::new(self.rebind_order_by_agg_args(
-                    low.into_inner(),
-                    from_scope,
-                    inside_agg,
-                )),
-                high: novarocks_parser::ast::AstBox::new(self.rebind_order_by_agg_args(
-                    high.into_inner(),
-                    from_scope,
-                    inside_agg,
-                )),
-                negated,
-            },
-            ExprKind::Like {
-                expr: inner,
-                pattern,
-                negated,
-            } => ExprKind::Like {
-                expr: novarocks_parser::ast::AstBox::new(self.rebind_order_by_agg_args(
-                    inner.into_inner(),
-                    from_scope,
-                    inside_agg,
-                )),
-                pattern: novarocks_parser::ast::AstBox::new(self.rebind_order_by_agg_args(
-                    pattern.into_inner(),
-                    from_scope,
-                    inside_agg,
-                )),
-                negated,
-            },
             ExprKind::Case {
                 ieee_float_equality,
                 operand,
@@ -3844,13 +3703,15 @@ impl<'a> AnalyzerContext<'a> {
 fn contains_subquery_placeholder(expr: &TypedExpr) -> bool {
     match &expr.kind {
         ExprKind::SubqueryPlaceholder { .. } => true,
-        ExprKind::BinaryOp { left, right, .. } => {
-            contains_subquery_placeholder(left) || contains_subquery_placeholder(right)
+        ExprKind::BooleanConnective { left, right, .. }
+        | ExprKind::Let {
+            initializer: left,
+            body: right,
+            ..
+        } => contains_subquery_placeholder(left) || contains_subquery_placeholder(right),
+        ExprKind::Cast { expr, .. } | ExprKind::IsNull { expr, .. } => {
+            contains_subquery_placeholder(expr)
         }
-        ExprKind::UnaryOp { expr, .. }
-        | ExprKind::Cast { expr, .. }
-        | ExprKind::IsNull { expr, .. }
-        | ExprKind::IsTruthValue { expr, .. } => contains_subquery_placeholder(expr),
         ExprKind::FunctionCall { args, .. } => args.iter().any(contains_subquery_placeholder),
         ExprKind::LambdaFunction { body, .. } | ExprKind::Lambda { body, .. } => {
             contains_subquery_placeholder(body)
@@ -3865,19 +3726,6 @@ fn contains_subquery_placeholder(expr: &TypedExpr) -> bool {
             .chain(order_by.iter().map(|item| &item.expr))
             .chain(filter.as_deref())
             .any(contains_subquery_placeholder),
-        ExprKind::InList { expr, list, .. } => {
-            contains_subquery_placeholder(expr) || list.iter().any(contains_subquery_placeholder)
-        }
-        ExprKind::Between {
-            expr, low, high, ..
-        } => {
-            contains_subquery_placeholder(expr)
-                || contains_subquery_placeholder(low)
-                || contains_subquery_placeholder(high)
-        }
-        ExprKind::Like { expr, pattern, .. } => {
-            contains_subquery_placeholder(expr) || contains_subquery_placeholder(pattern)
-        }
         ExprKind::Case {
             operand,
             when_then,
@@ -3908,6 +3756,7 @@ fn contains_subquery_placeholder(expr: &TypedExpr) -> bool {
                     .any(|item| contains_subquery_placeholder(&item.expr))
         }
         ExprKind::ColumnRef { .. }
+        | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)
         | ExprKind::Constant(_) => false,
@@ -5752,12 +5601,16 @@ mod tests {
                 column: c,
                 ..
             } => q.eq_ignore_ascii_case(qualifier) && c.eq_ignore_ascii_case(column),
-            ExprKind::BinaryOp { left, right, .. } => {
+            ExprKind::BooleanConnective { left, right, .. }
+            | ExprKind::Let {
+                initializer: left,
+                body: right,
+                ..
+            } => {
                 expr_has_qualified_column(left, qualifier, column)
                     || expr_has_qualified_column(right, qualifier, column)
             }
-            ExprKind::UnaryOp { expr, .. }
-            | ExprKind::IsNull { expr, .. }
+            ExprKind::IsNull { expr, .. }
             | ExprKind::Cast { expr, .. }
             | ExprKind::Nested(expr) => expr_has_qualified_column(expr, qualifier, column),
             ExprKind::FunctionCall { args, .. } | ExprKind::AggregateCall { args, .. } => args
@@ -5780,12 +5633,6 @@ mod tests {
                         .as_ref()
                         .is_some_and(|expr| expr_has_qualified_column(expr, qualifier, column))
             }
-            ExprKind::InList { expr, list, .. } => {
-                expr_has_qualified_column(expr, qualifier, column)
-                    || list
-                        .iter()
-                        .any(|item| expr_has_qualified_column(item, qualifier, column))
-            }
             _ => false,
         }
     }
@@ -5797,12 +5644,16 @@ mod tests {
                 column: c,
                 ..
             } => c.eq_ignore_ascii_case(column),
-            ExprKind::BinaryOp { left, right, .. } => {
+            ExprKind::BooleanConnective { left, right, .. }
+            | ExprKind::Let {
+                initializer: left,
+                body: right,
+                ..
+            } => {
                 expr_has_unqualified_column(left, column)
                     || expr_has_unqualified_column(right, column)
             }
-            ExprKind::UnaryOp { expr, .. }
-            | ExprKind::IsNull { expr, .. }
+            ExprKind::IsNull { expr, .. }
             | ExprKind::Cast { expr, .. }
             | ExprKind::Nested(expr) => expr_has_unqualified_column(expr, column),
             ExprKind::FunctionCall { args, .. } | ExprKind::AggregateCall { args, .. } => args
@@ -5824,12 +5675,6 @@ mod tests {
                     || else_expr
                         .as_ref()
                         .is_some_and(|expr| expr_has_unqualified_column(expr, column))
-            }
-            ExprKind::InList { expr, list, .. } => {
-                expr_has_unqualified_column(expr, column)
-                    || list
-                        .iter()
-                        .any(|item| expr_has_unqualified_column(item, column))
             }
             _ => false,
         }
@@ -5913,8 +5758,12 @@ mod tests {
             let bindings = spec
                 .mark_key_bindings
                 .as_ref()
-                .expect("two original key bindings");
-            for binding in bindings {
+                .expect("two original key bindings and key equality");
+            assert_eq!(
+                bindings.equality.function_id,
+                novarocks_type_contract::OperatorFunction::Equal.function_id(),
+            );
+            for binding in &bindings.keys {
                 assert_eq!(
                     binding.function_id.as_str(),
                     novarocks_functions::json_canonical::FUNCTION_ID
@@ -6160,21 +6009,21 @@ mod tests {
 
         fn pairs(expr: &TypedExpr, result: &mut Vec<(String, String)>) {
             match &expr.kind {
-                ExprKind::BinaryOp {
+                ExprKind::BooleanConnective {
                     left,
-                    op: BinOp::And,
+                    op: crate::common::BooleanOp::And,
                     right,
                     ..
                 } => {
                     pairs(left, result);
                     pairs(right, result);
                 }
-                ExprKind::BinaryOp {
-                    left,
-                    op: BinOp::Eq,
-                    right,
-                    ..
-                } => {
+                other => {
+                    let Some((BinOp::Eq, [left, right])) =
+                        crate::common::binary_operator::typed_comparison(expr)
+                    else {
+                        panic!("unexpected original comparison {other:?}")
+                    };
                     let (
                         ExprKind::ColumnRef { column: left, .. },
                         ExprKind::ColumnRef { column: right, .. },
@@ -6184,7 +6033,6 @@ mod tests {
                     };
                     result.push((left.clone(), right.clone()));
                 }
-                other => panic!("unexpected original comparison {other:?}"),
             }
         }
         for (sql, correlated) in [
@@ -6463,10 +6311,12 @@ mod tests {
     fn expr_has_placeholder(expr: &TypedExpr) -> bool {
         match &expr.kind {
             ExprKind::SubqueryPlaceholder { .. } => true,
-            ExprKind::BinaryOp { left, right, .. } => {
-                expr_has_placeholder(left) || expr_has_placeholder(right)
-            }
-            ExprKind::UnaryOp { expr, .. } => expr_has_placeholder(expr),
+            ExprKind::BooleanConnective { left, right, .. }
+            | ExprKind::Let {
+                initializer: left,
+                body: right,
+                ..
+            } => expr_has_placeholder(left) || expr_has_placeholder(right),
             ExprKind::Nested(inner) => expr_has_placeholder(inner),
             _ => false,
         }
@@ -6476,10 +6326,12 @@ mod tests {
     fn expr_has_placeholder_deep(expr: &TypedExpr) -> bool {
         match &expr.kind {
             ExprKind::SubqueryPlaceholder { .. } => true,
-            ExprKind::BinaryOp { left, right, .. } => {
-                expr_has_placeholder_deep(left) || expr_has_placeholder_deep(right)
-            }
-            ExprKind::UnaryOp { expr, .. } => expr_has_placeholder_deep(expr),
+            ExprKind::BooleanConnective { left, right, .. }
+            | ExprKind::Let {
+                initializer: left,
+                body: right,
+                ..
+            } => expr_has_placeholder_deep(left) || expr_has_placeholder_deep(right),
             ExprKind::Nested(inner) => expr_has_placeholder_deep(inner),
             ExprKind::FunctionCall { args, .. } | ExprKind::AggregateCall { args, .. } => {
                 args.iter().any(expr_has_placeholder_deep)
@@ -6503,20 +6355,6 @@ mod tests {
                         .as_ref()
                         .is_some_and(|e| expr_has_placeholder_deep(e))
             }
-            ExprKind::Between {
-                expr, low, high, ..
-            } => {
-                expr_has_placeholder_deep(expr)
-                    || expr_has_placeholder_deep(low)
-                    || expr_has_placeholder_deep(high)
-            }
-            ExprKind::Like { expr, pattern, .. } => {
-                expr_has_placeholder_deep(expr) || expr_has_placeholder_deep(pattern)
-            }
-            ExprKind::InList { expr, list, .. } => {
-                expr_has_placeholder_deep(expr) || list.iter().any(expr_has_placeholder_deep)
-            }
-            ExprKind::IsTruthValue { expr, .. } => expr_has_placeholder_deep(expr),
             ExprKind::WindowCall { args, .. } => args.iter().any(expr_has_placeholder_deep),
             _ => false,
         }
@@ -6989,14 +6827,15 @@ mod tests {
                 ExprKind::ColumnRef {
                     qualifier, column, ..
                 } => qualifier.is_none() && column.eq_ignore_ascii_case("l"),
-                ExprKind::BinaryOp { left, right, .. } => {
-                    contains_unresolved_l(left) || contains_unresolved_l(right)
-                }
-                ExprKind::UnaryOp { expr, .. }
-                | ExprKind::Cast { expr, .. }
+                ExprKind::BooleanConnective { left, right, .. }
+                | ExprKind::Let {
+                    initializer: left,
+                    body: right,
+                    ..
+                } => contains_unresolved_l(left) || contains_unresolved_l(right),
+                ExprKind::Cast { expr, .. }
                 | ExprKind::Nested(expr)
-                | ExprKind::IsNull { expr, .. }
-                | ExprKind::IsTruthValue { expr, .. } => contains_unresolved_l(expr),
+                | ExprKind::IsNull { expr, .. } => contains_unresolved_l(expr),
                 ExprKind::FunctionCall { args, .. } | ExprKind::AggregateCall { args, .. } => {
                     args.iter().any(contains_unresolved_l)
                 }
@@ -7248,13 +7087,14 @@ mod tests {
             ExprKind::ColumnRef {
                 column_id, column, ..
             } if column == name => Some(*column_id),
-            ExprKind::BinaryOp { left, right, .. } => {
-                find_grouping_ref_id(left, name).or_else(|| find_grouping_ref_id(right, name))
-            }
-            ExprKind::UnaryOp { expr, .. }
-            | ExprKind::Cast { expr, .. }
+            ExprKind::BooleanConnective { left, right, .. }
+            | ExprKind::Let {
+                initializer: left,
+                body: right,
+                ..
+            } => find_grouping_ref_id(left, name).or_else(|| find_grouping_ref_id(right, name)),
+            ExprKind::Cast { expr, .. }
             | ExprKind::IsNull { expr, .. }
-            | ExprKind::IsTruthValue { expr, .. }
             | ExprKind::Nested(expr)
             | ExprKind::LambdaFunction { body: expr, .. }
             | ExprKind::Lambda { body: expr, .. } => find_grouping_ref_id(expr, name),
@@ -7269,18 +7109,6 @@ mod tests {
                         .iter()
                         .find_map(|item| find_grouping_ref_id(&item.expr, name))
                 }),
-            ExprKind::InList { expr, list, .. } => find_grouping_ref_id(expr, name).or_else(|| {
-                list.iter()
-                    .find_map(|item| find_grouping_ref_id(item, name))
-            }),
-            ExprKind::Between {
-                expr, low, high, ..
-            } => find_grouping_ref_id(expr, name)
-                .or_else(|| find_grouping_ref_id(low, name))
-                .or_else(|| find_grouping_ref_id(high, name)),
-            ExprKind::Like { expr, pattern, .. } => {
-                find_grouping_ref_id(expr, name).or_else(|| find_grouping_ref_id(pattern, name))
-            }
             ExprKind::Case {
                 operand,
                 when_then,
@@ -7319,6 +7147,7 @@ mod tests {
                         .find_map(|item| find_grouping_ref_id(&item.expr, name))
                 }),
             ExprKind::ColumnRef { .. }
+            | ExprKind::LocalValue(_)
             | ExprKind::LambdaParamRef { .. }
             | ExprKind::Literal(_)
             | ExprKind::Constant(_)
@@ -7329,13 +7158,14 @@ mod tests {
     fn expr_contains_column_id(expr: &TypedExpr, target: crate::column_id::ColumnId) -> bool {
         match &expr.kind {
             ExprKind::ColumnRef { column_id, .. } => *column_id == target,
-            ExprKind::BinaryOp { left, right, .. } => {
-                expr_contains_column_id(left, target) || expr_contains_column_id(right, target)
-            }
-            ExprKind::UnaryOp { expr, .. }
-            | ExprKind::Cast { expr, .. }
+            ExprKind::BooleanConnective { left, right, .. }
+            | ExprKind::Let {
+                initializer: left,
+                body: right,
+                ..
+            } => expr_contains_column_id(left, target) || expr_contains_column_id(right, target),
+            ExprKind::Cast { expr, .. }
             | ExprKind::IsNull { expr, .. }
-            | ExprKind::IsTruthValue { expr, .. }
             | ExprKind::Nested(expr)
             | ExprKind::LambdaFunction { body: expr, .. }
             | ExprKind::Lambda { body: expr, .. } => expr_contains_column_id(expr, target),
@@ -7347,22 +7177,6 @@ mod tests {
                     || order_by
                         .iter()
                         .any(|item| expr_contains_column_id(&item.expr, target))
-            }
-            ExprKind::InList { expr, list, .. } => {
-                expr_contains_column_id(expr, target)
-                    || list
-                        .iter()
-                        .any(|item| expr_contains_column_id(item, target))
-            }
-            ExprKind::Between {
-                expr, low, high, ..
-            } => {
-                expr_contains_column_id(expr, target)
-                    || expr_contains_column_id(low, target)
-                    || expr_contains_column_id(high, target)
-            }
-            ExprKind::Like { expr, pattern, .. } => {
-                expr_contains_column_id(expr, target) || expr_contains_column_id(pattern, target)
             }
             ExprKind::Case {
                 operand,
@@ -7395,7 +7209,8 @@ mod tests {
                         .iter()
                         .any(|item| expr_contains_column_id(&item.expr, target))
             }
-            ExprKind::LambdaParamRef { .. }
+            ExprKind::LocalValue(_)
+            | ExprKind::LambdaParamRef { .. }
             | ExprKind::Literal(_)
             | ExprKind::Constant(_)
             | ExprKind::SubqueryPlaceholder { .. } => false,
@@ -7405,13 +7220,14 @@ mod tests {
     fn contains_grouping_marker_literal(expr: &TypedExpr) -> bool {
         match &expr.kind {
             ExprKind::Literal(crate::analysis::LiteralValue::Int(v)) if *v <= -9000 => true,
-            ExprKind::BinaryOp { left, right, .. } => {
-                contains_grouping_marker_literal(left) || contains_grouping_marker_literal(right)
-            }
-            ExprKind::UnaryOp { expr, .. }
-            | ExprKind::Cast { expr, .. }
+            ExprKind::BooleanConnective { left, right, .. }
+            | ExprKind::Let {
+                initializer: left,
+                body: right,
+                ..
+            } => contains_grouping_marker_literal(left) || contains_grouping_marker_literal(right),
+            ExprKind::Cast { expr, .. }
             | ExprKind::IsNull { expr, .. }
-            | ExprKind::IsTruthValue { expr, .. }
             | ExprKind::Nested(expr)
             | ExprKind::LambdaFunction { body: expr, .. }
             | ExprKind::Lambda { body: expr, .. } => contains_grouping_marker_literal(expr),
@@ -7423,20 +7239,6 @@ mod tests {
                     || order_by
                         .iter()
                         .any(|item| contains_grouping_marker_literal(&item.expr))
-            }
-            ExprKind::InList { expr, list, .. } => {
-                contains_grouping_marker_literal(expr)
-                    || list.iter().any(contains_grouping_marker_literal)
-            }
-            ExprKind::Between {
-                expr, low, high, ..
-            } => {
-                contains_grouping_marker_literal(expr)
-                    || contains_grouping_marker_literal(low)
-                    || contains_grouping_marker_literal(high)
-            }
-            ExprKind::Like { expr, pattern, .. } => {
-                contains_grouping_marker_literal(expr) || contains_grouping_marker_literal(pattern)
             }
             ExprKind::Case {
                 operand,
@@ -7468,6 +7270,7 @@ mod tests {
                         .any(|item| contains_grouping_marker_literal(&item.expr))
             }
             ExprKind::ColumnRef { .. }
+            | ExprKind::LocalValue(_)
             | ExprKind::LambdaParamRef { .. }
             | ExprKind::Literal(_)
             | ExprKind::Constant(_)
@@ -7994,12 +7797,6 @@ mod tests {
         );
         match &sel.projection[0].expr.kind {
             ExprKind::Literal(crate::analysis::LiteralValue::Int(v)) => assert_eq!(*v, -9000),
-            ExprKind::UnaryOp { expr, .. } => match &expr.kind {
-                ExprKind::Literal(crate::analysis::LiteralValue::Int(v)) => {
-                    assert_eq!(*v, 9000)
-                }
-                other => panic!("expected numeric literal under unary op, got {other:?}"),
-            },
             other => panic!("expected real -9000 literal to remain literal, got {other:?}"),
         }
     }
@@ -8953,6 +8750,46 @@ mod tests {
     }
 
     #[test]
+    fn nr_ivm_delta_snapshot_ast_const_i64_uses_checked_integer_author() {
+        let sql = |from, to| {
+            format!(
+                "SELECT _row_id FROM TABLE(__nr_ivm_delta('cat.ns.iv_orders', {from}, {to})) AS t"
+            )
+        };
+        let resolved = parse_raw_and_analyze(&sql(
+            "-9223372036854775808 + 9223372036854775807 + 1",
+            "200",
+        ))
+        .unwrap();
+        let QueryBody::Select(select) = &resolved.body else {
+            panic!("expected select");
+        };
+        let Some(Relation::IcebergDeltaScan(delta)) = &select.from else {
+            panic!("expected Iceberg delta scan");
+        };
+        assert_eq!((delta.from_snapshot_id, delta.to_snapshot_id), (0, 200));
+
+        for (from, to, expected) in [
+            ("- -9223372036854775808", "200", "from_snapshot_id"),
+            ("100", "-9223372036854775808 / -1", "to_snapshot_id"),
+        ] {
+            let error = parse_raw_and_analyze(&sql(from, to)).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            assert!(
+                error.contains("constant integer expression overflows BIGINT"),
+                "{error}"
+            );
+        }
+        let zero = parse_raw_and_analyze(&sql("1 / 0", "200")).unwrap_err();
+        assert!(
+            zero.contains("unsupported operator in constant expression: Divide"),
+            "{zero}"
+        );
+        let negative = parse_raw_and_analyze(&sql("-9223372036854775808", "200")).unwrap_err();
+        assert!(negative.contains("non-negative"), "{negative}");
+    }
+
+    #[test]
     fn analyzer_rejects_nr_ivm_delta_on_non_v3_table() {
         // `orders` is registered without row-lineage metadata columns.
         let err = parse_raw_and_analyze(
@@ -9204,9 +9041,9 @@ mod tests {
             .filter
             .as_ref()
             .expect("expected scalar Apply inner filter");
-        let ExprKind::BinaryOp {
+        let ExprKind::BooleanConnective {
             left,
-            op: BinOp::And,
+            op: crate::common::BooleanOp::And,
             right,
             ..
         } = &filter.kind
@@ -9221,7 +9058,13 @@ mod tests {
             "left conjunct should be the common equality correlation: {left:?}"
         );
         assert!(
-            matches!(&right.kind, ExprKind::BinaryOp { op: BinOp::Or, .. }),
+            matches!(
+                &right.kind,
+                ExprKind::BooleanConnective {
+                    op: crate::common::BooleanOp::Or,
+                    ..
+                }
+            ),
             "right conjunct should retain the residual OR predicate: {right:?}"
         );
     }
@@ -9249,9 +9092,9 @@ mod tests {
             .filter
             .as_ref()
             .expect("expected scalar Apply inner filter");
-        let ExprKind::BinaryOp {
+        let ExprKind::BooleanConnective {
             left,
-            op: BinOp::And,
+            op: crate::common::BooleanOp::And,
             right,
             ..
         } = &filter.kind
@@ -9266,7 +9109,13 @@ mod tests {
             "left conjunct should be the common equality correlation: {left:?}"
         );
         assert!(
-            matches!(&right.kind, ExprKind::BinaryOp { op: BinOp::Or, .. }),
+            matches!(
+                &right.kind,
+                ExprKind::BooleanConnective {
+                    op: crate::common::BooleanOp::Or,
+                    ..
+                }
+            ),
             "right conjunct should retain the residual OR predicate: {right:?}"
         );
     }
@@ -9291,7 +9140,10 @@ mod tests {
             assert!(
                 matches!(
                     &inner.filter.as_ref().expect("expected filter").kind,
-                    ExprKind::BinaryOp { op: BinOp::Or, .. }
+                    ExprKind::BooleanConnective {
+                        op: crate::common::BooleanOp::Or,
+                        ..
+                    }
                 ),
                 "{fallible}"
             );
@@ -9362,13 +9214,16 @@ mod tests {
                 (cast_target == target && expr_refs_column(inner, column_id))
                     || expr_casts_column_to_type(inner, column_id, target)
             }
-            ExprKind::BinaryOp { left, right, .. } => {
+            ExprKind::BooleanConnective { left, right, .. }
+            | ExprKind::Let {
+                initializer: left,
+                body: right,
+                ..
+            } => {
                 expr_casts_column_to_type(left, column_id, target)
                     || expr_casts_column_to_type(right, column_id, target)
             }
-            ExprKind::Nested(inner)
-            | ExprKind::UnaryOp { expr: inner, .. }
-            | ExprKind::IsNull { expr: inner, .. } => {
+            ExprKind::Nested(inner) | ExprKind::IsNull { expr: inner, .. } => {
                 expr_casts_column_to_type(inner, column_id, target)
             }
             _ => false,
@@ -9380,11 +9235,13 @@ mod tests {
             ExprKind::ColumnRef { column_id: id, .. } => *id == column_id,
             ExprKind::Cast { expr: inner, .. }
             | ExprKind::Nested(inner)
-            | ExprKind::UnaryOp { expr: inner, .. }
             | ExprKind::IsNull { expr: inner, .. } => expr_refs_column(inner, column_id),
-            ExprKind::BinaryOp { left, right, .. } => {
-                expr_refs_column(left, column_id) || expr_refs_column(right, column_id)
-            }
+            ExprKind::BooleanConnective { left, right, .. }
+            | ExprKind::Let {
+                initializer: left,
+                body: right,
+                ..
+            } => expr_refs_column(left, column_id) || expr_refs_column(right, column_id),
             ExprKind::FunctionCall { args, .. } | ExprKind::AggregateCall { args, .. } => {
                 args.iter().any(|arg| expr_refs_column(arg, column_id))
             }
@@ -9421,10 +9278,12 @@ mod tests {
     fn expr_has_subquery_placeholder(expr: &TypedExpr) -> bool {
         match &expr.kind {
             ExprKind::SubqueryPlaceholder { .. } => true,
-            ExprKind::BinaryOp { left, right, .. } => {
-                expr_has_subquery_placeholder(left) || expr_has_subquery_placeholder(right)
-            }
-            ExprKind::UnaryOp { expr: inner, .. } => expr_has_subquery_placeholder(inner),
+            ExprKind::BooleanConnective { left, right, .. }
+            | ExprKind::Let {
+                initializer: left,
+                body: right,
+                ..
+            } => expr_has_subquery_placeholder(left) || expr_has_subquery_placeholder(right),
             ExprKind::IsNull { expr: inner, .. } => expr_has_subquery_placeholder(inner),
             ExprKind::Cast { expr: inner, .. } => expr_has_subquery_placeholder(inner),
             ExprKind::Nested(inner) => expr_has_subquery_placeholder(inner),

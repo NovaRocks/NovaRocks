@@ -321,7 +321,7 @@ fn fixture_with_source_parameters(
             builder
                 .unit(grouped)
                 .unwrap()
-                .add(None, ty.clone(), ExprKind::Value(*value))
+                .add(None, ty.clone(), ExprKind::input(*value))
                 .unwrap()
         })
         .collect::<Vec<_>>();
@@ -359,7 +359,7 @@ fn fixture_with_source_parameters(
                 .add(
                     None,
                     bound.intermediate_type(),
-                    ExprKind::Value(partial_output[ordinal + groups]),
+                    ExprKind::input(partial_output[ordinal + groups]),
                 )
                 .unwrap();
             builder
@@ -479,7 +479,7 @@ fn fixture_with_source_parameters(
                     .add(
                         None,
                         key_types[ordinal].clone(),
-                        ExprKind::Value(columns[ordinal]),
+                        ExprKind::input(columns[ordinal]),
                     )
                     .unwrap();
                 builder
@@ -515,6 +515,9 @@ fn fixture_with_source_parameters(
         builder
             .attach_runtime_filter(ordered_tests::FILTER)
             .unwrap();
+    }
+    if residual.is_some() {
+        builder.seal_catalogue_units();
     }
     let definition = finish(
         builder,
@@ -573,9 +576,10 @@ fn fixture_with_source_parameters(
         let package = packages_with_reads(&plan, &reads)
             .remove(&FragmentId::new(1))
             .unwrap();
+        let executable = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
         compile_with_providers(
             package,
-            &catalog,
+            &executable,
             2,
             true,
             &crate::runtime::task::scan::compiled_fixture::providers(),

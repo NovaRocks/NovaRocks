@@ -54,8 +54,6 @@ use novarocks_functions::{
 };
 use novarocks_type_contract::{ValueKind, trino_can_coerce_scalar};
 
-#[cfg(test)]
-pub(crate) use resolver::resolve_scalar_function;
 pub(crate) use resolver::{ResolveError, ResolvedScalarFunction};
 
 /// Evaluation stability of a scalar function call.
@@ -269,6 +267,11 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
                         FunctionArgumentType::Lambda { .. } => Err(ResolveError::BadSignature(
                             "legacy scalar signature cannot represent a lambda argument".into(),
                         )),
+                        FunctionArgumentType::CandidateGroup { .. } => {
+                            Err(ResolveError::BadSignature(
+                                "legacy scalar signature cannot represent a candidate group".into(),
+                            ))
+                        }
                     }
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -430,23 +433,6 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         )
     }
 
-    fn resolve_like_with_escape_binding(
-        &self,
-        arguments: &[FunctionArgument],
-        control: &dyn novarocks_type_contract::PureCompileControl,
-    ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-        self.resolve_bound_trusted(
-            novarocks_functions::native_like::ESCAPE_FUNCTION_NAME,
-            FunctionKind::Scalar,
-            FunctionBindingRequest {
-                arguments,
-                logical_argument_count: arguments.len(),
-                expected_result_type: None,
-            },
-            control,
-        )
-    }
-
     fn resolve_json_canonical_key_binding(
         &self,
         argument: &FunctionArgument,
@@ -470,9 +456,8 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         arguments: &[FunctionArgument],
         control: &dyn novarocks_type_contract::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-        self.resolve_bound_user(
+        self.resolve_window_syntax_binding(
             name,
-            FunctionKind::Window,
             FunctionBindingRequest {
                 expected_result_type: None,
                 arguments,
@@ -502,6 +487,11 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
 
     fn contains_aggregate(&self, name: &str) -> bool {
         self.definition(name, FunctionKind::Aggregate)
+            .is_some_and(|definition| definition.visibility() == FunctionVisibility::Public)
+    }
+
+    fn contains_window(&self, name: &str) -> bool {
+        self.definition(name, FunctionKind::Window)
             .is_some_and(|definition| definition.visibility() == FunctionVisibility::Public)
     }
 
@@ -869,7 +859,9 @@ impl TestExactAggregateBindingResolver {
             .iter()
             .map(|argument| match argument {
                 FunctionArgument::Value { value_type, .. } => Ok(value_type.data_type().clone()),
-                FunctionArgument::Lambda { .. } => Err(FunctionBindingError::NoMatchingOverload),
+                FunctionArgument::Lambda { .. } | FunctionArgument::CandidateGroup { .. } => {
+                    Err(FunctionBindingError::NoMatchingOverload)
+                }
             })
             .collect::<Result<Vec<_>, _>>()?;
         let overload = self
