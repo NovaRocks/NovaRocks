@@ -35,6 +35,7 @@ hmac.workspace = true
 hyper.workspace = true
 hyper-util = { workspace = true, features = ["tokio"] }
 libc.workspace = true
+novarocks-catalog-application.workspace = true
 novarocks-test-support.workspace = true
 novarocks-failpoint = { workspace = true, features = ["typed"] }
 novarocks-native-trust.workspace = true
@@ -46,6 +47,7 @@ novarocks-result-contract.workspace = true
 percent-encoding.workspace = true
 prost.workspace = true
 novarocks-secret.workspace = true
+novarocks-spi.workspace = true
 novarocks-types.workspace = true
 reqwest = { workspace = true, features = ["blocking", "http2", "json", "rustls-tls", "stream"] }
 rcgen.workspace = true
