@@ -175,6 +175,7 @@ pub(crate) struct NamespaceGuard {
     namespace: Option<String>,
     case_scope: Option<BTreeSet<(String, String)>>,
     add_files_targets: BTreeSet<(String, String, String)>,
+    local_views: BTreeSet<(String, String, crate::suite_manifest::LocalViewOperation)>,
     deadline: Instant,
 }
 impl NamespaceGuard {
@@ -193,6 +194,7 @@ impl NamespaceGuard {
             namespace: conn.db.clone(),
             case_scope: None,
             add_files_targets: BTreeSet::new(),
+            local_views: BTreeSet::new(),
             deadline,
         }
     }
@@ -211,6 +213,29 @@ impl NamespaceGuard {
         self.add_files_targets = targets;
         self
     }
+
+    pub(crate) fn with_local_views(
+        mut self,
+        targets: BTreeSet<(String, String, crate::suite_manifest::LocalViewOperation)>,
+    ) -> Self {
+        self.local_views = targets;
+        self
+    }
+
+    fn owns_local_view(
+        &self,
+        name: &ObjectName,
+        operation: crate::suite_manifest::LocalViewOperation,
+    ) -> Result<bool> {
+        Ok(self
+            .target(name, false)?
+            .is_some_and(|(catalog, schema, view)| {
+                catalog == novarocks_types::naming::DEFAULT_CATALOG
+                    && view
+                        .is_some_and(|view| self.local_views.contains(&(schema, view, operation)))
+            }))
+    }
+
     fn require_case_scope(&self, catalog: &str, schema: &str) -> Result<()> {
         if let Some(owned) = &self.case_scope {
             ensure!(
@@ -369,6 +394,7 @@ impl NamespaceGuard {
     }
 
     fn prepare_statement(&self, parsed: &TrinoStatement) -> Result<PreparedTrinoNamespace> {
+        use crate::suite_manifest::LocalViewOperation;
         use TrinoStatement::*;
         let (name, database) = match parsed {
             CreateCatalog(value) => {
@@ -399,9 +425,21 @@ impl NamespaceGuard {
             }
             CreateTable(value) => return self.prepare_verify(&value.name, "tables"),
             CreateTableAsSelect(value) => return self.prepare_verify(&value.name, "tables"),
+            CreateView(value) if self.owns_local_view(&value.name, LocalViewOperation::View)? => {
+                return Ok(PreparedTrinoNamespace::None);
+            }
             CreateView(value) => return self.prepare_verify(&value.name, "views"),
+            CreateMaterializedView(value)
+                if self
+                    .owns_local_view(&value.name, LocalViewOperation::CreateMaterializedView)? =>
+            {
+                return Ok(PreparedTrinoNamespace::None);
+            }
             CreateMaterializedView(value) => return self.prepare_verify(&value.name, "tables"),
             DropTable(value) => (&value.table_name, false),
+            DropView(value) if self.owns_local_view(&value.name, LocalViewOperation::View)? => {
+                return Ok(PreparedTrinoNamespace::None);
+            }
             DropView(value) => (&value.name, false),
             DropMaterializedView(value) => (&value.name, false),
             RefreshView(value) => (&value.name, false),
@@ -841,6 +879,38 @@ mod tests {
         });
         (base, thread)
     }
+    #[test]
+    fn declared_local_view_does_not_grant_other_objects_or_schema_cleanup() {
+        use crate::suite_manifest::LocalViewOperation;
+        let guard = guard()
+            .with_case_scope(BTreeSet::from([("ice_hadoop".into(), "case_a".into())]))
+            .with_local_views(BTreeSet::from([
+                ("case_a".into(), "view_a".into(), LocalViewOperation::View),
+                (
+                    "case_a".into(),
+                    "mv_a".into(),
+                    LocalViewOperation::CreateMaterializedView,
+                ),
+            ]));
+        for sql in [
+            "CREATE OR REPLACE VIEW default_catalog.case_a.view_a AS SELECT 1",
+            "DROP VIEW default_catalog.case_a.view_a",
+            "CREATE MATERIALIZED VIEW default_catalog.case_a.mv_a AS SELECT 1",
+        ] {
+            assert!(guard.prepare_trino(sql, false).is_ok(), "{sql}");
+        }
+        for sql in [
+            "DROP VIEW default_catalog.case_a.view_b",
+            "DROP VIEW default_catalog.case_b.view_a",
+            "DROP TABLE default_catalog.case_a.view_a",
+            "DROP SCHEMA default_catalog.case_a CASCADE",
+            "CREATE MATERIALIZED VIEW default_catalog.case_a.view_a AS SELECT 1",
+            "DROP MATERIALIZED VIEW default_catalog.case_a.mv_a",
+        ] {
+            assert!(guard.prepare_trino(sql, false).is_err(), "{sql}");
+        }
+    }
+
     #[test]
     fn exact_private_rest_owner_preserves_ordinary_names_and_does_not_relocate_tables() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

@@ -3527,6 +3527,28 @@ fn run_case_observed(
             Some((target.catalog.name().to_owned(), schema.to_owned(), table))
         })
         .collect::<std::collections::BTreeSet<_>>();
+    let local_views = ctx
+        .fixture_manifest
+        .fixture_case_local_views
+        .get(&case.case_id)
+        .into_iter()
+        .flatten()
+        .filter_map(|target| {
+            let schema = config::substitute_placeholders(
+                &target.schema,
+                &case.expected_variables,
+                "fixture local view schema",
+            )
+            .ok()?;
+            let view = config::substitute_placeholders(
+                &target.view,
+                &case.expected_variables,
+                "fixture local view name",
+            )
+            .ok()?;
+            Some((schema, view, target.operation))
+        })
+        .collect::<std::collections::BTreeSet<_>>();
     let case_guard = |connection: &ConnectionConfig, cleanup| {
         let guard = ctx.namespace_guard(connection, cleanup);
         if case_catalogs.is_empty() {
@@ -3535,6 +3557,7 @@ fn run_case_observed(
         guard
             .with_case_scope(owned_case_schemas.clone())
             .with_add_files_targets(add_files_targets.clone())
+            .with_local_views(local_views.clone())
     };
     let cleanup_guard = case_guard(&target_case_db_admin_conn, true);
 

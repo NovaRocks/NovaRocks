@@ -47,6 +47,8 @@ sql_runner="$(ci_bound_binary novarocks-sql-test)"
 
 普通 suite 在 `suite.toml` 声明 `fixture_catalogs`，用 `fixture_case_catalogs` 声明某个 case 的附加来源。runner 按实际选集把 alias、物理 endpoint、warehouse 和角色凭据引用写入 FE 启动快照。每个 case 用原 run 和 ordinal 分配 schema，清理入口先检查 catalog 与 schema 再枚举对象。目录故障带独占物理发现域。FE 重启复用本批快照。READY suite 读取既有数据集及固定 schema。
 
+`fixture_case_local_views` 声明该 case 在内置 `default_catalog` 中实际需要的 schema、视图名与操作。runner 在绑定 case 变量后只允许对应视图操作。普通视图支持创建、替换和删除。明确声明的 `create-materialized-view` 让原负例到达 FE 做产品准入。这些声明只授予对象级操作，原 schema 清理仍受 catalog 和 schema 归属检查约束。
+
 依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。列举准入资源上界由默认 connector 组件测试保护。
 
 HMS 的 `iceberg-hms` suite 以封闭的 `hms-read-only-compatibility-v1` case 输入合同声明准备工作。runner 先做纯定义读取和 case 选择，由同一运行的 owner 在最终 SQL 绑定前准备真实表并冻结首个 append snapshot ID；只读发现入口不启动 producer，也不补造 snapshot ID。准备沿原 run 身份、namespace、storage 和截止时间执行，cloneable 的 SQL case 不携带清理权限。

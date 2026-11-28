@@ -18,6 +18,13 @@
 explicit_only = false
 fixture_catalogs = ["ice_hadoop"]
 
+[fixture_case_local_views]
+group_concat_persisted_semantics = [
+    { schema = "${case_db}", view = "v_persisted_mode" },
+    { schema = "${case_db}", view = "v_forbidden_mode" },
+    { schema = "${case_db}", view = "v_listagg" },
+]
+
 [impact]
 paths = [
     "novarocks/local-compiler/src/lowering.rs",

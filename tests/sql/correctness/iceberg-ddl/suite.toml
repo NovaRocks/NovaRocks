@@ -18,6 +18,17 @@
 explicit_only = false
 fixture_catalogs = ["ice_hadoop"]
 
+[fixture_case_local_views]
+trino_definition_column_names = [
+    { schema = "default", view = "trc_names_case_${uuid0}" },
+    { schema = "default", view = "trc_names_public_${uuid0}" },
+]
+trino_view_schema_contract = [
+    { schema = "default", view = "trc_local_header_${uuid0}" },
+    { schema = "default", view = "trc_local_context_${uuid0}" },
+    { schema = "default", view = "trc_local_exists_${uuid0}" },
+]
+
 [impact]
 paths = [
     "novarocks/connector/iceberg/**",

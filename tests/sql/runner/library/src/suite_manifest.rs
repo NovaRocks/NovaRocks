@@ -34,6 +34,8 @@ pub struct SuiteManifest {
     pub fixture_case_catalogs: BTreeMap<String, Vec<crate::preconfigured_catalogs::CatalogPurpose>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub fixture_case_add_files_targets: BTreeMap<String, Vec<AddFilesTarget>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub fixture_case_local_views: BTreeMap<String, Vec<LocalViewTarget>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub case_input: Option<CaseInputRecipe>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -52,6 +54,24 @@ pub struct SuiteManifest {
 pub struct AddFilesTarget {
     pub catalog: crate::preconfigured_catalogs::CatalogPurpose,
     pub table: String,
+}
+
+/// An exact view operation target in the FE's built-in local catalog.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LocalViewTarget {
+    pub schema: String,
+    pub view: String,
+    #[serde(default)]
+    pub operation: LocalViewOperation,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+pub enum LocalViewOperation {
+    #[default]
+    View,
+    CreateMaterializedView,
 }
 
 /// Closed fixture-owned input recipes. No commands or capture expressions are accepted.
@@ -208,6 +228,16 @@ impl SuiteManifest {
                         .catalogs_for_case(case)
                         .any(|catalog| catalog == target.catalog),
                     "ADD FILES comparison target requires a declared case catalog"
+                );
+            }
+        }
+        for targets in manifest.fixture_case_local_views.values() {
+            for target in targets {
+                anyhow::ensure!(
+                    !target.view.is_empty()
+                        && (target.schema == "${case_db}"
+                            || (target.schema == "default" && target.view.contains("${uuid0}"))),
+                    "local view targets require a case schema or a case-generated view name in default"
                 );
             }
         }
