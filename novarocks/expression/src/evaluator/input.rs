@@ -225,63 +225,7 @@ impl InputColumnProjection {
     }
 }
 
-pub(super) fn is_direct_string_dictionary(
-    layout: &arrow::datatypes::DataType,
-    actual: &arrow::datatypes::DataType,
-) -> bool {
-    use arrow::datatypes::DataType;
-    matches!(actual, DataType::Dictionary(key, values)
-        if key.as_ref() == &DataType::Int32
-            && novarocks_type_contract::dictionary_value_layout(layout).as_ref()
-                == Some(values.as_ref()))
-}
-
-pub(super) fn match_input_field_observed(
-    expected: &arrow::datatypes::Field,
-    actual: &arrow::datatypes::Field,
-    mut observe: impl FnMut() -> Result<(), KernelFailure>,
-) -> Result<bool, KernelFailure> {
-    if is_direct_string_dictionary(expected.data_type(), actual.data_type()) {
-        observe()?;
-        // Preserve the original label, annotations, and permissive physical
-        // nullability while the alternate encoding carries this same slot.
-        if (expected.is_nullable() && !actual.is_nullable())
-            || expected.metadata().len() != actual.metadata().len()
-        {
-            return Ok(false);
-        }
-        let mut equal_bytes = |left: &str, right: &str| -> Result<bool, KernelFailure> {
-            if left.len() != right.len() {
-                return Ok(false);
-            }
-            for (left, right) in left
-                .as_bytes()
-                .chunks(1024)
-                .zip(right.as_bytes().chunks(1024))
-            {
-                observe()?;
-                if left != right {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        };
-        if !equal_bytes(expected.name(), actual.name())? {
-            return Ok(false);
-        }
-        for ((key, value), (actual_key, actual_value)) in
-            expected.metadata().iter().zip(actual.metadata().iter())
-        {
-            if !equal_bytes(key, actual_key)? || !equal_bytes(value, actual_value)? {
-                return Ok(false);
-            }
-        }
-        return Ok(true);
-    }
-    novarocks_type_contract::arrow_fields_exact_with_nullability_observed(
-        expected,
-        actual,
-        novarocks_type_contract::CarrierNullabilityPolicy::Permissive,
-        observe,
-    )
-}
+pub(super) use novarocks_type_contract::{
+    arrow_fields_match_execution_carrier_observed as match_input_field_observed,
+    execution_string_dictionary_matches_layout as is_direct_string_dictionary,
+};

@@ -2331,16 +2331,17 @@ impl TreeDriver<'_, '_> {
                             .as_ref()
                             .map(|custody| custody.continuation(&array, work.control))
                             .transpose()?;
+                        let physical_row = |&row: &usize| match lambda {
+                            Some(lambda) => lambda.root_row(row),
+                            None => frame.domain.physical_ordinal(row).ok_or_else(|| {
+                                invalid("demanded slot row is outside its actual domain")
+                            }),
+                        };
                         if super::input::is_direct_string_dictionary(
                             result_type.data_type(),
                             array.data_type(),
                         ) {
-                            let rows = completion_rows.iter().map(|&row| match lambda {
-                                Some(lambda) => lambda.root_row(row),
-                                None => frame.domain.physical_ordinal(row).ok_or_else(|| {
-                                    invalid("demanded slot row is outside its actual domain")
-                                }),
-                            });
+                            let rows = completion_rows.iter().map(physical_row);
                             let mapped = super::mapped::MappedValues::from_string_dictionary(
                                 result_type.data_type(),
                                 &array,
@@ -2349,6 +2350,18 @@ impl TreeDriver<'_, '_> {
                                 work,
                             )?;
                             OwnedValue::Mapped(mapped).with_continuation(owner)
+                        } else if super::input_container::contains_dictionary(
+                            array.data_type(),
+                            work,
+                        )? {
+                            let selected = super::input_container::project_selected(
+                                &array,
+                                result_type,
+                                completion_rows.iter().map(physical_row),
+                                allocator,
+                                work,
+                            )?;
+                            OwnedValue::Selected(selected, Box::default()).with_continuation(owner)
                         } else if let Some(lambda) = lambda {
                             let mut value = super::mapped::MappedValues::new(
                                 result_type.data_type(),

@@ -140,7 +140,7 @@ pub fn arrow_data_types_exact_with_profile_and_nullability_observed<
 
         nullability,
         ignore_field_nullability: false,
-        write_projection: WriteLayoutProjection::None,
+        projection: LayoutProjection::None,
     }
     .ty(expected, actual, crate::ArrowTypeDepth::ROOT)
 }
@@ -161,9 +161,35 @@ pub fn arrow_fields_exact_with_nullability_observed<E>(
 
         nullability,
         ignore_field_nullability: false,
-        write_projection: WriteLayoutProjection::None,
+        projection: LayoutProjection::None,
     }
     .field(expected, actual, crate::ArrowTypeDepth::ROOT)
+}
+
+/// Match a frozen execution field and its actual carrier. Ordinary STRING can
+/// use its canonical Int32 dictionary at any admitted value path.
+pub fn arrow_fields_match_execution_carrier_observed<E: From<crate::ValueTypeError>>(
+    expected: &Field,
+    actual: &Field,
+    mut observe: impl FnMut() -> Result<(), E>,
+) -> Result<bool, E> {
+    Walk {
+        observe: &mut |_: TypeComparisonStep| observe(),
+        validate: &mut |depth, left: &DataType, right: &DataType| {
+            validate_comparison_nodes(depth, crate::ArrowTypeProfile::Value, left, right)
+        },
+        mode: FieldMode::Exact,
+        nullability: crate::CarrierNullabilityPolicy::Permissive,
+        ignore_field_nullability: false,
+        projection: LayoutProjection::ExecutionStringDictionary,
+    }
+    .field(expected, actual, crate::ArrowTypeDepth::ROOT)
+}
+
+pub fn execution_string_dictionary_matches_layout(layout: &DataType, actual: &DataType) -> bool {
+    matches!(actual, DataType::Dictionary(key, values)
+        if key.as_ref() == &DataType::Int32
+            && crate::dictionary_value_layout(layout).as_ref() == Some(values.as_ref()))
 }
 
 pub fn arrow_data_types_equal_with_profile_observed<E: From<crate::ValueTypeError>>(
@@ -208,7 +234,7 @@ fn compare_types_with_profile<E: From<crate::ValueTypeError>>(
 
         nullability: crate::CarrierNullabilityPolicy::Exact,
         ignore_field_nullability: false,
-        write_projection: WriteLayoutProjection::None,
+        projection: LayoutProjection::None,
     }
     .ty(left, right, crate::ArrowTypeDepth::ROOT)
 }
@@ -313,7 +339,7 @@ pub fn arrow_fields_exact_observed<E>(
 
         nullability: crate::CarrierNullabilityPolicy::Exact,
         ignore_field_nullability: false,
-        write_projection: WriteLayoutProjection::None,
+        projection: LayoutProjection::None,
     }
     .field(left, right, crate::ArrowTypeDepth::ROOT)
 }
@@ -357,7 +383,7 @@ fn compare_types_weighted<E>(
 
         nullability: crate::CarrierNullabilityPolicy::Exact,
         ignore_field_nullability,
-        write_projection: WriteLayoutProjection::None,
+        projection: LayoutProjection::None,
     }
     .ty(left, right, crate::ArrowTypeDepth::ROOT)
 }
@@ -408,10 +434,10 @@ pub(crate) fn arrow_validated_write_projection_observed<E>(
 
         nullability: crate::CarrierNullabilityPolicy::Exact,
         ignore_field_nullability,
-        write_projection: if allow_fixed_bytes {
-            WriteLayoutProjection::OrdinaryAndFixedBytes
+        projection: if allow_fixed_bytes {
+            LayoutProjection::OrdinaryAndFixedBytes
         } else {
-            WriteLayoutProjection::OrdinaryBytes
+            LayoutProjection::OrdinaryBytes
         },
     }
     .ty(left, right, crate::ArrowTypeDepth::ROOT)
@@ -424,10 +450,11 @@ enum FieldMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum WriteLayoutProjection {
+enum LayoutProjection {
     None,
     OrdinaryBytes,
     OrdinaryAndFixedBytes,
+    ExecutionStringDictionary,
 }
 
 struct Walk<'a, F, B> {
@@ -437,7 +464,7 @@ struct Walk<'a, F, B> {
 
     nullability: crate::CarrierNullabilityPolicy,
     ignore_field_nullability: bool,
-    write_projection: WriteLayoutProjection,
+    projection: LayoutProjection,
 }
 impl<
     E,
@@ -486,6 +513,15 @@ impl<
         (self.observe)(TypeComparisonStep::Header)?;
         #[allow(deprecated)]
         let dictionary_equal = match self.mode {
+            FieldMode::Exact
+                if self.projection == LayoutProjection::ExecutionStringDictionary
+                    && execution_string_dictionary_matches_layout(
+                        left.data_type(),
+                        right.data_type(),
+                    ) =>
+            {
+                true
+            }
             FieldMode::Exact => {
                 left.dict_id() == right.dict_id()
                     && left.dict_is_ordered() == right.dict_is_ordered()
@@ -517,12 +553,19 @@ impl<
         (self.validate)(depth, left, right)?;
         match (left, right) {
             (DataType::FixedSizeBinary(_), DataType::Binary)
-                if self.write_projection == WriteLayoutProjection::OrdinaryAndFixedBytes =>
+                if self.projection == LayoutProjection::OrdinaryAndFixedBytes =>
             {
                 Ok(true)
             }
-            _ if self.write_projection != WriteLayoutProjection::None
-                && crate::write_input_projection::projects_ordinary_byte_layout(left, right) =>
+            _ if matches!(
+                self.projection,
+                LayoutProjection::OrdinaryBytes | LayoutProjection::OrdinaryAndFixedBytes
+            ) && crate::write_input_projection::projects_ordinary_byte_layout(left, right) =>
+            {
+                Ok(true)
+            }
+            _ if self.projection == LayoutProjection::ExecutionStringDictionary
+                && execution_string_dictionary_matches_layout(left, right) =>
             {
                 Ok(true)
             }
@@ -861,7 +904,7 @@ mod tests {
 
                 nullability: crate::CarrierNullabilityPolicy::Exact,
                 ignore_field_nullability: false,
-                write_projection: WriteLayoutProjection::None,
+                projection: LayoutProjection::None,
             }
             .metadata(&empty, &empty),
             Ok(true)

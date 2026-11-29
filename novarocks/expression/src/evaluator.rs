@@ -35,7 +35,7 @@ use novarocks_functions::{
     EvaluatedArgument, FunctionArgumentType, KernelDiagnostic, KernelEvaluationControl,
     KernelFailure, PreparedPureKernel, RowDataError, ScalarInvocationScope,
     ScopedExpressionEffects, SelectedValues, Selection, validate_evaluated_argument_observed,
-    visit_selected_nulls,
+    validate_required_input_rows_observed, visit_selected_nulls,
 };
 use novarocks_type_contract::{ControlShape, ExpressionUseId, FunctionNullBehavior};
 use std::{
@@ -714,12 +714,7 @@ impl CompiledExpressionInstance {
                     Ok(())
                 })?;
             } else {
-                validate_evaluated_argument_observed(
-                    EvaluatedArgument::Column(array),
-                    selection,
-                    ty,
-                    work.control,
-                )?;
+                validate_required_input_rows_observed(array, selection, ty, work.control)?;
             }
             work.step()?;
         }
@@ -1191,6 +1186,7 @@ fn admit_call_protocol(
 mod failure;
 mod host;
 mod input;
+mod input_container;
 
 pub use failure::{ExprEvaluationFailure, RequiredExpressionRowError, ScalarCallFailure};
 pub use host::{ScalarCallHost, ScalarCallPhase, ScalarCallRequestFacts};

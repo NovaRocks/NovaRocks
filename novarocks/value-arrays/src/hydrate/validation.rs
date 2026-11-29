@@ -186,6 +186,17 @@ pub fn validate_required_rows_observed<E>(
         return Err(ValueError::Invariant(ValueViolation::Layout).into());
     }
     inspect(source, work, observe, ArrowTypeDepth::ROOT)?;
+    validate_required_rows_in_proven_carrier_observed(source, binding, rows, work)
+}
+
+/// Visit required values after the caller checked the exact physical layout,
+/// including any permitted string dictionary, for this same Arrow column.
+pub fn validate_required_rows_in_proven_carrier_observed<E>(
+    source: &ArrayRef,
+    binding: &TypedValueBinding,
+    rows: impl IntoIterator<Item = usize>,
+    work: &mut Work<'_, E>,
+) -> Result<(), ValueFailure<E>> {
     let options = HydrateOptions::default();
     let mut missing = || Err(ValueError::Invariant(ValueViolation::RequiredNull).into());
     for row in rows {

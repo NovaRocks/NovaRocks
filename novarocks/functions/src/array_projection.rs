@@ -56,7 +56,10 @@ pub use typed_nulls::{
 };
 
 mod value_hydration;
-pub use value_hydration::{normalize_typed_array_plain_observed, observe_value_hydration};
+pub use value_hydration::{
+    normalize_selected_expression_container, normalize_typed_array_plain_observed,
+    observe_value_hydration,
+};
 
 /// An accurate structural occurrence within one actual array channel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

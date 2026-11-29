@@ -1797,3 +1797,169 @@ fn nullif_composite_keeps_original_left_values_and_only_demands_present_rows() {
         DataFailureReason::Domain(INVALID_CAST_ARGUMENT)
     );
 }
+
+#[test]
+fn nested_string_dictionary_is_adapted_at_the_demanded_slot_under_lambda_short_circuit() {
+    use arrow::{
+        array::{DictionaryArray, ListArray, StringViewArray, types::Int32Type},
+        buffer::{NullBuffer, OffsetBuffer},
+        datatypes::Field,
+    };
+    use novarocks_expression::{
+        CompiledExpressionInstance, EvaluationInput, ScopeLayouts, compile_expr_set_pure,
+        testkit::{CountingAllocator, PassThroughCallHost},
+    };
+    use novarocks_expression_contract::RootOrdinal;
+    use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Selection};
+    use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+
+    let functions = fixture();
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    let item = Arc::new(Field::new("item", DataType::Utf8View, true));
+    let columns = [
+        column("items", 0, DataType::List(item.clone()), true),
+        column("flag", 1, DataType::Boolean, false),
+    ];
+    let dictionary: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![
+                Some(0),
+                Some(1),
+                Some(1),
+                Some(1),
+                Some(2),
+                None,
+                Some(1),
+                Some(3),
+            ]),
+            Arc::new(StringArray::from(vec![
+                Some("1"),
+                Some("invalid integer"),
+                None,
+                Some("9"),
+            ])),
+        )
+        .unwrap(),
+    );
+    let actual_items: ArrayRef = Arc::new(
+        ListArray::try_new(
+            Arc::new(
+                item.as_ref()
+                    .clone()
+                    .with_data_type(dictionary.data_type().clone()),
+            ),
+            OffsetBuffer::new(vec![0, 2, 4, 6, 8].into()),
+            dictionary,
+            Some(NullBuffer::from(vec![true, false, true, true])),
+        )
+        .unwrap(),
+    );
+    for form in [
+        "IF(flag, any_match(items, x -> CAST(x AS BIGINT) = 1), FALSE)",
+        "IF(flag, items, NULL)",
+    ] {
+        let typed = compile(form, &columns, &context);
+        let layout = typed.layout().unwrap();
+        let mut work =
+            CompileCheckpoints::try_new(&HarnessControl, CompilePhase::LowerProgram).unwrap();
+        let compiled = compile_expr_set_pure(
+            typed.unit(),
+            typed.environment(),
+            ScopeLayouts {
+                ports: std::slice::from_ref(layout),
+                all_ports: None,
+            },
+            constant_policy(),
+            &functions,
+            &mut work,
+        )
+        .unwrap();
+        work.finish().unwrap();
+        let actual_fields = [
+            layout
+                .schema()
+                .field(0)
+                .clone()
+                .with_data_type(actual_items.data_type().clone()),
+            layout.schema().field(1).clone(),
+        ];
+        let actual = RecordBatch::try_new(
+            Arc::new(Schema::new(actual_fields.to_vec())),
+            vec![
+                actual_items.clone(),
+                Arc::new(BooleanArray::from(vec![true, true, true, false])),
+            ],
+        )
+        .unwrap();
+        let allocator = Arc::new(CountingAllocator::new(4 * 1024 * 1024));
+        let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
+            compiled,
+            RootOrdinal::new(0),
+            &HarnessControl,
+            Some(allocator.clone()),
+        )
+        .unwrap();
+        let selection = Selection::all(4);
+        let output = evaluator
+            .evaluate(
+                EvaluationInput::Batch {
+                    batch: &actual,
+                    source: None,
+                },
+                ScalarInvocationScope::new(selection, selection),
+                ScalarInvocationActivation::Activated,
+                &HarnessControl,
+                &mut PassThroughCallHost,
+            )
+            .unwrap();
+        assert!(output.errors().is_empty());
+        if let Some(values) = output.values().as_any().downcast_ref::<BooleanArray>() {
+            assert_eq!(
+                values.iter().collect::<Vec<_>>(),
+                [Some(true), None, None, Some(false)]
+            );
+        } else {
+            let values = output
+                .values()
+                .as_any()
+                .downcast_ref::<ListArray>()
+                .unwrap();
+            assert_eq!(values.data_type(), &DataType::List(item.clone()));
+            assert!(values.is_null(1));
+            assert!(values.is_null(3));
+            let first = values.value(0);
+            let null_children = values.value(2);
+            assert_eq!(
+                first
+                    .as_any()
+                    .downcast_ref::<StringViewArray>()
+                    .unwrap()
+                    .iter()
+                    .collect::<Vec<_>>(),
+                [Some("1"), Some("invalid integer")],
+            );
+            assert_eq!(
+                null_children
+                    .as_any()
+                    .downcast_ref::<StringViewArray>()
+                    .unwrap()
+                    .iter()
+                    .collect::<Vec<_>>(),
+                [None, None],
+            );
+        }
+        let alias = output.values().clone();
+        let container = alias.data_type() == &DataType::List(item.clone());
+        drop(output);
+        drop(evaluator);
+        if container {
+            assert!(allocator.outstanding() > 0);
+        }
+        drop(alias);
+        assert_eq!(allocator.outstanding(), 0);
+        let (reserved, refunded) = allocator.reservation_totals();
+        assert!(reserved > 0);
+        assert_eq!(reserved, refunded);
+    }
+}

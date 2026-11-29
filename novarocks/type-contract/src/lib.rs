@@ -170,7 +170,8 @@ pub use schema::{
     arrow_data_types_exact_with_profile_and_nullability_observed,
     arrow_data_types_exact_with_profile_observed, arrow_fields_exact,
     arrow_fields_exact_borrowed_observed, arrow_fields_exact_observed,
-    arrow_fields_exact_with_nullability_observed, arrow_schemas_exact,
+    arrow_fields_exact_with_nullability_observed, arrow_fields_match_execution_carrier_observed,
+    arrow_schemas_exact, execution_string_dictionary_matches_layout,
 };
 pub use semantics::{
     AggregateStateInterpretation, AggregateStateOrderKey, BooleanValue, EvaluationDemand,

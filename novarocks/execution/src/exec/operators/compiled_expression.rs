@@ -1037,7 +1037,7 @@ impl InputEncodingPolicy for CompiledProjectProcessor {
         }
         match &self.final_identity_slots {
             Some(pairs) => pairs.iter().any(|(source, _)| *source == occurrence.slot),
-            None => occurrence.path.is_empty(),
+            None => true,
         }
     }
 }
@@ -1345,7 +1345,7 @@ impl crate::exec::pipeline::operator::InputEncodingPolicy for CompiledFilterProc
         &self,
         occurrence: crate::exec::pipeline::operator::EncodedValueOccurrence<'_>,
     ) -> bool {
-        occurrence.path.is_empty() && checked_string_dictionary_carrier(occurrence.carrier)
+        checked_string_dictionary_carrier(occurrence.carrier)
     }
 }
 
