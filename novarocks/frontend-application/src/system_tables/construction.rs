@@ -80,7 +80,9 @@ pub(super) fn validate_value(
     use arrow::datatypes::{DataType, TimeUnit};
     let valid = match value {
         SystemValueRef::Null => nullable,
-        SystemValueRef::Utf8(_) | SystemValueRef::FormattedText(_) => *ty == DataType::Utf8,
+        SystemValueRef::Utf8(_) | SystemValueRef::FormattedText(_) => {
+            matches!(ty, DataType::Utf8 | DataType::Utf8View)
+        }
         SystemValueRef::Int64(_) => *ty == DataType::Int64,
         SystemValueRef::Boolean(_) => *ty == DataType::Boolean,
         SystemValueRef::TimestampMillis(_) => {
@@ -88,7 +90,7 @@ pub(super) fn validate_value(
         }
         SystemValueRef::ZonedTimestamp(_) => *ty == DataType::FixedSizeBinary(14),
         SystemValueRef::Utf8List(_) => {
-            matches!(ty, DataType::List(child) if *child.data_type() == DataType::Utf8 && !child.is_nullable())
+            matches!(ty, DataType::List(child) if matches!(child.data_type(), DataType::Utf8 | DataType::Utf8View) && !child.is_nullable())
         }
     };
     if valid {
@@ -293,8 +295,22 @@ impl SystemTableCpuStaging {
             validate_value(*value, declared.data_type(), declared.nullable())?;
             let (payload, items, owned_bytes) = value_extent(*value)?;
             let (old_payload, old_items) = self.column_bytes[column];
-            if extent_add(old_payload, payload)? > i32::MAX as usize
-                || extent_add(old_items, items)? > i32::MAX as usize
+            let total_payload = extent_add(old_payload, payload)?;
+            let value_extent = match declared.data_type() {
+                arrow::datatypes::DataType::Utf8View => payload,
+                arrow::datatypes::DataType::List(child)
+                    if *child.data_type() == arrow::datatypes::DataType::Utf8View =>
+                {
+                    match value {
+                        SystemValueRef::Utf8List(values) => {
+                            values.iter().map(|value| value.len()).max().unwrap_or(0)
+                        }
+                        _ => 0,
+                    }
+                }
+                _ => total_payload,
+            };
+            if value_extent > i32::MAX as usize || extent_add(old_items, items)? > i32::MAX as usize
             {
                 if !self.rows.is_empty() {
                     return Ok(RowStage::FlushRequired);
@@ -552,6 +568,73 @@ mod tests {
         drop(alias);
         assert_eq!(window.retained_payload_bytes(), 0);
     }
+    #[test]
+    fn view_snapshot_funds_text_and_nested_views_for_the_last_alias() {
+        use arrow::array::{Array, ListArray, StringViewArray};
+        use arrow::datatypes::{DataType, Field};
+        use novarocks_type_contract::FunctionValueType;
+
+        let (_control, root, capacity, _positions) =
+            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        let window = capacity.try_window_alias().unwrap();
+        let mut explicit = (*declaration()).clone();
+        let declarations = Arc::make_mut(&mut explicit.columns);
+        declarations[0].value_type = FunctionValueType::new(DataType::Utf8View, true);
+        declarations[1].value_type = FunctionValueType::new(
+            DataType::List(Arc::new(Field::new("item", DataType::Utf8View, false))),
+            true,
+        );
+        let mut staging = SystemTableCpuStaging::new(
+            Arc::new(explicit),
+            &[0, 1],
+            root.owner.scope(),
+            window.clone(),
+            SqlCompileControl::unbounded(),
+        )
+        .unwrap();
+        let nested_values = vec!["Björk Harbour".into(), "東京".into()];
+        staging
+            .stage_row(&[
+                SystemValueRef::Utf8("Brighton Marina"),
+                SystemValueRef::Utf8List(&nested_values),
+            ])
+            .unwrap();
+        staging
+            .stage_row(&[SystemValueRef::Null, SystemValueRef::Null])
+            .unwrap();
+        let snapshot = staging.finish().unwrap();
+        let batch = &snapshot.batches[0];
+        let text = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        assert_eq!(
+            text.iter().collect::<Vec<_>>(),
+            [Some("Brighton Marina"), None]
+        );
+        let list = batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .unwrap();
+        assert!(list.is_null(1));
+        let child = list.value(0);
+        let values = child.as_any().downcast_ref::<StringViewArray>().unwrap();
+        assert_eq!(
+            values.iter().collect::<Vec<_>>(),
+            [Some("Björk Harbour"), Some("東京")]
+        );
+        let alias = snapshot.clone();
+        let retained = window.retained_payload_bytes();
+        assert!(retained > 0);
+        drop(child);
+        drop(snapshot);
+        assert_eq!(window.retained_payload_bytes(), retained);
+        drop(alias);
+        assert_eq!(window.retained_payload_bytes(), 0);
+    }
+
     #[test]
     fn empty_projection_keeps_cardinality_and_original_backing_lifetime() {
         let (_control, root, capacity, _positions) =

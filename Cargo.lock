@@ -3590,6 +3590,7 @@ dependencies = [
  "novarocks-type-contract",
  "novarocks-types",
  "novarocks-user-error",
+ "novarocks-value-arrays",
  "novarocks-workload-control",
  "once_cell",
  "parquet",
