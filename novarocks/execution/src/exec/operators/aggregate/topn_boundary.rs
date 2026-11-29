@@ -37,14 +37,14 @@ use crate::runtime_filter::contribution::{
 use crate::runtime_filter::{OrderedTopNAllocationHost, OwnedOrderKey};
 use arrow::array::{
     Array, ArrayRef, Date32Array, Decimal128Array, FixedSizeBinaryArray, Int8Array, Int16Array,
-    Int32Array, Int64Array, LargeStringArray, StringArray, StringViewArray,
-    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
-    TimestampSecondArray,
+    Int32Array, Int64Array, TimestampMicrosecondArray, TimestampMillisecondArray,
+    TimestampNanosecondArray, TimestampSecondArray,
 };
 use arrow::datatypes::{DataType, TimeUnit};
 #[cfg(test)]
 use arrow::{array::DictionaryArray, datatypes::Int32Type};
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
+use novarocks_value_arrays::{ByteLayout, access::ByteSource};
 
 #[cfg(test)]
 use crate::runtime_filter::contribution::{OrderedScalar, OrderedTuple};
@@ -603,6 +603,7 @@ fn validate_legacy_topn_boundary_contract(
             | DataType::Int32
             | DataType::Int64
             | DataType::Utf8
+            | DataType::Utf8View
             | DataType::Date32
             | DataType::Timestamp(_, _)
             | DataType::Decimal128(_, _)
@@ -734,6 +735,38 @@ pub(crate) fn visit_key_read_page<'a>(
             .into());
         }
     };
+    let expected = key.data_type();
+    if matches!(expected, DataType::Utf8 | DataType::Utf8View) {
+        if expected == &DataType::Utf8View && binding.data_type() != expected {
+            return Err(AggregateTopNBoundaryError::CandidateContractMismatch(
+                OrderedTupleError::TypeMismatch,
+            )
+            .into());
+        }
+        let mismatch = || AggregateTopNBoundaryError::CandidateArrayTypeMismatch {
+            expected: topn_type_description(expected),
+            actual: topn_type_description(array.data_type()),
+        };
+        let layout = ByteLayout::from_data_type(binding.data_type())
+            .filter(|layout| layout.is_utf8())
+            .ok_or_else(mismatch)?;
+        let text = ByteSource::parse(array, layout, None).map_err(|_| mismatch())?;
+        for selected in rows {
+            control.checkpoint(1)?;
+            if selected.row >= text.len() {
+                return Err(AggregateTopNBoundaryError::CandidateRowOutOfBounds {
+                    row: selected.row,
+                    len: text.len(),
+                }
+                .into());
+            }
+            let value = crate::runtime_filter::evaluator::borrowed_utf8_value(&text, selected.row)
+                .map_err(crate::runtime::task::ExecutionFailure::from_domain)?;
+            visitor(selected.ordinal, value.map(OrderedScalarRef::Utf8))?;
+        }
+        control.checkpoint(0)?;
+        return Ok(());
+    }
     if binding.data_type() != array.data_type() {
         return Err(AggregateTopNBoundaryError::CandidateContractMismatch(
             OrderedTupleError::TypeMismatch,
@@ -761,7 +794,6 @@ pub(crate) fn visit_key_read_page<'a>(
         control.checkpoint(0)?;
         return Ok(());
     }
-    let expected = key.data_type();
     macro_rules! visit {
         ($array:ty, $convert:expr) => {{
             let concrete = array.as_any().downcast_ref::<$array>().ok_or_else(|| {
@@ -788,76 +820,59 @@ pub(crate) fn visit_key_read_page<'a>(
             }
         }};
     }
-    if expected == &DataType::Utf8 {
-        match array.data_type() {
-            DataType::Utf8 => visit!(StringArray, OrderedScalarRef::Utf8),
-            DataType::LargeUtf8 => visit!(LargeStringArray, OrderedScalarRef::Utf8),
-            DataType::Utf8View => visit!(StringViewArray, OrderedScalarRef::Utf8),
-            _ => {
-                return Err(AggregateTopNBoundaryError::CandidateArrayTypeMismatch {
-                    expected: topn_type_description(expected),
-                    actual: topn_type_description(array.data_type()),
+    require_exact_array_type(expected, array)?;
+    match expected {
+        DataType::Int8 => visit!(Int8Array, OrderedScalarRef::Int8),
+        DataType::Int16 => visit!(Int16Array, OrderedScalarRef::Int16),
+        DataType::Int32 => visit!(Int32Array, OrderedScalarRef::Int32),
+        DataType::Int64 => visit!(Int64Array, OrderedScalarRef::Int64),
+        DataType::Date32 => visit!(Date32Array, OrderedScalarRef::Date32),
+        DataType::Decimal128(_, _) => visit!(Decimal128Array, OrderedScalarRef::Decimal128),
+        DataType::Timestamp(TimeUnit::Second, _) => {
+            visit!(TimestampSecondArray, OrderedScalarRef::Timestamp)
+        }
+        DataType::Timestamp(TimeUnit::Millisecond, _) => {
+            visit!(TimestampMillisecondArray, OrderedScalarRef::Timestamp)
+        }
+        DataType::Timestamp(TimeUnit::Microsecond, _) => {
+            visit!(TimestampMicrosecondArray, OrderedScalarRef::Timestamp)
+        }
+        DataType::Timestamp(TimeUnit::Nanosecond, _) => {
+            visit!(TimestampNanosecondArray, OrderedScalarRef::Timestamp)
+        }
+        DataType::FixedSizeBinary(width)
+            if *width == novarocks_types::largeint::LARGEINT_BYTE_WIDTH =>
+        {
+            let array = array
+                .as_any()
+                .downcast_ref::<FixedSizeBinaryArray>()
+                .expect("exact fixed binary carrier");
+            for selected in rows {
+                control.checkpoint(1)?;
+                if selected.row >= array.len() {
+                    return Err(AggregateTopNBoundaryError::CandidateRowOutOfBounds {
+                        row: selected.row,
+                        len: array.len(),
+                    }
+                    .into());
                 }
-                .into());
+                let value = if array.is_null(selected.row) {
+                    None
+                } else {
+                    Some(OrderedScalarRef::LargeInt(
+                        novarocks_types::largeint::value_at(array, selected.row).map_err(
+                            |source| AggregateTopNBoundaryError::CandidateCarrier(source.into()),
+                        )?,
+                    ))
+                };
+                visitor(selected.ordinal, value)?;
             }
         }
-    } else {
-        require_exact_array_type(expected, array)?;
-        match expected {
-            DataType::Int8 => visit!(Int8Array, OrderedScalarRef::Int8),
-            DataType::Int16 => visit!(Int16Array, OrderedScalarRef::Int16),
-            DataType::Int32 => visit!(Int32Array, OrderedScalarRef::Int32),
-            DataType::Int64 => visit!(Int64Array, OrderedScalarRef::Int64),
-            DataType::Date32 => visit!(Date32Array, OrderedScalarRef::Date32),
-            DataType::Decimal128(_, _) => visit!(Decimal128Array, OrderedScalarRef::Decimal128),
-            DataType::Timestamp(TimeUnit::Second, _) => {
-                visit!(TimestampSecondArray, OrderedScalarRef::Timestamp)
+        _ => {
+            return Err(AggregateTopNBoundaryError::UnsupportedOrderKeyType {
+                actual: topn_type_description(expected),
             }
-            DataType::Timestamp(TimeUnit::Millisecond, _) => {
-                visit!(TimestampMillisecondArray, OrderedScalarRef::Timestamp)
-            }
-            DataType::Timestamp(TimeUnit::Microsecond, _) => {
-                visit!(TimestampMicrosecondArray, OrderedScalarRef::Timestamp)
-            }
-            DataType::Timestamp(TimeUnit::Nanosecond, _) => {
-                visit!(TimestampNanosecondArray, OrderedScalarRef::Timestamp)
-            }
-            DataType::FixedSizeBinary(width)
-                if *width == novarocks_types::largeint::LARGEINT_BYTE_WIDTH =>
-            {
-                let array = array
-                    .as_any()
-                    .downcast_ref::<FixedSizeBinaryArray>()
-                    .expect("exact fixed binary carrier");
-                for selected in rows {
-                    control.checkpoint(1)?;
-                    if selected.row >= array.len() {
-                        return Err(AggregateTopNBoundaryError::CandidateRowOutOfBounds {
-                            row: selected.row,
-                            len: array.len(),
-                        }
-                        .into());
-                    }
-                    let value = if array.is_null(selected.row) {
-                        None
-                    } else {
-                        Some(OrderedScalarRef::LargeInt(
-                            novarocks_types::largeint::value_at(array, selected.row).map_err(
-                                |source| {
-                                    AggregateTopNBoundaryError::CandidateCarrier(source.into())
-                                },
-                            )?,
-                        ))
-                    };
-                    visitor(selected.ordinal, value)?;
-                }
-            }
-            _ => {
-                return Err(AggregateTopNBoundaryError::UnsupportedOrderKeyType {
-                    actual: topn_type_description(expected),
-                }
-                .into());
-            }
+            .into());
         }
     }
     control.checkpoint(0)?;
@@ -883,8 +898,8 @@ pub(crate) fn borrowed_key_from_group_array<'a>(
         .first()
         .expect("aggregate TopN state validates one order key")
         .data_type();
-    let value = if expected == &DataType::Utf8 {
-        utf8_value(array, row)?.map(OrderedScalarRef::Utf8)
+    let value = if matches!(expected, DataType::Utf8 | DataType::Utf8View) {
+        utf8_value(expected, array, row)?.map(OrderedScalarRef::Utf8)
     } else if array.is_null(row) {
         None
     } else {
@@ -969,47 +984,19 @@ fn require_exact_array_type(
 }
 
 #[cfg(test)]
-fn utf8_value(array: &ArrayRef, row: usize) -> Result<Option<&str>, AggregateTopNBoundaryError> {
-    if array.data_type() == &DataType::Utf8 {
-        let strings = array
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .expect("matching Arrow Utf8 type");
-        return Ok((!strings.is_null(row)).then(|| strings.value(row)));
-    }
-    if matches!(
-        array.data_type(),
-        DataType::Dictionary(key, value)
-            if key.as_ref() == &DataType::Int32 && value.as_ref() == &DataType::Utf8
-    ) {
-        let dictionary = array
-            .as_any()
-            .downcast_ref::<DictionaryArray<Int32Type>>()
-            .expect("matching Arrow Int32 dictionary type");
-        if dictionary.is_null(row) {
-            return Ok(None);
-        }
-        let key = usize::try_from(dictionary.keys().value(row)).map_err(|_| {
-            AggregateTopNBoundaryError::InvalidCandidateValue(
-                "negative UTF-8 dictionary key".to_string(),
-            )
-        })?;
-        let values = dictionary
-            .values()
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .expect("matching Arrow UTF-8 dictionary values");
-        if key >= values.len() {
-            return Err(AggregateTopNBoundaryError::InvalidCandidateValue(
-                "UTF-8 dictionary key is out of bounds".to_string(),
-            ));
-        }
-        return Ok((!values.is_null(key)).then(|| values.value(key)));
-    }
-    Err(AggregateTopNBoundaryError::CandidateArrayTypeMismatch {
-        expected: topn_type_description(&DataType::Utf8),
+fn utf8_value<'a>(
+    expected: &DataType,
+    array: &'a ArrayRef,
+    row: usize,
+) -> Result<Option<&'a str>, AggregateTopNBoundaryError> {
+    let mismatch = || AggregateTopNBoundaryError::CandidateArrayTypeMismatch {
+        expected: topn_type_description(expected),
         actual: topn_type_description(array.data_type()),
-    })
+    };
+    let layout = ByteLayout::from_data_type(expected).ok_or_else(mismatch)?;
+    let source = ByteSource::parse(array, layout, None).map_err(|_| mismatch())?;
+    crate::runtime_filter::evaluator::borrowed_utf8_value(&source, row)
+        .map_err(|cause| AggregateTopNBoundaryError::InvalidCandidateValue(cause.to_string()))
 }
 
 #[cfg(test)]

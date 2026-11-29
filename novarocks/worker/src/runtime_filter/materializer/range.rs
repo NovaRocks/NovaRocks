@@ -134,7 +134,14 @@ fn decode_contract(
             }
             (key.data_type().clone(), 0)
         } else {
-            decode_type(&mut r)?
+            let (encoding, timezone_bytes) = decode_type(&mut r)?;
+            if encoding == DataType::Utf8 && key.data_type() == &DataType::Utf8View {
+                // The existing text tag names the value encoding. Rebuild
+                // its view carrier only from this installed ordered key.
+                (DataType::Utf8View, timezone_bytes)
+            } else {
+                (encoding, timezone_bytes)
+            }
         };
         timezone_bytes += bytes;
         let direction = match r.u8()? {
@@ -234,7 +241,7 @@ fn decode_scalar(r: &mut Reader<'_>, ty: &DataType) -> Result<OrderedScalar, Art
         DataType::Int32 => OrderedScalar::Int32(i32::from_be_bytes(r.array()?)),
         DataType::Int64 => OrderedScalar::Int64(i64::from_be_bytes(r.array()?)),
         DataType::FixedSizeBinary(16) => OrderedScalar::LargeInt(i128::from_be_bytes(r.array()?)),
-        DataType::Utf8 => {
+        DataType::Utf8 | DataType::Utf8View => {
             let len = usize::try_from(r.u64()?).map_err(|_| ArtifactCodecError::LengthOverflow)?;
             OrderedScalar::Utf8(
                 std::str::from_utf8(r.take(len)?)
@@ -404,7 +411,7 @@ fn encode_type(data_type: &DataType, output: &mut Vec<u8>) -> Result<(), Artifac
         DataType::Int32 => output.push(4),
         DataType::Int64 => output.push(5),
         DataType::FixedSizeBinary(16) => output.push(6),
-        DataType::Utf8 => output.push(9),
+        DataType::Utf8 | DataType::Utf8View => output.push(9),
         DataType::Date32 => output.push(10),
         DataType::Timestamp(unit, timezone) => {
             output.push(11);

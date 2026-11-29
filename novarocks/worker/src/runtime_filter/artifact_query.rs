@@ -573,7 +573,9 @@ fn ordered_scalar_ref<'a>(
         (RuntimeFilterScalarRef::LargeInt(value), DataType::FixedSizeBinary(16)) => {
             OrderedScalarRef::LargeInt(value)
         }
-        (RuntimeFilterScalarRef::Utf8(value), DataType::Utf8) => OrderedScalarRef::Utf8(value),
+        (RuntimeFilterScalarRef::Utf8(value), DataType::Utf8 | DataType::Utf8View) => {
+            OrderedScalarRef::Utf8(value)
+        }
         (RuntimeFilterScalarRef::Date32(value), DataType::Date32) => {
             OrderedScalarRef::Date32(value)
         }
@@ -627,7 +629,7 @@ fn connector_ordered_scalar(
             ConnectorScalarValue::TimestampNanos(value),
             DataType::Timestamp(arrow::datatypes::TimeUnit::Nanosecond, None),
         ) => Ok(OrderedScalar::Timestamp(*value)),
-        (ConnectorScalarValue::Utf8(value), DataType::Utf8) => {
+        (ConnectorScalarValue::Utf8(value), DataType::Utf8 | DataType::Utf8View) => {
             Ok(OrderedScalar::Utf8(value.clone()))
         }
         _ => Err(RuntimeFilterArtifactQueryError::Unsupported),
@@ -687,6 +689,69 @@ mod tests {
             data_type,
             temporal: None,
         }
+    }
+
+    #[test]
+    fn ordered_text_artifact_probes_exact_view_and_dictionary_rows() {
+        use arrow::array::{
+            Array, ArrayRef, DictionaryArray, Int32Array, StringArray, StringViewArray,
+        };
+        use arrow::datatypes::Int32Type;
+        use novarocks_execution::runtime_filter::{
+            RuntimeFilterBindingId, RuntimeFilterRowEvaluation, evaluator::evaluate_rows,
+        };
+        use std::sync::Arc;
+
+        let query = ordered_query(
+            DataType::Utf8View,
+            RuntimeOrderSortDirection::Ascending,
+            RuntimeOrderNullOrder::First,
+            Some(OrderedScalar::Utf8("Brighton Marina".into())),
+        );
+        let dictionary: ArrayRef = Arc::new(
+            DictionaryArray::<Int32Type>::try_new(
+                Int32Array::from(vec![Some(2), Some(1), Some(0), None, Some(2)]),
+                Arc::new(StringArray::from(vec![
+                    None,
+                    Some("Zürich Harbour"),
+                    Some("Brighton Marina"),
+                ])),
+            )
+            .unwrap(),
+        );
+        let view: ArrayRef = Arc::new(StringViewArray::from(vec![
+            Some("Brighton Marina"),
+            Some("Zürich Harbour"),
+            None,
+            None,
+            Some("Brighton Marina"),
+        ]));
+        for source in [&dictionary, &view] {
+            let outcome = evaluate_rows(
+                RuntimeFilterBindingId::new(1),
+                LogicalVersion::FIRST,
+                &query,
+                source,
+            )
+            .unwrap();
+            let RuntimeFilterRowEvaluation::Evaluated { mask, .. } = outcome.evaluation() else {
+                panic!("an admitted UTF-8 carrier must be evaluated");
+            };
+            assert_eq!(
+                mask.iter().collect::<Vec<_>>(),
+                [Some(true), Some(false), Some(true), Some(true), Some(true)]
+            );
+        }
+        let offsets = Arc::new(StringArray::from(vec!["Brighton Marina"])) as ArrayRef;
+        assert!(
+            evaluate_rows(
+                RuntimeFilterBindingId::new(1),
+                LogicalVersion::FIRST,
+                &query,
+                &offsets
+            )
+            .is_err()
+        );
     }
 
     #[test]

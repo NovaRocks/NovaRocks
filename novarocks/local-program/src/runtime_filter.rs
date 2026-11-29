@@ -128,6 +128,7 @@ pub fn is_ordered_filter_flat_payload_type(
             | DataType::Float32
             | DataType::Float64
             | DataType::Utf8
+            | DataType::Utf8View
             | DataType::Binary
             | DataType::FixedSizeBinary(_)
             | DataType::Date32
@@ -146,6 +147,7 @@ pub fn is_aggregate_topn_key_carrier(data_type: &DataType) -> bool {
             | DataType::Int32
             | DataType::Int64
             | DataType::Utf8
+            | DataType::Utf8View
             | DataType::Date32
             | DataType::Timestamp(_, None)
             | DataType::Decimal128(_, _)
@@ -688,6 +690,9 @@ pub fn visit_ordered_filter_key_type<E: From<FilterMembershipSchemaError>>(
         {
             Err(FilterMembershipSchemaError::UnsupportedType.into())
         }
+        // Ordered artifacts encode string content, independent of the
+        // physical layout fixed by the separately retained channel binding.
+        None if data_type == &DataType::Utf8View => visit_filter_key_type(&DataType::Utf8, write),
         None => visit_filter_key_type(data_type, write),
     }
 }
@@ -1014,6 +1019,7 @@ mod tests {
             DataType::Float32,
             DataType::Float64,
             DataType::Utf8,
+            DataType::Utf8View,
             DataType::Binary,
             DataType::FixedSizeBinary(7),
             DataType::Date32,
@@ -1032,7 +1038,6 @@ mod tests {
                 DataType::UInt32,
                 DataType::LargeUtf8,
                 DataType::LargeBinary,
-                DataType::Utf8View,
                 DataType::List(Arc::new(arrow_schema::Field::new(
                     "item",
                     DataType::Utf8,
@@ -1335,6 +1340,23 @@ mod aggregate_topn_key_tests {
     use super::*;
     use novarocks_type_contract::{FunctionValueType as V, ValueLogicalType as L};
     #[test]
+    fn ordered_utf8_view_keeps_the_original_text_tag() {
+        let ty = V::new(DataType::Utf8View, false);
+        let mut encoded = Vec::new();
+        visit_ordered_filter_key_type::<FilterMembershipSchemaError>(
+            ty.data_type(),
+            None,
+            |bytes| {
+                encoded.extend_from_slice(bytes);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(encoded, [9]);
+        assert_eq!(ty.data_type(), &DataType::Utf8View);
+    }
+
+    #[test]
     fn typed_channels_aggregate_topn_key_preserves_nominal_and_timestamp_domains() {
         for nullable in [false, true] {
             for ty in [
@@ -1343,6 +1365,7 @@ mod aggregate_topn_key_tests {
                 DataType::Int32,
                 DataType::Int64,
                 DataType::Utf8,
+                DataType::Utf8View,
                 DataType::Date32,
                 DataType::Decimal128(18, 3),
                 DataType::Timestamp(TimeUnit::Second, None),

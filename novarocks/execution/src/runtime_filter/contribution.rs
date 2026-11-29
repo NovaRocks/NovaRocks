@@ -1122,6 +1122,7 @@ fn ordered_key_type_supported(data_type: &DataType) -> bool {
             | DataType::Int32
             | DataType::Int64
             | DataType::Utf8
+            | DataType::Utf8View
             | DataType::Date32
             | DataType::Timestamp(_, _)
             | DataType::Decimal128(_, _)
@@ -2133,7 +2134,7 @@ fn decode_scalar(
         DataType::FixedSizeBinary(width) if *width == LARGEINT_BYTE_WIDTH => {
             OrderedScalar::LargeInt(r.i128()?)
         }
-        DataType::Utf8 => {
+        DataType::Utf8 | DataType::Utf8View => {
             let len =
                 usize::try_from(r.u64()?).map_err(|_| ContributionCodecError::LengthOverflow)?;
             OrderedScalar::Utf8(
@@ -2159,7 +2160,7 @@ fn scalar_ref_matches(value: OrderedScalarRef<'_>, key: &RuntimeOrderKey) -> boo
         | (OrderedScalarRef::Int16(_), DataType::Int16)
         | (OrderedScalarRef::Int32(_), DataType::Int32)
         | (OrderedScalarRef::Int64(_), DataType::Int64)
-        | (OrderedScalarRef::Utf8(_), DataType::Utf8)
+        | (OrderedScalarRef::Utf8(_), DataType::Utf8 | DataType::Utf8View)
         | (OrderedScalarRef::Date32(_), DataType::Date32)
         | (OrderedScalarRef::Timestamp(_), DataType::Timestamp(_, _)) => true,
         (OrderedScalarRef::Decimal128(value), DataType::Decimal128(precision, _)) => 10_i128
