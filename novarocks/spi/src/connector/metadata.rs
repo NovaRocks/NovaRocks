@@ -2612,7 +2612,7 @@ mod tests {
             if accepted {
                 let actual = result.unwrap();
                 assert_eq!(actual.execution_schema(), &read);
-                assert_eq!(actual.format_schema(), &format);
+                assert_eq!(actual.format_schema(), format.as_ref());
                 assert_eq!(
                     actual.planning_facts.column_facts()[0].write_input(),
                     Some(&write)
