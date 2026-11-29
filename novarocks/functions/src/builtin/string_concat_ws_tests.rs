@@ -98,7 +98,7 @@ fn concat_ws_unknown_separator_resolves_the_mixed_nullability_tie() {
         .expect("both actual overloads produce the same typed NULL");
     assert_eq!(
         selected.result_type,
-        FunctionResultType::Scalar(source(true))
+        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, true))
     );
     assert!(
         owner

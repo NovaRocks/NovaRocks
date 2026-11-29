@@ -191,9 +191,14 @@ fn exact_byte_sources_and_choice_bounds_are_required_even_with_empty_choices() {
             ));
         }
     }
+    for ty in [DataType::Utf8View, DataType::BinaryView] {
+        assert!(guarded_interleave_extent(&ty, 0).is_ok());
+        assert!(matches!(
+            guarded_interleave_extent(&ty, usize::MAX),
+            Err(CopyError::Extent(_))
+        ));
+    }
     for ty in [
-        DataType::Utf8View,
-        DataType::BinaryView,
         DataType::Dictionary(Box::new(DataType::Int8), Box::new(DataType::Utf8)),
         DataType::List(Arc::new(arrow_schema::Field::new(
             "item",

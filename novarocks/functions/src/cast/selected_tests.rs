@@ -80,7 +80,7 @@ fn policies() -> [DecimalOverflowPolicy; 2] {
 }
 
 #[test]
-fn byte_view_projection_preserves_selected_values_and_nulls() {
+fn ordinary_byte_views_preserve_selected_values_and_nulls_in_trino_cast() {
     use arrow_array::{BinaryViewArray, StringViewArray};
     use novarocks_type_contract::TrinoCastMode;
 
@@ -88,31 +88,33 @@ fn byte_view_projection_preserves_selected_values_and_nulls() {
     let bytes = [Some(&b"unused"[..]), None, Some(&b"payload \xff"[..])];
     let fixtures: [(ArrayRef, ArrayRef); 2] = [
         (
-            Arc::new(StringViewArray::from(strings.to_vec())),
-            Arc::new(StringArray::from(vec![None, strings[2]])),
+            Arc::new(StringArray::from(strings.to_vec())),
+            Arc::new(StringViewArray::from(vec![None, strings[2]])),
         ),
         (
-            Arc::new(BinaryViewArray::from_iter(bytes)),
-            Arc::new(BinaryArray::from(vec![None, bytes[2]])),
+            Arc::new(BinaryArray::from(bytes.to_vec())),
+            Arc::new(BinaryViewArray::from_iter([None, bytes[2]])),
         ),
     ];
+    let control = crate::binding_test_control();
     for (input, expected) in fixtures {
-        let original = prepare(
-            input.data_type().clone(),
-            expected.data_type().clone(),
+        let source = ty(input.data_type().clone());
+        let target = ty(expected.data_type().clone());
+        let retired = PreparedCastRecipe::try_new(
+            CastOperation::Carrier,
+            &target,
+            &source,
             DecimalOverflowPolicy::OutputNull,
             false,
+            None,
+            control,
         );
-        let implicit = PreparedCastRecipe::try_new_trino(
-            &ty(input.data_type().clone()),
-            &ty(expected.data_type().clone()),
-            TrinoCastMode::Implicit,
-            crate::binding_test_control(),
-        )
-        .unwrap();
+        assert!(matches!(retired, Err(CastPrepareError::Unsupported)));
         let rows = [1, 2];
         let selection = Selection::try_sparse(input.len(), &rows).unwrap();
-        for recipe in [original, implicit] {
+        for mode in [TrinoCastMode::Implicit, TrinoCastMode::Explicit] {
+            let recipe =
+                PreparedCastRecipe::try_new_trino(&source, &target, mode, control).unwrap();
             let actual = recipe
                 .evaluate_selected(
                     EvaluatedArgument::Column(&input),

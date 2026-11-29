@@ -1022,15 +1022,20 @@ mod tests {
                 character(kind, 36, true),
             ),
         ];
+        let unknown_text = FunctionValueType::try_from_value(
+            character(kind, 0, true).value_type().clone(),
+            ValueLayout::try_new(&DataType::Utf8View, ValueTypeStorageLifetime::pure()).unwrap(),
+        )
+        .unwrap();
         for (input, expected, wrong_width) in candidates.into_iter().chain([(
             FunctionValueType::new(DataType::Null, true),
-            character(kind, 0, true),
-            FunctionValueType::new(DataType::Utf8, true),
+            unknown_text.clone(),
+            FunctionValueType::new(DataType::Utf8View, true),
         )]) {
             value_resolution_scope(crate::binding_test_control(), |work| {
                 let unknown = input.data_type() == &DataType::Null;
                 let argument = if unknown {
-                    character(kind, 0, true)
+                    unknown_text.clone()
                 } else {
                     input.clone()
                 };

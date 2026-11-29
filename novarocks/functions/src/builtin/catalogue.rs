@@ -1263,6 +1263,7 @@ fn builtin_fixed_result_domain(function_id: &FunctionId) -> Option<ValueLogicalT
 
 struct FixedScalarResultDecision<'a> {
     source: Option<&'a FunctionValueType>,
+    exact_physical: Option<DataType>,
     domain: Option<ValueLogicalType>,
     nullable: bool,
 }
@@ -1289,6 +1290,9 @@ impl FixedScalarResultDecision<'_> {
         mut result: FunctionValueType,
         creation: &mut super::scalar_construction::ScalarConstruction<'_, E>,
     ) -> Result<FunctionValueType, super::scalar_construction::Failure<E>> {
+        if let Some(carrier) = &self.exact_physical {
+            return creation.value(carrier.clone(), self.nullable, ValueLogicalType::Physical);
+        }
         if let Some(domain) = self.domain {
             result = creation.value(result.data_type().clone(), true, domain)?;
         }
@@ -1306,6 +1310,10 @@ impl FixedScalarResultDecision<'_> {
         work.step()?;
         if actual.nullable() != self.nullable {
             return Ok(false);
+        }
+        if let Some(carrier) = &self.exact_physical {
+            return Ok(actual.data_type() == carrier
+                && actual.logical_type() == ValueLogicalType::Physical);
         }
         if let Some(source) = self.source {
             return source
@@ -1603,8 +1611,12 @@ impl BuiltinScalarResolver {
         } else {
             None
         };
+        // The hidden JSON equality key has a private Binary result contract.
+        let exact_physical = (self.function_id.as_str() == crate::json_canonical::FUNCTION_ID)
+            .then_some(DataType::Binary);
         Ok(FixedScalarResultDecision {
             source,
+            exact_physical,
             domain: builtin_fixed_result_domain(&self.function_id),
             nullable: scalar_result_nullable(&self.canonical_name, request, work)?,
         })
