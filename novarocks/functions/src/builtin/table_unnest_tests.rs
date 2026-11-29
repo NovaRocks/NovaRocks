@@ -1057,6 +1057,11 @@ fn unnest_view_children_keep_bounded_pages_and_null_padding_for_selected_parents
     ));
     let fixture = Fixture::new(&[ty(&source, true), ty(&shorter, true)]);
     let kernel = fixture.kernel();
+    let mut types = kernel.contract().argument_types();
+    let source_type = types.next().expect("first selected List channel");
+    let shorter_type = types.next().expect("second selected List channel");
+    let source = crate::test_value_ingress::array_for_binding(&source, source_type).unwrap();
+    let shorter = crate::test_value_ingress::array_for_binding(&shorter, shorter_type).unwrap();
     let args = [
         EvaluatedArgument::Column(&source),
         EvaluatedArgument::Column(&shorter),

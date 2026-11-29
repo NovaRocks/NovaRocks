@@ -17,7 +17,8 @@
 
 use std::sync::Arc;
 
-use arrow_array::{Array, Float64Array, Int64Array, StringArray};
+use super::string_measure::SelectedStrings;
+use arrow_array::{Array, Float64Array, Int64Array};
 use arrow_schema::DataType;
 use novarocks_type_contract::{
     ArgumentControl, CallEffects, CompilePhase, FunctionArgumentTypes, FunctionEffectDeclaration,
@@ -375,7 +376,7 @@ impl TemporalSyntax {
             Some(FunctionArgument::Value { value_type, .. }) => match self {
                 AtTimestampName | AtTimeName => {
                     value_type.logical_type() == ValueLogicalType::Physical
-                        && value_type.data_type() == &DataType::Utf8
+                        && matches!(value_type.data_type(), DataType::Utf8 | DataType::Utf8View)
                 }
                 _ => {
                     matches!(value_type.value_type().temporal(), Some(TemporalType::Interval(qualifier)) if !qualifier.is_year_month())
@@ -951,12 +952,9 @@ impl ContextRecipe {
                     )
                     .map(ZoneArgument::Interval)
                     .map_err(|_| invalid("invalid frozen time zone interval")),
-                    None => argument
-                        .array()
-                        .as_any()
-                        .downcast_ref::<StringArray>()
+                    None => SelectedStrings::bind(argument.array())
                         .map(ZoneArgument::Text)
-                        .ok_or_else(|| invalid("invalid frozen time zone text")),
+                        .map_err(|_| invalid("invalid frozen time zone text")),
                 }
             })
             .transpose()?;
@@ -1062,10 +1060,8 @@ impl ContextRecipe {
                     .ok_or_else(|| invalid("from_unixtime session zone is missing"))?,
             ),
             [arg] => EpochZone::Name(
-                arg.array()
-                    .as_any()
-                    .downcast_ref::<StringArray>()
-                    .ok_or_else(|| invalid("from_unixtime zone name is not VARCHAR"))?,
+                SelectedStrings::bind(arg.array())
+                    .map_err(|_| invalid("from_unixtime zone name is not VARCHAR"))?,
             ),
             [hours, minutes] => {
                 let hours = hours
@@ -1224,12 +1220,12 @@ enum ResultValue {
 }
 enum EpochZone<'a> {
     Session(TimeZoneKey),
-    Name(&'a StringArray),
+    Name(SelectedStrings<'a>),
     Offset(&'a Int64Array, &'a Int64Array),
 }
 
 enum ZoneArgument<'a> {
-    Text(&'a StringArray),
+    Text(SelectedStrings<'a>),
     Interval(PreparedTemporalArray<'a>),
 }
 impl ZoneArgument<'_> {

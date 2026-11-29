@@ -483,6 +483,8 @@ mod tests {
             prepared.contract().result_type().data_type(),
             &DataType::Utf8View
         );
+        let list_type = prepared.contract().value_argument_types().next().unwrap();
+        let list = crate::test_value_ingress::array_for_binding(&list, list_type).unwrap();
         let host = Host::with_limit(1 << 20);
         let mut instance =
             ScalarEvaluationInstance::instantiate_with_allocator(prepared, Some(host.clone()))

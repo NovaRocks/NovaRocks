@@ -17,7 +17,9 @@
 
 use std::sync::Arc;
 
-use arrow_array::{Array, Date32Array, Int64Array, StringArray};
+use super::string_measure::SelectedStrings;
+use crate::selected_copy::{ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work};
+use arrow_array::{Array, Date32Array, Int64Array};
 use arrow_schema::DataType;
 use novarocks_type_contract::{
     ArgumentControl, CallEffectContext, CallEffects, CallProofScope, CharacterKind, CharacterType,
@@ -26,6 +28,7 @@ use novarocks_type_contract::{
     ValueTypeStorageLifetime, trino_can_coerce_scalar, trino_common_scalar_kind,
 };
 use novarocks_value_arrays::decode::PreparedTemporalArray;
+use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 
 use super::{
     binding_control,
@@ -216,7 +219,7 @@ pub(super) fn temporal_argument(
 }
 
 fn is_varchar(ty: &FunctionValueType) -> bool {
-    ty.data_type() == &DataType::Utf8
+    matches!(ty.data_type(), DataType::Utf8 | DataType::Utf8View)
         && match ty.value_type().kind() {
             ValueKind::String => true,
             ValueKind::BoundedCharacter(character) => character.kind() == CharacterKind::Varchar,
@@ -242,7 +245,12 @@ pub(super) fn varchar_argument(
     let storage = ValueTypeStorageLifetime::pure();
     let value =
         ValueTypeRef::try_new(target, ty.nullable(), storage.clone()).map_err(binding_error)?;
-    let layout = ValueLayout::try_new(&DataType::Utf8, storage).map_err(binding_error)?;
+    let carrier = if ty.data_type() == &DataType::Utf8View {
+        DataType::Utf8View
+    } else {
+        DataType::Utf8
+    };
+    let layout = ValueLayout::try_new(&carrier, storage).map_err(binding_error)?;
     FunctionValueType::try_from_value(value, layout).map_err(binding_error)
 }
 
@@ -353,10 +361,20 @@ impl DateShiftResolver {
                     ) => (*source).clone(),
                     _ => return Err(FunctionBindingError::NoMatchingOverload),
                 };
+                let pattern = varchar_argument(pattern)?;
+                let carrier = if pattern.data_type() == &DataType::Utf8View
+                    || request
+                        .expected_result_type
+                        .is_some_and(|ty| ty.data_type() == &DataType::Utf8View)
+                {
+                    DataType::Utf8View
+                } else {
+                    DataType::Utf8
+                };
                 (
                     source.clone(),
-                    vec![source, varchar_argument(pattern)?],
-                    FunctionValueType::new(DataType::Utf8, nullable),
+                    vec![source, pattern],
+                    FunctionValueType::new(carrier, nullable),
                 )
             }
             (CalendarFunction::Parse, [source, pattern]) => {
@@ -828,10 +846,18 @@ impl PreparedScalarKernel for Prepared {
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        self.create_instance_with_allocator(None)
+    }
+
+    fn create_instance_with_allocator(
+        &self,
+        host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
         Ok(Box::new(Instance {
             operation: self.operation,
             unit: self.unit,
             interval: self.interval,
+            host,
         }))
     }
 }
@@ -880,23 +906,27 @@ struct Instance {
     operation: CalendarFunction,
     unit: PreparedUnit,
     interval: Option<IntervalExtraction>,
+    host: Option<Arc<dyn crate::AggregateStateAllocator>>,
 }
 
 enum Source<'a> {
     Date(&'a Date32Array),
-    Text(&'a StringArray),
+    Text(SelectedStrings<'a>),
     Temporal(PreparedTemporalArray<'a>),
 }
 
 impl<'a> Source<'a> {
-    fn bind(ty: &FunctionValueType, array: &'a dyn Array) -> Result<Self, KernelFailure> {
+    fn bind(
+        ty: &FunctionValueType,
+        array: &'a arrow_array::ArrayRef,
+    ) -> Result<Self, KernelFailure> {
         let bad = || invalid("Calendar operand differs from its frozen temporal type");
         if let Some(temporal) = ty.value_type().temporal() {
-            let source =
-                PreparedTemporalArray::bind(temporal, array, ty.nullable()).map_err(|_| bad())?;
+            let source = PreparedTemporalArray::bind(temporal, array.as_ref(), ty.nullable())
+                .map_err(|_| bad())?;
             Ok(Self::Temporal(source))
         } else if is_varchar(ty) {
-            Ok(Self::Text(array.as_any().downcast_ref().ok_or_else(bad)?))
+            Ok(Self::Text(SelectedStrings::bind(array)?))
         } else {
             Ok(Self::Date(array.as_any().downcast_ref().ok_or_else(bad)?))
         }
@@ -978,15 +1008,11 @@ impl ScalarKernelInstance for Instance {
         let FunctionArgumentType::Value(stamp_type) = &declared[temporal_index] else {
             return Err(invalid("Calendar call expected a temporal argument"));
         };
-        let stamp = Source::bind(stamp_type, stamp_arg.array().as_ref())?;
+        let stamp = Source::bind(stamp_type, stamp_arg.array())?;
         let temporal = stamp_type.value_type().temporal();
         let text = if self.operation.uses_unit() {
             let arg = arguments[0];
-            let text = arg
-                .array()
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .ok_or_else(|| invalid("Calendar unit is not UTF8"))?;
+            let text = SelectedStrings::bind(arg.array())?;
             Some((arg, text))
         } else {
             None
@@ -1009,7 +1035,7 @@ impl ScalarKernelInstance for Instance {
                     "Date difference expected a second temporal argument",
                 ));
             };
-            Some((arg, Source::bind(ty, arg.array().as_ref())?))
+            Some((arg, Source::bind(ty, arg.array())?))
         } else {
             None
         };
@@ -1018,16 +1044,23 @@ impl ScalarKernelInstance for Instance {
             CalendarFunction::Format | CalendarFunction::Parse
         ) {
             let arg = arguments[1];
-            let text = arg
-                .array()
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .ok_or_else(|| invalid("Date pattern is not UTF8"))?;
+            let text = SelectedStrings::bind(arg.array())?;
             Some((arg, text))
         } else {
             None
         };
         let result = input.contract().result_type();
+        if self.operation == CalendarFunction::Format && result.data_type() == &DataType::Utf8View {
+            let patterns = pattern.ok_or_else(|| invalid("date_format requires its pattern"))?;
+            return format_view(
+                input,
+                stamp_arg,
+                &stamp,
+                patterns,
+                self.host.as_ref(),
+                control,
+            );
+        }
         let output_type = match self.operation {
             CalendarFunction::Difference | CalendarFunction::Field(_, _) => Type::Bigint,
             CalendarFunction::LastDay | CalendarFunction::DateProjection => Type::Date,
@@ -1171,6 +1204,68 @@ impl ScalarKernelInstance for Instance {
     fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
     }
+}
+
+fn format_view<'a>(
+    input: ScalarCallInput<'_, 'a>,
+    stamp_arg: crate::EvaluatedArgument<'a>,
+    stamp: &Source<'_>,
+    (pattern_arg, patterns): (crate::EvaluatedArgument<'a>, SelectedStrings<'a>),
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
+    control: &dyn KernelEvaluationControl,
+) -> Result<SelectedValues<'a>, KernelFailure> {
+    let selection = input.selection();
+    let mut work = EvaluationCheckpoints::new(control);
+    let result = (|| {
+        let charge = ByteViewOutputCharge::new(host)?;
+        let mut builder = ValueBuilder::new(ByteLayout::Utf8View);
+        let mut grow = |layout| charge.grow(layout);
+        let mut errors = Vec::new();
+        for (ordinal, row) in selection.iter().enumerate() {
+            work.step()?;
+            let pattern_row = pattern_arg.value_row(ordinal, row);
+            let value = if patterns.is_null(pattern_row) {
+                None
+            } else if let Some(Value::Temporal(value)) =
+                stamp.at(stamp_arg.value_row(ordinal, row))?
+            {
+                match date_pattern::format(value, patterns.value(pattern_row), &mut work) {
+                    Ok(text) => Some(text),
+                    Err(date_pattern::Failure::Kernel(cause)) => return Err(cause),
+                    Err(date_pattern::Failure::Value) => {
+                        work.flush()?;
+                        errors
+                            .try_reserve(1)
+                            .map_err(|_| KernelFailure::ResourceExhausted)?;
+                        errors.push(RowDataError::from_domain(
+                            ordinal,
+                            ShiftError::InvalidPattern,
+                        )?);
+                        work.flush()?;
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let mut observe = |units| observe_byte_view_work(&mut work, units);
+            if let Some(text) = value {
+                builder.append_str(&text, &mut grow, &mut observe)
+            } else {
+                builder.append_null(&mut grow, &mut observe)
+            }
+            .map_err(byte_view_write_failure)?;
+        }
+        let output = charge.finish(builder, &mut work)?;
+        SelectedValues::try_new_observed(
+            selection,
+            input.contract().result_type().data_type(),
+            output,
+            errors.into_boxed_slice(),
+            || work.step(),
+        )
+    })();
+    work.finish_result(result)
 }
 
 enum PatternResult {

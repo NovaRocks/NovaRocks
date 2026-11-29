@@ -1216,6 +1216,7 @@ fn temporal_cast_reads_and_renders_views_under_the_original_overload_and_try_pol
             control,
         )
         .unwrap()
+        .into_prepared()
     };
 
     let rendered = "1970-01-02 00:00:01.123456";

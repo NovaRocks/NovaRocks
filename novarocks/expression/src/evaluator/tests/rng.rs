@@ -69,3 +69,80 @@ fn oversized_actual_empty_port_domain_is_refused_before_controller_allocation() 
         Err(ExprEvaluationFailure::Kernel(KernelFailure::InstanceFailed))
     ));
 }
+
+#[test]
+fn original_rand_instance_visits_every_demanded_occurrence_of_a_repeated_mapped_value() {
+    use super::super::{Value, Work, evaluate_scalar, mapped, scalar_invocation};
+    use crate::testkit::rng_fixture::{BoundMode, rng_unit};
+    use arrow::{array::Int64Array, datatypes::DataType};
+    use novarocks_functions::PreparedPureKernel;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    let unit = rng_unit(BoundMode::Input, false, false);
+    let use_id = unit.root(RootOrdinal::new(0)).unwrap().use_id;
+    let PreparedPureKernel::Scalar(prepared) = unit.calls()[&use_id].prepared() else {
+        panic!("expected the actual installed RAND owner");
+    };
+    assert!(
+        prepared
+            .contract()
+            .effects()
+            .observable_effects
+            .rng_sampling
+    );
+    assert_eq!(
+        prepared.contract().effects().instance_state,
+        novarocks_type_contract::FunctionInstanceState::ScalarInstance
+    );
+    let mut repeated = mapped::MappedValues::new(&DataType::Int64, 1, 3, None).unwrap();
+    let bound = repeated
+        .push_source(Arc::new(Int64Array::from(vec![1])))
+        .unwrap();
+    for _ in 0..3 {
+        repeated.push(Some((bound, 0))).unwrap();
+    }
+    let children = [Value::Mapped(repeated)];
+    let mut host = PassThroughCallHost;
+    let mut work = Work {
+        control: &RuntimeControl,
+        pending: 0,
+        scalar_host: Some(&mut host),
+    };
+    let mut instances = BTreeMap::new();
+    let selection = Selection::try_sparse(6, &[0, 2, 5]).unwrap();
+    let (result, seen) = scalar_invocation::observe_calls(|| {
+        evaluate_scalar(
+            use_id,
+            scalar_invocation::PreparedCall::Kernel(prepared),
+            &children,
+            selection,
+            ScalarInvocationActivation::Activated,
+            None,
+            &mut instances,
+            None,
+            &mut work,
+        )
+        .unwrap()
+    });
+    assert_eq!(
+        seen,
+        [scalar_invocation::LeafCallObservation::Rows {
+            explicit_actual_domain: false,
+            actual: vec![0, 2, 5],
+            demand: vec![0, 2, 5],
+        }]
+    );
+    assert!(result.errors().is_empty());
+    assert_eq!(
+        result
+            .values()
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        [Some(0), Some(0), Some(0)]
+    );
+    assert_eq!(instances.len(), 1);
+}

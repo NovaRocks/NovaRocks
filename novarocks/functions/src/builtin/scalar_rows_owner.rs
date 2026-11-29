@@ -303,6 +303,11 @@ impl PreparedScalarKernel for PreparedScalarRows {
         match self.operation {
             Operation::Uuid => std::mem::size_of::<super::uuid_owner::Instance>(),
             Operation::SplitToMap => std::mem::size_of::<super::split_to_map::Instance>(),
+            Operation::TypeOf | Operation::Bar
+                if self.contract.result_type().data_type() == &DataType::Utf8View =>
+            {
+                std::mem::size_of::<ScalarTextRowInstance>()
+            }
             _ => std::mem::size_of::<ScalarRowsInstance>(),
         }
     }
@@ -318,6 +323,14 @@ impl PreparedScalarKernel for PreparedScalarRows {
         Ok(match self.operation {
             Operation::Uuid => Box::new(super::uuid_owner::Instance::default()),
             Operation::SplitToMap => Box::new(super::split_to_map::Instance(allocator)),
+            Operation::TypeOf | Operation::Bar
+                if self.contract.result_type().data_type() == &DataType::Utf8View =>
+            {
+                Box::new(ScalarTextRowInstance {
+                    operation: self.operation,
+                    allocator,
+                })
+            }
             _ => Box::new(ScalarRowsInstance(self.operation)),
         })
     }
@@ -335,15 +348,46 @@ impl ScalarKernelInstance for ScalarRowsInstance {
         };
         match self.0 {
             Operation::AssertTrue => assert_true_owner::evaluate(input, control),
-            Operation::TypeOf => typeof_owner::evaluate(input, control),
+            Operation::TypeOf => typeof_owner::evaluate(input, control, None),
             Operation::Vector(operation) => {
                 vector_distance_owner::evaluate(operation, input, control)
             }
-            Operation::Bar => TrinoSynopse::Bar.evaluate(input, control),
-            Operation::Bucket => TrinoSynopse::WidthBucket.evaluate(input, control),
+            Operation::Bar => TrinoSynopse::Bar.evaluate(input, control, None),
+            Operation::Bucket => TrinoSynopse::WidthBucket.evaluate(input, control, None),
             Operation::SplitToMap | Operation::Uuid => {
                 Err(invalid("scalar row operation does not match its instance"))
             }
+        }
+    }
+
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+    }
+}
+
+struct ScalarTextRowInstance {
+    operation: Operation,
+    allocator: Option<Arc<dyn crate::AggregateStateAllocator>>,
+}
+
+impl ScalarKernelInstance for ScalarTextRowInstance {
+    fn evaluate<'a>(
+        &mut self,
+        input: ScalarCallInput<'_, 'a>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<SelectedValues<'a>, KernelFailure> {
+        match self.operation {
+            Operation::TypeOf => {
+                super::typeof_owner::evaluate(input, control, self.allocator.as_ref())
+            }
+            Operation::Bar => super::synopse_owner::TrinoSynopse::Bar.evaluate(
+                input,
+                control,
+                self.allocator.as_ref(),
+            ),
+            _ => Err(invalid(
+                "scalar text row operation does not match its instance",
+            )),
         }
     }
 
@@ -423,7 +467,15 @@ impl ScalarRowsOwner {
             })?;
             let result_type = match self.operation {
                 Operation::AssertTrue => DataType::Boolean,
-                Operation::TypeOf | Operation::Bar => DataType::Utf8,
+                Operation::TypeOf | Operation::Bar => {
+                    let carrier = contract.result_type().data_type();
+                    if !matches!(carrier, DataType::Utf8 | DataType::Utf8View) {
+                        return Err(invalid(
+                            "scalar text row result differs from its selected carrier",
+                        ));
+                    }
+                    carrier.clone()
+                }
                 Operation::Uuid => DataType::FixedSizeBinary(16),
                 Operation::Bucket => DataType::Int64,
                 Operation::SplitToMap => {
@@ -573,4 +625,181 @@ fn split_to_map_view_publishes_exact_children_and_selected_row_errors() {
         values.iter().collect::<Vec<_>>(),
         vec![Some(""), Some("long selected value")]
     );
+}
+
+#[cfg(test)]
+mod text_view_tests {
+    use super::*;
+    use crate::builtin::array_invocation_test_support::{Control, Host};
+    use crate::{
+        EvaluatedArgument, FunctionArgument, FunctionValueType, ScalarEvaluationInstance,
+        ScopedExpressionEffects, Selection, specialize_scalar,
+    };
+    use arrow_array::{
+        Array, ArrayRef, Float64Array, Int64Array, ListArray, StringArray, StringViewArray,
+    };
+    use arrow_buffer::{NullBuffer, OffsetBuffer};
+    use arrow_schema::Field;
+    use novarocks_type_contract::{
+        DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId, ExpressionEffectContext,
+        ExpressionUseId, SemanticParameters,
+    };
+
+    fn prepared(
+        name: &str,
+        types: &[FunctionValueType],
+        target: &FunctionValueType,
+    ) -> Arc<dyn PreparedScalarKernel> {
+        let (_, signatures) = super::super::registry::builtin_scalar_declarations()
+            .into_iter()
+            .find(|(candidate, _)| candidate == name)
+            .unwrap();
+        let (declaration, resolver) = super::super::catalogue::scalar_definition_parts(
+            name,
+            &signatures,
+            FunctionKind::Scalar,
+        )
+        .unwrap();
+        let owner = ScalarRowsOwner::new(name, declaration, resolver).unwrap();
+        let arguments = types
+            .iter()
+            .cloned()
+            .map(|value_type| FunctionArgument::Value {
+                value_type,
+                constant: None,
+            })
+            .collect::<Vec<_>>();
+        let request = FunctionBindingRequest {
+            arguments: &arguments,
+            logical_argument_count: arguments.len(),
+            expected_result_type: Some(target),
+        };
+        let compile = crate::binding_test_control();
+        let selected = Arc::new(owner.resolve(request, compile).unwrap());
+        let context = ExpressionEffectContext {
+            use_id: ExpressionUseId::new(41),
+            region: EvaluationRegionId::new(7),
+            demand: EvaluationDemand::Value,
+        };
+        let uses = (42..42 + types.len() as u32)
+            .map(|id| Some(ExpressionUseId::new(id)))
+            .collect::<Vec<_>>();
+        let parameters = SemanticParameters::try_new([]).unwrap();
+        specialize_scalar(
+            &owner,
+            CallEffectInput {
+                context: context.into(),
+                argument_uses: crate::CallArgumentUses::SelectedChannels(&uses),
+                function_id: owner.declaration.function_id(),
+                kind: FunctionKind::Scalar,
+                selected: &selected,
+                request,
+                environment: &[],
+                parameters: &parameters,
+                decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+                proof_scope: CallProofScope::Unconditional,
+            },
+            selected.clone(),
+            ScopedExpressionEffects::pure_value(context),
+            compile,
+        )
+        .unwrap()
+        .into_prepared()
+    }
+
+    #[test]
+    fn typeof_view_uses_the_bound_nested_declaration_even_when_selected_input_is_null() {
+        let values: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new("named-child", DataType::Utf8View, true)),
+            OffsetBuffer::new(vec![0, 0, 1, 2].into()),
+            Arc::new(StringViewArray::from(vec!["unselected", "selected"])),
+            Some(NullBuffer::from(vec![false, true, true])),
+        ));
+        let types = [FunctionValueType::new(values.data_type().clone(), true)];
+        let target = FunctionValueType::new(DataType::Utf8View, true);
+        let prepared = prepared("typeof", &types, &target);
+        assert_eq!(
+            prepared.contract().result_type().data_type(),
+            &DataType::Utf8View
+        );
+        let list_type = prepared.contract().value_argument_types().next().unwrap();
+        let values = crate::test_value_ingress::array_for_binding(&values, list_type).unwrap();
+        let host = Host::with_limit(1 << 20);
+        let mut kernel =
+            ScalarEvaluationInstance::instantiate_with_allocator(prepared, Some(host.clone()))
+                .unwrap();
+        let args = [EvaluatedArgument::Column(&values)];
+        let result = kernel
+            .evaluate(
+                Selection::try_sparse(3, &[0, 2]).unwrap(),
+                &args,
+                &Control::default(),
+            )
+            .unwrap();
+        let values = result
+            .values()
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        assert_eq!(
+            values.iter().collect::<Vec<_>>(),
+            [Some("array(varchar)"), Some("array(varchar)")]
+        );
+        assert!(result.errors().is_empty());
+        drop(result);
+        drop(kernel);
+        host.released();
+    }
+
+    #[test]
+    fn bar_offsets_and_view_keep_identical_ansi_bytes_and_selected_nulls() {
+        let types = [
+            FunctionValueType::new(DataType::Float64, true),
+            FunctionValueType::new(DataType::Int64, true),
+        ];
+        let percents: ArrayRef = Arc::new(Float64Array::from(vec![
+            Some(0.5),
+            Some(1.0),
+            None,
+            Some(1.0),
+        ]));
+        let widths: ArrayRef = Arc::new(Int64Array::from(vec![6, 1, 6, -1]));
+        let args = [
+            EvaluatedArgument::Column(&percents),
+            EvaluatedArgument::Column(&widths),
+        ];
+        let selection = Selection::try_sparse(4, &[0, 2, 3]).unwrap();
+        let host = Host::with_limit(1 << 20);
+        for carrier in [DataType::Utf8, DataType::Utf8View] {
+            let target = FunctionValueType::new(carrier.clone(), true);
+            let prepared = prepared("bar", &types, &target);
+            let mut kernel =
+                ScalarEvaluationInstance::instantiate_with_allocator(prepared, Some(host.clone()))
+                    .unwrap();
+            let result = kernel
+                .evaluate(selection, &args, &Control::default())
+                .unwrap();
+            assert!(result.errors().is_empty());
+            assert_eq!(result.values().data_type(), &carrier);
+            let data = result.values().as_any();
+            let values: Vec<_> = match carrier {
+                DataType::Utf8 => data.downcast_ref::<StringArray>().unwrap().iter().collect(),
+                DataType::Utf8View => data
+                    .downcast_ref::<StringViewArray>()
+                    .unwrap()
+                    .iter()
+                    .collect(),
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                values,
+                [
+                    Some("\x1b[38;5;196m█\x1b[38;5;208m█\x1b[38;5;220m█\x1b[0m   "),
+                    None,
+                    Some("\x1b[0m")
+                ],
+            );
+        }
+        host.released();
+    }
 }
