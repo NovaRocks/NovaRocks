@@ -285,15 +285,36 @@ impl IcebergMvCreatePlan {
             .then(|| self.create_persistence_facts.outputs())
     }
 
-    pub(crate) fn staged_write_fields(
+    pub(crate) fn validate_staged_columns(
         &self,
-        handle: &novarocks_spi::connector::ConnectorStagedTableHandle,
-    ) -> Result<Vec<novarocks_spi::connector::ConnectorWriteFieldRequest>, MvApplicationError> {
-        staged_target_write_fields_from_handle(
-            handle,
-            &self.columns,
-            self.stateless_output_declarations(),
-        )
+        target: &novarocks_spi::connector::ConnectorPreparedCreateDocumentTarget,
+    ) -> Result<(), MvApplicationError> {
+        let invalid = |message: &'static str| {
+            MvApplicationError::new(MvApplicationErrorKind::InvalidRequest, message)
+        };
+        if target.fields().len() != self.columns.len() {
+            return Err(invalid("MV staged target declaration arity changed"));
+        }
+        let outputs = self.stateless_output_declarations();
+        for (ordinal, (field, declaration)) in target.fields().iter().zip(&self.columns).enumerate()
+        {
+            if field.request_ordinal() as usize != ordinal
+                || field.name() != declaration.name
+                || field.nullable() != declaration.nullable
+            {
+                return Err(invalid("MV staged target declaration changed"));
+            }
+            if let Some(outputs) = outputs
+                && !outputs.get(ordinal).is_some_and(|output| {
+                    output.output_ordinal() as usize == ordinal
+                        && output.name() == field.name()
+                        && output.nullable() == field.nullable()
+                })
+            {
+                return Err(invalid("MV analyzed output declaration changed"));
+            }
+        }
+        Ok(())
     }
 
     /// Same pure document seed; no stage or Provider permission is created.
@@ -532,84 +553,6 @@ pub(crate) fn stateless_mv_runtime_layout()
         Vec::new(),
     )
     .expect("empty aggregate layout is a valid stateless MV carrier")
-}
-
-fn create_declaration_error(message: String) -> MvApplicationError {
-    MvApplicationError::new(MvApplicationErrorKind::InvalidRequest, message)
-}
-
-fn staged_target_write_fields_from_handle(
-    handle: &novarocks_spi::connector::ConnectorStagedTableHandle,
-    columns: &[TableColumnDef],
-    output_declarations: Option<&[novarocks_sql::planning::mv::SqlMvPersistenceOutputFacts]>,
-) -> Result<Vec<novarocks_spi::connector::ConnectorWriteFieldRequest>, MvApplicationError> {
-    let prepared = handle.document_target().ok_or_else(|| {
-        create_declaration_error(
-            "staged MV CREATE target carries no prepared document binding".to_string(),
-        )
-    })?;
-    if prepared.fields().len() != columns.len() {
-        return Err(create_declaration_error(
-            "MV staged target declaration arity changed".to_string(),
-        ));
-    }
-    prepared
-        .fields()
-        .iter()
-        .enumerate()
-        .map(|(ordinal, field)| {
-            let declaration = columns
-                .get(field.request_ordinal() as usize)
-                .ok_or_else(|| {
-                    create_declaration_error(
-                        "MV staged target request ordinal is absent".to_string(),
-                    )
-                })?;
-            if field.request_ordinal() as usize != ordinal
-                || field.name() != declaration.name
-                || field.nullable() != declaration.nullable
-            {
-                return Err(create_declaration_error(
-                    "MV staged target declaration changed".to_string(),
-                ));
-            }
-            let value_type = if let Some(outputs) = output_declarations {
-                let output = outputs
-                    .get(ordinal)
-                    .filter(|output| {
-                        output.output_ordinal() as usize == ordinal
-                            && output.name() == field.name()
-                            && output.nullable() == field.nullable()
-                    })
-                    .ok_or_else(|| {
-                        create_declaration_error("MV analyzed output declaration changed".into())
-                    })?;
-                output.function_value_type().clone()
-            } else {
-                let data_type =
-                    novarocks_sql::literal::sql_type_to_arrow_type(&declaration.data_type)
-                        .map_err(create_declaration_error)?;
-                let binding = novarocks_types::execution_value_type_from_declaration(
-                    &declaration.data_type,
-                    &data_type,
-                    declaration.nullable,
-                    novarocks_type_contract::ValueTypeStorageLifetime::pure(),
-                )
-                .map_err(|error| create_declaration_error(error.to_string()))?;
-                novarocks_type_contract::FunctionValueType::try_from_typed_binding(binding)
-                    .map_err(|error| create_declaration_error(error.to_string()))?
-            };
-            novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
-                arrow::datatypes::Field::new(
-                    field.name(),
-                    value_type.data_type().clone(),
-                    field.nullable(),
-                ),
-                value_type,
-            )
-            .map_err(|error| create_declaration_error(error.to_string()))
-        })
-        .collect()
 }
 
 /// Project the CREATE-time refresh configuration into its canonical document.

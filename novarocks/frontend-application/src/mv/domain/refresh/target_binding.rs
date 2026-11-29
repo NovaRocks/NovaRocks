@@ -121,13 +121,12 @@ impl MvTargetBinding {
         let source = self.physical_write_schema()?;
         let mut fields = Vec::with_capacity(source.fields().len());
         for (ordinal, _) in self.metadata.schema().fields().iter().enumerate() {
-            if self
-                .metadata
-                .planning_facts
-                .column_facts()
-                .get(ordinal)
-                .is_some_and(|fact| fact.role() == ConnectorTableColumnRole::RowLineageSystem)
-            {
+            let fact = self.metadata.planning_facts.column_facts().get(ordinal);
+            if fact.is_some_and(|fact| fact.role() == ConnectorTableColumnRole::RowLineageSystem) {
+                continue;
+            }
+            if let Some(input) = fact.and_then(|fact| fact.write_input()) {
+                fields.push(input.clone());
                 continue;
             }
             let declaration =

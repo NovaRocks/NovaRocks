@@ -134,6 +134,7 @@ impl CreatePublicationInput {
                 let target = handle.document_target().ok_or_else(|| {
                     invalid("staged MV CREATE target carries no prepared document binding")
                 })?;
+                plan.validate_staged_columns(target)?;
                 let documents = build_create_documents_for_prepared_target(plan, seed, target)
                     .map_err(invalid)?;
                 use novarocks_mv_application::persistence::storage_mapping::{
@@ -165,7 +166,6 @@ impl CreatePublicationInput {
                         context: context.clone(),
                     })
                     .map_err(provider)?;
-                let fields = plan.staged_write_fields(handle)?;
                 Ok(CreatePublicationOutput::Publication {
                     begin: ConnectorWriteBeginRequest {
                         catalog_session: Default::default(),
@@ -176,7 +176,9 @@ impl CreatePublicationInput {
                         target_ref: ConnectorWriteTargetRef::main(),
                         intent: ConnectorWriteIntent::Append,
                         purpose: ConnectorWriteAdmissionPurpose::OrdinaryDml,
-                        input: ConnectorWriteInputRequest::Data { fields },
+                        // This seal has no rows or source assignment. The provider
+                        // signs its own full writer declaration from the staged table.
+                        input: ConnectorWriteInputRequest::Data { fields: Vec::new() },
                         base: None,
                         flavor: ConnectorWriteSessionFlavor::StagedCreate(binding.table().clone()),
                         context: binding.context().clone(),
