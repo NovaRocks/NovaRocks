@@ -566,10 +566,7 @@ fn rewrite_preparation_retains_complete_input_declarations() {
             (DataType::Utf8, DataType::Utf8View),
             (DataType::Binary, DataType::BinaryView),
             (DataType::FixedSizeBinary(4), DataType::Binary),
-            (
-                DataType::Timestamp(arrow::datatypes::TimeUnit::Microsecond, None),
-                DataType::Timestamp(arrow::datatypes::TimeUnit::Microsecond, None),
-            ),
+            (DataType::FixedSizeBinary(14), DataType::FixedSizeBinary(14)),
         ];
         for (ordinal, (exact_type, ordinary_type)) in expected.iter().enumerate() {
             let field = &exact_fields[ordinal];
@@ -586,6 +583,16 @@ fn rewrite_preparation_retains_complete_input_declarations() {
             );
         }
         assert!(!exact_fields[3].field().is_nullable());
+        assert!(matches!(
+            exact_fields[4]
+                .execution_type()
+                .unwrap()
+                .value_type()
+                .kind(),
+            novarocks_type_contract::ValueKind::Temporal(
+                novarocks_type_contract::TemporalType::TimestampWithTimeZone(_)
+            )
+        ));
         assert_eq!(
             ordinary_fields[3].storage_type().unwrap().data_type(),
             &DataType::FixedSizeBinary(4)
