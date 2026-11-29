@@ -536,6 +536,60 @@ fn write_projection_needs_the_corresponding_storage_fixed_leaf() {
 }
 
 #[test]
+fn catalog_fixed_read_view_proof_preserves_exact_write_projection() {
+    let storage = FunctionValueType::new(DataType::FixedSizeBinary(4), false);
+    let offsets = FunctionValueType::new(DataType::Binary, false);
+    let view = FunctionValueType::new(DataType::BinaryView, false);
+    fn binding(value: &FunctionValueType) -> crate::BorrowedTypedValueBinding<'_> {
+        value.typed_binding().borrowed()
+    }
+    let check = || Ok::<(), std::convert::Infallible>(());
+
+    for read in [&offsets, &view] {
+        assert!(
+            binding(&storage)
+                .matches_catalog_read_projection_observed(binding(read), check)
+                .unwrap()
+        );
+    }
+    assert!(
+        binding(&offsets)
+            .same_declaration_across_byte_layouts_observed(binding(&view), check)
+            .unwrap()
+    );
+    assert!(checked_write_projection(&storage, &offsets, Some(&storage)).is_some());
+    assert!(checked_write_projection(&storage, &view, Some(&storage)).is_none());
+
+    for wrong in [
+        FunctionValueType::new(DataType::BinaryView, true),
+        FunctionValueType::new(DataType::LargeBinary, false),
+        FunctionValueType::new(DataType::Utf8View, false),
+    ] {
+        assert!(
+            !binding(&storage)
+                .matches_catalog_read_projection_observed(binding(&wrong), check)
+                .unwrap()
+        );
+        assert!(
+            !binding(&offsets)
+                .same_declaration_across_byte_layouts_observed(binding(&wrong), check)
+                .unwrap()
+        );
+    }
+    let uuid = FunctionValueType::try_with_logical_type(
+        DataType::FixedSizeBinary(16),
+        false,
+        ValueLogicalType::Uuid,
+    )
+    .unwrap();
+    assert!(
+        !binding(&uuid)
+            .matches_catalog_read_projection_observed(binding(&view), check)
+            .unwrap()
+    );
+}
+
+#[test]
 fn write_projection_checks_each_nested_occurrence_and_all_storage_null_flags() {
     let tree = |fixed: DataType, root_null, child_null| {
         FunctionValueType::new(

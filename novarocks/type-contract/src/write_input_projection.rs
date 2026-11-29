@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Checked, borrowed write-input relations in the normalized type namespace.
+//! Checked, borrowed connector projections in the normalized type namespace.
 //!
 //! The proof compares complete validated value bindings. ValueLayout's original
 //! author has already normalized layout names and removed raw annotations;
@@ -26,6 +26,7 @@
 use arrow_schema::DataType;
 
 use crate::function::typed_value::{self, Nullability};
+use crate::schema::LayoutProjection;
 use crate::{BorrowedTypedValueBinding, ValueKind};
 
 /// Complete signed writer input and its optional independent storage target.
@@ -74,14 +75,30 @@ impl<'a> CheckedWriteInputProjection<'a> {
     ) -> Result<Option<Self>, E> {
         match storage {
             None => {
-                if !related(source, input, true, false, &mut observe)? {
+                if !related(
+                    source,
+                    input,
+                    true,
+                    LayoutProjection::OrdinaryBytes,
+                    &mut observe,
+                )? {
                     return Ok(None);
                 }
             }
             Some(storage) => {
-                if !related(storage, input, false, true, &mut observe)?
-                    || !related(source, input, true, true, &mut observe)?
-                    || !licensed_occurrences(source, input, storage, &mut observe)?
+                if !related(
+                    storage,
+                    input,
+                    false,
+                    LayoutProjection::OrdinaryAndFixedBytes,
+                    &mut observe,
+                )? || !related(
+                    source,
+                    input,
+                    true,
+                    LayoutProjection::OrdinaryAndFixedBytes,
+                    &mut observe,
+                )? || !licensed_occurrences(source, input, storage, &mut observe)?
                 {
                     return Ok(None);
                 }
@@ -132,6 +149,42 @@ impl<'a> CheckedWriteInputProjection<'a> {
     }
 }
 
+impl BorrowedTypedValueBinding<'_> {
+    /// Verify the read declaration from the exact original storage binding.
+    /// A plain Fixed leaf may publish its bytes using an ordinary Binary
+    /// layout. Field names, NULL promises and nominal identities stay exact.
+    pub fn matches_catalog_read_projection_observed<E>(
+        self,
+        read: Self,
+        mut observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        related(
+            self,
+            read,
+            false,
+            LayoutProjection::CatalogReadBytes,
+            &mut observe,
+        )
+    }
+
+    /// Match the same complete declaration across ordinary byte layouts.
+    /// Used when independently signed read and writer bindings share values
+    /// and NULL promises, with different physical offsets or views.
+    pub fn same_declaration_across_byte_layouts_observed<E>(
+        self,
+        other: Self,
+        mut observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        related(
+            self,
+            other,
+            false,
+            LayoutProjection::OrdinaryBytes,
+            &mut observe,
+        )
+    }
+}
+
 // Only ordinary byte domains admit both of these layouts under the same
 // semantic declaration. Explicit wide-offset bindings keep their own layout.
 pub(crate) fn projects_ordinary_byte_layout(source: &DataType, target: &DataType) -> bool {
@@ -148,7 +201,7 @@ fn related<E>(
     source: BorrowedTypedValueBinding<'_>,
     input: BorrowedTypedValueBinding<'_>,
     ignore_nullability: bool,
-    allow_fixed_bytes: bool,
+    projection: LayoutProjection,
     observe: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<bool, E> {
     if !typed_value::compatible_write_projection(
@@ -159,16 +212,19 @@ fn related<E>(
         } else {
             Nullability::Exact
         },
-        allow_fixed_bytes,
+        matches!(
+            projection,
+            LayoutProjection::OrdinaryAndFixedBytes | LayoutProjection::CatalogReadBytes
+        ),
         observe,
     )? {
         return Ok(false);
     }
-    crate::schema::arrow_validated_write_projection_observed(
+    crate::schema::arrow_validated_byte_projection_observed(
         source.data_type(),
         input.data_type(),
         ignore_nullability,
-        allow_fixed_bytes,
+        projection,
         observe,
     )
 }

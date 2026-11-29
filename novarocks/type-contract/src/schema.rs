@@ -416,14 +416,14 @@ pub(crate) fn arrow_validated_data_types_ignoring_nullability_observed<E>(
     )
 }
 
-/// The exact layout walk with the write author's narrow byte projections.
-/// The checked binding proof separately validates the complete semantic trees
-/// and licenses every changed Fixed occurrence against signed storage.
-pub(crate) fn arrow_validated_write_projection_observed<E>(
+/// The exact layout walk with the connector's admitted byte projections.
+/// The corresponding semantic proof separately verifies the value domain of
+/// each changed Fixed leaf.
+pub(crate) fn arrow_validated_byte_projection_observed<E>(
     left: &DataType,
     right: &DataType,
     ignore_field_nullability: bool,
-    allow_fixed_bytes: bool,
+    projection: LayoutProjection,
     mut observe: impl FnMut() -> Result<(), E>,
 ) -> Result<bool, E> {
     let mut weighted = |_: TypeComparisonStep| observe();
@@ -434,11 +434,7 @@ pub(crate) fn arrow_validated_write_projection_observed<E>(
 
         nullability: crate::CarrierNullabilityPolicy::Exact,
         ignore_field_nullability,
-        projection: if allow_fixed_bytes {
-            LayoutProjection::OrdinaryAndFixedBytes
-        } else {
-            LayoutProjection::OrdinaryBytes
-        },
+        projection,
     }
     .ty(left, right, crate::ArrowTypeDepth::ROOT)
 }
@@ -450,10 +446,11 @@ enum FieldMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LayoutProjection {
+pub(crate) enum LayoutProjection {
     None,
     OrdinaryBytes,
     OrdinaryAndFixedBytes,
+    CatalogReadBytes,
     ExecutionStringDictionary,
 }
 
@@ -553,13 +550,23 @@ impl<
         (self.validate)(depth, left, right)?;
         match (left, right) {
             (DataType::FixedSizeBinary(_), DataType::Binary)
-                if self.projection == LayoutProjection::OrdinaryAndFixedBytes =>
+                if matches!(
+                    self.projection,
+                    LayoutProjection::OrdinaryAndFixedBytes | LayoutProjection::CatalogReadBytes
+                ) =>
+            {
+                Ok(true)
+            }
+            (DataType::FixedSizeBinary(_), DataType::BinaryView)
+                if self.projection == LayoutProjection::CatalogReadBytes =>
             {
                 Ok(true)
             }
             _ if matches!(
                 self.projection,
-                LayoutProjection::OrdinaryBytes | LayoutProjection::OrdinaryAndFixedBytes
+                LayoutProjection::OrdinaryBytes
+                    | LayoutProjection::OrdinaryAndFixedBytes
+                    | LayoutProjection::CatalogReadBytes
             ) && crate::write_input_projection::projects_ordinary_byte_layout(left, right) =>
             {
                 Ok(true)
