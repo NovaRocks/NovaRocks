@@ -492,7 +492,7 @@ async fn cancelled_actual_sqlite_inventory_retains_operation_and_original_range_
 
 #[tokio::test]
 async fn actual_sqlite_state_table_uses_frozen_projection_and_only_reads_projected_dependencies() {
-    use arrow::array::{Array, BooleanArray, ListArray, StringArray};
+    use arrow::array::{Array, BooleanArray, ListArray, StringViewArray};
     let mut fixture = InventoryFixture::new().await;
     let source = fixture.resources.source();
     let registry = Arc::clone(source.owners.system_relations());
@@ -534,7 +534,7 @@ async fn actual_sqlite_state_table_uses_frozen_projection_and_only_reads_project
             assert_eq!(
                 b.column(0)
                     .as_any()
-                    .downcast_ref::<StringArray>()
+                    .downcast_ref::<StringViewArray>()
                     .unwrap()
                     .value(0),
                 "ice.main"
@@ -542,7 +542,7 @@ async fn actual_sqlite_state_table_uses_frozen_projection_and_only_reads_project
             assert_eq!(
                 b.column(1)
                     .as_any()
-                    .downcast_ref::<StringArray>()
+                    .downcast_ref::<StringViewArray>()
                     .unwrap()
                     .value(0),
                 "db"
@@ -550,7 +550,7 @@ async fn actual_sqlite_state_table_uses_frozen_projection_and_only_reads_project
             assert_eq!(
                 b.column(2)
                     .as_any()
-                    .downcast_ref::<StringArray>()
+                    .downcast_ref::<StringViewArray>()
                     .unwrap()
                     .value(0),
                 "mv_inventory"

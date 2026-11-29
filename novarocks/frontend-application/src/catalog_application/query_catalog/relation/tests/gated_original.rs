@@ -554,7 +554,7 @@ async fn original_system_gate_resolves_declarations_without_provider_data_work()
             for column in columns.iter() {
                 assert_eq!(
                     column.value_type.data_type(),
-                    &arrow::datatypes::DataType::Utf8
+                    &arrow::datatypes::DataType::Utf8View
                 );
                 assert!(column.value_type.nullable());
             }

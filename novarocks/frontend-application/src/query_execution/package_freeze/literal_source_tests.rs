@@ -104,7 +104,7 @@ fn assert_real_null_list_cast(
             let carrier = if *domain == novarocks_type_contract::ValueLogicalType::Json {
                 DataType::LargeBinary
             } else {
-                DataType::Utf8
+                DataType::Utf8View
             };
             let item = FunctionValueType::try_with_logical_type(carrier, true, *domain).unwrap();
             let value_type = FunctionValueType::try_from_value(

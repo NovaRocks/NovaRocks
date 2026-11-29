@@ -215,7 +215,7 @@ impl SystemTableSnapshotFactPort for WrongCarrierSnapshot {
         let snapshot = provider.snapshot(&request).await.map_err(sql_error)?;
         let batch = &snapshot.batches[0];
         assert_eq!(batch.num_columns(), 1);
-        assert_eq!(batch.column(0).data_type(), &DataType::Utf8);
+        assert_eq!(batch.column(0).data_type(), &DataType::Utf8View);
         // Deliberately violate the provider contract by changing only the
         // carrier header. The original buffers and storage stay unchanged.
         let binary = arrow::array::make_array(
@@ -223,7 +223,7 @@ impl SystemTableSnapshotFactPort for WrongCarrierSnapshot {
                 .column(0)
                 .to_data()
                 .into_builder()
-                .data_type(DataType::Binary)
+                .data_type(DataType::BinaryView)
                 .build()
                 .unwrap(),
         );
@@ -231,7 +231,7 @@ impl SystemTableSnapshotFactPort for WrongCarrierSnapshot {
         let malformed = RecordBatch::try_new(
             Arc::new(Schema::new(vec![Field::new(
                 field.name(),
-                DataType::Binary,
+                DataType::BinaryView,
                 field.is_nullable(),
             )])),
             vec![binary],

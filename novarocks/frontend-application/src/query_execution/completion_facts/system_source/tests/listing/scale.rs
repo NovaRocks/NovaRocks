@@ -22,7 +22,7 @@
 use super::completion::{NoExternalScans, request};
 use super::*;
 use arrow::{
-    array::{Array, StringArray},
+    array::{Array, StringViewArray},
     datatypes::DataType,
 };
 use novarocks_plan_codec::physical_package_v2::{PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits};
@@ -330,12 +330,12 @@ async fn round_trip(rows: usize, padding_bytes: usize) {
                 .record_batch()
                 .column(0)
                 .as_any()
-                .downcast_ref::<StringArray>()
+                .downcast_ref::<StringViewArray>()
                 .unwrap();
             let original = original
                 .column(0)
                 .as_any()
-                .downcast_ref::<StringArray>()
+                .downcast_ref::<StringViewArray>()
                 .unwrap();
             assert_eq!(column.null_count(), 0);
             assert!(

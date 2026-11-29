@@ -556,7 +556,7 @@ mod tests {
         let first = snapshot.batches[0]
             .column(0)
             .as_any()
-            .downcast_ref::<arrow::array::StringArray>()
+            .downcast_ref::<arrow::array::StringViewArray>()
             .unwrap();
         assert_eq!(first.value(0), "BASE TABLE");
         let retained = window.retained_payload_bytes();
@@ -721,7 +721,7 @@ mod tests {
     #[test]
     fn typed_batches_keep_values_child_nullability_and_original_window_until_alias_exit() {
         use arrow::array::{
-            Array, BooleanArray, Int64Array, ListArray, StringArray, TimestampMillisecondArray,
+            Array, BooleanArray, Int64Array, ListArray, StringViewArray, TimestampMillisecondArray,
         };
         let (_control, root, capacity, _positions) =
             crate::query_execution::internal_result_cpu::admitted_internal_fixture();
@@ -789,7 +789,7 @@ mod tests {
             .downcast_ref::<ListArray>()
             .unwrap();
         let child = array.value(0);
-        let child = child.as_any().downcast_ref::<StringArray>().unwrap();
+        let child = child.as_any().downcast_ref::<StringViewArray>().unwrap();
         assert_eq!(
             child.iter().collect::<Vec<_>>(),
             [Some("ice.db.base"), Some("ice.db.other")]
