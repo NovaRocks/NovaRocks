@@ -88,7 +88,7 @@ impl BackendRuntimeFilterArtifactQuery {
         bundle: &ArtifactBundle,
         schema: &RuntimeFilterMembershipSchema,
     ) -> Result<Self, RuntimeFilterArtifactQueryError> {
-        let data_type = schema.data_type();
+        let data_type = schema.key_data_type();
         let null_semantics = schema.null_semantics();
         let temporal = schema
             .value_type()
@@ -490,7 +490,9 @@ fn membership_probe<'a>(
         (RuntimeFilterScalarRef::Float64(value), DataType::Float64) => {
             Ok(MembershipProbe::Float64(value))
         }
-        (RuntimeFilterScalarRef::Utf8(value), DataType::Utf8) => Ok(MembershipProbe::Utf8(value)),
+        (RuntimeFilterScalarRef::Utf8(value), DataType::Utf8 | DataType::Utf8View) => {
+            Ok(MembershipProbe::Utf8(value))
+        }
         (RuntimeFilterScalarRef::Date32(value), DataType::Date32) => {
             Ok(MembershipProbe::Date32(value))
         }
@@ -544,7 +546,9 @@ fn connector_membership_probe<'a>(
             ConnectorScalarValue::TimestampNanos(value),
             DataType::Timestamp(arrow::datatypes::TimeUnit::Nanosecond, None),
         ) => Ok(MembershipProbe::Timestamp(*value)),
-        (ConnectorScalarValue::Utf8(value), DataType::Utf8) => Ok(MembershipProbe::Utf8(value)),
+        (ConnectorScalarValue::Utf8(value), DataType::Utf8 | DataType::Utf8View) => {
+            Ok(MembershipProbe::Utf8(value))
+        }
         _ => Err(RuntimeFilterArtifactQueryError::Unsupported),
     }
 }

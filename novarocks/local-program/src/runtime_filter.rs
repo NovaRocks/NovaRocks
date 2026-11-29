@@ -289,7 +289,7 @@ impl StaticFilterContract {
     }
 
     fn validate(&self) -> Result<(), StaticFilterError> {
-        if matches!(self, Self::Membership { canonical, value_type } if canonical.data_type() != value_type.data_type())
+        if matches!(self, Self::Membership { canonical, value_type } if !canonical.matches_layout(value_type.data_type()))
         {
             return Err(StaticFilterError::KindContractMismatch);
         }
@@ -499,6 +499,7 @@ impl FilterMembershipSchema {
             + From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>,
     {
         use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+        let data_type = membership_value_encoding(data_type);
         let mut length = MEMBERSHIP_SCHEMA_DOMAIN
             .len()
             .checked_add(2)
@@ -577,6 +578,11 @@ impl FilterMembershipSchema {
         })
     }
 
+    /// Match the signed Arrow layout to this artifact's existing value encoding.
+    pub fn matches_layout(&self, data_type: &DataType) -> bool {
+        &self.data_type == membership_value_encoding(data_type)
+    }
+
     pub const fn data_type(&self) -> &DataType {
         &self.data_type
     }
@@ -618,6 +624,13 @@ impl<'a> SchemaCursor<'a> {
                 .try_into()
                 .expect("schema cursor guarantees four bytes"),
         ))
+    }
+}
+
+fn membership_value_encoding(data_type: &DataType) -> &DataType {
+    match data_type {
+        DataType::Utf8View => &DataType::Utf8,
+        _ => data_type,
     }
 }
 
@@ -690,9 +703,6 @@ pub fn visit_ordered_filter_key_type<E: From<FilterMembershipSchemaError>>(
         {
             Err(FilterMembershipSchemaError::UnsupportedType.into())
         }
-        // Ordered artifacts encode string content, independent of the
-        // physical layout fixed by the separately retained channel binding.
-        None if data_type == &DataType::Utf8View => visit_filter_key_type(&DataType::Utf8, write),
         None => visit_filter_key_type(data_type, write),
     }
 }
@@ -703,7 +713,8 @@ pub fn visit_filter_key_type<E: From<FilterMembershipSchemaError>>(
     data_type: &DataType,
     mut write: impl FnMut(&[u8]) -> Result<(), E>,
 ) -> Result<(), E> {
-    match data_type {
+    // The schema tag names the value encoding of the separately declared key.
+    match membership_value_encoding(data_type) {
         DataType::Boolean => write(&[1])?,
         DataType::Int8 => write(&[2])?,
         DataType::Int16 => write(&[3])?,

@@ -23,7 +23,7 @@ use arrow::{
     buffer::Buffer,
     datatypes::DataType,
 };
-use novarocks_functions::KernelEvaluationControl;
+use novarocks_functions::{KernelEvaluationControl, MAX_UNOBSERVED_KERNEL_WORK};
 use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
 use novarocks_value_arrays::{
     ValueError, ValueFailure,
@@ -33,7 +33,7 @@ use novarocks_value_arrays::{
 
 use crate::{
     exec::{
-        chunk::selected_window::SelectedWindow,
+        chunk::{ArrayNormalizationStep, selected_window::SelectedWindow},
         pipeline::operator::{ConstructionFailure, InputConstructionOwner},
     },
     runtime::task::{ExecutionFailure, ExecutionResult},
@@ -184,48 +184,76 @@ pub(super) fn compact_selected_views(
     scratch: &dyn InputConstructionOwner,
     control: &dyn KernelEvaluationControl,
 ) -> ExecutionResult<Option<RetainedViewGeometry>> {
+    enum Tree {
+        View,
+        Nested(ArrayData),
+        Unchanged,
+    }
+
+    let observe_metadata = |array: &ArrayRef| -> ExecutionResult<()> {
+        let bytes =
+            novarocks_functions::source_metadata_bytes_observed(array.as_ref(), &mut |_| {
+                control.checkpoint(1).map_err(ExecutionFailure::from)
+            })?;
+        owner.observe_opaque_upper_bound(bytes)?;
+        Ok(())
+    };
     let mut trees = vector(scratch, columns.len())?;
     let mut leaves_count = 0usize;
     for (ordinal, column) in columns.iter().enumerate() {
         control.checkpoint(1)?;
-        let tree = if contains_views(column.data_type()) {
-            let dense = if is_view(column.data_type()) {
-                column.clone()
-            } else {
-                SelectedWindow {
-                    retained: owner,
-                    scratch,
-                    control,
-                    column: ordinal,
-                    copy_view_backing: false,
-                }
-                .project_column(column, column.data_type())?
-            };
-            let bytes =
-                novarocks_functions::source_metadata_bytes_observed(dense.as_ref(), &mut |_| {
-                    control.checkpoint(1).map_err(ExecutionFailure::from)
-                })?;
+        let (tree, leaves) = if is_view(column.data_type()) {
+            observe_metadata(column)?;
+            (Tree::View, 1)
+        } else if contains_views(column.data_type()) {
+            let dense = SelectedWindow {
+                retained: owner,
+                scratch,
+                control,
+                column: ordinal,
+                copy_view_backing: false,
+            }
+            .project_column(column, column.data_type())?;
             // ArrayData projections and reboxing may coexist with the dense
             // arrays. Admit the author's whole-graph structural invoice.
-            owner.observe_opaque_upper_bound(bytes)?;
+            observe_metadata(&dense)?;
             let tree = dense.to_data();
-            leaves_count = leaves_count
-                .checked_add(count(&tree, control)?)
-                .ok_or_else(|| ConstructionFailure::from(LayoutResourceError::Arithmetic))?;
-            Some(tree)
+            let leaves = count(&tree, control)?;
+            (Tree::Nested(tree), leaves)
         } else {
-            None
+            (Tree::Unchanged, 0)
         };
+        leaves_count = leaves_count
+            .checked_add(leaves)
+            .ok_or_else(|| ConstructionFailure::from(LayoutResourceError::Arithmetic))?;
         trees.push(tree);
     }
     if leaves_count == 0 {
         return Ok(None);
     }
     let mut leaves = vector(scratch, leaves_count)?;
-    for tree in trees.iter().flatten() {
-        collect(tree, &mut leaves, control)?;
+    for (source, tree) in columns.iter().zip(&trees) {
+        match tree {
+            // Borrow the actual table here so multiple aliases contribute
+            // their shared descriptor/bitmap/table allocations only once.
+            Tree::View => leaves.push(source.clone()),
+            Tree::Nested(tree) => collect(tree, &mut leaves, control)?,
+            Tree::Unchanged => {}
+        }
     }
-    let mut work = |_units| control.checkpoint(0).map_err(ExecutionFailure::from);
+    let mut work = |units: usize| -> ExecutionResult<()> {
+        // The original view plan reports rows and copied bytes. Forward its
+        // actual work to both hosts without converting it to metadata quota.
+        let quantum = MAX_UNOBSERVED_KERNEL_WORK as usize;
+        if units == 0 {
+            control.checkpoint(0)?;
+        }
+        for start in (0..units).step_by(quantum) {
+            control.checkpoint((units - start).min(quantum) as u32)?;
+        }
+        scratch.observe(0, &[], ArrayNormalizationStep::ValueWork { units })?;
+        Ok(())
+    };
     let plan = CompactViewLeaves::plan_observed(
         &leaves,
         owner_facts,
@@ -244,10 +272,15 @@ pub(super) fn compact_selected_views(
     let mut leaves = compact.into_iter();
     let mut replacement = vector(scratch, columns.len())?;
     for tree in trees {
-        replacement.push(
-            tree.map(|tree| rebuild(tree, &mut leaves, owner, control).map(make_array))
-                .transpose()?,
-        );
+        replacement.push(match tree {
+            Tree::View => Some(leaves.next().ok_or_else(|| {
+                ConstructionFailure::InvalidSource(
+                    "retained view is missing its replacement".into(),
+                )
+            })?),
+            Tree::Nested(tree) => Some(make_array(rebuild(tree, &mut leaves, owner, control)?)),
+            Tree::Unchanged => None,
+        });
     }
     if leaves.next().is_some() {
         return Err(ConstructionFailure::InvalidSource(
@@ -345,14 +378,28 @@ mod tests {
             novarocks_type_contract::ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
-        let control = crate::exec::operators::compiled_expression::RuntimeKernelControl::new(
-            Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
-        );
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct ObservedWork(AtomicUsize);
+        impl KernelEvaluationControl for ObservedWork {
+            fn checkpoint(&self, units: u32) -> Result<(), novarocks_functions::KernelFailure> {
+                assert!(units <= MAX_UNOBSERVED_KERNEL_WORK);
+                self.0.fetch_add(units as usize, Ordering::Relaxed);
+                Ok(())
+            }
+            fn wait(
+                &self,
+                _: std::time::Duration,
+            ) -> Result<(), novarocks_functions::KernelFailure> {
+                panic!("retained view construction cannot wait");
+            }
+        }
+        let control = ObservedWork(AtomicUsize::new(0));
         for (capacity, mode, borrows) in [
             (2048, Retention::Complete, true),
             (2049, Retention::Complete, false),
             (2048, Retention::Growing, false),
         ] {
+            control.0.store(0, Ordering::Relaxed);
             // The fixture owns the original Vec and reports its true capacity.
             let original = vec![b'a'; capacity];
             let allocation_capacity = original.capacity();
@@ -390,6 +437,7 @@ mod tests {
             .unwrap();
             assert_eq!(geometry.backing_capacity, Some(capacity as u128));
             assert_eq!(geometry.referenced_bytes, 1024);
+            assert_eq!(control.0.load(Ordering::Relaxed) >= 1024, !borrows);
             assert_eq!(
                 geometry.view_structure_capacity,
                 Some(structure_bytes as u128)

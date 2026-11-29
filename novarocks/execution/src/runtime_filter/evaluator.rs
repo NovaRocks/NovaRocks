@@ -310,7 +310,7 @@ impl RowQueryPolicy for LegacyRowQueryPolicy {
     }
 }
 
-fn row_carrier_matches(expected: &DataType, actual: &DataType) -> bool {
+pub(super) fn row_carrier_matches(expected: &DataType, actual: &DataType) -> bool {
     expected == actual
         || (matches!(expected, DataType::Utf8 | DataType::Utf8View)
             && matches!(actual, DataType::Dictionary(key, value)
