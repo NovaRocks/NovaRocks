@@ -684,20 +684,20 @@ mod view_cast_regressions {
     }
 
     #[test]
-    fn large_utf8_preserves_its_existing_binary_target_capability() {
+    fn large_utf8_remains_unsupported_for_binary_targets() {
         let source = ty(DataType::LargeUtf8);
-        let binary = FunctionValueType::new(DataType::Binary, true);
-        prepare_explicit(&source, &binary);
-        let binary_view = FunctionValueType::new(DataType::BinaryView, true);
-        assert_eq!(
-            PreparedCastRecipe::try_new_trino(
-                &source,
-                &binary_view,
-                TrinoCastMode::Explicit,
-                crate::binding_test_control(),
-            ),
-            Err(CastPrepareError::Unsupported)
-        );
+        for carrier in [DataType::Binary, DataType::BinaryView] {
+            let target = FunctionValueType::new(carrier, true);
+            assert_eq!(
+                PreparedCastRecipe::try_new_trino(
+                    &source,
+                    &target,
+                    TrinoCastMode::Explicit,
+                    crate::binding_test_control(),
+                ),
+                Err(CastPrepareError::Unsupported)
+            );
+        }
     }
 
     #[test]
