@@ -121,9 +121,15 @@ pub(super) fn evaluate<'a>(
         DataType::Utf8 | DataType::Binary => {
             evaluate_bytes::<i32>(function, input, allocator, host, &mut work)
         }
-        DataType::Utf8View | DataType::BinaryView => {
-            evaluate_view(function, input, host, &mut work)
-        }
+        DataType::Utf8View | DataType::BinaryView => assemble_view(
+            ty,
+            input.selection(),
+            &[],
+            function.null_on_error(),
+            host,
+            &mut work,
+            |ordinal, batch_row, row| evaluate_row(function, input, ordinal, batch_row, row),
+        ),
         _ => Err(invalid(
             "SQL JSON function has an unexpected result carrier",
         )),
@@ -251,28 +257,31 @@ fn finish_rows<'a>(
     })
 }
 
-fn evaluate_view<'a>(
-    function: JsonFunction,
-    input: ScalarCallInput<'_, 'a>,
+pub(crate) fn assemble_view<'a>(
+    ty: &DataType,
+    selection: crate::Selection<'a>,
+    inherited: &[RowDataError],
+    suppress_own_data: bool,
     host: &Arc<dyn AggregateStateAllocator>,
     work: &mut EvaluationCheckpoints<'_>,
+    evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<Vec<u8>>, RowFailure>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
-    let ty = input.contract().result_type().data_type();
     let layout = ByteLayout::from_data_type(ty)
-        .ok_or_else(|| invalid("SQL JSON function has an unexpected view result carrier"))?;
+        .filter(|layout| layout.is_view())
+        .ok_or_else(|| invalid("SQL JSON operation has an unexpected view result carrier"))?;
     let output_charge = ByteViewOutputCharge::new(Some(host))?;
     let row_charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
     let mut journal_charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
     let mut output = ValueBuilder::new(layout);
     let mut grow = |layout| output_charge.grow(layout);
     let errors = evaluate_rows(
-        input.selection(),
-        &[],
-        function.null_on_error(),
+        selection,
+        inherited,
+        suppress_own_data,
         &row_charge,
         &mut journal_charge,
         work,
-        |ordinal, batch_row, row| evaluate_row(function, input, ordinal, batch_row, row),
+        evaluate,
         |result, work| {
             match result {
                 None => output.append_null(&mut grow, &mut |units| observe_view_work(work, units)),
@@ -293,7 +302,7 @@ fn evaluate_view<'a>(
         },
     )?;
     let output = output_charge.finish(output, work)?;
-    finish_rows(input.selection(), ty, output, errors, &journal_charge, work)
+    finish_rows(selection, ty, output, errors, &journal_charge, work)
 }
 
 fn validate_output_utf8(
