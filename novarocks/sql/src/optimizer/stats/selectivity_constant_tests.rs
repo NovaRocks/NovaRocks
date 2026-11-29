@@ -33,16 +33,19 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct Control {
-    trace: Mutex<Vec<u32>>,
+    trace: Mutex<Vec<(CompilePhase, u32)>>,
     refuse: Option<(usize, CompileControlError)>,
 }
 
 impl PureCompileControl for Control {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert_eq!(phase, CompilePhase::Validate);
+        assert!(matches!(
+            phase,
+            CompilePhase::Validate | CompilePhase::FunctionSpecialization
+        ));
         assert!(units <= 256);
         let mut trace = self.trace.lock().unwrap();
-        trace.push(units);
+        trace.push((phase, units));
         match self.refuse.clone() {
             Some((at, cause)) if trace.len() == at + 1 => Err(cause),
             _ => Ok(()),
@@ -104,19 +107,18 @@ fn column_scalar(memo: &mut Memo, output: &OutputColumn) -> ScalarId {
         .unwrap()
 }
 
-fn binary(memo: &mut Memo, op: BinOp, left: ScalarId, right: ScalarId) -> ScalarId {
-    memo.scalars
-        .intern_observed(
-            ScalarNode::BinaryOp {
-                op,
-                left,
-                right,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            FunctionValueType::new(DataType::Boolean, true),
-            &Control::default(),
-        )
-        .unwrap()
+fn binary(
+    memo: &mut Memo,
+    op: impl Into<crate::common::binary_operator::TestOperator>,
+    left: ScalarId,
+    right: ScalarId,
+) -> ScalarId {
+    memo.scalars.test_intern_operator(
+        op,
+        left,
+        right,
+        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+    )
 }
 
 fn range_stat(ndv: Option<f64>) -> ColumnStatistic {
@@ -369,9 +371,10 @@ fn selected_cv_numeric_width_scale_and_nominal_domain_share_values_reader() {
         work.finish().unwrap();
         assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
 
-        // Unsupported numeric-statistics sources stay unknown rather than
-        // becoming implicit casts; a typed predicate uses that same source.
-        if expected.is_none() {
+        // UUID supports ordinary equality without supplying range statistics.
+        // JSON is checked above through the reader, since ordinary SQL '='
+        // does not select a JSON overload.
+        if value.value_type().logical_type() == ValueLogicalType::Uuid {
             let output = column(1, value.value_type().clone());
             let lhs = column_scalar(&mut memo, &output);
             let predicate = binary(&mut memo, BinOp::Eq, lhs, id);
@@ -471,7 +474,7 @@ fn publication_fixture() -> (Memo, GroupId) {
     let eq = binary(&mut memo, BinOp::Eq, lhs, rhs);
     let mut predicate = eq;
     for _ in 1..320 {
-        predicate = binary(&mut memo, BinOp::And, predicate, eq);
+        predicate = binary(&mut memo, crate::common::BooleanOp::And, predicate, eq);
     }
     let source = child(&mut memo, output, 1000.0, Some(5.0));
     let expr = filter(&mut memo, predicate, source, false);
@@ -488,10 +491,14 @@ fn selected_cv_every_original_callback_refusal_keeps_group_publication_unchanged
     derive_group_statistics_for(&mut baseline_memo, root, &input(), &baseline).unwrap();
     let trace = baseline.trace.into_inner().unwrap();
     assert!(
-        trace.contains(&256),
+        trace.contains(&(CompilePhase::Validate, 256)),
         "no real bounded scalar traversal occurred"
     );
-    assert!(trace.iter().any(|units| *units > 0 && *units < 256));
+    assert!(
+        trace
+            .iter()
+            .any(|&(phase, units)| phase == CompilePhase::Validate && units > 0 && units < 256)
+    );
     assert_ne!(
         baseline_memo.groups[root]
             .logical_props
@@ -559,7 +566,11 @@ fn selected_cv_ordinary_source_refusal_observes_tail_and_preserves_typed_primary
         Err(SqlCompileError::InvalidRequest(_))
     ));
     let trace = baseline.trace.into_inner().unwrap();
-    assert!(trace.iter().any(|units| *units > 0));
+    assert!(
+        trace
+            .iter()
+            .any(|&(phase, units)| phase == CompilePhase::Validate && units > 0)
+    );
     for at in 0..trace.len() {
         for (cause, expected) in [
             (CompileControlError::Cancelled, SqlCompileError::Cancelled),

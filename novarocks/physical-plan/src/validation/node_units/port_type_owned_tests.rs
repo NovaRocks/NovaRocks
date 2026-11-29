@@ -115,7 +115,7 @@ fn source(fields: usize) -> Fragment {
         expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
     });
     let definition = builder
-        .add(None, boolean.clone(), ExprKind::Value(predicate))
+        .add(None, boolean.clone(), ExprKind::input(predicate))
         .unwrap();
     let root = builder
         .root(definition, EvaluationDemand::TruthOnly, RootScope::Port(0))
@@ -203,6 +203,7 @@ fn source(fields: usize) -> Fragment {
             requires_power_of_two: false,
         },
         stage_placement: StagePlacementPolicy::Singleton,
+        input_completion: crate::FragmentInputCompletion::MayShortCircuit,
         runtime_filters: Box::default(),
         call_requests: FragmentCallRequests::unpublished_empty(fragment),
         calls: FrozenFragmentCalls::unpublished_empty(fragment),

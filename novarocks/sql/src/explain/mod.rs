@@ -171,7 +171,7 @@ mod tests {
         PlanWindowNode, WindowExpr,
     };
     use crate::planner::table::{
-        ScanSource, SqlMvTargetLocatorScan, SqlScanKind, SqlScanSource, SqlTableIdentity, TableDef,
+        ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, TableDef,
     };
     use novarocks_types::schema::ColumnDef;
 
@@ -254,7 +254,7 @@ mod tests {
         ))
     }
 
-    fn sql_target_locator_source() -> ScanSource {
+    fn sql_content_target_source() -> ScanSource {
         let binding = SqlTableBindingId::new(
             SqlTableBindingScopeId::new(NonZeroU64::new(1).expect("scope")),
             NonZeroU32::new(1).expect("ordinal"),
@@ -266,13 +266,9 @@ mod tests {
                 namespace: "db".to_string(),
                 table: "pf_mv".to_string(),
             },
-            SqlScanKind::MvTargetLocator {
-                facts: SqlMvTargetLocatorScan {
-                    target_table_uuid: "uuid-pf-mv".to_string(),
-                    target_snapshot_id: Some(99),
-                    apply_key_column: "__nova_base_row_id".to_string(),
-                    branch_id_column: Some("__branch_id".to_string()),
-                },
+            SqlScanKind::MvContentTarget {
+                target_table_uuid: "uuid-pf-mv".to_string(),
+                target_snapshot_id: 99,
             },
         ))
     }
@@ -337,16 +333,15 @@ mod tests {
             "{version_verbose}"
         );
 
-        let locator_plan = scan_plan_with_source("pf_mv", sql_target_locator_source());
+        let content_plan = scan_plan_with_source("pf_mv", sql_content_target_source());
 
-        let locator_normal = explain_plan(&locator_plan, ExplainLevel::Normal).join("\n");
-        assert!(!locator_normal.contains("source:"), "{locator_normal}");
-        let locator_verbose = explain_plan(&locator_plan, ExplainLevel::Verbose).join("\n");
+        let content_normal = explain_plan(&content_plan, ExplainLevel::Normal).join("\n");
+        assert!(!content_normal.contains("source:"), "{content_normal}");
+        let content_verbose = explain_plan(&content_plan, ExplainLevel::Verbose).join("\n");
         assert!(
-            locator_verbose.contains(
-                "source: IcebergMvTargetLocator target=ice.db.pf_mv apply_key=__nova_base_row_id branch_id=__branch_id"
-            ),
-            "{locator_verbose}"
+            content_verbose
+                .contains("source: IcebergMvContentTarget target=ice.db.pf_mv snapshot_id=99"),
+            "{content_verbose}"
         );
     }
 
@@ -493,15 +488,12 @@ mod tests {
             vec![],
             None,
         );
-        let predicate = TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(column_expr(1, Some("t"), "k")),
-                op: BinOp::Gt,
-                right: novarocks_parser::ast::AstBox::new(int_literal(10)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-        };
+        let predicate = crate::common::binary_operator::test_operator(
+            BinOp::Gt,
+            column_expr(1, Some("t"), "k"),
+            int_literal(10),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         let filter = LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode { predicate }),
             vec![scan],
@@ -569,7 +561,7 @@ mod tests {
                 "WINDOW [row_number() OVER (PARTITION BY k ORDER BY k ASC)]".to_string(),
                 "  PROJECT [t.k AS k]".to_string(),
                 "    FILTER".to_string(),
-                "      predicate: t.k > 10".to_string(),
+                "      predicate: 10 < t.k".to_string(),
                 "      0:SCAN test_db.t (alias=t)".to_string(),
             ]
         );
@@ -577,31 +569,22 @@ mod tests {
 
     #[test]
     fn format_expr_prints_column_before_literal_for_equality() {
-        let expr = TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(TypedExpr {
-                    kind: ExprKind::Literal(LiteralValue::Int(10)),
-                    value_type: novarocks_type_contract::FunctionValueType::new(
-                        DataType::Int64,
-                        false,
-                    ),
-                }),
-                op: BinOp::Eq,
-                right: novarocks_parser::ast::AstBox::new(TypedExpr {
-                    kind: ExprKind::ColumnRef {
-                        column_id: ColumnId(42),
-                        qualifier: Some("r".to_string()),
-                        column: "rk".to_string(),
-                    },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
-                        DataType::Int64,
-                        false,
-                    ),
-                }),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        let expr = crate::common::binary_operator::test_operator(
+            BinOp::Eq,
+            TypedExpr {
+                kind: ExprKind::Literal(LiteralValue::Int(10)),
+                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-        };
+            TypedExpr {
+                kind: ExprKind::ColumnRef {
+                    column_id: ColumnId(42),
+                    qualifier: Some("r".to_string()),
+                    column: "rk".to_string(),
+                },
+                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+            },
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
 
         assert_eq!(
             format_expr(&expr, &crate::compiler::SqlCompileControl::unbounded()).unwrap(),
@@ -765,17 +748,12 @@ mod tests {
         }
         let many = LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
-                predicate: TypedExpr {
-                    kind: ExprKind::InList {
-                        expr: novarocks_parser::ast::AstBox::new(column_expr(1, None, "k")),
-                        list: (0..1024).map(int_literal).collect(),
-                        negated: true,
-                    },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
-                        DataType::Boolean,
-                        false,
-                    ),
-                },
+                predicate: crate::common::binary_operator::test_predicate(
+                    novarocks_type_contract::OperatorFunction::InList,
+                    std::iter::once(column_expr(1, None, "k"))
+                        .chain((0..1024).map(int_literal))
+                        .collect(),
+                ),
             }),
             vec![empty_values_for_test()],
             None,

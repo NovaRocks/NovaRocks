@@ -187,7 +187,7 @@ impl Owner {
             value_stability: declaration.value_stability,
             own_row_error: declaration.own_row_error,
             failure_behavior: declaration.failure_behavior,
-            null_behavior: declaration.null_behavior,
+            null_behavior: declaration.null_behavior.clone(),
             argument_control: declaration.argument_control,
             instance_state: declaration.instance_state,
             observable_effects: declaration.observable_effects,
@@ -332,7 +332,8 @@ impl<'owner> Call<'owner> {
                     value_type: value_type.clone(),
                     constant: None,
                 },
-                FunctionArgumentType::Lambda { .. } => unreachable!("typed fixture uses values"),
+                FunctionArgumentType::CandidateGroup { .. }
+                | FunctionArgumentType::Lambda { .. } => unreachable!("typed fixture uses values"),
             })
             .collect();
         let types: Vec<_> = selected
@@ -340,7 +341,8 @@ impl<'owner> Call<'owner> {
             .iter()
             .map(|ty| match ty {
                 FunctionArgumentType::Value(ty) => ty.clone(),
-                FunctionArgumentType::Lambda { .. } => unreachable!("typed fixture uses values"),
+                FunctionArgumentType::CandidateGroup { .. }
+                | FunctionArgumentType::Lambda { .. } => unreachable!("typed fixture uses values"),
             })
             .collect();
         let argument_unit = crate::test_support::argument_unit(&types);
@@ -995,7 +997,8 @@ fn resolved_signature(owner: &Owner) -> ResolvedAggregateSignature {
             .iter()
             .map(|arg| match arg {
                 FunctionArgumentType::Value(ty) => ty.data_type().clone(),
-                FunctionArgumentType::Lambda { .. } => unreachable!(),
+                FunctionArgumentType::CandidateGroup { .. }
+                | FunctionArgumentType::Lambda { .. } => unreachable!(),
             })
             .collect(),
         intermediate_type: DataType::Int64,
@@ -1044,7 +1047,7 @@ pub(crate) fn aggregate_node(
                         input_is_intermediate: intermediate,
                         types: None,
                         order,
-                        resolved: resolved_signature(owner),
+                        resolved: Some(resolved_signature(owner)),
                     }],
                     need_finalize: finalize,
                     input_is_intermediate: intermediate,
@@ -1249,7 +1252,9 @@ fn prepared_window_graph(frame: Option<WindowFrame>) -> Result<Fixture, LocalPro
                 functions: vec![StaticWindowFunction {
                     // This fixture declares a window-only prepared call.
                     frozen_aggregate: None,
-                    kind: WindowFunctionKind::Prepared,
+                    kind: WindowFunctionKind::Prepared {
+                        aggregate_order: None,
+                    },
                     args: vec![crate::test_support::root(0, 0)],
                     function_order_by: vec![],
                     state_interpretation: None,
@@ -1914,7 +1919,7 @@ fn resolved_relational_entry_and_positive_quantum_keep_all_three_typed_controls(
                             input_is_intermediate: false,
                             types: None,
                             order: StaticAggregateOrder::default(),
-                            resolved: resolved_signature(&owner),
+                            resolved: Some(resolved_signature(&owner)),
                         })
                         .collect(),
                     need_finalize: false,

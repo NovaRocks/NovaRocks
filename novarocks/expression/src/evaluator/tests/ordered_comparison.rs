@@ -30,8 +30,8 @@ use arrow::{
     array::{BooleanArray, Float64Array},
     datatypes::DataType,
 };
-use novarocks_expression_contract::BinaryOperator;
 use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Selection};
+use novarocks_type_contract::OperatorFunction;
 use std::sync::Arc;
 fn result(output: &novarocks_functions::SelectedValues<'_>) -> Vec<Option<bool>> {
     output
@@ -44,17 +44,51 @@ fn result(output: &novarocks_functions::SelectedValues<'_>) -> Vec<Option<bool>>
 }
 
 #[test]
-fn ordered_eager_right_rand_visits_left_null_and_both_instances_keep_independent_batches() {
-    let program = ordered_program(BinaryOperator::Lt, DataType::Float64, Source::Random, false);
+fn ordered_right_rand_skips_left_null_and_both_instances_keep_independent_batches() {
+    let program = ordered_program(
+        OperatorFunction::LessThan,
+        DataType::Float64,
+        Source::Random,
+        false,
+    );
     let input = ordered_batch(
         &program,
         Arc::new(Float64Array::from(vec![None; 6])),
         Arc::new(Float64Array::from(vec![None; 6])),
-        vec![None, Some(false), None, None, Some(true), None],
+        vec![
+            Some(true),
+            Some(false),
+            Some(true),
+            None,
+            Some(true),
+            Some(true),
+        ],
     );
     let rows = [1, 4];
     let selection = Selection::try_sparse(6, &rows).unwrap();
     let mut evaluator = ordered_instance(&program);
+    let empty = Selection::try_sparse(6, &[]).unwrap();
+    let (_, empty_calls) = observe_calls(|| {
+        evaluator
+            .evaluate(
+                EvaluationInput::Batch {
+                    batch: &input,
+                    source: None,
+                },
+                ScalarInvocationScope::new(empty, empty),
+                ScalarInvocationActivation::ValidateOnly,
+                &Control,
+                &mut PassThroughCallHost,
+            )
+            .unwrap()
+    });
+    assert!(
+        empty_calls
+            .iter()
+            .all(|call| !matches!(call, LeafCallObservation::Rows { .. }))
+    );
+    assert!(evaluator.instances.is_empty());
+
     let (output, calls) = observe_calls(|| {
         evaluator
             .evaluate(
@@ -76,10 +110,10 @@ fn ordered_eager_right_rand_visits_left_null_and_both_instances_keep_independent
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(rows, vec![vec![4], vec![1, 4]]);
+    assert_eq!(rows, vec![vec![4], vec![4], vec![4]]);
     assert_eq!(result(&output), vec![None, Some(false)]);
     assert!(output.errors().is_empty());
-    assert_eq!(evaluator.instances.len(), 2);
+    assert_eq!(evaluator.instances.len(), 3);
     let next = ordered_batch(
         &program,
         Arc::new(Float64Array::from(vec![None])),

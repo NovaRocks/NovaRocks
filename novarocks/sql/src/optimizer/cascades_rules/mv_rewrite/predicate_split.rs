@@ -19,7 +19,7 @@
 //! interval containment, and compensation computation.
 //! StarRocks counterpart: PredicateSplit / RangePredicate.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use arrow::datatypes::DataType;
 
@@ -221,21 +221,19 @@ fn as_range_conjunct(
             _ => None,
         });
     }
-    let ScalarNode::Between {
-        child,
-        low,
-        high,
-        negated: false,
-    } = arena.node(expr)
+    let Some((probe, lower, upper)) =
+        crate::common::binary_operator::scalar_inclusive_range(arena, expr)
     else {
         return Ok(None);
     };
-    let Some(col) = col_of(*child) else {
+    let Some(col) = col_of(probe).filter(|_| {
+        crate::common::binary_operator::permits_equality_substitution(arena.data_type(probe))
+    }) else {
         return Ok(None);
     };
     let (Some(lo), Some(hi)) = (
-        range_literal(arena, *low, work)?,
-        range_literal(arena, *high, work)?,
+        range_literal(arena, lower, work)?,
+        range_literal(arena, upper, work)?,
     ) else {
         return Ok(None);
     };
@@ -322,8 +320,47 @@ fn high_contained(query: &Option<Bound>, mv: &Option<Bound>) -> Option<bool> {
     }
 }
 
-/// Core check: MV data ⊇ query data. Returns None when not contained (or
-/// not provably contained). On success returns the compensation conjuncts.
+/// Authorize the MV to remove rows only when the original query already
+/// excludes those rows in its initial effect-free prefix. The MV's contents
+/// cannot recover an earlier invocation on a row the MV omits.
+pub(crate) fn check_ordered_containment(
+    query_conjuncts: &[ScalarId],
+    query_arena: &ScalarArena,
+    mv_conjuncts: &[ScalarId],
+    mv_arena: &ScalarArena,
+    query_base_names: &HashMap<ColumnId, String>,
+    mv_base_names: &HashMap<ColumnId, String>,
+    control: &dyn PureCompileControl,
+) -> Result<Option<ContainmentResult>, SqlCompileError> {
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
+    let mut prefix_len = 0;
+    for &conjunct in query_conjuncts {
+        work.step()?;
+        if !query_arena.effects(conjunct).can_skip_for_earlier_filter() {
+            break;
+        }
+        prefix_len += 1;
+    }
+    work.finish()?;
+    let (prefix, required) = query_conjuncts.split_at(prefix_len);
+    let Some(mut result) = check_containment(
+        prefix,
+        query_arena,
+        mv_conjuncts,
+        mv_arena,
+        query_base_names,
+        mv_base_names,
+        control,
+    )?
+    else {
+        return Ok(None);
+    };
+    result.compensation.extend_from_slice(required);
+    Ok(Some(result))
+}
+
+/// Value-domain check: MV data ⊇ the supplied conjuncts. The caller must
+/// establish which original query uses are eligible to justify earlier pruning.
 pub(crate) fn check_containment(
     query_conjuncts: &[ScalarId],
     query_arena: &ScalarArena,
@@ -341,7 +378,7 @@ pub(crate) fn check_containment(
         let Some(m) = classify(mv_arena, mv_conjuncts, mv_base_names, &mut work)? else {
             return Ok(None);
         };
-        let mut compensation = Vec::new();
+        let mut owed = HashSet::new();
         for (col, (mv_range, _)) in &m.ranges {
             work.flush()?;
             let contained = q.ranges.get(col).and_then(|(q_range, _)| {
@@ -366,7 +403,7 @@ pub(crate) fn check_containment(
             work.flush()?;
             if !equal {
                 for original in originals {
-                    compensation.push(*original);
+                    owed.insert(*original);
                     work.step()?;
                 }
             }
@@ -383,9 +420,16 @@ pub(crate) fn check_containment(
         for (qn, original) in q.residuals.iter().zip(&q.residual_ids) {
             work.flush()?;
             if !norm_contains(&m.residuals, qn, control)? {
-                compensation.push(*original);
+                owed.insert(*original);
             }
             work.step()?;
+        }
+        let mut compensation = Vec::new();
+        for &original in query_conjuncts {
+            work.step()?;
+            if owed.contains(&original) {
+                compensation.push(original);
+            }
         }
         Ok(Some(ContainmentResult { compensation }))
     })();
@@ -449,16 +493,17 @@ mod tests {
         }
     }
 
-    fn bin(left: TypedExpr, op: BinOp, right: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op,
-                right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        }
+    fn bin(
+        left: TypedExpr,
+        op: impl Into<crate::common::binary_operator::TestOperator>,
+        right: TypedExpr,
+    ) -> TypedExpr {
+        crate::common::binary_operator::test_operator(
+            op,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     /// The single base column `a` used by every single-column case below.
@@ -481,34 +526,30 @@ mod tests {
         bin(col_ref(&a()), BinOp::Ne, int_lit(v))
     }
 
-    /// `a >= 'v'` (String literal, to exercise incomparable-type fail-closed).
+    /// The query's same-named `a` resolved in a different, string domain.
     fn ge_a_str(v: &str) -> TypedExpr {
-        bin(col_ref(&a()), BinOp::Ge, string_lit(v))
+        let mut source = col_ref(&a());
+        source.value_type = novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true);
+        bin(source, BinOp::Ge, string_lit(v))
     }
 
     /// `a LIKE 'pat'`
     fn like_a(pat: &str) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::Like {
-                expr: novarocks_parser::ast::AstBox::new(col_ref(&a())),
-                pattern: novarocks_parser::ast::AstBox::new(string_lit(pat)),
-                negated: false,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        }
+        let mut source = col_ref(&a());
+        source.value_type = novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true);
+        crate::common::binary_operator::test_predicate(
+            novarocks_type_contract::OperatorFunction::Like,
+            vec![source, string_lit(pat)],
+        )
     }
 
     /// `a BETWEEN lo AND hi`
     fn between_a(lo: i64, hi: i64) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::Between {
-                expr: novarocks_parser::ast::AstBox::new(col_ref(&a())),
-                low: novarocks_parser::ast::AstBox::new(int_lit(lo)),
-                high: novarocks_parser::ast::AstBox::new(int_lit(hi)),
-                negated: false,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        }
+        crate::common::binary_operator::test_inclusive_range(
+            col_ref(&a()),
+            int_lit(lo),
+            int_lit(hi),
+        )
     }
 
     /// Base-name map `{ c1 -> "a" }`, used for BOTH sides in single-column cases.
@@ -548,7 +589,7 @@ mod tests {
                 .unwrap()
             })
             .collect();
-        super::check_containment(
+        super::check_ordered_containment(
             &query_ids,
             &query_arena,
             &mv_ids,
@@ -558,6 +599,47 @@ mod tests {
             crate::optimizer::test_optimizer_control(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn view_rows_can_be_removed_only_by_the_initial_pure_query_prefix() {
+        use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, TrinoCastMode};
+
+        let control = crate::optimizer::test_optimizer_control();
+        let mut arena = ScalarArena::new();
+        let names = HashMap::from([(ColumnId(1), "a".into()), (ColumnId(2), "s".into())]);
+        let text = OutputColumn {
+            value_type: FunctionValueType::new(DataType::Utf8, true),
+            ..col(2, "s")
+        };
+        let conversion = TypedExpr {
+            kind: ExprKind::Cast {
+                cast_mode: Some(TrinoCastMode::Explicit),
+                expr: novarocks_parser::ast::AstBox::new(col_ref(&text)),
+                target: DataType::Int64,
+                decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+            },
+            value_type: FunctionValueType::new(DataType::Int64, true),
+        };
+        let guard = intern_typed(&mut arena, &gt_a(0), control).unwrap();
+        let tighter = intern_typed(&mut arena, &gt_a(4), control).unwrap();
+        let residual = intern_typed(&mut arena, &ne_a(8), control).unwrap();
+        let failing =
+            intern_typed(&mut arena, &bin(conversion, BinOp::Gt, int_lit(0)), control).unwrap();
+        assert!(!arena.effects(failing).can_skip_for_earlier_filter());
+
+        let check = |query: &[ScalarId]| {
+            check_ordered_containment(query, &arena, &[guard], &arena, &names, &names, control)
+                .unwrap()
+        };
+        assert!(check(&[failing, guard]).is_none());
+        assert_eq!(check(&[guard, failing]).unwrap().compensation, [failing]);
+        assert_eq!(
+            check(&[residual, guard, tighter, failing, guard, failing])
+                .unwrap()
+                .compensation,
+            [residual, guard, tighter, failing, guard, failing],
+        );
     }
 
     #[test]
@@ -594,6 +676,36 @@ mod tests {
         // the tighter (exclusive) query bound is re-applied as compensation.
         let r = check_containment(&[gt_a(5)], &[ge_a(5)], &n, &n).expect("contained");
         assert_eq!(r.compensation.len(), 1);
+    }
+
+    #[test]
+    fn mv_range_cannot_discard_a_row_before_a_required_conversion() {
+        let n = names();
+        let text = OutputColumn {
+            column_id: ColumnId(2),
+            name: "s".into(),
+            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, true),
+            is_internal: false,
+        };
+        let checked = bin(
+            TypedExpr {
+                kind: ExprKind::Cast {
+                    cast_mode: Some(novarocks_type_contract::TrinoCastMode::Explicit),
+                    expr: novarocks_parser::ast::AstBox::new(col_ref(&text)),
+                    target: DataType::Int64,
+                    decimal_overflow_policy:
+                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                },
+                value_type: a().value_type,
+            },
+            BinOp::Gt,
+            int_lit(0),
+        );
+        let mv = [gt_a(0)];
+        assert!(check_containment(&[checked.clone(), gt_a(0)], &mv, &n, &n).is_none());
+        let accepted = check_containment(&[gt_a(0), checked], &mv, &n, &n)
+            .expect("the same range rejects the row before the conversion");
+        assert_eq!(accepted.compensation.len(), 1);
     }
 
     #[test]
@@ -687,14 +799,12 @@ mod tests {
                 .compensation
                 .is_empty()
         );
-        let between = |upper: &str| TypedExpr {
-            kind: ExprKind::Between {
-                expr: novarocks_parser::ast::AstBox::new(col_ref(&column)),
-                low: novarocks_parser::ast::AstBox::new(folded("2021-08-05")),
-                high: novarocks_parser::ast::AstBox::new(folded(upper)),
-                negated: false,
-            },
-            value_type: FunctionValueType::new(DataType::Boolean, true),
+        let between = |upper: &str| {
+            crate::common::binary_operator::test_inclusive_range(
+                col_ref(&column),
+                folded("2021-08-05"),
+                folded(upper),
+            )
         };
         assert_eq!(
             check_containment(&[between("2021-08-20")], &mv, &n, &n)
@@ -711,5 +821,41 @@ mod tests {
         let n = names();
         // MV: a >= 5 (Int)   query: a >= 'x' (String) -> cannot compare -> fail
         assert!(check_containment(&[ge_a_str("x")], &[ge_a(5)], &n, &n).is_none());
+    }
+
+    #[test]
+    fn membership_containment_keeps_later_errors_and_cannot_bypass_an_earlier_error() {
+        use crate::common::binary_operator::test_predicate;
+        use novarocks_type_contract::OperatorFunction;
+
+        let column = col_ref(&a());
+        let membership = test_predicate(
+            OperatorFunction::InList,
+            vec![column.clone(), int_lit(1), int_lit(2)],
+        );
+        let division = test_predicate(OperatorFunction::Divide, vec![int_lit(10), column]);
+        let required = test_predicate(OperatorFunction::GreaterThan, vec![division, int_lit(0)]);
+        let base = names();
+        assert!(
+            check_containment(
+                &[required.clone(), membership.clone()],
+                std::slice::from_ref(&membership),
+                &base,
+                &base,
+            )
+            .is_none()
+        );
+        assert_eq!(
+            check_containment(
+                &[membership.clone(), required],
+                std::slice::from_ref(&membership),
+                &base,
+                &base,
+            )
+            .unwrap()
+            .compensation
+            .len(),
+            1,
+        );
     }
 }

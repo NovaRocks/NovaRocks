@@ -62,7 +62,13 @@ message OriginalFunctionArgument {
   oneof kind {
     OriginalValueArgument value = 1;
     LambdaArgumentType lambda = 2;
+    OriginalCandidateGroup candidate_group = 3;
   }
+}
+
+message OriginalCandidateGroup {
+  optional uint32 element_value_type_id = 1;
+  repeated OriginalValueArgument members = 2;
 }
 
 message OriginalValueArgument {
@@ -84,6 +90,8 @@ message IpcConstantPool {
   optional uint32 value_type_id = 2;
   optional uint32 source_field_id = 3;
   IpcCompression compression = 4;
+  // One continuation-prefixed V5 RecordBatch and its padded body. The
+  // original Field and ValueType are resolved from the package type table.
   bytes arrow_ipc = 5;
 }
 

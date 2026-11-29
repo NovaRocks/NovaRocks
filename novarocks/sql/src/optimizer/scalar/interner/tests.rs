@@ -77,7 +77,7 @@ fn publication(arena: &ScalarArena) -> (usize, usize, usize, Vec<(u64, Vec<Scala
     (
         arena.nodes.len(),
         arena.value_types.len(),
-        arena.function_volatility.len(),
+        arena.definition_effects.len(),
         buckets,
     )
 }
@@ -148,11 +148,10 @@ fn commutative_normalization_and_float_bit_identity_are_preserved() {
             &control,
         )
         .unwrap();
-    let binary = |left, right| ScalarNode::BinaryOp {
-        op: crate::common::BinOp::Eq,
+    let binary = |left, right| ScalarNode::BooleanConnective {
+        op: crate::common::BooleanOp::And,
         left,
         right,
-        decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
     };
     let a = arena
         .intern_observed(
@@ -270,16 +269,32 @@ fn full_types_metadata_and_nullability_are_exact_even_in_the_same_bucket() {
 fn ordered_children_and_display_and_frame_facts_participate_in_exact_interning() {
     let control = Control::good();
     let mut arena = ScalarArena::new();
-    let a = ScalarId(0);
-    let b = ScalarId(1);
-    let list = |list| ScalarNode::InList {
-        child: a,
-        list,
-        negated: false,
+    let a = forced(
+        &mut arena,
+        ScalarNode::ColumnRef(crate::column_id::ColumnId::new_for_test(1)),
+        ty(),
+        &control,
+    )
+    .unwrap();
+    let b = forced(
+        &mut arena,
+        ScalarNode::Literal(HashableLiteral(LiteralValue::Int(1))),
+        ty(),
+        &control,
+    )
+    .unwrap();
+    let binding = structural_call_binding(&arena);
+    let list = |args| ScalarNode::FunctionCall {
+        name: "ordered_fixture".into(),
+        binding: binding.clone(),
+        args,
+        distinct: false,
+        volatility: super::super::FunctionVolatility::Immutable,
     };
-    let first = forced(&mut arena, list(vec![a, b]), ty(), &control).unwrap();
+    let bool_type = FunctionValueType::new(DataType::Boolean, false);
+    let first = forced(&mut arena, list(vec![a, b]), bool_type.clone(), &control).unwrap();
     assert_ne!(
-        forced(&mut arena, list(vec![b, a]), ty(), &control).unwrap(),
+        forced(&mut arena, list(vec![b, a]), bool_type, &control).unwrap(),
         first
     );
     let binding = super::super::test_function_binding(
@@ -568,6 +583,7 @@ fn entry_and_tail_refusal_publish_no_node_or_index_for_all_control_categories() 
 
 #[test]
 fn actual_long_bytes_and_child_fanout_observe_256_and_keep_primary_control() {
+    let binding = structural_call_binding(&ScalarArena::new());
     for error in [
         CompileControlError::Cancelled,
         CompileControlError::DeadlineExceeded,
@@ -575,10 +591,12 @@ fn actual_long_bytes_and_child_fanout_observe_256_and_keep_primary_control() {
     ] {
         for node in [
             text(&"x".repeat(600_000)),
-            ScalarNode::InList {
-                child: ScalarId(0),
-                list: vec![ScalarId(0); 600],
-                negated: false,
+            ScalarNode::FunctionCall {
+                name: "ordered_fixture".into(),
+                binding: binding.clone(),
+                args: vec![ScalarId(0); 601],
+                distinct: false,
+                volatility: super::super::FunctionVolatility::Immutable,
             },
         ] {
             let mut arena = ScalarArena::new();
@@ -596,6 +614,17 @@ fn actual_long_bytes_and_child_fanout_observe_256_and_keep_primary_control() {
             );
         }
     }
+}
+
+fn structural_call_binding(arena: &ScalarArena) -> crate::binding::SqlFunctionBinding {
+    super::super::test_function_binding(
+        arena,
+        "ordered_fixture",
+        &[],
+        DataType::Int64,
+        false,
+        super::super::FunctionVolatility::Immutable,
+    )
 }
 
 fn map64_carrier(mut leaf: DataType) -> DataType {
@@ -626,8 +655,7 @@ fn typed_map64_interning_and_cast_target_collisions_keep_logical_depth() {
         novarocks_type_contract::arrow_data_type_fingerprint_observed::<
             novarocks_type_contract::ValueTypeError,
         >(value.data_type(), &mut || Ok(()))
-        .is_err(),
-        "raw physical policy stays separate"
+        .is_ok(),
     );
     let mut arena = ScalarArena::new();
     let first = arena

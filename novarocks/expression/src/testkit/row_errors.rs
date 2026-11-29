@@ -117,7 +117,13 @@ fn author(
     name: &str,
     arguments: Vec<FunctionArgument>,
 ) -> ClaimAuthor {
-    ClaimAuthor::with_exact_eager_binding(functions, name, arguments, constant_policy(), &Control)
+    ClaimAuthor::with_exact_ordinary_binding(
+        functions,
+        name,
+        arguments,
+        constant_policy(),
+        &Control,
+    )
 }
 fn constant_policy() -> ConstantValidation {
     novarocks_constant_contract::ConstantValidation::bounded(
@@ -181,7 +187,7 @@ pub fn program(shape: Shape) -> Program {
     });
     let mut authors = BTreeMap::new();
     let decimal_input = builder
-        .add(None, decimal.clone(), ExprKind::Value(value))
+        .add(None, decimal.clone(), ExprKind::input(value))
         .unwrap();
     let (first, source_type) = if matches!(shape, Shape::ObservableSibling) {
         let bound_type = FunctionValueType::new(DataType::Int64, true);
@@ -223,7 +229,7 @@ pub fn program(shape: Shape) -> Program {
             None,
             integer.clone(),
             if matches!(shape, Shape::ObservableSibling) {
-                ExprKind::Value(digits_value)
+                ExprKind::input(digits_value)
             } else {
                 checked_constants::kind(&mut constants, integer_constant(&integer, -1))
             },

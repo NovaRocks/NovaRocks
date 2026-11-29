@@ -27,15 +27,14 @@ use crate::{
         EncodedFunctionBindings, VerifiedSignature, verify_scalar_signature,
         verify_scalar_signature_admitted,
     },
-    physical_semantics_v2::SemanticsCodecError,
     physical_type_v2::EncodedTypeTable,
 };
 use novarocks_expression_contract::BoundExprSet;
-use novarocks_expression_contract::{BinaryOperator, ExprKind, ExprNode};
+use novarocks_expression_contract::{ExprKind, ExprNode};
 use novarocks_physical_plan::{ConstantPools, ExprId};
 use novarocks_proto_models::physical_package_v2 as wire;
 use novarocks_type_contract::{
-    CompileCheckpoints, CompilePhase, PureCompileControl, SemanticParameterKey, SemanticParameters,
+    CompileCheckpoints, CompilePhase, PureCompileControl, SemanticParameters,
     arrow_data_types_exact_borrowed_with_profile_observed,
 };
 use std::alloc::Layout;
@@ -828,7 +827,6 @@ fn prepare_core<'loan, 'source, 'control>(
                     parameter_types, ..
                 } => numeric
                     .bytes::<novarocks_type_contract::FunctionValueType>(parameter_types.len())?,
-                ExprKind::InList { list, .. } => numeric.bytes::<ExprId>(list.len())?,
                 ExprKind::Case { when_then, .. } => {
                     numeric.bytes::<(ExprId, ExprId)>(when_then.len())?
                 }
@@ -1025,41 +1023,6 @@ fn prepare_core<'loan, 'source, 'control>(
                     ));
                 }
             }
-            if let ExprKind::Binary {
-                op,
-                allow_throw_exception,
-                ..
-            } = &node.kind
-            {
-                let arithmetic = matches!(
-                    op,
-                    BinaryOperator::Add
-                        | BinaryOperator::Subtract
-                        | BinaryOperator::Multiply
-                        | BinaryOperator::Divide
-                        | BinaryOperator::Modulo
-                );
-                let same_presence = arithmetic == allow_throw_exception.is_some();
-                work.step()?;
-                if !same_presence {
-                    return Err(shape(
-                        "binary intrinsic parameter presence differs from arithmetic kind",
-                    ));
-                }
-            }
-            for reference in node.kind.intrinsic_parameter_references() {
-                let key_matches =
-                    reference.expected_key == SemanticParameterKey::AllowThrowException;
-                work.step()?;
-                if !key_matches {
-                    return Err(shape("intrinsic parameter has a wrong expected key"));
-                }
-                work.flush()?;
-                let value = parameters.require(*reference);
-                work.step()?;
-                work.flush()?;
-                value.map_err(SemanticsCodecError::from)?;
-            }
             if let ExprKind::Constant(reference) = &node.kind {
                 work.flush()?;
                 let pool = pools.entries().get(&reference.pool);
@@ -1203,13 +1166,13 @@ fn count_kind(
     };
     let mut refs = 0usize;
     match &node.kind {
-        ExprKind::Value(_) => {}
+        ExprKind::Value(novarocks_expression_contract::ValueAddress::Input(_)) => {}
+        ExprKind::Value(novarocks_expression_contract::ValueAddress::Local(_)) => refs = 1,
+        ExprKind::Let { .. } => refs = 2,
         ExprKind::LambdaParameter { .. } => refs = 1,
         ExprKind::Constant(_) => counts.constant_lookups = numeric_add(counts.constant_lookups, 1)?,
-        ExprKind::Unary { .. } | ExprKind::IsNull { .. } | ExprKind::IsTruthValue { .. } => {
-            refs = 1
-        }
-        ExprKind::Binary { .. } => refs = 2,
+        ExprKind::IsNull { .. } => refs = 1,
+
         ExprKind::Cast { .. } => {
             refs = 1;
             facts.type_reference_count = numeric_add(facts.type_reference_count, 1)?;
@@ -1234,12 +1197,6 @@ fn count_kind(
                 .max_lambda_id_bytes
                 .max(bytes::<u32>(input.lambda_parameter_type_ids.len())?);
         }
-        ExprKind::InList { list, .. } => {
-            refs = numeric_add(1, list.len())?;
-            numeric(vector::<u32>(facts, list.len()))?;
-        }
-        ExprKind::Between { .. } => refs = 3,
-        ExprKind::Like { .. } => refs = 2,
         ExprKind::Case {
             operand,
             when_then,
@@ -1259,10 +1216,6 @@ fn count_kind(
     facts.expression_reference_count = numeric_add(
         facts.expression_reference_count,
         numeric_add(refs, usize::from(node.lambda_scope.is_some()))?,
-    )?;
-    counts.parameter_lookups = numeric_add(
-        counts.parameter_lookups,
-        node.kind.intrinsic_parameter_references().count(),
     )?;
     Ok(())
 }

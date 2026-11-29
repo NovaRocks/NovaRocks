@@ -26,7 +26,7 @@ use crate::optimizer::rewrite::context::RewriteContext;
 use crate::optimizer::rewrite::phase::RewritePhase;
 use crate::optimizer::rewrite::result::RewriteResult;
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
-use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
+use crate::optimizer::scalar::{ScalarArena, ScalarId};
 use crate::optimizer::scalar_expr;
 
 pub(crate) struct RankingWindowPredicatePushdownRule;
@@ -190,15 +190,20 @@ impl LogicalRewriteRule for RankingWindowPredicatePushdownRule {
         let arena_rc = ctx.scalar_arena();
         {
             let arena = arena_rc.borrow();
-            if scalar_expr::can_fail(&arena, filter_predicate_id)
+            if !arena
+                .effects(filter_predicate_id)
+                .expression
+                .permits_earlier_evaluation()
                 || project_expr_ref.is_some_and(|expr| {
                     let Operator::LogicalProject(project) = &expr.op else {
                         return false;
                     };
-                    project
-                        .items
-                        .iter()
-                        .any(|item| scalar_expr::can_fail(&arena, item.expr))
+                    project.items.iter().any(|item| {
+                        !arena
+                            .effects(item.expr)
+                            .expression
+                            .permits_earlier_evaluation()
+                    })
                 })
             {
                 return Ok(RewriteResult::Unchanged);
@@ -389,27 +394,20 @@ fn conjunct_upper_bound(arena: &ScalarArena, expr: ScalarId, rank_col: ColumnId)
             _ => None,
         };
     }
-    match arena.node(expr) {
-        // BETWEEN low AND high: upper bound is `high`
-        ScalarNode::Between {
-            child,
-            high,
-            negated: false,
-            ..
-        } if is_rank_col(arena, *child, rank_col) => int_lit(arena, *high),
-        // IN (v1, v2, ...): upper bound is the max value in the list
-        ScalarNode::InList {
-            child,
-            list,
-            negated: false,
-        } if is_rank_col(arena, *child, rank_col) => list
-            .iter()
-            .map(|item| int_lit(arena, *item))
-            .collect::<Option<Vec<_>>>()?
-            .into_iter()
-            .max(),
-        _ => None,
+    if let Some((probe, lower, upper)) =
+        crate::common::binary_operator::scalar_inclusive_range(arena, expr)
+        && is_rank_col(arena, probe, rank_col)
+    {
+        int_lit(arena, lower)?;
+        return int_lit(arena, upper);
     }
+    let (probe, candidates) = crate::common::binary_operator::scalar_in_list(arena, expr)?;
+    if !is_rank_col(arena, probe, rank_col) {
+        return None;
+    }
+    candidates.iter().try_fold(i64::MIN, |bound, &item| {
+        Some(bound.max(int_lit(arena, item)?))
+    })
 }
 
 #[cfg(test)]
@@ -461,16 +459,17 @@ mod tests {
         }
     }
 
-    fn binop_typed(left: TypedExpr, op: BinOp, right: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op,
-                right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-        }
+    fn binop_typed(
+        left: TypedExpr,
+        op: impl Into<crate::common::binary_operator::TestOperator>,
+        right: TypedExpr,
+    ) -> TypedExpr {
+        crate::common::binary_operator::test_operator(
+            op,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn le_typed(col: TypedExpr, v: i64) -> TypedExpr {
@@ -490,26 +489,20 @@ mod tests {
     }
 
     fn between_typed(expr: TypedExpr, low_v: i64, high_v: i64) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::Between {
-                expr: novarocks_parser::ast::AstBox::new(expr),
-                low: novarocks_parser::ast::AstBox::new(int_typed(low_v)),
-                high: novarocks_parser::ast::AstBox::new(int_typed(high_v)),
-                negated: false,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-        }
+        crate::common::binary_operator::test_inclusive_range(
+            expr,
+            int_typed(low_v),
+            int_typed(high_v),
+        )
     }
 
     fn in_list_typed(expr: TypedExpr, values: &[i64]) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::InList {
-                expr: novarocks_parser::ast::AstBox::new(expr),
-                list: values.iter().map(|&v| int_typed(v)).collect(),
-                negated: false,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-        }
+        crate::common::binary_operator::test_predicate(
+            novarocks_type_contract::OperatorFunction::InList,
+            std::iter::once(expr)
+                .chain(values.iter().map(|&v| int_typed(v)))
+                .collect(),
+        )
     }
 
     fn rank_upper_bound_typed(predicate: TypedExpr, rank_col: ColumnId) -> Option<usize> {
@@ -1357,7 +1350,14 @@ mod tests {
         let target = DataType::Decimal128(2, 0);
         TypedExpr {
             kind: ExprKind::Cast {
-                cast_mode: None,
+                cast_mode: Some(match policy {
+                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull => {
+                        novarocks_type_contract::TrinoCastMode::Try
+                    }
+                    novarocks_type_contract::DecimalOverflowPolicy::ReportError => {
+                        novarocks_type_contract::TrinoCastMode::Explicit
+                    }
+                }),
                 expr: novarocks_parser::ast::AstBox::new(value),
                 target: target.clone(),
                 decimal_overflow_policy: policy,
@@ -1399,7 +1399,11 @@ mod tests {
                     false,
                 ),
             };
-            let predicate = binop_typed(le_typed(col_typed(rank), 1), BinOp::And, checked);
+            let predicate = binop_typed(
+                le_typed(col_typed(rank), 1),
+                crate::common::BooleanOp::And,
+                checked,
+            );
             let plan = filter_opt(&mut arena, window, predicate);
             let original_sort = &plan.children[0].children[0];
             let Operator::LogicalSort(original_sort) = &original_sort.op else {

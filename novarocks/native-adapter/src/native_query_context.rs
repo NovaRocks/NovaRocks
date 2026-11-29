@@ -151,9 +151,9 @@ impl NativeQueryContextRuntime {
         let label = mem_tracker::query_tracker_label(query.high(), query.low());
         let process = mem_tracker::process_mem_tracker();
         let tracker = if effective.is_some() {
-            MemTracker::new_observation_child(label, &process)
+            MemTracker::new_observation_query(label, &process)
         } else {
-            MemTracker::new_child(label, &process)
+            MemTracker::new_query(label, &process)
         };
         if effective.is_none()
             && let Some(limit) = limit

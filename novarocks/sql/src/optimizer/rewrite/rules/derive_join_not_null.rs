@@ -27,7 +27,7 @@ use std::collections::HashSet;
 use arrow::datatypes::DataType;
 
 use crate::column_id::ColumnId;
-use crate::common::{BinOp, JoinKind};
+use crate::common::JoinKind;
 use crate::optimizer::operator::{FilterOp, Operator};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::pattern::{OpKind, Pattern};
@@ -105,17 +105,13 @@ impl LogicalRewriteRule for DeriveJoinNotNullPredicate {
         let (left_preds, right_preds) = {
             let arena = arena_rc.borrow();
             let keys = join_equi_keys_opt(&join, &left, &right, &arena);
-            if keys.is_empty() {
-                return Ok(RewriteResult::Unchanged);
-            }
-
             let left_preds = if derive_left {
-                eligible_not_null(&left, keys.iter().map(|k| k.left), &arena)
+                eligible_not_null(&left, keys.iter().map(|key| key.left), &arena)
             } else {
                 Vec::new()
             };
             let right_preds = if derive_right {
-                eligible_not_null(&right, keys.iter().map(|k| k.right), &arena)
+                eligible_not_null(&right, keys.iter().map(|key| key.right), &arena)
             } else {
                 Vec::new()
             };
@@ -163,8 +159,6 @@ fn eligible_not_null(
         if !arena.nullable(operand) {
             continue;
         }
-        // Keys from join_equi_keys_opt are always bare ColumnRef (Cast/Nested
-        // already peeled); this guard is defensive.
         let ScalarNode::ColumnRef(column_id) = arena.node(operand) else {
             continue;
         };
@@ -206,11 +200,10 @@ fn combine_and_scalar(
     while let Some(left) = exprs.pop() {
         let nullable = arena.nullable(left) || arena.nullable(result);
         result = arena.intern_observed(
-            ScalarNode::BinaryOp {
+            ScalarNode::BooleanConnective {
                 left,
-                op: BinOp::And,
+                op: crate::common::BooleanOp::And,
                 right: result,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
             novarocks_type_contract::FunctionValueType::new(DataType::Boolean, nullable),
             control,
@@ -303,9 +296,9 @@ fn spine_not_null_inner(expr: &OptExpr, arena: &ScalarArena, ids: &mut HashSet<C
 
 fn record_not_null_conjuncts(arena: &ScalarArena, expr: ScalarId, ids: &mut HashSet<ColumnId>) {
     match arena.node(expr) {
-        ScalarNode::BinaryOp {
+        ScalarNode::BooleanConnective {
             left,
-            op: BinOp::And,
+            op: crate::common::BooleanOp::And,
             right,
             ..
         } => {
@@ -403,24 +396,20 @@ mod tests {
     }
 
     fn eq_expr(left: TypedExpr, right: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op: BinOp::Eq,
-                right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        }
+        crate::common::binary_operator::test_operator(
+            BinOp::Eq,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn and_expr(left: TypedExpr, right: TypedExpr) -> TypedExpr {
         TypedExpr {
-            kind: ExprKind::BinaryOp {
+            kind: ExprKind::BooleanConnective {
                 left: novarocks_parser::ast::AstBox::new(left),
-                op: BinOp::And,
+                op: crate::common::BooleanOp::And,
                 right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
             value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
         }
@@ -478,9 +467,9 @@ mod tests {
 
     fn not_null_count_scalar(arena: &ScalarArena, expr: ScalarId) -> usize {
         match arena.node(expr) {
-            ScalarNode::BinaryOp {
+            ScalarNode::BooleanConnective {
                 left,
-                op: BinOp::And,
+                op: crate::common::BooleanOp::And,
                 right,
                 ..
             } => not_null_count_scalar(arena, *left) + not_null_count_scalar(arena, *right),
@@ -848,6 +837,42 @@ mod tests {
     }
 
     #[test]
+    fn a_later_equality_does_not_derive_not_null_before_a_checked_on_term() {
+        let mut arena = ScalarArena::new();
+        let left = col_typed("l", "a", 1, true);
+        let right = col_typed("r", "b", 2, true);
+        let checked = crate::common::binary_operator::test_operator(
+            BinOp::Div,
+            right.clone(),
+            right.clone(),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
+        let on = and_expr(eq_expr(checked, right.clone()), eq_expr(left, right));
+        let plan = join_opt(
+            &mut arena,
+            JoinKind::Inner,
+            scan_opt("l", "tl", &[("a", 1, true)]),
+            scan_opt("r", "tr", &[("b", 2, true)]),
+            Some(on),
+        );
+        let Operator::LogicalJoin(join) = &plan.op else {
+            unreachable!()
+        };
+        assert!(
+            arena
+                .effects(join.condition.unwrap())
+                .expression
+                .may_raise_row_error
+        );
+        assert!(matches!(
+            DeriveJoinNotNullPredicate
+                .apply(plan, &mut make_ctx(arena))
+                .unwrap(),
+            RewriteResult::Unchanged
+        ));
+    }
+
+    #[test]
     fn non_equi_and_missing_condition_skipped() {
         {
             let mut arena = ScalarArena::new();
@@ -866,19 +891,12 @@ mod tests {
         }
         {
             let mut arena = ScalarArena::new();
-            let gt = TypedExpr {
-                kind: ExprKind::BinaryOp {
-                    left: novarocks_parser::ast::AstBox::new(col_typed("l", "a", 1, true)),
-                    op: BinOp::Gt,
-                    right: novarocks_parser::ast::AstBox::new(col_typed("r", "b", 2, true)),
-                    decimal_overflow_policy:
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-                },
-                value_type: novarocks_type_contract::FunctionValueType::new(
-                    DataType::Boolean,
-                    true,
-                ),
-            };
+            let gt = crate::common::binary_operator::test_operator(
+                BinOp::Gt,
+                col_typed("l", "a", 1, true),
+                col_typed("r", "b", 2, true),
+                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            );
             let plan = join_opt(
                 &mut arena,
                 JoinKind::Inner,

@@ -40,8 +40,7 @@ use novarocks_expression_contract::{ExprKind, ValueId};
 use novarocks_functions::{DataFailureReason, largeint};
 use novarocks_type_contract::{
     AssignmentCommonTypeError, DecimalOverflowPolicy, FunctionValueType, SemanticParameterId,
-    SemanticParameterKey, SemanticParameterRef, SemanticParameterValue, SemanticParameters,
-    TemporalPrecision, TemporalType, ValueLogicalType,
+    SemanticParameterValue, SemanticParameters, TemporalPrecision, TemporalType, ValueLogicalType,
 };
 use std::sync::Arc;
 
@@ -50,21 +49,12 @@ const CONSTANT_SHAPE: EvaluationShape = EvaluationShape {
     input_columns: 0,
     input_rows: 1,
 };
-const ALLOW_THROW: SemanticParameterRef = SemanticParameterRef {
-    id: SemanticParameterId::new(0),
-    expected_key: SemanticParameterKey::AllowThrowException,
-};
-
 fn fixture() -> Arc<novarocks_functions::PureEngineFunctionCatalog> {
     novarocks_functions::testkit::shared_installed_builtin_owner_catalogue()
 }
 
 fn parameters() -> SemanticParameters {
-    SemanticParameters::try_new([(
-        ALLOW_THROW.id,
-        SemanticParameterValue::AllowThrowException(true),
-    )])
-    .unwrap()
+    SemanticParameters::default()
 }
 
 fn context<'a>(
@@ -76,7 +66,6 @@ fn context<'a>(
         constant_policy: constant_policy(),
         decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
         parameters,
-        allow_throw_exception: ALLOW_THROW,
     }
 }
 
@@ -215,6 +204,39 @@ fn collection_lambda_rejects_unknown_or_non_boolean_predicate_body() {
     }
 }
 
+#[test]
+fn text_lambda_names_unavailable_overloads_without_typing_the_body() {
+    let functions = fixture();
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    for (name, sql) in [
+        ("none_match", "none_match(ARRAY[1], x -> unknown_body)"),
+        (
+            "reduce",
+            "reduce(ARRAY[1], 0, (s, x) -> unknown_body, s -> s)",
+        ),
+        (
+            "zip_with",
+            "zip_with(ARRAY[1], ARRAY[2], (x, y) -> unknown_body)",
+        ),
+        (
+            "map_zip_with",
+            "map_zip_with(missing_map, missing_map, (k, x, y) -> unknown_body)",
+        ),
+    ] {
+        let result = type_expression_text(sql, &[], &context, &HarnessControl);
+        assert!(
+            matches!(result, Err(TextError::Typing {
+                cause: TypingError::Binding(
+                    novarocks_functions::FunctionBindingError::UnavailableImplementation(overload)
+                ),
+                ..
+            }) if overload.as_str() == format!("builtin.scalar/{name}/lambda-v1")),
+            "{name}",
+        );
+    }
+}
+
 fn assert_compared(result: &CheckedRows, columns: usize, rows: usize) {
     assert_eq!(
         result.batch.shape,
@@ -244,6 +266,43 @@ fn constant(text: &str, context: &TextContext<'_>) -> CheckedRows {
 }
 
 #[test]
+fn boolean_not_preserves_value_nulls_and_refuses_numeric_operands_at_typing() {
+    let functions = fixture();
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    for (text, expected) in [
+        ("NOT TRUE", Some(false)),
+        ("NOT FALSE", Some(true)),
+        ("NOT NULL", None),
+    ] {
+        assert_eq!(
+            constant(text, &context).batch.values.to_data(),
+            BooleanArray::from(vec![expected]).to_data()
+        );
+    }
+    for text in [
+        "NOT CAST(0 AS TINYINT)",
+        "NOT CAST(0 AS SMALLINT)",
+        "NOT 0",
+        "NOT BIGINT '0'",
+        "NOT REAL 'NaN'",
+        "NOT DOUBLE '-0.0'",
+        "NOT DECIMAL '0.0'",
+    ] {
+        assert!(
+            matches!(
+                type_expression_text(text, &[], &context, &HarnessControl),
+                Err(TextError::Typing {
+                    cause: TypingError::TypeMismatch(_),
+                    ..
+                })
+            ),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn shared_call_keeps_port_order_and_repeated_references() {
     let functions = fixture();
     let parameters = parameters();
@@ -265,10 +324,7 @@ fn shared_call_keeps_port_order_and_repeated_references() {
         .unit()
         .definitions()
         .iter()
-        .filter_map(|definition| match definition.kind {
-            ExprKind::Value(id) => Some(id),
-            _ => None,
-        })
+        .filter_map(|definition| definition.kind.input_value())
         .collect::<Vec<_>>();
     assert_eq!(
         occurrences,
@@ -469,7 +525,7 @@ fn literal_types_and_cast_parameters_follow_the_checked_unit() {
             ..
         }
     )));
-    assert!(typed.environment().parameters.require(ALLOW_THROW).is_err());
+    assert!(typed.environment().parameters.entries().is_empty());
     assert_eq!(
         constant(source, &context).batch.values.to_data(),
         Int64Array::from(vec![2_147_483_648]).to_data(),
@@ -1554,6 +1610,66 @@ fn integer_array_equality_keeps_nested_nulls_and_compares_mixed_width_elements()
             .unwrap();
         assert_eq!(values.iter().collect::<Vec<_>>(), expected, "{sql}");
     }
+}
+
+#[test]
+fn strict_and_accepting_positions_preserve_the_actual_first_error() {
+    use novarocks_failure_contract::kernel_reason::INVALID_CAST_ARGUMENT;
+
+    let functions = fixture();
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    let columns = [
+        column("sep", 80, DataType::Utf8, true),
+        column("text_value", 81, DataType::Utf8, true),
+        column("divisor", 82, DataType::Int64, false),
+    ];
+    let input = batch(
+        &columns,
+        vec![
+            Arc::new(StringArray::from(vec![
+                None,
+                Some("|"),
+                Some("|"),
+                Some("|"),
+            ])),
+            Arc::new(StringArray::from(vec![
+                Some("bad"),
+                None,
+                Some("bad"),
+                None,
+            ])),
+            Arc::new(Int64Array::from(vec![0, 1, 0, 0])),
+        ],
+    );
+    let sql = "concat_ws(sep, CAST(CAST(text_value AS BIGINT) AS VARCHAR), CAST(10 / divisor AS VARCHAR))";
+    let checked = evaluate(&compile(sql, &columns, &context), &input);
+    let values = checked
+        .batch
+        .values
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert_eq!(
+        values.iter().collect::<Vec<_>>(),
+        [None, Some("10"), None, None]
+    );
+    assert_eq!(
+        checked
+            .batch
+            .errors
+            .iter()
+            .map(|error| (error.selected_ordinal(), error.reason()))
+            .collect::<Vec<_>>(),
+        [
+            (2, DataFailureReason::Domain(INVALID_CAST_ARGUMENT)),
+            (3, DataFailureReason::DivisionByZero),
+        ],
+    );
+
+    let caught = evaluate(&compile(&format!("TRY({sql})"), &columns, &context), &input);
+    assert!(caught.batch.errors.is_empty());
+    assert_eq!(caught.batch.values.as_ref(), checked.batch.values.as_ref());
 }
 
 #[test]

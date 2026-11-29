@@ -20,15 +20,11 @@
 
 use super::SqlFunctionCatalog;
 use crate::binding::SqlFunctionBinding;
-use arrow::datatypes::DataType;
 use novarocks_functions::{
     FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionBindingSelection,
     FunctionResultType,
 };
-use novarocks_type_contract::{
-    ArithmeticOperator, ComparisonOperator, DecimalOverflowPolicy, FunctionArgumentType,
-    FunctionValueType, PureCompileControl,
-};
+use novarocks_type_contract::{FunctionArgumentType, FunctionValueType, PureCompileControl};
 use std::sync::Arc;
 
 pub(crate) fn canonical_scalar_request_observed(
@@ -55,25 +51,6 @@ pub(crate) fn canonical_scalar_request_observed(
 
 /// Bare NULL follows the original selected argument's complete declaration.
 /// Both consumers create their own admitted constant through the same target.
-pub(crate) fn canonical_null_target(
-    actual: &FunctionValueType,
-    expected: &FunctionArgumentType,
-) -> Option<FunctionValueType> {
-    if let FunctionArgumentType::Value(expected) = expected
-        && *expected.data_type() != DataType::Null
-        && *actual.data_type() == DataType::Null
-    {
-        Some(
-            expected
-                .clone()
-                .with_nullable(true)
-                .expect("validated root NULL contract"),
-        )
-    } else {
-        None
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct CarrierStep {
     target: FunctionValueType,
@@ -95,16 +72,15 @@ pub(crate) enum PlannedConversion {
     Identity,
     Carrier(CarrierStep),
     ValueConversion {
-        binding: SqlFunctionBinding,
+        binding: novarocks_functions::ResolvedFunctionBinding,
+        intermediate: FunctionValueType,
         tail: Option<CarrierStep>,
     },
 }
 pub(crate) fn plan_conversion(
-    authority: crate::binding::PlanBindingAuthority,
-    functions: &dyn SqlFunctionCatalog,
+    functions: Option<&dyn SqlFunctionCatalog>,
     source: &FunctionValueType,
     target: &FunctionValueType,
-    policy: DecimalOverflowPolicy,
     cast_mode: Option<novarocks_type_contract::TrinoCastMode>,
     control: &dyn PureCompileControl,
 ) -> Result<PlannedConversion, FunctionBindingError> {
@@ -139,6 +115,7 @@ pub(crate) fn plan_conversion(
         value_type: source.clone(),
         constant: None,
     };
+    let functions = functions.ok_or(FunctionBindingError::MissingBindingDeclaration)?;
     let binding = functions.resolve_value_conversion_binding(&argument, &intermediate, control)?;
     control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
     let FunctionResultType::Scalar(result) = &binding.selected.result_type else {
@@ -154,16 +131,11 @@ pub(crate) fn plan_conversion(
         ));
     }
     let tail = (result != target).then(step);
-    let binding = SqlFunctionBinding::from_plan_with_constraint(
-        authority,
+    Ok(PlannedConversion::ValueConversion {
         binding,
-        policy,
-        crate::binding::SqlResultConstraintOrigin::ValueDomainConversion {
-            final_target: target.clone(),
-        },
-        Some(intermediate),
-    );
-    Ok(PlannedConversion::ValueConversion { binding, tail })
+        intermediate,
+        tail,
+    })
 }
 
 pub(crate) fn comparison_type(
@@ -180,33 +152,6 @@ pub(crate) fn comparison_target(
         .clone()
         .with_nullable(source.nullable())
         .expect("validated root NULL contract")
-}
-
-pub(crate) const fn arithmetic_operator(op: crate::common::BinOp) -> Option<ArithmeticOperator> {
-    use crate::common::BinOp;
-    Some(match op {
-        BinOp::Add => ArithmeticOperator::Add,
-        BinOp::Sub => ArithmeticOperator::Subtract,
-        BinOp::Mul => ArithmeticOperator::Multiply,
-        BinOp::Div => ArithmeticOperator::Divide,
-        BinOp::Mod => ArithmeticOperator::Modulo,
-        _ => return None,
-    })
-}
-pub(crate) const fn comparison_operator(op: crate::common::BinOp) -> Option<ComparisonOperator> {
-    use crate::common::BinOp;
-    Some(match op {
-        BinOp::Eq => ComparisonOperator::Eq,
-        BinOp::Ne => ComparisonOperator::Ne,
-        BinOp::Lt => ComparisonOperator::Lt,
-        BinOp::Le => ComparisonOperator::Le,
-        BinOp::Gt => ComparisonOperator::Gt,
-        BinOp::Ge => ComparisonOperator::Ge,
-        _ => return None,
-    })
-}
-pub(crate) const fn arithmetic_allows_throw(op: crate::common::BinOp) -> bool {
-    arithmetic_operator(op).is_some()
 }
 
 #[cfg(test)]

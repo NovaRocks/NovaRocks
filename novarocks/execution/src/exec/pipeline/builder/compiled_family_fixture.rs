@@ -265,9 +265,18 @@ pub(crate) fn freeze_materialized_writer_calls(
                 argument_types: binding.function.argument_types.clone(),
                 result_type: FunctionResultType::Scalar(binding.function.result_type.clone()),
                 aggregate: Some(AggregateBindingSelection {
-                    state_argument_contract: binding.state_argument_contract,
-                    intermediate_type: binding.intermediate_type.clone(),
-                    state_format: binding.state_format.clone(),
+                    state_argument_contract: binding
+                        .merge_state
+                        .as_ref()
+                        .unwrap()
+                        .state_argument_contract,
+                    intermediate_type: binding
+                        .merge_state
+                        .as_ref()
+                        .unwrap()
+                        .intermediate_type
+                        .clone(),
+                    state_format: binding.merge_state.as_ref().unwrap().state_format.clone(),
                 }),
             });
             let original = fragment
@@ -477,13 +486,12 @@ fn options(dop: usize) -> LocalCompileOptions {
     }
 }
 
-/// Compile with the real local compiler. The catalog is the sealed RAND
-/// subset because an empty catalog is refused; these fixtures bind no call.
+/// Compile with the real local compiler and the installed scalar catalogue.
 pub(crate) fn try_compile(
     package: Arc<FragmentPackage>,
     dop: usize,
 ) -> Result<Arc<LocalProgram>, String> {
-    let functions = novarocks_functions::testkit::rng_subset();
+    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
     let providers =
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
@@ -517,17 +525,20 @@ fn try_run_in(
     tracker: Option<Arc<crate::runtime::mem_tracker::MemTracker>>,
 ) -> Result<Vec<Chunk>, String> {
     let tracked = tracker.is_some();
-    let state = Arc::new(RuntimeState::for_local_execution(
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(tracker.unwrap_or_else(|| {
-            crate::runtime::mem_tracker::MemTracker::new_root("compiled family fixture")
-        })),
-        Some(crate::runtime::execution_runtime::test_execution_runtime()),
-    ));
+    let state = Arc::new(
+        RuntimeState::for_local_execution(
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(tracker.unwrap_or_else(|| {
+                crate::runtime::mem_tracker::MemTracker::new_root("compiled family fixture")
+            })),
+            Some(crate::runtime::execution_runtime::test_execution_runtime()),
+        )
+        .with_test_query_memory(),
+    );
     let output = ResultSinkBuffer::new();
     let dop = i32::try_from(program.graph().profile().pipeline_dop().get()).unwrap();
     let prepared = prepare_compiled_program_pipeline_execution(

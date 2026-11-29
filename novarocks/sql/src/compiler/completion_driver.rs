@@ -354,7 +354,6 @@ pub(crate) struct SqlStatisticsCompletionState {
 }
 
 pub(crate) struct SqlProviderReadCompletionState {
-    root_allow_throw_exception: bool,
     common: FinalPlanCommon,
     root_semantics: super::root_output::RootOutputSemantics,
     physical: PhysicalPlanNode,
@@ -862,7 +861,6 @@ fn optimize_and_prepare_provider(
 /// together until final-plan completion. Provider negotiation cannot replace them.
 struct OptimizedPhysicalPlan {
     functions: Arc<dyn SqlFunctionCatalog>,
-    root_allow_throw_exception: bool,
     physical: PhysicalPlanNode,
     root_semantics: super::root_output::RootOutputSemantics,
     query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
@@ -881,7 +879,6 @@ fn optimize_to_physical(
         settings,
         semantic_settings: _,
         decimal_overflow_policy,
-        root_allow_throw_exception,
         change_stream: _,
         mv_rewrite,
         function_catalog,
@@ -926,7 +923,6 @@ fn optimize_to_physical(
         Arc::clone(&function_catalog),
         Arc::clone(&sealed_functions),
         decimal_overflow_policy,
-        root_allow_throw_exception,
         control,
     )
     .with_fold_dependency_observer(control.fold_dependency_observer().cloned());
@@ -956,7 +952,6 @@ fn optimize_to_physical(
         .map_err(SqlCompileError::Compilation)?;
     Ok(OptimizedPhysicalPlan {
         functions: function_catalog,
-        root_allow_throw_exception,
         root_semantics,
         physical,
         query_statistics: statistics.snapshot,
@@ -971,7 +966,6 @@ fn provider_or_ready_step(
 ) -> Result<CompilerStep, SqlCompileError> {
     let OptimizedPhysicalPlan {
         functions,
-        root_allow_throw_exception,
         mut physical,
         root_semantics,
         query_statistics,
@@ -979,10 +973,15 @@ fn provider_or_ready_step(
     // Retain the exact catalogue snapshot that authored optimizer bindings,
     // rather than the earlier request snapshot whose outer owner may differ.
     common.functions = functions;
+    let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
+        functions: Some(common.functions.as_ref()),
+        control,
+    };
     crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled(
         &mut physical,
         &common.session.optimizer_settings,
-    );
+        &effects,
+    )?;
     let offer_predicates = common
         .session
         .optimizer_settings
@@ -996,7 +995,7 @@ fn provider_or_ready_step(
             common.display_intent,
             SqlDisplayIntent::Explain { analyze: false, .. }
         ),
-        control,
+        &effects,
     )?;
     if !needs.is_empty() || !system_needs.is_empty() {
         return Ok(CompilerStep::need(
@@ -1009,7 +1008,6 @@ fn provider_or_ready_step(
                 }
             },
             CompilerContinuation::provider_read(SqlProviderReadCompletionState {
-                root_allow_throw_exception,
                 common,
                 physical,
                 root_semantics,
@@ -1028,7 +1026,6 @@ fn provider_or_ready_step(
             root_semantics,
             common.functions,
             Arc::clone(&common.sealed_functions),
-            root_allow_throw_exception,
             common.constant_policy,
             control,
         )
@@ -1062,20 +1059,20 @@ pub(crate) fn collect_provider_inputs(
     offer_predicates: bool,
     row_mutation_match: Option<crate::binding::SqlTableBindingId>,
     materialize_system_tables: bool,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
 ) -> Result<CollectedProviderInputs, SqlCompileError> {
     let (physical, reads, mut next_need) = collect_provider_needs_with_next(
         plan,
         next_need_ordinal,
         offer_predicates,
         row_mutation_match,
-        control,
+        effects,
     )?;
     let (physical, system_tables) = super::system_table_completion::collect(
         physical,
         &mut next_need,
         materialize_system_tables,
-        control,
+        effects,
     )?;
     Ok((physical, reads, system_tables))
 }
@@ -1085,14 +1082,14 @@ pub(crate) fn collect_provider_needs(
     next_need_ordinal: u32,
     offer_predicates: bool,
     row_mutation_match: Option<crate::binding::SqlTableBindingId>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
 ) -> Result<(PhysicalPlanNode, Box<[ProviderReadNeed]>), SqlCompileError> {
     let (plan, needs, _) = collect_provider_needs_with_next(
         plan,
         next_need_ordinal,
         offer_predicates,
         row_mutation_match,
-        control,
+        effects,
     )?;
     Ok((plan, needs))
 }
@@ -1102,7 +1099,7 @@ fn collect_provider_needs_with_next(
     mut next_need_ordinal: u32,
     offer_predicates: bool,
     row_mutation_match: Option<crate::binding::SqlTableBindingId>,
-    control: &dyn novarocks_type_contract::PureCompileControl,
+    effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
 ) -> Result<(PhysicalPlanNode, Box<[ProviderReadNeed]>, u32), SqlCompileError> {
     #[derive(Default)]
     struct ProviderReadOccurrenceAllocator {
@@ -1124,8 +1121,8 @@ fn collect_provider_needs_with_next(
         next_need_ordinal: &mut u32,
         occurrence_allocator: &mut ProviderReadOccurrenceAllocator,
         needs: &mut Vec<ProviderReadNeed>,
-        offer_predicates: bool,
         row_mutation_match: Option<crate::binding::SqlTableBindingId>,
+        predicate_effects: Option<&crate::analysis::scalar_effects::ScalarEffectQuery<'_>>,
         work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
     ) -> Result<PhysicalPlanNode, SqlCompileError> {
         work.step()?;
@@ -1144,8 +1141,8 @@ fn collect_provider_needs_with_next(
                     next_need_ordinal,
                     occurrence_allocator,
                     needs,
-                    offer_predicates,
                     row_mutation_match,
+                    predicate_effects,
                     work,
                 )
             })
@@ -1171,11 +1168,12 @@ fn collect_provider_needs_with_next(
                 )
                 .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
                 let (columns, predicate_columns) = provider_columns(&output_columns, &scan, work)?;
-                let predicates = if offer_predicates {
+                let predicates = if let Some(effects) = predicate_effects {
                     lower_provider_predicates(
                         &scan,
                         &predicate_columns,
                         row_mutation_match == Some(source.binding),
+                        effects,
                         work,
                     )?
                 } else {
@@ -1209,7 +1207,7 @@ fn collect_provider_needs_with_next(
     }
 
     let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
-        control,
+        effects.control,
         novarocks_type_contract::CompilePhase::ProviderValidation,
     )?;
     let mut needs = Vec::new();
@@ -1219,8 +1217,8 @@ fn collect_provider_needs_with_next(
         &mut next_need_ordinal,
         &mut occurrence_allocator,
         &mut needs,
-        offer_predicates,
         row_mutation_match,
+        offer_predicates.then_some(effects),
         &mut work,
     )?;
     work.finish()?;
@@ -1451,7 +1449,6 @@ pub(super) fn resume_provider_read(
             state.root_semantics,
             state.common.functions,
             Arc::clone(&state.common.sealed_functions),
-            state.root_allow_throw_exception,
             state.common.constant_policy,
             control,
         )
@@ -1468,6 +1465,25 @@ pub(super) fn resume_provider_read(
 
 #[cfg(test)]
 mod tests {
+    fn collect_provider_test_needs(
+        plan: PhysicalPlanNode,
+        next_need_ordinal: u32,
+        offer_predicates: bool,
+        row_mutation_match: Option<crate::binding::SqlTableBindingId>,
+        control: &dyn novarocks_type_contract::PureCompileControl,
+    ) -> Result<(PhysicalPlanNode, Box<[ProviderReadNeed]>), SqlCompileError> {
+        collect_provider_needs(
+            plan,
+            next_need_ordinal,
+            offer_predicates,
+            row_mutation_match,
+            &crate::analysis::scalar_effects::ScalarEffectQuery {
+                functions: Some(crate::functions::builtin_sql_function_catalog()),
+                control,
+            },
+        )
+    }
+
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
@@ -1578,52 +1594,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn completion_optimizer_carries_the_analyzed_root_allow_override() {
-        for (session_mode, sql, expected_allow) in [
-            ("ERROR_IF_OVERFLOW", "SELECT 1", false),
-            (
-                "ERROR_IF_OVERFLOW",
-                "WITH SESSION sql_mode = 'ALLOW_THROW_EXCEPTION' SELECT 1",
-                true,
-            ),
-            (
-                "ALLOW_THROW_EXCEPTION",
-                "WITH SESSION sql_mode = 32 SELECT 1",
-                false,
-            ),
-        ] {
-            let mut input = request(sql, SqlCompileIntent::Query);
-            input.session.sql_semantics = input
-                .session
-                .sql_semantics
-                .clone()
-                .with_sql_mode(crate::sql_mode::SqlMode::from_assignment(session_mode));
-            let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
-            let snapshot = SqlPlannerTableSnapshot::new(&catalog);
-            let analyzed = SqlCompiler::analyze(SqlAnalyzeRequest::new(
-                input.statement,
-                input.intent,
-                input.session,
-                input.environment,
-                &snapshot,
-                input.functions.as_ref(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                None,
-                crate::constant::test_constant_policy(),
-                input.control.clone(),
-            ))
-            .unwrap()
-            .into_pending()
-            .unwrap();
-            assert_eq!(analyzed.root_allow_throw_exception(), expected_allow);
-            let optimized =
-                optimize_to_physical(analyzed, &DmlStatisticsSnapshot::empty(), &input.control)
-                    .unwrap();
-            assert_eq!(optimized.root_allow_throw_exception, expected_allow);
-        }
-    }
-
     fn provider_type_scan(value_type: ValueType, count: usize) -> PhysicalPlanNode {
         use crate::analysis::OutputColumn;
         use crate::binding::SqlTableBindingScopeId;
@@ -1700,7 +1670,7 @@ mod tests {
                 ValueType::try_with_logical_type(DataType::FixedSizeBinary(16), true, logical)
                     .unwrap();
             let plan = provider_type_scan(value_type.clone(), 1);
-            let (_, needs) = collect_provider_needs(
+            let (_, needs) = collect_provider_test_needs(
                 plan.clone(),
                 7,
                 false,
@@ -1722,7 +1692,13 @@ mod tests {
                 )
                 .unwrap();
             assert!(matches!(
-                collect_provider_needs(forged, 7, false, None, &SqlCompileControl::unbounded()),
+                collect_provider_test_needs(
+                    forged,
+                    7,
+                    false,
+                    None,
+                    &SqlCompileControl::unbounded()
+                ),
                 Err(SqlCompileError::Compilation(_))
             ));
         }
@@ -1759,7 +1735,7 @@ mod tests {
             failure: None,
             fail_at: usize::MAX,
         };
-        let (_, needs) = collect_provider_needs(plan.clone(), 0, false, None, &owner).unwrap();
+        let (_, needs) = collect_provider_test_needs(plan.clone(), 0, false, None, &owner).unwrap();
         assert_eq!(needs[0].columns().len(), 320);
         let observations = owner.observations.lock().unwrap().clone();
         assert_eq!(observations[0], 0);
@@ -1778,7 +1754,7 @@ mod tests {
                     failure: Some(error.clone()),
                     fail_at,
                 };
-                let result = collect_provider_needs(plan.clone(), 0, false, None, &owner);
+                let result = collect_provider_test_needs(plan.clone(), 0, false, None, &owner);
                 assert!(
                     matches!(result, Err(actual) if actual == SqlCompileError::from(error.clone()))
                 );
@@ -1872,7 +1848,7 @@ mod tests {
                 observations: Default::default(),
             };
             assert!(
-                matches!(collect_provider_needs(plan.clone(), 0, false, None, &owner),
+                matches!(collect_provider_test_needs(plan.clone(), 0, false, None, &owner),
                 Err(actual) if actual == SqlCompileError::from(failure))
             );
             let observations = owner.observations.lock().unwrap();
@@ -1881,7 +1857,8 @@ mod tests {
             assert!(observations[1..].iter().all(|units| *units == 256));
         }
         let (_, needs) =
-            collect_provider_needs(plan, 0, false, None, &SqlCompileControl::unbounded()).unwrap();
+            collect_provider_test_needs(plan, 0, false, None, &SqlCompileControl::unbounded())
+                .unwrap();
         assert_eq!(needs.len(), 1);
         assert_eq!(needs[0].columns().len(), 1);
     }
@@ -1899,10 +1876,7 @@ mod tests {
             ),
             false,
         );
-        for length in [
-            1,
-            novarocks_type_contract::MAX_ARROW_FIELD_METADATA_VALUE_BYTES + 1,
-        ] {
+        for length in [1, (16 * 1024) + 1] {
             let source = arrow::datatypes::Field::new("nested", DataType::Int32, false)
                 .with_metadata(std::collections::HashMap::<String, String>::from([(
                     "provider.attribute".into(),
@@ -1911,7 +1885,7 @@ mod tests {
             let same = ValueType::new(DataType::Struct(vec![source.clone()].into()), false);
             assert_eq!(same, near);
             assert_eq!(source.metadata()["provider.attribute"].len(), length);
-            let (_, needs) = collect_provider_needs(
+            let (_, needs) = collect_provider_test_needs(
                 provider_type_scan(same, 1),
                 0,
                 false,
@@ -1944,7 +1918,7 @@ mod tests {
                 _ => unreachable!(),
             }
             assert!(matches!(
-                collect_provider_needs(plan, 0, false, None, &SqlCompileControl::unbounded()),
+                collect_provider_test_needs(plan, 0, false, None, &SqlCompileControl::unbounded()),
                 Err(SqlCompileError::Compilation(_))
             ));
         }
@@ -2476,13 +2450,6 @@ mod tests {
                     .filter_map(|node| node.expressions.as_ref())
                     .flat_map(|unit| unit.definitions())
                 {
-                    assert!(
-                        expression
-                            .kind
-                            .intrinsic_parameter_references()
-                            .next()
-                            .is_none()
-                    );
                     match &expression.kind {
                         ExprKind::FunctionCall { function, .. }
                             if OperatorFunction::from_function_id(&function.function_id)
@@ -2523,13 +2490,6 @@ mod tests {
                 .filter_map(|node| node.expressions.as_ref())
                 .flat_map(|unit| unit.definitions())
             {
-                assert!(
-                    expression
-                        .kind
-                        .intrinsic_parameter_references()
-                        .next()
-                        .is_none()
-                );
                 match &expression.kind {
                     ExprKind::FunctionCall { function, .. }
                         if OperatorFunction::from_function_id(&function.function_id)
@@ -2558,20 +2518,6 @@ mod tests {
                 let completed = complete_root_intrinsic_fixture(sql, mode);
                 let plan = completed.plan();
                 assert!(plan.parameters().entries().is_empty());
-                assert!(plan.fragments().values().all(|fragment| {
-                    fragment
-                        .nodes()
-                        .values()
-                        .filter_map(|node| node.expressions.as_ref())
-                        .flat_map(|unit| unit.definitions())
-                        .all(|expression| {
-                            expression
-                                .kind
-                                .intrinsic_parameter_references()
-                                .next()
-                                .is_none()
-                        })
-                }));
             }
         }
     }
@@ -3684,13 +3630,10 @@ mod tests {
     }
 
     fn assert_grouped_state_topn_sources(owner: &super::super::SqlAuthoredPhysicalPlan) {
-        use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
-        use {
-            novarocks_expression_contract::ExprKind as PhysicalExprKind,
-            novarocks_physical_plan::{
-                AggregateGrouping, AggregatePhase, PhysicalCallSite, TopNReduction,
-            },
+        use novarocks_physical_plan::{
+            AggregateGrouping, AggregatePhase, PhysicalCallSite, TopNReduction,
         };
+        use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
         let control = SqlCompileControl::unbounded();
         let mut work =
             CompileCheckpoints::try_new(&control, CompilePhase::FunctionSpecialization).unwrap();
@@ -3736,7 +3679,12 @@ mod tests {
                     binding.phase = call.binding.phase;
                     assert_eq!(call.binding, binding);
                     assert!(
-                        matches!(fragment.root_expression(node.id, call.arguments[0]).unwrap().kind, PhysicalExprKind::Value(input) if input == original.output)
+                        fragment
+                            .root_expression(node.id, call.arguments[0])
+                            .unwrap()
+                            .kind
+                            .input_value()
+                            == Some(original.output)
                     );
                     let ordinal = u32::try_from(ordinal).unwrap();
                     let consumer = owner

@@ -33,7 +33,6 @@ use crate::optimizer::rewrite::result::{RewriteDiagnostic, RewriteResult};
 use crate::optimizer::rewrite::rule::{LogicalRewriteRule, RewriteTraversal};
 use crate::planner::imv_rewrite::action_column::ImvActionColumn;
 use crate::planner::imv_rewrite::annotation::ImvExtension;
-use crate::planner::imv_rewrite::join_refresh_descriptor::JoinRefreshDescriptor;
 use crate::planner::imv_rewrite::opt_expr_to_plan;
 use crate::planner::logical::{LogicalAggregateNode, LogicalPlanKind, LogicalPlanNode};
 use crate::planner::payload::PlanProjectNode;
@@ -42,7 +41,6 @@ use crate::planner::table::sql_mv_target_state_scan;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ImvChangeStreamDescriptor {
     pub(crate) aggregate: Option<AggregateChangeStreamDescriptor>,
-    pub(crate) join_refresh: Option<JoinRefreshDescriptor>,
 }
 
 impl ImvChangeStreamDescriptor {
@@ -240,13 +238,11 @@ pub(crate) fn build_change_stream_descriptor(plan: &LogicalPlanNode) -> ImvChang
     if let Some(aggregate) = build_union_change_stream_descriptor(plan) {
         return ImvChangeStreamDescriptor {
             aggregate: Some(aggregate),
-            ..Default::default()
         };
     }
     if let Some(aggregate) = build_relational_change_stream_descriptor(plan) {
         return ImvChangeStreamDescriptor {
             aggregate: Some(aggregate),
-            ..Default::default()
         };
     }
     ImvChangeStreamDescriptor::default()
@@ -390,26 +386,14 @@ fn expr_contains_function(expr: &TypedExpr, name: &str) -> bool {
             func.eq_ignore_ascii_case(name)
                 || args.iter().any(|arg| expr_contains_function(arg, name))
         }
-        ExprKind::BinaryOp { left, right, .. } => {
-            expr_contains_function(left, name) || expr_contains_function(right, name)
-        }
-        ExprKind::UnaryOp { expr, .. }
-        | ExprKind::Cast { expr, .. }
-        | ExprKind::IsNull { expr, .. }
-        | ExprKind::IsTruthValue { expr, .. } => expr_contains_function(expr, name),
-        ExprKind::InList { expr, list, .. } => {
+        ExprKind::BooleanConnective { left, right, .. }
+        | ExprKind::Let {
+            initializer: left,
+            body: right,
+            ..
+        } => expr_contains_function(left, name) || expr_contains_function(right, name),
+        ExprKind::Cast { expr, .. } | ExprKind::IsNull { expr, .. } => {
             expr_contains_function(expr, name)
-                || list.iter().any(|item| expr_contains_function(item, name))
-        }
-        ExprKind::Between {
-            expr, low, high, ..
-        } => {
-            expr_contains_function(expr, name)
-                || expr_contains_function(low, name)
-                || expr_contains_function(high, name)
-        }
-        ExprKind::Like { expr, pattern, .. } => {
-            expr_contains_function(expr, name) || expr_contains_function(pattern, name)
         }
         ExprKind::Case {
             operand,
@@ -447,6 +431,7 @@ fn expr_contains_function(expr: &TypedExpr, name: &str) -> bool {
                     .any(|item| expr_contains_function(&item.expr, name))
         }
         ExprKind::ColumnRef { .. }
+        | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)
         | ExprKind::Constant(_)
@@ -740,7 +725,6 @@ mod tests {
                 target_state: TargetStateProof { present: true },
                 signed_state_aggregate: SignedStateAggregateProof { present: true },
             }),
-            ..Default::default()
         };
         let aggregate_merge_join = LogicalPlanNode::new(
             LogicalPlanKind::Join(LogicalJoinNode {
@@ -869,7 +853,6 @@ mod tests {
                 target_state: TargetStateProof { present: true },
                 signed_state_aggregate: SignedStateAggregateProof { present: true },
             }),
-            ..Default::default()
         };
 
         let err = descriptor

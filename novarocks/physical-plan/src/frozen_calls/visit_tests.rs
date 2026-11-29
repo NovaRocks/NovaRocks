@@ -60,6 +60,7 @@ fn with_nodes(fragment: &Fragment, nodes: BTreeMap<NodeId, PhysicalNode>) -> Fra
     FragmentParts {
         summaries: Box::default(),
         stage_placement: fragment.stage_placement().clone(),
+        input_completion: crate::FragmentInputCompletion::MayShortCircuit,
         id: fragment.id(),
         root: fragment.root(),
         values: fragment.values().clone(),
@@ -191,14 +192,17 @@ fn all_sites(constants: &mut crate::tests::constant_fixture::ConstantFixture) ->
             let item = &mut spec.calls[0];
             item.binding = function(FunctionKind::Aggregate, integer());
             item.aggregate_binding = Some(Box::new(AggregateBinding {
-                state_interpretation: None,
-                state_argument_contract:
-                    novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
                 function: item.binding.clone(),
                 phase: AggregatePhase::Single,
                 logical_argument_count: 0,
-                intermediate_type: ValueType::new(DataType::Binary, false),
-                state_format: AggregateStateFormatId::try_new("fixture/count/state-v1").unwrap(),
+                merge_state: Some(crate::AggregateMergeBinding {
+                    state_interpretation: None,
+                    state_argument_contract:
+                        novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                    intermediate_type: ValueType::new(DataType::Binary, false),
+                    state_format: AggregateStateFormatId::try_new("fixture/count/state-v1")
+                        .unwrap(),
+                }),
             }));
         }
     }
@@ -572,7 +576,7 @@ fn observed_visitor_keeps_guarded_shared_definition_occurrences_independent() {
     let first = &uses[&ExpressionUseId::new(0)];
     let second = &uses[&ExpressionUseId::new(u32::MAX)];
     assert_eq!(first.definition, second.definition);
-    assert_eq!(first.context.demand, EvaluationDemand::TruthOnly);
+    assert_eq!(first.context.demand, EvaluationDemand::Value);
     assert_eq!(second.context.demand, EvaluationDemand::Value);
     assert_ne!(first.context.region, second.context.region);
     assert_ne!(

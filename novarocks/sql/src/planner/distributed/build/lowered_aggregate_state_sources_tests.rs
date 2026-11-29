@@ -373,7 +373,6 @@ fn state_sources_grouped_topn_refuses_transported_state_without_a_rows_fallback(
         dop(),
         crate::functions::builtin_sql_function_catalog().snapshot(),
         novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
-        false,
         policy(),
         &control,
     );
@@ -403,11 +402,12 @@ fn state_sources_count_star_stream_loans_exact_actual_partial_and_final_own_requ
     work.finish().unwrap();
     assert_eq!(graph.root().fragment, entry.fragment().id());
     assert_eq!(graph.root().node, entry.node().inputs[0]);
-    let ContractExprKind::Value(state) = entry
+    let Some(state) = entry
         .fragment()
         .root_expression(entry.node().id, entry.source().arguments[0])
         .unwrap()
         .kind
+        .input_value()
     else {
         unreachable!()
     };

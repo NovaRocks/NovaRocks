@@ -63,8 +63,8 @@ fn upper_call_is_eager_and_carries_no_source_fact() {
     });
     let input = ValueId::new(1);
     let ty = utf8();
-    let argument = draft.add(None, ty.clone(), ExprKind::Value(input)).unwrap();
-    let owner = ClaimAuthor::with_exact_eager_binding(
+    let argument = draft.add(None, ty.clone(), ExprKind::input(input)).unwrap();
+    let owner = ClaimAuthor::with_exact_ordinary_binding(
         &functions,
         "upper",
         vec![FunctionArgument::Value {
@@ -93,7 +93,7 @@ fn upper_call_is_eager_and_carries_no_source_fact() {
     let controls = author_call_controls(&draft, &inputs, &mut work).unwrap();
     assert_eq!(controls.len(), 1);
     assert_eq!(controls[0].0, call);
-    assert_eq!(controls[0].1.shape, ControlShape::Eager);
+    assert_eq!(controls[0].1.shape, ControlShape::OrderedNull);
     assert!(controls[0].1.temporal_sources.is_none());
     for (id, control) in controls {
         draft.definition_control(id, control).unwrap();
@@ -127,9 +127,9 @@ fn missing_overflow_policy_is_an_invariant() {
     });
     let ty = utf8();
     let argument = draft
-        .add(None, ty.clone(), ExprKind::Value(ValueId::new(1)))
+        .add(None, ty.clone(), ExprKind::input(ValueId::new(1)))
         .unwrap();
-    let owner = ClaimAuthor::with_exact_eager_binding(
+    let owner = ClaimAuthor::with_exact_ordinary_binding(
         &functions,
         "upper",
         vec![FunctionArgument::Value {
@@ -365,12 +365,18 @@ fn shared_if_authors_exact_guarded_claims_for_value_and_truth_demands() {
             authored.summaries[&id].for_use(invocation.context).unwrap(),
             ExpressionEffects::PURE_VALUE
         );
+        let condition = &flow.uses()[&invocation.arguments[0]];
+        assert_eq!(condition.context.region, invocation.context.region);
+        assert_eq!(condition.context.demand, EvaluationDemand::Value);
+        let otherwise = &flow.uses()[&invocation.arguments[2]];
+        assert_eq!(condition.definition, otherwise.definition);
+        assert_ne!(condition.context.use_id, otherwise.context.use_id);
         for (ordinal, kind) in [(1, GuardKind::IfThen), (2, GuardKind::IfElse)] {
             let child = &flow.uses()[&invocation.arguments[ordinal]];
             let domain = &flow.regions()[&child.context.region];
             assert_eq!(domain.parent, Some(invocation.context.region));
             assert_eq!(domain.guard, Some(RegionGuard { owner: id, kind }));
-            assert_eq!(child.context.demand, demand);
+            assert_eq!(child.context.demand, EvaluationDemand::Value);
         }
     }
 }
@@ -661,8 +667,7 @@ fn primitive_cast_summaries_preserve_null_and_error_semantics_and_typed_refusals
 fn ordered_regexp_authorship_guards_each_argument_after_its_predecessor() {
     use novarocks_expression::testkit::expression_text::{TextContext, type_expression_text};
     use novarocks_type_contract::{
-        ArgumentControl, FunctionIntrinsicRowError, GuardKind, RegionGuard, SemanticParameterId,
-        SemanticParameterKey, SemanticParameterRef,
+        ArgumentControl, FunctionIntrinsicRowError, GuardKind, RegionGuard,
     };
 
     let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
@@ -672,10 +677,6 @@ fn ordered_regexp_authorship_guards_each_argument_after_its_predecessor() {
         constant_policy: POLICY,
         decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
         parameters: &parameters,
-        allow_throw_exception: SemanticParameterRef {
-            id: SemanticParameterId::new(0),
-            expected_key: SemanticParameterKey::AllowThrowException,
-        },
     };
     let typed = type_expression_text(
         "regexp_replace('é', '[é]', 'x')",
@@ -727,7 +728,7 @@ fn ordered_regexp_authorship_guards_each_argument_after_its_predecessor() {
 #[test]
 fn case_inside_boolean_guard_keeps_inactive_error_and_random_state_summaries() {
     use arrow::array::{BooleanArray, Decimal128Array, Float64Array};
-    use novarocks_expression_contract::BinaryOperator;
+    use novarocks_type_contract::OperatorFunction;
     use novarocks_type_contract::{
         FunctionIntrinsicRowError, FunctionVolatility, GuardKind, RegionGuard,
     };
@@ -747,7 +748,7 @@ fn case_inside_boolean_guard_keeps_inactive_error_and_random_state_summaries() {
     );
     let digits_value = ValueId::new(1);
     let digits_type = FunctionValueType::new(DataType::Int32, false);
-    let digits = fixture.add(digits_type.clone(), ExprKind::Value(digits_value));
+    let digits = fixture.add(digits_type.clone(), ExprKind::input(digits_value));
     let round = fixture.call(
         "round",
         &[decimal, digits],
@@ -763,16 +764,16 @@ fn case_inside_boolean_guard_keeps_inactive_error_and_random_state_summaries() {
     let rand = fixture.call("rand", &[], DecimalOverflowPolicy::OutputNull);
     let zero = fixture.constant(Arc::new(Float64Array::from(vec![0.0])), fixture.ty(rand));
     let ty = FunctionValueType::new(DataType::Boolean, fixture.ty(rand).nullable());
-    let else_value = fixture.add(
-        ty.clone(),
-        ExprKind::Binary {
-            left: rand,
-            op: BinaryOperator::Gt,
-            right: zero,
-            decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-            allow_throw_exception: None,
-        },
-    );
+    let else_value = novarocks_expression::testkit::add_catalogue_predicate(
+        &mut fixture.draft,
+        &mut fixture.constants,
+        OperatorFunction::LessThan,
+        vec![zero, rand],
+    )
+    .unwrap();
+    fixture
+        .decimal
+        .insert(else_value, DecimalOverflowPolicy::OutputNull);
     let case = fixture.add(
         ty.clone(),
         ExprKind::Case {
@@ -804,10 +805,16 @@ fn case_inside_boolean_guard_keeps_inactive_error_and_random_state_summaries() {
     assert!(summary.has_instance_state);
     assert!(summary.observable_effects.rng_sampling);
     assert!(summary.may_raise_row_error);
-    assert_eq!(authored.claims.len(), 2);
+    assert_eq!(authored.claims.len(), 3);
     let case_id = flow.uses()[&id].arguments[1];
     let case_use = &flow.uses()[&case_id];
     assert_eq!(case_use.definition, case);
+    let comparison = case_use.arguments[2];
+    assert_eq!(flow.uses()[&comparison].definition, else_value);
+    assert_eq!(
+        authored.claims[&comparison].effects.own_row_error,
+        FunctionIntrinsicRowError::NoRowError
+    );
     let round_use = flow.uses()[&case_use.arguments[1]].arguments[0];
     assert_eq!(flow.uses()[&round_use].definition, round);
     assert_eq!(

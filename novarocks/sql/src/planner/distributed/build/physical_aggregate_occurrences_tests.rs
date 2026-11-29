@@ -47,9 +47,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use {
-    novarocks_expression_contract::{
-        BinaryOperator, BoundFunction, ExprKind, RootOrdinal, RootScope,
-    },
+    novarocks_expression_contract::{BoundFunction, ExprKind, RootOrdinal, RootScope},
     novarocks_physical_plan::{
         AggregateBinding, AggregateCallId, AggregateGrouping, AggregatePhase, AggregateSequenceId,
         ConstantPoolId, ConstantPools, ConstantReference, Distribution, ExprId, FragmentId,
@@ -158,8 +156,6 @@ fn binding(
         panic!("scalar aggregate result")
     };
     AggregateBinding {
-        state_interpretation: None,
-        state_argument_contract,
         function: BoundFunction {
             function_id: r.function_id,
             overload: r.selected.overload,
@@ -176,8 +172,12 @@ fn binding(
         },
         phase,
         logical_argument_count: u32::from(t.is_some()),
-        intermediate_type,
-        state_format,
+        merge_state: Some(novarocks_physical_plan::AggregateMergeBinding {
+            state_interpretation: None,
+            state_argument_contract,
+            intermediate_type,
+            state_format,
+        }),
     }
 }
 #[derive(Clone, Copy)]
@@ -259,7 +259,7 @@ impl Fixture {
         };
         let kind = match source {
             Source::Star => None,
-            Source::Value => Some(ExprKind::Value(v.unwrap())),
+            Source::Value => Some(ExprKind::input(v.unwrap())),
             Source::Literal => Some(if *t.data_type() == DataType::Utf8 {
                 constant_kind(&mut pools, &t, checked::utf8("中国".into()))
             } else {
@@ -284,19 +284,13 @@ impl Fixture {
                     ty(DataType::Int64, false),
                     checked::i64(1),
                 );
-                let add = b
-                    .add_expression(
-                        owner,
-                        ty(DataType::Int64, true),
-                        ExprKind::Binary {
-                            op: BinaryOperator::Add,
-                            left: a,
-                            right: c,
-                            decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-                            allow_throw_exception: Some(allow_ref()),
-                        },
-                    )
-                    .unwrap();
+                let add = novarocks_expression::testkit::add_catalogue_predicate(
+                    b.unit(owner).unwrap(),
+                    &mut pools,
+                    novarocks_type_contract::OperatorFunction::Add,
+                    vec![a, c],
+                )
+                .unwrap();
                 let test = b
                     .add_expression(
                         owner,
@@ -329,6 +323,7 @@ impl Fixture {
         // input carries the declared channels through the original structural
         // gate; its actual installed resolver must refuse this stale signature.
         if order != 0 {
+            binding.merge_state = None;
             let mut channels = binding.function.argument_types.to_vec();
             let ordered_type = channels[0].clone();
             channels.extend((0..order).map(|_| ordered_type.clone()));
@@ -353,7 +348,12 @@ impl Fixture {
                 )
             } else {
                 (
-                    binding.intermediate_type.clone(),
+                    binding
+                        .merge_state
+                        .as_ref()
+                        .unwrap()
+                        .intermediate_type
+                        .clone(),
                     ValueOrigin::AggregateState { call: id, phase },
                 )
             };
@@ -478,20 +478,24 @@ fn seal_fixture_units(
         .construction_nodes()
         .map(|(id, _)| *id)
         .collect::<Vec<_>>();
-    let parameters = SemanticParameters::try_new([(
-        allow_ref().id,
-        SemanticParameterValue::AllowThrowException(false),
-    )])
-    .unwrap();
+    let parameters = SemanticParameters::default();
+    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
     let mut effects = BTreeMap::new();
     for node in nodes {
         if builder.construction_unit(node).is_none() {
             continue;
         }
         let ports = builder.node_ports(node).unwrap();
-        let draft = builder.take_unit_builder(node).unwrap();
+        let mut draft = builder.take_unit_builder(node).unwrap();
         let control = Control::default();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+        novarocks_expression::testkit::declare_call_controls(
+            &mut draft,
+            &functions,
+            pools,
+            &parameters,
+            &mut work,
+        );
         let sealed = draft.seal(ports, &mut work).unwrap();
         let authored = super::super::expression_component_test_fixture::author_component_calls(
             &sealed,
@@ -532,7 +536,7 @@ fn summaries(fixture: &Fixture) -> BTreeMap<NodeId, NodeExpressionEffects> {
 fn allow_ref() -> SemanticParameterRef {
     SemanticParameterRef {
         id: SemanticParameterId::new(71),
-        expected_key: SemanticParameterKey::AllowThrowException,
+        expected_key: SemanticParameterKey::StatementStartUtc,
     }
 }
 fn request_at<'a>(
@@ -737,10 +741,24 @@ fn aggregate_occurrences_installed_count_min_max_single_partial_keep_complete_se
                         AggregateKernelPhase::Partial
                     }
                 );
-                assert_eq!(c.intermediate_type(), &f.call(0).binding.intermediate_type);
+                assert_eq!(
+                    c.intermediate_type(),
+                    &f.call(0)
+                        .binding
+                        .merge_state
+                        .as_ref()
+                        .unwrap()
+                        .intermediate_type
+                );
                 assert_eq!(
                     c.state_format().as_str(),
-                    f.call(0).binding.state_format.as_str()
+                    f.call(0)
+                        .binding
+                        .merge_state
+                        .as_ref()
+                        .unwrap()
+                        .state_format
+                        .as_str()
                 );
                 assert_eq!(c.final_type(), &f.call(0).binding.function.result_type);
                 assert_eq!(c.call().logical_argument_count(), 1);
@@ -964,7 +982,9 @@ fn aggregate_occurrences_genuine_composed_arithmetic_child_error_survives_lifecy
     let o = f.occurrences();
     let p = SemanticParameters::try_new([(
         allow_ref().id,
-        SemanticParameterValue::AllowThrowException(false),
+        SemanticParameterValue::StatementStartUtc(
+            novarocks_type_contract::StatementStartUtc::try_new(0, 0).unwrap(),
+        ),
     )])
     .unwrap();
     let e = summaries(&f);
@@ -1188,7 +1208,10 @@ fn aggregate_occurrences_state_format_drift_and_nominal_json_keep_selected_owner
         AggregatePhase::Single,
         1,
         0,
-        |b| b.state_format = AggregateStateFormatId::try_new("foreign/state").unwrap(),
+        |b| {
+            b.merge_state.as_mut().unwrap().state_format =
+                AggregateStateFormatId::try_new("foreign/state").unwrap()
+        },
     );
     let o = f.occurrences();
     let e = summaries(&f);
@@ -1292,7 +1315,7 @@ fn merge_fixture(phase: AggregatePhase, topn: bool) -> Fixture {
     b.add_values(leaf, Box::from([Box::from([seed_root])]), Box::from([key]))
         .unwrap();
     let key_expr = b
-        .add_expression(partial, key_type.clone(), ExprKind::Value(key))
+        .add_expression(partial, key_type.clone(), ExprKind::input(key))
         .unwrap();
     let partial_phase = AggregatePhase::Partial {
         sequence: AggregateSequenceId::new(u32::MAX),
@@ -1301,7 +1324,12 @@ fn merge_fixture(phase: AggregatePhase, topn: bool) -> Fixture {
     let partial_id = AggregateCallId::new(0);
     let state = b
         .add_value(
-            binding.intermediate_type.clone(),
+            binding
+                .merge_state
+                .as_ref()
+                .unwrap()
+                .intermediate_type
+                .clone(),
             ValueOrigin::AggregateState {
                 call: partial_id,
                 phase: partial_phase,
@@ -1337,8 +1365,13 @@ fn merge_fixture(phase: AggregatePhase, topn: bool) -> Fixture {
     let state_expr = b
         .add_expression(
             owner,
-            binding.intermediate_type.clone(),
-            ExprKind::Value(state),
+            binding
+                .merge_state
+                .as_ref()
+                .unwrap()
+                .intermediate_type
+                .clone(),
+            ExprKind::input(state),
         )
         .unwrap();
     let mut binding = binding;
@@ -1351,7 +1384,12 @@ fn merge_fixture(phase: AggregatePhase, topn: bool) -> Fixture {
         )
     } else {
         (
-            binding.intermediate_type.clone(),
+            binding
+                .merge_state
+                .as_ref()
+                .unwrap()
+                .intermediate_type
+                .clone(),
             ValueOrigin::AggregateState {
                 call: call_id,
                 phase,
@@ -1371,7 +1409,7 @@ fn merge_fixture(phase: AggregatePhase, topn: bool) -> Fixture {
     };
     let (kind, columns): (NodeKind, Box<[ValueId]>) = if topn {
         let key_expr = b
-            .add_expression(owner, key_type, ExprKind::Value(key))
+            .add_expression(owner, key_type, ExprKind::input(key))
             .unwrap();
         let key_root = root(&mut b, owner, key_expr, RootScope::Port(0));
         let order_root = root(&mut b, owner, key_expr, RootScope::Port(0));
@@ -1637,7 +1675,9 @@ fn aggregate_fragment_composer_single_partial_complete_coverage_keeps_real_child
             let scopes = fragment_scopes(&f, &o);
             let p = SemanticParameters::try_new([(
                 allow_ref().id,
-                SemanticParameterValue::AllowThrowException(false),
+                SemanticParameterValue::StatementStartUtc(
+                    novarocks_type_contract::StatementStartUtc::try_new(0, 0).unwrap(),
+                ),
             )])
             .unwrap();
             let result = fragment_run(&f, &o, &p, &scopes, &Control::default()).unwrap();

@@ -18,7 +18,6 @@
 //! Exact, observed MV expression identity. Bucket keys are not semantic proofs.
 use crate::{
     column_id::ColumnId,
-    common::{BinOp, UnOp},
     compiler::SqlCompileError,
     optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNode},
 };
@@ -163,6 +162,24 @@ fn normalize_inner(
         order_by: vec![],
     };
     Ok(Some(match arena.node(expr) {
+        ScalarNode::Let {
+            binding,
+            initializer,
+            body,
+        } => call(
+            &format!("let_{}", binding.0),
+            vec![
+                required!(normalize_inner(
+                    arena,
+                    *initializer,
+                    base_names,
+                    control,
+                    work
+                )?),
+                required!(normalize_inner(arena, *body, base_names, control, work)?),
+            ],
+        ),
+        ScalarNode::LocalValue(binding) => call(&format!("local_{}", binding.0), vec![]),
         ScalarNode::ColumnRef(column_id) => NormExpr::Column {
             name: required!(base_names.get(column_id)).clone(),
             value_type: value_type.clone(),
@@ -192,64 +209,44 @@ fn normalize_inner(
                 value_type: value_type.clone(),
             }
         }
-        ScalarNode::BinaryOp {
-            left,
-            op,
-            right,
-            decimal_overflow_policy,
-        } => {
-            let mut l = required!(normalize_inner(arena, *left, base_names, control, work)?);
-            let mut r = required!(normalize_inner(arena, *right, base_names, control, work)?);
-            // Canonicalize comparisons: Gt/Ge become flipped Lt/Le.
-            let (name, commutative) = match op {
-                BinOp::Add => ("add", true),
-                BinOp::Mul => ("mul", true),
-                BinOp::Sub => ("sub", false),
-                BinOp::Div => ("div", false),
-                BinOp::Mod => ("mod", false),
-                BinOp::Eq => ("eq", true),
-                BinOp::Ne => ("ne", true),
-                BinOp::EqForNull => ("eq_for_null", true),
-                BinOp::And => ("and", true),
-                BinOp::Or => ("or", true),
-                BinOp::Lt => ("lt", false),
-                BinOp::Le => ("le", false),
-                BinOp::Gt => {
-                    std::mem::swap(&mut l, &mut r);
-                    ("lt", false)
+        ScalarNode::BooleanConnective { left, op, right } => {
+            let (name, argument_order) = match op {
+                crate::common::BooleanOp::And | crate::common::BooleanOp::Or => {
+                    let name = if *op == crate::common::BooleanOp::And {
+                        "and"
+                    } else {
+                        "or"
+                    };
+                    work.flush()?;
+                    let can_commute = [*left, *right]
+                        .into_iter()
+                        .all(|operand| arena.effects(operand).can_skip_for_earlier_filter());
+                    work.flush()?;
+                    let order = if can_commute {
+                        NormArgumentOrder::Multiset
+                    } else {
+                        NormArgumentOrder::Ordered
+                    };
+                    (name, order)
                 }
-                BinOp::Ge => {
-                    std::mem::swap(&mut l, &mut r);
-                    ("le", false)
+                crate::common::BooleanOp::ExpandedConjunction
+                | crate::common::BooleanOp::ExpandedNegatedConjunction => {
+                    ("and", NormArgumentOrder::Ordered)
                 }
             };
-            let args = vec![l, r];
+            let left = required!(normalize_inner(arena, *left, base_names, control, work)?);
+            let right = required!(normalize_inner(arena, *right, base_names, control, work)?);
             NormExpr::Call {
                 value_type: value_type.clone(),
-                argument_order: if commutative {
-                    NormArgumentOrder::Multiset
-                } else {
-                    NormArgumentOrder::Ordered
-                },
-                name: name.to_string(),
+                argument_order,
+                name: name.to_owned(),
                 distinct: false,
-                args,
+                args: vec![left, right],
                 binding: None,
-                decimal_overflow_policy: Some(*decimal_overflow_policy),
+                decimal_overflow_policy: None,
                 cast_mode: None,
                 order_by: vec![],
             }
-        }
-        ScalarNode::UnaryOp { op, child } => {
-            let name = match op {
-                UnOp::Not => "not",
-            };
-            call(
-                name,
-                vec![required!(normalize_inner(
-                    arena, *child, base_names, control, work
-                )?)],
-            )
         }
         ScalarNode::FunctionCall {
             name,
@@ -331,47 +328,6 @@ fn normalize_inner(
             vec![required!(normalize_inner(
                 arena, *child, base_names, control, work
             )?)],
-        ),
-        ScalarNode::InList {
-            child,
-            list,
-            negated,
-        } => {
-            let mut args = vec![required!(normalize_inner(
-                arena, *child, base_names, control, work
-            )?)];
-            let items = required!(normalize_args(arena, list, base_names, control, work)?);
-
-            args.extend(items);
-            let mut result = call(if *negated { "not_in" } else { "in" }, args);
-            if let NormExpr::Call { argument_order, .. } = &mut result {
-                *argument_order = NormArgumentOrder::HeadThenMultiset;
-            }
-            result
-        }
-        ScalarNode::Between {
-            child,
-            low,
-            high,
-            negated,
-        } => call(
-            if *negated { "not_between" } else { "between" },
-            vec![
-                required!(normalize_inner(arena, *child, base_names, control, work)?),
-                required!(normalize_inner(arena, *low, base_names, control, work)?),
-                required!(normalize_inner(arena, *high, base_names, control, work)?),
-            ],
-        ),
-        ScalarNode::Like {
-            child,
-            pattern,
-            negated,
-        } => call(
-            if *negated { "not_like" } else { "like" },
-            vec![
-                required!(normalize_inner(arena, *child, base_names, control, work)?),
-                required!(normalize_inner(arena, *pattern, base_names, control, work)?),
-            ],
         ),
         ScalarNode::Nested(inner) => {
             let normalized = required!(normalize_inner(arena, *inner, base_names, control, work)?);

@@ -180,7 +180,11 @@ impl AnalyzerContext<'_> {
                 self.binding_finalizer()
                     .finish(binding, "higher-order function", span)?;
             args.push(lambda);
-            Ok(BoundScalarCall { args, binding })
+            Ok(BoundScalarCall {
+                args,
+                binding,
+                operand_order: Default::default(),
+            })
         })
     }
 
@@ -244,7 +248,7 @@ impl AnalyzerContext<'_> {
         originals: &[&ast::Expr],
         span: Span,
     ) -> Result<BoundScalarCall, AnalyzeError> {
-        let ordinals = self.described_arguments(&args);
+        let mut ordinals = self.described_arguments(&args);
         let result = type_scalar_call_with_finalizer(
             &self.binding_finalizer(),
             shape,
@@ -253,6 +257,9 @@ impl AnalyzerContext<'_> {
             self.constant_policy,
             span,
         )?;
+        if let Some(ordinals) = &mut ordinals {
+            result.operand_order.apply(ordinals);
+        }
         self.observe_argument_types(
             ordinals,
             result.args.iter().map(|arg| Some(&arg.value_type)),
@@ -667,7 +674,30 @@ pub(super) fn type_scalar_call_with_catalog(
     )
 }
 
-fn type_scalar_call_with_finalizer(
+pub(crate) fn type_optimizer_operator(
+    catalog: &dyn SqlFunctionCatalog,
+    operator: OperatorFunction,
+    operands: [TypedExpr; 2],
+    decimal_overflow_policy: DecimalOverflowPolicy,
+    constant_policy: ConstantValidation,
+    control: &dyn PureCompileControl,
+) -> Result<TypedExpr, AnalyzeError> {
+    let call = type_scalar_call_with_catalog(
+        catalog,
+        NodeShape::Operator(operator),
+        operands.into(),
+        decimal_overflow_policy,
+        constant_policy,
+        control,
+        novarocks_parser::SYNTHETIC,
+    )?;
+    Ok(crate::common::binary_operator::typed_call(
+        call.binding,
+        call.args,
+    ))
+}
+
+pub(super) fn type_scalar_call_with_finalizer(
     finalizer: &BindingFinalizer<'_>,
     shape: NodeShape<'_>,
     args: Vec<TypedExpr>,
@@ -687,9 +717,21 @@ fn type_scalar_call_with_finalizer(
                 selected,
                 conversions,
             } = typing::type_node(context, shape, &children, work)
-                .map_err(|error| scalar_selection_error(error, shape, &args))?
+                .map_err(|error| scalar_selection_error(error, shape, &args, span))?
             else {
                 return Err(TypingError::InvalidShape("expected a bound scalar call").into());
+            };
+            let operand_order = selected.operand_order();
+            let mut args = args;
+            operand_order.apply(&mut args);
+            let reordered_sources;
+            let originals = if operand_order == typing::CallOperandOrder::ReversedPair
+                && let [left, right] = originals
+            {
+                reordered_sources = [*right, *left];
+                &reordered_sources[..]
+            } else {
+                originals
             };
             let args = apply_conversions(args, conversions, finalizer, originals, span, work)?;
             let converted = typed_children(context, &args, true, work)?;
@@ -712,7 +754,11 @@ fn type_scalar_call_with_finalizer(
             } else {
                 finalizer.finish(binding, name, span)
             }?;
-            Ok(BoundScalarCall { args, binding })
+            Ok(BoundScalarCall {
+                args,
+                binding,
+                operand_order,
+            })
         },
     )
 }
@@ -721,17 +767,23 @@ fn scalar_selection_error(
     error: TypingError,
     shape: NodeShape<'_>,
     args: &[TypedExpr],
-) -> TypingError {
+    span: Span,
+) -> SqlTypingError {
     match (shape, error) {
+        (
+            NodeShape::CatalogCall { name, .. },
+            TypingError::Binding(FunctionBindingError::UnknownFunction),
+        ) => AnalyzeError::unknown_function(format!("Unknown function: {name}"), span).into(),
         (NodeShape::CatalogCall { name, .. }, TypingError::Binding(error))
             if !matches!(
                 error,
                 FunctionBindingError::UnavailableImplementation(_)
                     | FunctionBindingError::VariantTargetType(_)
+                    | FunctionBindingError::InvalidArguments(_)
                     | FunctionBindingError::ValueType(
                         novarocks_type_contract::ValueTypeError::InvalidCharacterWidth { .. }
+                            | novarocks_type_contract::ValueTypeError::TooDeep
                     )
-                    | FunctionBindingError::UnknownFunction
                     | FunctionBindingError::OperatorNotFound
                     | FunctionBindingError::HiddenFunction
                     | FunctionBindingError::NoMatchingOverload
@@ -742,8 +794,9 @@ fn scalar_selection_error(
             TypingError::TypeMismatch(format!(
                 "cannot bind scalar function `{name}` for argument types {arg_types:?}: {error}"
             ))
+            .into()
         }
-        (_, error) => error,
+        (_, error) => error.into(),
     }
 }
 
@@ -800,6 +853,9 @@ pub(super) fn analyze_typing_error(error: TypingError, span: Span) -> AnalyzeErr
             span,
         ),
         TypingError::Unsupported(message) => AnalyzeError::unsupported_expression(message, span),
+        TypingError::ValueType(novarocks_type_contract::ValueTypeError::TooDeep) => {
+            AnalyzeError::unsupported_type_depth().at_type_mismatch(span)
+        }
         TypingError::Control(error) => AnalyzeError::control(error),
         TypingError::Binding(error @ FunctionBindingError::AmbiguousOverload) => {
             AnalyzeError::ambiguous_function_call(error, span)

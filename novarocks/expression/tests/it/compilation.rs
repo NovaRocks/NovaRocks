@@ -241,23 +241,21 @@ fn zero_port_constants_keep_sparse_original_backing_ordinal_null_and_complete_ty
 }
 #[test]
 fn two_ports_combined_scope_and_repeated_value_definition_bind_each_real_use() {
-    let left = [(ValueId::new(10), int(false))];
-    let right = [(ValueId::new(20), int(false))];
+    let left = [(ValueId::new(10), boolean(false))];
+    let right = [(ValueId::new(20), boolean(false))];
     let mut b = builder();
-    let a = b.add(None, int(false), ExprKind::Value(left[0].0)).unwrap();
+    let a = b
+        .add(None, boolean(false), ExprKind::input(left[0].0))
+        .unwrap();
     let z = b
-        .add(None, int(false), ExprKind::Value(right[0].0))
+        .add(None, boolean(false), ExprKind::input(right[0].0))
         .unwrap();
     let eq = b
         .add(
             None,
             boolean(false),
-            ExprKind::Binary {
-                left: a,
-                op: BinaryOperator::Eq,
-                right: z,
-                decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                allow_throw_exception: None,
+            ExprKind::Conjunction {
+                args: Box::from([a, z]),
             },
         )
         .unwrap();
@@ -312,11 +310,6 @@ fn two_ports_combined_scope_and_repeated_value_definition_bind_each_real_use() {
             ordinal: 0
         })
     );
-    assert!(
-        p.recipes()
-            .comparison(ComparisonSite::Binary(p.roots()[1].use_id))
-            .is_some()
-    );
     assert_eq!(p.roots()[1].demand, EvaluationDemand::TruthOnly);
 }
 #[test]
@@ -324,7 +317,7 @@ fn scope_full_type_width_and_missing_combined_layout_are_rejected() {
     let values = [(ValueId::new(3), int(false))];
     let mut b = builder();
     let id = b
-        .add(None, int(false), ExprKind::Value(values[0].0))
+        .add(None, int(false), ExprKind::input(values[0].0))
         .unwrap();
     b.root(id, EvaluationDemand::Value, RootScope::AllPorts)
         .unwrap();
@@ -414,9 +407,9 @@ fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
     let middle = b.reserve().unwrap();
     let inner = b.reserve().unwrap();
     let column = ValueId::new(63);
-    let root_input = b.add(None, int(false), ExprKind::Value(column)).unwrap();
+    let root_input = b.add(None, int(false), ExprKind::input(column)).unwrap();
     let capture = b
-        .add(Some(inner), int(false), ExprKind::Value(column))
+        .add(Some(inner), int(false), ExprKind::input(column))
         .unwrap();
     let x = [outer, middle, inner].map(|lambda| {
         b.add(
@@ -427,15 +420,22 @@ fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
         .unwrap()
     });
     let mut compare = |left, right| {
+        let pair = b
+            .add(
+                Some(inner),
+                int(false),
+                ExprKind::Let {
+                    value: left,
+                    body: right,
+                },
+            )
+            .unwrap();
         b.add(
             Some(inner),
-            boolean(true),
-            ExprKind::Binary {
-                left,
-                right,
-                op: BinaryOperator::Eq,
-                decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                allow_throw_exception: None,
+            boolean(false),
+            ExprKind::IsNull {
+                expr: pair,
+                negated: false,
             },
         )
         .unwrap()
@@ -499,7 +499,7 @@ fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
     b.definition_control(
         stateful,
         DefinitionControl {
-            shape: ControlShape::Eager,
+            shape: ControlShape::OrderedNull,
             temporal_sources: None,
         },
     )
@@ -528,7 +528,7 @@ fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
         )
         .unwrap();
         let collection = if scope.is_some() {
-            b.add(scope, int(false), ExprKind::Value(column)).unwrap()
+            b.add(scope, int(false), ExprKind::input(column)).unwrap()
         } else {
             root_input
         };
@@ -776,74 +776,102 @@ fn all_original_control_causes_stop_at_every_actual_compile_callback() {
     }
 }
 #[test]
-fn intrinsic_recipes_are_keyed_by_each_use_and_between_keeps_four_edges() {
-    let (pools, _) = checked_pool();
-    let mut b = builder();
-    let a = constant(&mut b, 0);
-    let z = constant(&mut b, 2);
-    let between = b
+fn range_comparisons_keep_separate_ordered_uses_of_a_direct_probe() {
+    use novarocks_expression::testkit::add_catalogue_predicate;
+    let (mut pools, _) = checked_pool();
+    let mut draft = builder();
+    let probe = constant(&mut draft, 0);
+    let upper = constant(&mut draft, 2);
+    let left = add_catalogue_predicate(
+        &mut draft,
+        &mut pools,
+        OperatorFunction::LessThanOrEqual,
+        vec![probe, probe],
+    )
+    .unwrap();
+    let right = add_catalogue_predicate(
+        &mut draft,
+        &mut pools,
+        OperatorFunction::LessThanOrEqual,
+        vec![probe, upper],
+    )
+    .unwrap();
+    let conjunction = draft
         .add(
             None,
             boolean(true),
-            ExprKind::Between {
-                expr: a,
-                low: a,
-                high: z,
-                negated: false,
+            ExprKind::Conjunction {
+                args: Box::new([left, right]),
             },
         )
         .unwrap();
-    let eq = b
-        .add(
-            None,
-            boolean(false),
-            ExprKind::Binary {
-                left: a,
-                right: z,
-                op: BinaryOperator::EqForNull,
-                decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                allow_throw_exception: None,
-            },
-        )
-        .unwrap();
-    for id in [between, eq, between] {
-        b.root(id, EvaluationDemand::Value, RootScope::AllPorts)
+    for _ in 0..2 {
+        draft
+            .root(conjunction, EvaluationDemand::Value, RootScope::AllPorts)
             .unwrap();
     }
-    let u = finish(b, vec![]);
-    let p = compile(
-        &u,
-        &pools,
-        &SemanticParameters::default(),
+    let (_unit, program) =
+        compile_catalogue_predicate_fixture(draft, &pools, &SemanticParameters::default());
+    let uses = program.control_flow().uses();
+    let mut probes = Vec::new();
+    for root in program.roots() {
+        let [left, right] = uses[&root.use_id].arguments.as_ref() else {
+            panic!("two comparisons")
+        };
+        for comparison in [left, right] {
+            assert_eq!(
+                program.calls()[comparison].call_contract().function_id(),
+                &OperatorFunction::LessThanOrEqual.function_id()
+            );
+        }
+        probes.extend([uses[left].arguments[1], uses[right].arguments[0]]);
+    }
+    assert!(probes.windows(2).all(|pair| pair[0] != pair[1]));
+    assert!(
+        probes
+            .iter()
+            .all(|probe| uses[probe].definition == uses[&probes[0]].definition)
+    );
+}
+
+fn compile_catalogue_predicate_fixture(
+    mut draft: BoundExprSetBuilder,
+    pools: &ConstantPools,
+    parameters: &SemanticParameters,
+) -> (BoundExprSet, Arc<CompiledExprSet>) {
+    use novarocks_expression::testkit::{declare_call_controls, finish_unit};
+    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let control = Control::good();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    declare_call_controls(&mut draft, &functions, pools, parameters, &mut work);
+    let sealed = draft.seal(vec![], &mut work).unwrap();
+    let unit = finish_unit(
+        &functions,
+        sealed,
+        &BTreeMap::new(),
+        pools,
+        parameters,
+        &mut work,
+    );
+    work.finish().unwrap();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::LowerProgram).unwrap();
+    let compiled = compile_expr_set_pure(
+        &unit,
+        EvaluationEnvironment {
+            constants: pools,
+            parameters,
+        },
         ScopeLayouts {
             ports: &[],
             all_ports: None,
         },
-        &Control::good(),
+        policy(),
+        &functions,
+        &mut work,
     )
     .unwrap();
-    for i in [0, 2] {
-        let id = p.roots()[i].use_id;
-        let args = &p.control_flow().uses()[&id].arguments;
-        assert_eq!(args.len(), 4);
-        assert_ne!(args[0], args[2]);
-        assert!(
-            p.recipes()
-                .comparison(ComparisonSite::BetweenLower(id))
-                .is_some()
-        );
-        assert!(
-            p.recipes()
-                .comparison(ComparisonSite::BetweenUpper(id))
-                .is_some()
-        );
-    }
-    assert_ne!(p.roots()[0].use_id, p.roots()[2].use_id);
-    assert!(
-        p.recipes()
-            .null_safe_comparison(p.roots()[1].use_id)
-            .is_some()
-    );
+    work.finish().unwrap();
+    (unit, compiled)
 }
 #[test]
 fn non_topological_dense_definitions_compile_to_exact_source_mapping() {
@@ -971,7 +999,7 @@ fn rand_unit() -> (BoundExprSet, PureEngineFunctionCatalog, SemanticParameters) 
     b.definition_control(
         id,
         DefinitionControl {
-            shape: ControlShape::Eager,
+            shape: ControlShape::OrderedNull,
             temporal_sources: None,
         },
     )
@@ -1144,7 +1172,7 @@ fn caller_creation_refusals_remain_typed_without_footer_and_final_holds_survive(
     b.root(id, EvaluationDemand::Value, RootScope::AllPorts)
         .unwrap();
     let value = b
-        .add(None, int(false), ExprKind::Value(ValueId::new(99)))
+        .add(None, int(false), ExprKind::input(ValueId::new(99)))
         .unwrap();
     b.root(value, EvaluationDemand::Value, RootScope::Port(0))
         .unwrap();
@@ -1409,7 +1437,7 @@ fn neutral_parts_preserve_sparse_non_dfs_use_ids_and_root_specific_port_bindings
             id: definition,
             lambda_scope: None,
             ty,
-            kind: ExprKind::Value(ValueId::new(9)),
+            kind: ExprKind::input(ValueId::new(9)),
         }]),
         Box::new([
             ExprRoot {
@@ -1492,28 +1520,14 @@ fn each_intrinsic_recipe_keeps_its_actual_full_types_and_use_site() {
     let mut b = builder();
     let a = constant(&mut b, 0);
     let z = constant(&mut b, 2);
-    let parameter = SemanticParameterRef {
-        id: SemanticParameterId::new(71),
-        expected_key: SemanticParameterKey::AllowThrowException,
-    };
-    let parameters = SemanticParameters::try_new([(
-        parameter.id,
-        SemanticParameterValue::AllowThrowException(true),
-    )])
+    let parameters = SemanticParameters::default();
+    let arithmetic = novarocks_expression::testkit::add_catalogue_predicate(
+        &mut b,
+        &mut pools,
+        OperatorFunction::Add,
+        vec![a, z],
+    )
     .unwrap();
-    let arithmetic = b
-        .add(
-            None,
-            int(true),
-            ExprKind::Binary {
-                left: a,
-                right: z,
-                op: BinaryOperator::Add,
-                decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-                allow_throw_exception: Some(parameter),
-            },
-        )
-        .unwrap();
     let cast = b
         .add(
             None,
@@ -1525,17 +1539,13 @@ fn each_intrinsic_recipe_keeps_its_actual_full_types_and_use_site() {
             },
         )
         .unwrap();
-    let inlist = b
-        .add(
-            None,
-            boolean(true),
-            ExprKind::InList {
-                expr: a,
-                list: Box::new([z, a]),
-                negated: true,
-            },
-        )
-        .unwrap();
+    let inlist = novarocks_expression::testkit::add_catalogue_predicate(
+        &mut b,
+        &mut pools,
+        OperatorFunction::InList,
+        vec![a, z, a],
+    )
+    .unwrap();
     let mut strings = Vec::new();
     for (pool_id, payload) in [(8, "hello"), (9, "h%")] {
         let ty = ValueType::new(DataType::Utf8, false);
@@ -1563,17 +1573,13 @@ fn each_intrinsic_recipe_keeps_its_actual_full_types_and_use_site() {
             .unwrap(),
         );
     }
-    let like = b
-        .add(
-            None,
-            boolean(false),
-            ExprKind::Like {
-                expr: strings[0],
-                pattern: strings[1],
-                negated: true,
-            },
-        )
-        .unwrap();
+    let like = novarocks_expression::testkit::add_catalogue_predicate(
+        &mut b,
+        &mut pools,
+        OperatorFunction::Like,
+        strings,
+    )
+    .unwrap();
     let case = b
         .add(
             None,
@@ -1590,27 +1596,27 @@ fn each_intrinsic_recipe_keeps_its_actual_full_types_and_use_site() {
         b.root(id, EvaluationDemand::Value, RootScope::AllPorts)
             .unwrap();
     }
-    let unit = finish(b, vec![]);
-    let compiled = compile(
-        &unit,
-        &pools,
-        &parameters,
-        ScopeLayouts {
-            ports: &[],
-            all_ports: None,
-        },
-        &Control::good(),
-    )
-    .unwrap();
+    let (unit, compiled) = compile_catalogue_predicate_fixture(b, &pools, &parameters);
     let uses: Vec<_> = compiled.roots().iter().map(|r| r.use_id).collect();
     let recipes = compiled.recipes();
-    assert!(recipes.arithmetic(uses[0]).is_some());
+    assert_eq!(
+        compiled.calls()[&uses[0]].call_contract().function_id(),
+        &OperatorFunction::Add.function_id()
+    );
     assert!(recipes.cast(uses[1]).is_some());
-    assert!(recipes.native_inlist(uses[2]).is_some());
-    let like = recipes.native_like(uses[3]).unwrap();
-    assert!(like.negated());
-    assert_eq!(like.text_type(), &ValueType::new(DataType::Utf8, false));
-    assert_eq!(like.pattern_type(), &ValueType::new(DataType::Utf8, false));
+    assert!(matches!(
+        compiled.calls()[&uses[2]].prepared(),
+        novarocks_functions::PreparedPureKernel::Membership(_)
+    ));
+    let like = compiled.calls()[&uses[3]].call_contract();
+    assert_eq!(like.function_id(), &OperatorFunction::Like.function_id());
+    assert!(
+        like.selected()
+            .argument_types
+            .iter()
+            .all(|argument| argument
+                == &FunctionArgumentType::Value(ValueType::new(DataType::Utf8, false)))
+    );
     assert!(
         recipes
             .comparison(ComparisonSite::CaseWhen {
@@ -1897,7 +1903,7 @@ fn complete_map64_scope_preserves_exact_carrier_and_all_control_causes() {
     let ty = ValueType::new(map(DataType::Utf8), true);
     let value = ValueId::new(91);
     let mut b = builder();
-    let id = b.add(None, ty.clone(), ExprKind::Value(value)).unwrap();
+    let id = b.add(None, ty.clone(), ExprKind::input(value)).unwrap();
     b.root(id, EvaluationDemand::Value, RootScope::Port(0))
         .unwrap();
     let unit = finish(
@@ -2173,7 +2179,7 @@ fn original_no_arguments_invocation_keeps_full_static_request_without_input_uses
     };
     let mut b = builder();
     let ids = [
-        b.add(None, source_type.clone(), ExprKind::Value(ValueId::new(1)))
+        b.add(None, source_type.clone(), ExprKind::input(ValueId::new(1)))
             .unwrap(),
         b.add(
             None,
@@ -2184,7 +2190,7 @@ fn original_no_arguments_invocation_keeps_full_static_request_without_input_uses
             }),
         )
         .unwrap(),
-        b.add(None, extra_type.clone(), ExprKind::Value(ValueId::new(3)))
+        b.add(None, extra_type.clone(), ExprKind::input(ValueId::new(3)))
             .unwrap(),
     ];
     let call = b
@@ -2422,7 +2428,7 @@ fn wide_combined_scope_is_indexed_once_and_keeps_original_control_prefix() {
     let combined = layouts(&reversed);
     let mut b = builder();
     let value = b
-        .add(None, int(false), ExprKind::Value(ValueId::new(511)))
+        .add(None, int(false), ExprKind::input(ValueId::new(511)))
         .unwrap();
     b.root(value, EvaluationDemand::Value, RootScope::AllPorts)
         .unwrap();
@@ -2514,7 +2520,7 @@ fn late_scope_clone_shares_source_columns_and_retains_only_their_original_owner(
     .unwrap();
     let mut b = builder();
     let input = b
-        .add(None, int(false), ExprKind::Value(ValueId::new(1)))
+        .add(None, int(false), ExprKind::input(ValueId::new(1)))
         .unwrap();
     b.root(input, EvaluationDemand::Value, RootScope::Port(0))
         .unwrap();
@@ -2580,7 +2586,7 @@ fn source_dictionary_ids_do_not_change_complete_static_binding_and_invalid_nomin
     let ty = ValueType::new(left, true);
     let mut b = builder();
     let input = b
-        .add(None, ty.clone(), ExprKind::Value(ValueId::new(1)))
+        .add(None, ty.clone(), ExprKind::input(ValueId::new(1)))
         .unwrap();
     b.root(input, EvaluationDemand::Value, RootScope::Port(0))
         .unwrap();
@@ -2771,7 +2777,7 @@ fn runtime_columns_keep_canonical_value_reads_after_repeated_publications() {
         (right_value, RootScope::Port(1)),
         (right_value, RootScope::AllPorts),
     ] {
-        let definition = b.add(None, int(false), ExprKind::Value(value)).unwrap();
+        let definition = b.add(None, int(false), ExprKind::input(value)).unwrap();
         b.root(definition, EvaluationDemand::Value, scope).unwrap();
     }
     let unit = finish(
@@ -2941,7 +2947,7 @@ fn nullable_boolean_connectives_require_actual_deciding_cv_under_both_root_deman
                     pools.insert(reference.pool, value.pool().clone()).unwrap();
                     let mut b = builder();
                     let input = b
-                        .add(None, source_type.clone(), ExprKind::Value(ValueId::new(7)))
+                        .add(None, source_type.clone(), ExprKind::input(ValueId::new(7)))
                         .unwrap();
                     let literal = b
                         .add(None, source_type.clone(), ExprKind::Constant(reference))
@@ -3022,10 +3028,10 @@ fn nullable_boolean_connectives_require_actual_deciding_cv_under_both_root_deman
         let ty = boolean(false);
         let mut b = builder();
         let left = b
-            .add(None, ty.clone(), ExprKind::Value(ValueId::new(7)))
+            .add(None, ty.clone(), ExprKind::input(ValueId::new(7)))
             .unwrap();
         let right = b
-            .add(None, ty.clone(), ExprKind::Value(ValueId::new(19)))
+            .add(None, ty.clone(), ExprKind::input(ValueId::new(19)))
             .unwrap();
         let args = Box::new([left, right]);
         let root = b
@@ -3385,103 +3391,14 @@ fn sparse_non_dfs_nested_shared_calls_keep_actual_edges_claims_and_compile_prefi
 }
 
 #[test]
-fn zero_port_compiler_keeps_unsupported_primitive_capabilities() {
+fn zero_port_compiler_keeps_unsupported_cast_capabilities() {
     use crate::zero_port;
-    use arrow::array::{
-        ArrayRef, BooleanArray, Date32Array, FixedSizeBinaryArray, Float64Array,
-        TimestampSecondArray, new_null_array,
-    };
+    use arrow::array::{ArrayRef, Date32Array, TimestampSecondArray};
     use arrow::datatypes::TimeUnit;
-    use novarocks_functions::{ArithmeticPrepareError, CastPrepareError, ComparisonPrepareError};
+    use novarocks_functions::CastPrepareError;
     use novarocks_type_contract::TrinoCastMode;
 
-    let allow_id = SemanticParameterId::new(0);
-    let parameters = SemanticParameters::try_new([(
-        allow_id,
-        SemanticParameterValue::AllowThrowException(true),
-    )])
-    .unwrap();
-    let allow = SemanticParameterRef {
-        id: allow_id,
-        expected_key: SemanticParameterKey::AllowThrowException,
-    };
-    let add = |left, right| ExprKind::Binary {
-        left,
-        op: BinaryOperator::Add,
-        right,
-        decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-        allow_throw_exception: Some(allow),
-    };
-
-    let mut draft = builder();
-    let mut pools = ConstantPools::empty();
-    let flag = zero_port::add_constant(
-        &mut draft,
-        &mut pools,
-        Arc::new(BooleanArray::from(vec![true])),
-        boolean(false),
-    );
-    let root = draft.add(None, int(true), add(flag, flag)).unwrap();
-    draft
-        .root(root, EvaluationDemand::Value, RootScope::AllPorts)
-        .unwrap();
-    let control = Control::good();
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    assert!(matches!(
-        draft.seal(Vec::new(), &mut work),
-        Err(UnitError::Invalid { definition: Some(id), root: None, message })
-            if id == root && message.ends_with("binary expression types are inconsistent with its operator")
-    ));
-    work.finish().unwrap();
-
-    // LARGEINT + DOUBLE has a frozen DOUBLE result. The arithmetic recipe
-    // declines the mixed carrier when the compiler prepares the sealed unit.
-    let mut draft = builder();
-    let largeint = zero_port::add_constant(
-        &mut draft,
-        &mut pools,
-        Arc::new(FixedSizeBinaryArray::try_from_iter([1_i128.to_be_bytes()].into_iter()).unwrap()),
-        FunctionValueType::try_with_logical_type(
-            DataType::FixedSizeBinary(16),
-            false,
-            ValueLogicalType::LargeInt,
-        )
-        .unwrap(),
-    );
-    let double = zero_port::add_constant(
-        &mut draft,
-        &mut pools,
-        Arc::new(Float64Array::from(vec![2.0])),
-        FunctionValueType::new(DataType::Float64, false),
-    );
-    let root = draft
-        .add(
-            None,
-            FunctionValueType::new(DataType::Float64, true),
-            add(largeint, double),
-        )
-        .unwrap();
-    draft
-        .root(root, EvaluationDemand::Value, RootScope::AllPorts)
-        .unwrap();
-    let unit = finish(draft, Vec::new());
-    let result = compile(
-        &unit,
-        &pools,
-        &parameters,
-        ScopeLayouts {
-            ports: &[],
-            all_ports: None,
-        },
-        &control,
-    );
-    assert!(matches!(
-        result,
-        Err(ExprCompileError::Arithmetic(
-            ArithmeticPrepareError::Unsupported
-        ))
-    ));
-
+    let parameters = SemanticParameters::default();
     let result = zero_port::primitive(
         [Arc::new(Date32Array::from(vec![1])) as ArrayRef],
         FunctionValueType::new(DataType::Int8, true),
@@ -3512,29 +3429,6 @@ fn zero_port_compiler_keeps_unsupported_primitive_capabilities() {
         result,
         Err(ExprCompileError::Cast(CastPrepareError::Unsupported))
     ));
-
-    // Signed integer ARRAY equality has an installed recipe. VARCHAR items do not.
-    let ty = DataType::List(Arc::new(Field::new("item", DataType::Utf8, true)));
-    for op in [BinaryOperator::Eq, BinaryOperator::EqForNull] {
-        let result = zero_port::primitive(
-            [new_null_array(&ty, 1), new_null_array(&ty, 1)],
-            boolean(op == BinaryOperator::Eq),
-            |args| ExprKind::Binary {
-                left: args[0],
-                op,
-                right: args[1],
-                decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                allow_throw_exception: None,
-            },
-            &parameters,
-        );
-        assert!(matches!(
-            result,
-            Err(ExprCompileError::Comparison(
-                ComparisonPrepareError::Unsupported
-            ))
-        ));
-    }
 }
 
 #[test]
@@ -3569,7 +3463,7 @@ fn null_list_json_carrier_compiles_live_and_unused_with_the_implicit_mode() {
     for unused in [false, true] {
         let mut builder = builder();
         let child = builder
-            .add(None, source.clone(), ExprKind::Value(input))
+            .add(None, source.clone(), ExprKind::input(input))
             .unwrap();
         let cast = builder
             .add(

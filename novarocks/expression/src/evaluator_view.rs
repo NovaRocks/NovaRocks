@@ -140,12 +140,6 @@ impl UnitRecipes {
                 return Ok(true);
             }
         }
-        for recipe in self.native_inlist.values() {
-            work.step()?;
-            if recipe.requires_comparison_allocator() {
-                return Ok(true);
-            }
-        }
         Ok(false)
     }
 
@@ -166,31 +160,7 @@ impl UnitRecipes {
         self.comparisons
             .get(&ComparisonSite::CaseWhen { occurrence, arm })
     }
-    pub fn null_safe_comparison(
-        &self,
-        id: ExpressionUseId,
-    ) -> Option<&novarocks_functions::PreparedNullSafeComparisonRecipe> {
-        self.null_safe.get(&id)
-    }
     pub fn cast(&self, id: ExpressionUseId) -> Option<&novarocks_functions::PreparedCastRecipe> {
         self.casts.get(&id)
-    }
-    pub fn arithmetic(
-        &self,
-        id: ExpressionUseId,
-    ) -> Option<&novarocks_functions::PreparedArithmeticRecipe> {
-        self.arithmetic.get(&id)
-    }
-    pub fn native_inlist(
-        &self,
-        id: ExpressionUseId,
-    ) -> Option<&novarocks_functions::PreparedNativeInListRecipe> {
-        self.native_inlist.get(&id)
-    }
-    pub fn native_like(
-        &self,
-        id: ExpressionUseId,
-    ) -> Option<&novarocks_functions::PreparedNativeLikeRecipe> {
-        self.native_like.get(&id)
     }
 }

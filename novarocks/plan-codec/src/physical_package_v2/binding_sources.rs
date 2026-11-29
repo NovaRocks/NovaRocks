@@ -66,6 +66,7 @@ pub(crate) struct FunctionRow<'source> {
 }
 enum ArgumentRow {
     Value(u32),
+    CandidateGroup(u32),
     Lambda {
         parameters: Range<usize>,
         result: u32,
@@ -79,7 +80,7 @@ pub(crate) struct AggregateRow<'source> {
     pub id: u32,
     pub source: &'source p::AggregateBinding,
     pub function_id: u32,
-    pub intermediate_id: u32,
+    pub intermediate_id: Option<u32>,
 }
 
 /// Only original package objects are borrowed; owned buffers contain IDs,
@@ -655,6 +656,14 @@ impl<'source> BindingSources<'source> {
                 p::FunctionArgumentType::Value(ty) => self.arguments.push(ArgumentRow::Value(
                     root(Channel::Argument(argument), ty, budget, work)?,
                 )),
+                p::FunctionArgumentType::CandidateGroup { element_type } => {
+                    self.arguments.push(ArgumentRow::CandidateGroup(root(
+                        Channel::Argument(argument),
+                        element_type,
+                        budget,
+                        work,
+                    )?));
+                }
                 p::FunctionArgumentType::Lambda {
                     parameter_types,
                     result_type,
@@ -711,12 +720,10 @@ impl<'source> BindingSources<'source> {
         });
         work.step()?;
         if let Loan::Aggregate(binding) = loan {
-            let intermediate_id = root(
-                Channel::Intermediate,
-                &binding.intermediate_type,
-                budget,
-                work,
-            )?;
+            let intermediate_id = binding
+                .intermediate_type()
+                .map(|value| root(Channel::Intermediate, value, budget, work))
+                .transpose()?;
             self.aggregates.push(AggregateRow {
                 id: id(self.aggregates.len())?,
                 source: binding,
@@ -743,6 +750,10 @@ impl<'source> BindingSources<'source> {
         for row in &self.arguments {
             arguments.push(match row {
                 ArgumentRow::Value(id) => ArgumentTypeIds::Value(*id),
+                ArgumentRow::CandidateGroup(element) => ArgumentTypeIds::CandidateGroup {
+                    element: *element,
+                    members: &[],
+                },
                 ArgumentRow::Lambda { parameters, result } => ArgumentTypeIds::Lambda {
                     parameters: &self.parameters[parameters.clone()],
                     result: *result,

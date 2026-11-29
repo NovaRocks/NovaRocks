@@ -164,7 +164,6 @@ pub(crate) fn authored_with_catalog(
             },
             functions,
             novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            false,
             crate::constant::test_constant_policy(),
             &setup,
         )
@@ -230,6 +229,7 @@ pub(crate) fn authored_with_catalog(
             version(),
             dop(),
             FinalChangeStreamWriteLowering {
+                input_completion: novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit,
                 reads: None,
                 dag: ChangeStreamWriteDagSpec::for_test(1, routes),
                 auxiliary: &auxiliary,
@@ -237,7 +237,6 @@ pub(crate) fn authored_with_catalog(
             },
             functions,
             novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            false,
             crate::constant::test_constant_policy(),
             &setup,
         )

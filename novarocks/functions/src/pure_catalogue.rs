@@ -21,8 +21,9 @@
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use novarocks_type_contract::{
-    ArgumentControl, CallEffects, CompileCheckpoints, CompilePhase, FunctionEffectDeclaration,
-    FunctionInstanceState, FunctionNullBehavior, ObservableEffects, PureCompileControl,
+    ArgumentControl, CallEffects, CompileCheckpoints, CompilePhase, ExpressionEffects,
+    FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
+    PureCompileControl,
 };
 use sha2::{Digest, Sha256};
 
@@ -181,9 +182,12 @@ impl PureKernelAbi {
                             | ArgumentControl::SearchedCase
                             | ArgumentControl::TemporalSource(_)
                             | ArgumentControl::OrderedRegexp
+                            | ArgumentControl::CandidateGroup
                     )
                     && match base.argument_control {
-                        ArgumentControl::OrderedRegexp | ArgumentControl::NullIf => {
+                        ArgumentControl::OrderedRegexp
+                        | ArgumentControl::NullIf
+                        | ArgumentControl::CandidateGroup => {
                             base.own_row_error == FunctionIntrinsicRowError::MayRaise
                         }
                         ArgumentControl::TemporalSource(_) => matches!(
@@ -208,6 +212,16 @@ pub struct PureImplementationDeclaration {
     pub overload: FunctionOverloadId,
     pub implementation: PureImplementationId,
     pub abi: PureKernelAbi,
+}
+
+/// Scope-independent facts for the exact installed scalar invocation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StaticScalarCallEffects {
+    pub own_effects: ExpressionEffects,
+    pub argument_control: ArgumentControl,
+    /// The owner allows invocation over only the rows still needed by an
+    /// ordinary filter. This does not allow reordering on surviving rows.
+    pub permits_filter_row_elimination: bool,
 }
 
 /// Borrowed base metadata from one actually installed pure overload.
@@ -276,6 +290,47 @@ impl PureOverloadDeclaration<'_> {
         }
         Ok(actual)
     }
+    /// Read conservative intrinsic facts and the selected argument control
+    /// without creating a prepared kernel or binding an evaluation region.
+    pub fn static_scalar_effects_observed(
+        &self,
+        function: &FunctionId,
+        selected: &FunctionBindingSelection,
+        control: &dyn PureCompileControl,
+    ) -> Result<StaticScalarCallEffects, FunctionBindingError> {
+        let argument_count = selected.argument_types.len();
+        self.admit_selected_lifecycle_observed(
+            selected,
+            argument_count,
+            PureCallLifecycle::Scalar,
+            control,
+        )?;
+        let argument_control =
+            self.selected_argument_control_observed(function, selected, argument_count, control)?;
+        let base = self.effects();
+        let (own_row_error, selected_may_raise_invocation_data) = self
+            .attachment
+            .metadata_owner
+            .static_scalar_data_effects_observed(selected, control)?;
+        let may_raise_invocation_data = self.implementation().abi.may_raise_invocation_data()
+            || selected_may_raise_invocation_data;
+        Ok(StaticScalarCallEffects {
+            own_effects: ExpressionEffects {
+                value_stability: base.value_stability,
+                may_raise_row_error: own_row_error == FunctionIntrinsicRowError::MayRaise,
+                may_raise_invocation_data,
+                has_instance_state: base.instance_state != FunctionInstanceState::None,
+                observable_effects: base.observable_effects,
+            },
+            argument_control,
+            permits_filter_row_elimination: !may_raise_invocation_data
+                && self
+                    .attachment
+                    .metadata_owner
+                    .permits_filter_row_elimination(),
+        })
+    }
+
     /// Check the actual typed registration adapter, not a manifest copied from
     /// metadata. The original selected profile is borrowed without preparation.
     /// This proves installed lifecycle/static admission only; emitted-source
@@ -384,6 +439,38 @@ pub trait PureFunctionMetadataOwner:
 {
     fn binding_declaration(&self) -> &FunctionBindingDeclaration;
     fn implementation_declarations(&self) -> &[PureImplementationDeclaration];
+
+    /// Conservative intrinsic row-error facts for a previously bound signature.
+    /// The default leaves constant- and environment-sensitive refinements scoped.
+    fn static_scalar_row_error_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        control: &dyn PureCompileControl,
+    ) -> Result<FunctionIntrinsicRowError, FunctionBindingError> {
+        control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
+        Ok(self
+            .binding_declaration()
+            .effect_declaration(&selected.overload)?
+            .own_row_error)
+    }
+
+    /// Return the selected signature's row and invocation data effects.
+    fn static_scalar_data_effects_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        control: &dyn PureCompileControl,
+    ) -> Result<(FunctionIntrinsicRowError, bool), FunctionBindingError> {
+        Ok((
+            self.static_scalar_row_error_observed(selected, control)?,
+            false,
+        ))
+    }
+
+    /// Owners opt in when an invocation may process only the rows on which
+    /// an ordinary filter still needs its result.
+    fn permits_filter_row_elimination(&self) -> bool {
+        false
+    }
 
     /// Loan the SAME immutable binding author to its single carrier. Concrete
     /// owners loan their original core here; the default remains explicitly
@@ -544,6 +631,7 @@ pub enum PreparedPureKernel {
     ControlIntrinsic(Arc<FunctionCallContract>),
     OrderedRegexp(crate::PreparedRegexp),
     NullIf(crate::builtin::nullif::PreparedNullIf),
+    Membership(crate::native_inlist::PreparedMembership),
 }
 impl PreparedPureKernel {
     /// Borrow the exact call owned by this resolved lifecycle implementation.
@@ -560,6 +648,7 @@ impl PreparedPureKernel {
             Self::ControlIntrinsic(call) => call,
             Self::OrderedRegexp(prepared) => prepared.call(),
             Self::NullIf(prepared) => prepared.call(),
+            Self::Membership(prepared) => prepared.call(),
         }
     }
 }
@@ -1663,10 +1752,7 @@ impl<O: PureFunctionMetadataOwner> InstalledPureOwner for ControlOwner<O> {
         control
             .checkpoint(CompilePhase::FunctionSpecialization, 0)
             .map_err(FunctionSpecializationFailure::Control)?;
-        Ok(PreparedPureCallDraft {
-            effects: effects.into(),
-            prepared: prepared_control_call(call, control)?,
-        })
+        Ok(prepared_control_draft(call, effects, control)?)
     }
 
     fn prepare_checked(
@@ -1697,10 +1783,7 @@ impl<O: PureFunctionMetadataOwner> InstalledPureOwner for ControlOwner<O> {
         control
             .checkpoint(CompilePhase::FunctionSpecialization, 0)
             .map_err(FunctionSpecializationFailure::Control)?;
-        Ok(PreparedPureCallDraft {
-            effects: effects.into(),
-            prepared: prepared_control_call(call, control)?,
-        })
+        Ok(prepared_control_draft(call, effects, control)?)
     }
 }
 
@@ -1715,7 +1798,28 @@ fn prepared_control_call(
         return crate::builtin::nullif::PreparedNullIf::from_call(call, control)
             .map(PreparedPureKernel::NullIf);
     }
+    if call.effects().argument_control == ArgumentControl::CandidateGroup {
+        return crate::native_inlist::PreparedMembership::from_call(call, control)
+            .map(PreparedPureKernel::Membership);
+    }
     Ok(PreparedPureKernel::ControlIntrinsic(call))
+}
+
+fn prepared_control_draft(
+    call: Arc<FunctionCallContract>,
+    mut effects: ScopedExpressionEffects,
+    control: &dyn PureCompileControl,
+) -> Result<PreparedPureCallDraft, FunctionSpecializationFailure> {
+    let prepared = prepared_control_call(call, control)?;
+    if matches!(&prepared, PreparedPureKernel::Membership(membership)
+        if membership.comparison_effects().may_raise_invocation_data)
+    {
+        effects = effects.with_invocation_data_capability();
+    }
+    Ok(PreparedPureCallDraft {
+        effects: effects.into(),
+        prepared,
+    })
 }
 
 type RegisteredParts<O> = (

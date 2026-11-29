@@ -18,7 +18,7 @@
 //! SQL-authored aggregate channels through the frozen package and LocalCompiler.
 use arrow::datatypes::DataType;
 use novarocks_expression::StaticExprKind;
-use novarocks_expression_contract::{ExprKind, RootOrdinal, RootScope};
+use novarocks_expression_contract::{RootOrdinal, RootScope};
 use novarocks_local_program::{
     DiagnosticSourceNodeId, LocalProgram, ProgramNode, ProgramNodeKind, ProgramRootRef,
 };
@@ -45,7 +45,7 @@ fn aggregates(
 
 fn input_value(fragment: &Fragment, node: &PhysicalNode, root: RootOrdinal) -> ValueId {
     let expression = fragment.root_expression(node.id, root).unwrap();
-    let ExprKind::Value(value) = expression.kind else {
+    let Some(value) = expression.kind.input_value() else {
         panic!("expected the root to read the existing input directly");
     };
     value
@@ -468,14 +468,13 @@ fn assert_approx_distinct_multiple_filtered_partials(explicit_accuracy: bool) {
         partial.binding.phase.sequence(),
         final_call.binding.phase.sequence()
     );
+    let partial_state = partial.binding.merge_state.as_ref().unwrap();
+    let final_state = final_call.binding.merge_state.as_ref().unwrap();
     assert_eq!(
-        partial.binding.state_format.as_str(),
+        partial_state.state_format.as_str(),
         "novarocks/approx_distinct/hll-xxhash64-parameterized-v2"
     );
-    assert_eq!(
-        final_call.binding.state_format,
-        partial.binding.state_format
-    );
+    assert_eq!(final_state.state_format, partial_state.state_format);
     assert!(partial.filter_root.is_some());
     assert!(final_call.filter_root.is_none());
     let imported = input_value(consumer, merge, final_call.arguments[0]);

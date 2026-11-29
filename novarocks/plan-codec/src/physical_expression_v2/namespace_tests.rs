@@ -29,16 +29,16 @@ use arrow::{
     datatypes::{DataType, Field},
 };
 use novarocks_constant_contract::{ConstantPolicy, ConstantPool};
-use novarocks_expression_contract::{BoundFunction, UnaryOperator};
+use novarocks_expression_contract::BoundFunction;
 use novarocks_physical_plan::{
     AggregateBinding, AggregatePhase, AggregateSequenceId, ConstantPoolId, ConstantReference,
     ValueId,
 };
 use novarocks_type_contract::{
-    AggregateStateFormatId, CompileControlError, DecimalOverflowPolicy, FunctionArgumentEvaluation,
-    FunctionArgumentType, FunctionFailureBehavior, FunctionId, FunctionIntrinsicRowError,
-    FunctionKind, FunctionOverloadId, FunctionValueType, FunctionVolatility, SemanticParameterId,
-    SemanticParameterRef, SemanticParameterValue, ValueLogicalType,
+    AggregateStateFormatId, CompileControlError, FunctionArgumentEvaluation, FunctionArgumentType,
+    FunctionFailureBehavior, FunctionId, FunctionIntrinsicRowError, FunctionKind,
+    FunctionOverloadId, FunctionValueType, FunctionVolatility, SemanticParameterId,
+    SemanticParameterValue, ValueLogicalType,
 };
 use std::{
     collections::HashMap,
@@ -113,12 +113,6 @@ fn int() -> FunctionValueType {
 fn boolean() -> FunctionValueType {
     FunctionValueType::new(DataType::Boolean, true)
 }
-fn allow(id: u32) -> SemanticParameterRef {
-    SemanticParameterRef {
-        id: SemanticParameterId::new(id),
-        expected_key: SemanticParameterKey::AllowThrowException,
-    }
-}
 fn function(kind: FunctionKind) -> BoundFunction {
     BoundFunction {
         function_id: FunctionId::try_new("test.expression/signature").unwrap(),
@@ -140,16 +134,18 @@ fn function(kind: FunctionKind) -> BoundFunction {
 }
 fn aggregate(function: &BoundFunction) -> AggregateBinding {
     AggregateBinding {
-        state_interpretation: None,
         function: function.clone(),
         phase: AggregatePhase::Partial {
             sequence: AggregateSequenceId::new(u32::MAX),
         },
         logical_argument_count: 1,
-        intermediate_type: int(),
-        state_argument_contract:
-            novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
-        state_format: AggregateStateFormatId::try_new("test.expression/state-v1").unwrap(),
+        merge_state: Some(novarocks_physical_plan::AggregateMergeBinding {
+            state_interpretation: None,
+            intermediate_type: int(),
+            state_argument_contract:
+                novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+            state_format: AggregateStateFormatId::try_new("test.expression/state-v1").unwrap(),
+        }),
     }
 }
 fn definitions(nodes: Vec<ExprNode>) -> Box<[ExprNode]> {
@@ -234,11 +230,15 @@ impl Fixture {
             parameters: SemanticParameters::try_new([
                 (
                     SemanticParameterId::new(0),
-                    SemanticParameterValue::AllowThrowException(false),
+                    SemanticParameterValue::TimeZone(
+                        novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                    ),
                 ),
                 (
                     SemanticParameterId::new(u32::MAX),
-                    SemanticParameterValue::AllowThrowException(true),
+                    SemanticParameterValue::StatementStartUtc(
+                        novarocks_type_contract::StatementStartUtc::try_new(1, 0).unwrap(),
+                    ),
                 ),
             ])
             .unwrap(),
@@ -336,7 +336,7 @@ impl Fixture {
             id: u32::MAX,
             source: &self.aggregate,
             function_binding_id: u32::MAX,
-            intermediate_value_type_id: 0,
+            intermediate_value_type_id: Some(0),
         }];
         let aggregates = encode_aggregate_bindings(
             &types,
@@ -404,7 +404,7 @@ fn all_kinds() -> Fixture {
     let a = ExprId::new(0);
     let z = ExprId::new(15);
     let kinds = vec![
-        ExprKind::Value(ValueId::new(u32::MAX)),
+        ExprKind::input(ValueId::new(u32::MAX)),
         ExprKind::LambdaParameter {
             lambda: ExprId::new(8),
             ordinal: 1,
@@ -413,17 +413,11 @@ fn all_kinds() -> Fixture {
             pool: ConstantPoolId::new(u32::MAX),
             ordinal: 2,
         }),
-        ExprKind::Unary {
-            op: UnaryOperator::Not,
+        ExprKind::IsNull {
+            negated: true,
             expr: z,
         },
-        ExprKind::Binary {
-            left: z,
-            op: BinaryOperator::Add,
-            right: a,
-            decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-            allow_throw_exception: Some(allow(0)),
-        },
+        ExprKind::Let { value: z, body: a },
         ExprKind::Conjunction {
             args: Box::from([z, a, z]),
         },
@@ -447,21 +441,14 @@ fn all_kinds() -> Fixture {
             expr: a,
             negated: true,
         },
-        ExprKind::InList {
-            expr: a,
-            list: Box::from([z, a, z]),
-            negated: true,
+        ExprKind::Conjunction {
+            args: Box::from([a, z, a, z]),
         },
-        ExprKind::Between {
-            expr: z,
-            low: a,
-            high: z,
-            negated: false,
+        ExprKind::Conjunction {
+            args: Box::from([z, a, z]),
         },
-        ExprKind::Like {
-            expr: a,
-            pattern: z,
-            negated: true,
+        ExprKind::Disjunction {
+            args: Box::from([a, z]),
         },
         ExprKind::Case {
             ieee_float_equality: false,
@@ -469,9 +456,8 @@ fn all_kinds() -> Fixture {
             when_then: Box::from([(a, z), (a, a)]),
             else_expr: Some(a),
         },
-        ExprKind::IsTruthValue {
+        ExprKind::IsNull {
             expr: z,
-            value: false,
             negated: true,
         },
     ];
@@ -526,7 +512,7 @@ fn prefixes(
 }
 
 #[test]
-fn namespace_all_sixteen_scalar_kinds_preserve_dense_headers_and_ordered_occurrences() {
+fn namespace_scalar_kinds_preserve_dense_headers_and_ordered_occurrences() {
     use wire::expression_definition::Kind;
     let f = all_kinds();
     let (facts, out) = f.run(&Control::default(), SOURCE, limits(), true).unwrap();
@@ -560,19 +546,18 @@ fn namespace_all_sixteen_scalar_kinds_preserve_dense_headers_and_ordered_occurre
     );
     assert_eq!(
         out[3].kind,
-        Some(Kind::Unary(wire::UnaryExpression {
-            op: wire::UnaryOperator::Not as i32,
+        Some(Kind::IsNull(wire::IsNullExpression {
+            negated: true,
             expr_id: Some(15)
         }))
     );
-    let Some(Kind::Binary(binary)) = &out[4].kind else {
-        panic!("binary")
-    };
     assert_eq!(
-        (binary.left_expr_id, binary.right_expr_id, binary.op),
-        (Some(15), Some(0), wire::BinaryOperator::Add as i32)
+        out[4].kind,
+        Some(Kind::LetExpression(wire::LetExpression {
+            value_expr_id: Some(15),
+            body_expr_id: Some(0),
+        }))
     );
-    assert_eq!(binary.allow_throw_exception.as_ref().unwrap().id, Some(0));
     assert_eq!(
         out[5].kind,
         Some(Kind::Conjunction(wire::ExpressionIds {
@@ -622,27 +607,20 @@ fn namespace_all_sixteen_scalar_kinds_preserve_dense_headers_and_ordered_occurre
     );
     assert_eq!(
         out[11].kind,
-        Some(Kind::InList(wire::InListExpression {
-            expr_id: Some(0),
-            list_expr_ids: vec![15, 0, 15],
-            negated: true
+        Some(Kind::Conjunction(wire::ExpressionIds {
+            expr_ids: vec![0, 15, 0, 15]
         }))
     );
     assert_eq!(
         out[12].kind,
-        Some(Kind::Between(wire::BetweenExpression {
-            expr_id: Some(15),
-            low_expr_id: Some(0),
-            high_expr_id: Some(15),
-            negated: false
+        Some(Kind::Conjunction(wire::ExpressionIds {
+            expr_ids: vec![15, 0, 15]
         }))
     );
     assert_eq!(
         out[13].kind,
-        Some(Kind::Like(wire::LikeExpression {
-            expr_id: Some(0),
-            pattern_expr_id: Some(15),
-            negated: true
+        Some(Kind::Disjunction(wire::ExpressionIds {
+            expr_ids: vec![0, 15]
         }))
     );
     assert_eq!(
@@ -665,9 +643,8 @@ fn namespace_all_sixteen_scalar_kinds_preserve_dense_headers_and_ordered_occurre
     );
     assert_eq!(
         out[15].kind,
-        Some(Kind::IsTruthValue(wire::TruthValueExpression {
+        Some(Kind::IsNull(wire::IsNullExpression {
             expr_id: Some(15),
-            value: false,
             negated: true
         }))
     );
@@ -700,7 +677,7 @@ fn namespace_full_type_and_original_binding_tokens_refuse_substitution() {
     rejected(&f);
     // Equal type roots do not prove the same function namespace emission.
     // No expression function lookup is needed to expose this mismatch.
-    let mut distinct = Fixture::single(ExprKind::Value(ValueId::new(0)));
+    let mut distinct = Fixture::single(ExprKind::input(ValueId::new(0)));
     distinct.other_function_token = true;
     rejected(&distinct);
 
@@ -774,76 +751,10 @@ fn namespace_full_type_and_original_binding_tokens_refuse_substitution() {
             ),
         ),
     ] {
-        let mut f = Fixture::new(vec![node(0, ExprKind::Value(ValueId::new(0)), left)]);
+        let mut f = Fixture::new(vec![node(0, ExprKind::input(ValueId::new(0)), left)]);
         f.roots.push((17, right));
         f.input[0].type_id = 17;
         rejected(&f);
-    }
-}
-
-#[test]
-fn namespace_intrinsics_require_original_boolean_parameters_and_exact_presence() {
-    use wire::expression_definition::Kind;
-    for op in [
-        BinaryOperator::Add,
-        BinaryOperator::Subtract,
-        BinaryOperator::Multiply,
-        BinaryOperator::Divide,
-        BinaryOperator::Modulo,
-    ] {
-        for id in [0, u32::MAX] {
-            let f = Fixture::single(ExprKind::Binary {
-                left: ExprId::new(0),
-                op,
-                right: ExprId::new(u32::MAX),
-                decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-                allow_throw_exception: Some(allow(id)),
-            });
-            let out = f
-                .run(&Control::default(), SOURCE, limits(), true)
-                .unwrap()
-                .1;
-            let Some(Kind::Binary(binary)) = &out[0].kind else {
-                panic!("binary")
-            };
-            assert_eq!(binary.allow_throw_exception.as_ref().unwrap().id, Some(id));
-            assert_eq!(
-                f.parameters.require(allow(id)).unwrap(),
-                &SemanticParameterValue::AllowThrowException(id == u32::MAX)
-            );
-            let mut missing = f;
-            missing.parameters = SemanticParameters::default();
-            assert!(
-                missing
-                    .run(&Control::default(), SOURCE, limits(), false)
-                    .is_err()
-            );
-        }
-        let missing = Fixture::single(ExprKind::Binary {
-            left: ExprId::new(0),
-            op,
-            right: ExprId::new(0),
-            decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-            allow_throw_exception: None,
-        });
-        assert!(
-            missing
-                .run(&Control::default(), SOURCE, limits(), false)
-                .is_err()
-        );
-    }
-    for present in [false, true] {
-        let f = Fixture::single(ExprKind::Binary {
-            left: ExprId::new(0),
-            op: BinaryOperator::Eq,
-            right: ExprId::new(0),
-            decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-            allow_throw_exception: present.then(|| allow(0)),
-        });
-        assert_eq!(
-            f.run(&Control::default(), SOURCE, limits(), true).is_ok(),
-            !present
-        );
     }
 }
 
@@ -1094,7 +1005,7 @@ fn namespace_original_owned_boxes_cannot_be_hidden_by_inline_source_invoice() {
         id: u32::MAX,
         source: &f.aggregate,
         function_binding_id: u32::MAX,
-        intermediate_value_type_id: 0,
+        intermediate_value_type_id: Some(0),
     }];
     let aggregates = encode_aggregate_bindings(
         &types,
@@ -1136,15 +1047,21 @@ fn namespace_prepare_and_consuming_emit_preserve_every_small_callback_and_ordina
         }
     });
     prefixes(|c| bad.run(c, SOURCE, limits(), true), false);
-    let mut no_key = all_kinds();
-    no_key.parameters = SemanticParameters::default();
-    prefixes(|c| no_key.run(c, SOURCE, limits(), true), false);
+    let mut no_binding = all_kinds();
+    no_binding.replace(7, |node| {
+        let ExprKind::FunctionCall { function, .. } = &mut node.kind else {
+            unreachable!()
+        };
+        function.function_id =
+            novarocks_type_contract::FunctionId::try_new("fixture/missing-binding").unwrap();
+    });
+    prefixes(|c| no_binding.run(c, SOURCE, limits(), true), false);
 }
 
 #[test]
 fn sealed_namespace_preserves_original_loans_dense_sources_and_selected_constant() {
     let f = Fixture::new(vec![
-        node(0, ExprKind::Value(ValueId::new(u32::MAX)), int()),
+        node(0, ExprKind::input(ValueId::new(u32::MAX)), int()),
         node(
             1,
             ExprKind::Constant(ConstantReference {
@@ -1295,7 +1212,7 @@ fn sealed_namespace_empty_public_encoder_keeps_zero_requests_and_real_lookup_tai
     );
     assert!(encoded.expression(0).unwrap().is_none());
     assert!(encoded.expression(u32::MAX).unwrap().is_none());
-    let foreign = node(0, ExprKind::Value(ValueId::new(0)), int());
+    let foreign = node(0, ExprKind::input(ValueId::new(0)), int());
     assert!(matches!(
         encoded.source_id(&foreign),
         Err(Error::InvalidShape(_))
@@ -1305,7 +1222,7 @@ fn sealed_namespace_empty_public_encoder_keeps_zero_requests_and_real_lookup_tai
 
 #[test]
 fn sealed_namespace_queries_keep_every_original_control_prefix_and_ordinary_tail() {
-    let f = Fixture::single(ExprKind::Value(ValueId::new(0)));
+    let f = Fixture::single(ExprKind::input(ValueId::new(0)));
     let foreign = f.definitions.first().unwrap().clone();
     for ordinary in [false, true] {
         let invoke = |control: &Control| {
@@ -1362,7 +1279,7 @@ fn namespace_real_wide_lists_and_definitions_reject_original_quantum_without_rep
         }),
         Fixture::new(
             (0..320)
-                .map(|id| node(id, ExprKind::Value(ValueId::new(u32::MAX)), int()))
+                .map(|id| node(id, ExprKind::input(ValueId::new(u32::MAX)), int()))
                 .collect(),
         ),
     ];
@@ -1419,7 +1336,7 @@ fn cast_modes_encode_separately_with_exact_target_carrier() {
         (Mode::StoreAssignment, Some(4)),
     ] {
         let mut fixture = Fixture::new(vec![
-            node(0, ExprKind::Value(ValueId::new(44)), source.clone()),
+            node(0, ExprKind::input(ValueId::new(44)), source.clone()),
             node(
                 1,
                 ExprKind::Cast {
@@ -1450,7 +1367,7 @@ fn namespace_rejects_sparse_or_duplicate_local_definition_ids_without_reminting(
     for ids in [[0, 7], [0, u32::MAX], [0, 0]] {
         let fixture = Fixture::new(
             ids.into_iter()
-                .map(|id| node(id, ExprKind::Value(ValueId::new(u32::MAX)), int()))
+                .map(|id| node(id, ExprKind::input(ValueId::new(u32::MAX)), int()))
                 .collect(),
         );
         assert!(matches!(

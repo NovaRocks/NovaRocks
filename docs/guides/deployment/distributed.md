@@ -574,7 +574,7 @@ identity 的不同 descriptor announce 也会拒绝。二者完全一致才调�
 
 `[runtime.frontend_workload]` 中的 `control_bytes`、`per_scope_bytes` 已退役，旧键会报配置错误。FE 使用计数准入与原结果窗口；不再从进程内存上限派生通用 LRA result budget。进程 MemoryAuthority 的控制 floor 使用 `[runtime.memory].control_bytes`，默认保持 64 MiB，FE/BE 进程启动仍在 work account 之前安装该保护。需要调整控制 floor 的部署应把原控制值移到新位置；`per_scope_bytes` 无替代 FE 配置。
 
-BE 的 `[runtime.memory].query_max_memory_per_node_bytes` 设置一个查询尝试在该节点的字节上限。显式值必须大于零且不超过该 BE 的配置治理容量。缺省值为配置治理容量的四分之一，按字节向下取整。例如，配置治理容量为 512 MiB 时，缺省查询上限为 128 MiB。会话 `query_mem_limit` 可以调低本次尝试在各 BE 的有效上限。节点在建立 Participation 时固定该尝试的上限，所有本地 Task 和独立生产工作共用这份账本。传输服务自己的编码缓冲仍由 `headroom_bytes` 覆盖。见 [ADR-0280](../../adr/ADR-0280-be-query-memory-is-decided-by-the-original-work.md)。
+BE 的 `[runtime.memory].query_max_memory_per_node_bytes` 设置一个查询尝试在该节点的字节上限。显式值必须大于零且不超过该 BE 的配置治理容量。缺省值为配置治理容量的四分之一，按字节向下取整。例如，配置治理容量为 512 MiB 时，缺省查询上限为 128 MiB。会话 `query_mem_limit` 可以调低本次尝试在各 BE 的有效上限。节点在建立 Participation 时固定该尝试的上限，所有本地 Task 和独立生产工作共用这份账本。传输服务自己的编码缓冲仍由 `headroom_bytes` 覆盖。见 [ADR-0282](../../adr/ADR-0282-be-query-memory-is-decided-by-the-original-work.md)。
 
 ### 原结果保留预算与大快照
 

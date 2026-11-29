@@ -513,11 +513,11 @@ fn add_join(
     let key = JoinKey {
         match_relation: novarocks_type_contract::JoinKeyMatch::Grouping,
         left: builder
-            .fixture_value_root(JOIN, left_type, ExprKind::Value(probe.1[0]))
+            .fixture_value_root(JOIN, left_type, ExprKind::input(probe.1[0]))
             .unwrap(),
         right: {
             let definition = builder
-                .fixture_definition(JOIN, right_type, ExprKind::Value(build.1))
+                .fixture_definition(JOIN, right_type, ExprKind::input(build.1))
                 .unwrap();
             builder
                 .fixture_occurrence(
@@ -1568,7 +1568,7 @@ fn try_aggregate_topn_typed(
     // The group key republishes the scan value itself.
     let grouped = scan[0];
     let group_key = builder
-        .fixture_value_root(AGGREGATE, ty.clone(), ExprKind::Value(grouped))
+        .fixture_value_root(AGGREGATE, ty.clone(), ExprKind::input(grouped))
         .unwrap();
     builder
         .add_row_consuming(
@@ -1585,7 +1585,7 @@ fn try_aggregate_topn_typed(
         )
         .unwrap();
     let order_key = builder
-        .fixture_value_root(TOPN, ty.clone(), ExprKind::Value(grouped))
+        .fixture_value_root(TOPN, ty.clone(), ExprKind::input(grouped))
         .unwrap();
     builder
         .add_top_n(
@@ -1746,13 +1746,15 @@ impl CountStar {
             filter_root: None,
             id: AggregateCallId::new(id),
             binding: AggregateBinding {
-                state_interpretation: None,
-                state_argument_contract: self.aggregate().state_argument_contract,
                 function,
                 phase,
                 logical_argument_count: 0,
-                intermediate_type: self.aggregate().intermediate_type.clone(),
-                state_format: self.aggregate().state_format.clone(),
+                merge_state: Some(novarocks_physical_plan::AggregateMergeBinding {
+                    state_interpretation: None,
+                    state_argument_contract: self.aggregate().state_argument_contract,
+                    intermediate_type: self.aggregate().intermediate_type.clone(),
+                    state_format: self.aggregate().state_format.clone(),
+                }),
             },
             arguments,
             distinct: false,
@@ -1790,7 +1792,7 @@ fn add_count(
         .map(|state| {
             let ty = builder.value(state).unwrap().ty.clone();
             Box::from([builder
-                .fixture_value_root(node, ty, ExprKind::Value(state))
+                .fixture_value_root(node, ty, ExprKind::input(state))
                 .unwrap()])
         })
         .unwrap_or_default();
@@ -1912,9 +1914,18 @@ fn freeze_counts(
             argument_types: binding.function.argument_types.clone(),
             result_type: FunctionResultType::Scalar(binding.function.result_type.clone()),
             aggregate: Some(AggregateBindingSelection {
-                state_argument_contract: binding.state_argument_contract,
-                intermediate_type: binding.intermediate_type.clone(),
-                state_format: binding.state_format.clone(),
+                state_argument_contract: binding
+                    .merge_state
+                    .as_ref()
+                    .unwrap()
+                    .state_argument_contract,
+                intermediate_type: binding
+                    .merge_state
+                    .as_ref()
+                    .unwrap()
+                    .intermediate_type
+                    .clone(),
+                state_format: binding.merge_state.as_ref().unwrap().state_format.clone(),
             }),
         });
         let phase = match binding.phase {

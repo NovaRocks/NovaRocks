@@ -218,7 +218,7 @@ fn null_safe_join_filter(
     let (left_source, left_value) = append_literal(&mut builder, true, fixture_constants);
     let left = builder.reserve_node_id().unwrap();
     let left_identity = builder
-        .define(left, ty(DataType::Int64, true), ExprKind::Value(left_value))
+        .define(left, ty(DataType::Int64, true), ExprKind::input(left_value))
         .unwrap();
     let left_identity = builder.root_definition(
         left,
@@ -280,7 +280,7 @@ fn null_safe_join_filter(
     let join = builder.reserve_node_id().unwrap();
     let value_type = ty(DataType::Int64, true);
     let left_key = builder
-        .define(join, value_type.clone(), ExprKind::Value(left_value))
+        .define(join, value_type.clone(), ExprKind::input(left_value))
         .unwrap();
     let left_key = builder.root_definition(
         join,
@@ -289,7 +289,7 @@ fn null_safe_join_filter(
         crate::RootScope::Port(0),
     );
     let right_key = builder
-        .define(join, value_type.clone(), ExprKind::Value(right_value))
+        .define(join, value_type.clone(), ExprKind::input(right_value))
         .unwrap();
     let right_key = builder.root_definition(
         join,
@@ -535,7 +535,7 @@ pub(super) fn scan_lineage_filter(
             .define(
                 project,
                 ty(DataType::Int64, false),
-                ExprKind::Value(lineage_value),
+                ExprKind::input(lineage_value),
             )
             .unwrap();
         let identity = builder.root_definition(
@@ -626,7 +626,7 @@ pub(super) fn scan_lineage_filter(
             .define(
                 inner_join,
                 ty(DataType::Int64, false),
-                ExprKind::Value(probe_value),
+                ExprKind::input(probe_value),
             )
             .unwrap();
         let left_key = builder.root_definition(
@@ -639,7 +639,7 @@ pub(super) fn scan_lineage_filter(
             .define(
                 inner_join,
                 ty(DataType::Int64, false),
-                ExprKind::Value(equivalent_value),
+                ExprKind::input(equivalent_value),
             )
             .unwrap();
         let right_key = builder.root_definition(
@@ -707,7 +707,7 @@ pub(super) fn scan_lineage_filter(
         .define(
             join,
             ty(DataType::Int64, false),
-            ExprKind::Value(probe_value),
+            ExprKind::input(probe_value),
         )
         .unwrap();
     let probe_key = builder.root_definition(
@@ -720,7 +720,7 @@ pub(super) fn scan_lineage_filter(
         .define(
             join,
             ty(DataType::Int64, false),
-            ExprKind::Value(build_value),
+            ExprKind::input(build_value),
         )
         .unwrap();
     let build_key = builder.root_definition(
@@ -914,7 +914,7 @@ fn aggregate_topn_filter() -> (Fragment, RuntimeFilter) {
         .define(
             aggregate,
             ty(DataType::Int64, false),
-            ExprKind::Value(scan_value),
+            ExprKind::input(scan_value),
         )
         .unwrap();
     let group_key = builder.root_definition(
@@ -946,7 +946,7 @@ fn aggregate_topn_filter() -> (Fragment, RuntimeFilter) {
         .define(
             topn,
             ty(DataType::Int64, false),
-            ExprKind::Value(scan_value),
+            ExprKind::input(scan_value),
         )
         .unwrap();
     let order_key = builder.root_definition(
@@ -1576,7 +1576,8 @@ fn runtime_filter_consumer_requires_a_producer_for_its_exact_equality_witness() 
     match &mut filter.consumers[0].target {
         RuntimeFilterConsumerTarget::JoinProbeKey { equality }
         | RuntimeFilterConsumerTarget::ScanField { equality, .. } => *equality = second.id,
-        RuntimeFilterConsumerTarget::AggregateTopNScanField { .. } => {
+        RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
+        | RuntimeFilterConsumerTarget::ContentDemandScanField { .. } => {
             panic!("null-safe join fixture must use a join equality target")
         }
     }
@@ -1722,7 +1723,7 @@ fn ordered_join_filter() -> (Fragment, RuntimeFilter) {
         .define(
             aggregate,
             ty(DataType::Int64, false),
-            ExprKind::Value(aggregate_value),
+            ExprKind::input(aggregate_value),
         )
         .unwrap();
     let group_key = builder.root_definition(
@@ -1906,7 +1907,7 @@ fn append_partitioned_inner_join(
     let node = builder.reserve_node_id().unwrap();
     let value_type = ty(DataType::Int64, false);
     let left_key = builder
-        .define(node, value_type.clone(), ExprKind::Value(left.1))
+        .define(node, value_type.clone(), ExprKind::input(left.1))
         .unwrap();
     let left_key = builder.root_definition(
         node,
@@ -1915,7 +1916,7 @@ fn append_partitioned_inner_join(
         crate::RootScope::Port(0),
     );
     let right_key = builder
-        .define(node, value_type, ExprKind::Value(right.1))
+        .define(node, value_type, ExprKind::input(right.1))
         .unwrap();
     let right_key = builder.root_definition(
         node,
@@ -2077,7 +2078,7 @@ fn append_inner_join_with_properties(
     let node = builder.reserve_node_id().unwrap();
     let value_type = ty(DataType::Int64, false);
     let left_key = builder
-        .define(node, value_type.clone(), ExprKind::Value(left.1))
+        .define(node, value_type.clone(), ExprKind::input(left.1))
         .unwrap();
     let left_key = builder.root_definition(
         node,
@@ -2086,7 +2087,7 @@ fn append_inner_join_with_properties(
         crate::RootScope::Port(0),
     );
     let right_key = builder
-        .define(node, value_type, ExprKind::Value(right.1))
+        .define(node, value_type, ExprKind::input(right.1))
         .unwrap();
     let right_key = builder.root_definition(
         node,
@@ -2486,7 +2487,7 @@ fn table_function_fragment(
         .define(
             node,
             ty(DataType::Int64, false),
-            ExprKind::Value(outer_value),
+            ExprKind::input(outer_value),
         )
         .unwrap();
     let argument = builder.root_definition(
@@ -2845,12 +2846,12 @@ fn table_writer_rejects_a_relabelled_fixed_relation_field() {
 }
 
 #[test]
-fn table_writer_provider_name_is_complete_and_bounded() {
+fn table_writer_provider_name_accepts_wide_nonempty_names() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
     invalid_table_writer_fragment(TableWriterFixture::ProviderName(1), &mut fixture_constants)
         .unwrap();
     invalid_table_writer_fragment(
-        TableWriterFixture::ProviderName(MAX_DATA_TYPE_FIELD_NAME_BYTES),
+        TableWriterFixture::ProviderName(1024),
         &mut fixture_constants,
     )
     .unwrap();
@@ -2858,12 +2859,11 @@ fn table_writer_provider_name_is_complete_and_bounded() {
         invalid_table_writer_fragment(TableWriterFixture::ProviderName(0), &mut fixture_constants)
             .unwrap_err();
     assert!(empty.to_string().contains("empty provider name"));
-    let oversized = invalid_table_writer_fragment(
-        TableWriterFixture::ProviderName(MAX_DATA_TYPE_FIELD_NAME_BYTES + 1),
+    invalid_table_writer_fragment(
+        TableWriterFixture::ProviderName(1025),
         &mut fixture_constants,
     )
-    .unwrap_err();
-    assert!(oversized.to_string().contains("field-name byte limit"));
+    .unwrap();
 }
 
 #[derive(Clone, Copy)]
@@ -3174,9 +3174,6 @@ fn grouped_writer_fragment_with_sources(
             shared_state_input
         },
         binding: AggregateBinding {
-            state_interpretation: None,
-            state_argument_contract:
-                novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
             function: BoundFunction {
                 legacy_metadata: Some(crate::LegacyBindingMetadata {
                     semantic_parameters: Box::default(),
@@ -3210,8 +3207,13 @@ fn grouped_writer_fragment_with_sources(
             } else {
                 1
             },
-            intermediate_type: ty(DataType::Binary, true),
-            state_format: AggregateStateFormatId::try_new("test_statistics/state-v1").unwrap(),
+            merge_state: Some(crate::AggregateMergeBinding {
+                state_interpretation: None,
+                state_argument_contract:
+                    novarocks_type_contract::AggregateStateArgumentContract::ExactSignature,
+                intermediate_type: ty(DataType::Binary, true),
+                state_format: AggregateStateFormatId::try_new("test_statistics/state-v1").unwrap(),
+            }),
         },
         output: shared_final_output,
     };
@@ -3992,7 +3994,9 @@ fn package_parameter_closure_includes_writer_final_state_calls() {
         ),
         (
             SemanticParameterId::new(0),
-            SemanticParameterValue::AllowThrowException(true),
+            SemanticParameterValue::StatementStartUtc(
+                novarocks_type_contract::StatementStartUtc::try_new(1, 0).unwrap(),
+            ),
         ),
     ])
     .unwrap();
@@ -4018,7 +4022,9 @@ fn package_parameter_closure_includes_writer_final_state_calls() {
     );
     let wrong_key = SemanticParameters::try_new([(
         reference.id,
-        SemanticParameterValue::AllowThrowException(true),
+        SemanticParameterValue::StatementStartUtc(
+            novarocks_type_contract::StatementStartUtc::try_new(1, 0).unwrap(),
+        ),
     )])
     .unwrap();
     assert_eq!(

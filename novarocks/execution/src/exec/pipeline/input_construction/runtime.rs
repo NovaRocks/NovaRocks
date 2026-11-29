@@ -524,8 +524,6 @@ mod tests {
         let error = Arc::new(RuntimeErrorState::default());
         let factory = try_task_input_construction_factory(
             super::super::InputConstructionProfile {
-                max_requests: 0,
-                max_opaque_requests: 0,
                 max_opaque_bytes: 16,
                 ..profile()
             },
@@ -558,9 +556,7 @@ mod tests {
     }
     fn profile() -> super::super::InputConstructionProfile {
         super::super::InputConstructionProfile {
-            max_requests: 256,
             max_request_bytes: i64::MAX as usize,
-            max_opaque_requests: 256,
             max_opaque_bytes: i64::MAX as usize,
             max_work: usize::MAX,
             max_depth: 64,

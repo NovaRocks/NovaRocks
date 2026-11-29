@@ -62,19 +62,19 @@ fn table() -> SemanticParameters {
         ),
         (
             SemanticParameterId::new(2),
-            SemanticParameterValue::AllowThrowException(false),
+            SemanticParameterValue::TimeZone(crate::TimeZoneKey::parse("Asia/Shanghai").unwrap()),
         ),
         (
             SemanticParameterId::new(3),
-            SemanticParameterValue::AllowThrowException(true),
+            SemanticParameterValue::TimeZone(crate::TimeZoneKey::parse("+08:00").unwrap()),
         ),
         (
             SemanticParameterId::new(4),
-            SemanticParameterValue::AllowThrowException(false),
+            SemanticParameterValue::TimeZone(crate::TimeZoneKey::parse("Asia/Shanghai").unwrap()),
         ),
         (
             SemanticParameterId::new(u32::MAX),
-            SemanticParameterValue::AllowThrowException(true),
+            SemanticParameterValue::TimeZone(crate::TimeZoneKey::parse("-07:30").unwrap()),
         ),
     ])
     .unwrap()
@@ -102,7 +102,9 @@ fn exact_values_sparse_ids_and_input_are_preserved() {
     );
     assert_eq!(
         output.get(SemanticParameterId::new(u32::MAX)),
-        Some(&SemanticParameterValue::AllowThrowException(true))
+        Some(&SemanticParameterValue::TimeZone(
+            crate::TimeZoneKey::parse("-07:30").unwrap()
+        ))
     );
     assert_eq!(
         control.checkpoints.into_inner().unwrap(),
@@ -155,7 +157,7 @@ fn every_repeated_reference_is_checked_and_one_definition_is_retained() {
         ]
     );
     // A repeated ID never skips the expected-key check.
-    let wrong = reference(0, SemanticParameterKey::AllowThrowException);
+    let wrong = reference(0, SemanticParameterKey::StatementStartUtc);
     assert_eq!(
         input.project_observed(
             [reference(0, SemanticParameterKey::TimeZone), wrong,],
@@ -180,7 +182,7 @@ fn missing_and_wrong_key_remain_parameter_errors() {
             SemanticParameterError::MissingId(missing.id)
         ))
     );
-    let wrong = reference(1, SemanticParameterKey::AllowThrowException);
+    let wrong = reference(1, SemanticParameterKey::StatementStartUtc);
     assert_eq!(
         input.project_observed([wrong], CompilePhase::Validate, &Control::default()),
         Err(SemanticParameterProjectionError::Parameter(
@@ -278,13 +280,10 @@ fn intermediate_failure_accounts_all_completed_references_without_overreading() 
         ..Default::default()
     };
     let consumed = AtomicUsize::new(0);
-    let refs = std::iter::repeat_n(
-        reference(u32::MAX, SemanticParameterKey::AllowThrowException),
-        1025,
-    )
-    .inspect(|_| {
-        consumed.fetch_add(1, Ordering::Relaxed);
-    });
+    let refs = std::iter::repeat_n(reference(u32::MAX, SemanticParameterKey::TimeZone), 1025)
+        .inspect(|_| {
+            consumed.fetch_add(1, Ordering::Relaxed);
+        });
     assert_eq!(
         input.project_observed(refs, CompilePhase::Encode, &control),
         Err(SemanticParameterProjectionError::Control(
@@ -304,10 +303,11 @@ fn intermediate_failure_accounts_all_completed_references_without_overreading() 
 
 #[test]
 fn maximum_valid_definition_table_projects_without_a_second_validation_pass() {
+    let zones = ["UTC", "Asia/Shanghai"].map(|name| crate::TimeZoneKey::parse(name).unwrap());
     let input = SemanticParameters::try_new((0..MAX_SEMANTIC_PARAMETERS).map(|id| {
         (
             SemanticParameterId::new(id as u32),
-            SemanticParameterValue::AllowThrowException(id % 2 == 0),
+            SemanticParameterValue::TimeZone(zones[id % zones.len()]),
         )
     }))
     .unwrap();
@@ -318,7 +318,7 @@ fn maximum_valid_definition_table_projects_without_a_second_validation_pass() {
             input
                 .entries()
                 .keys()
-                .map(|id| reference(id.get(), SemanticParameterKey::AllowThrowException)),
+                .map(|id| reference(id.get(), SemanticParameterKey::TimeZone)),
             CompilePhase::Decode,
             &control,
         )

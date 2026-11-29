@@ -22,14 +22,14 @@ use novarocks_expression_contract::{
     BoundExprSet, BoundExprSetBuilder, BoundFunction, ExprId, ExprKind, LegacyBindingMetadata,
     PhysicalCallRequest, SealedUnit,
 };
-use novarocks_function_contract::FunctionArgument as StaticFunctionArgument;
+use novarocks_function_contract::{FunctionArgument as StaticFunctionArgument, FunctionCandidate};
 use novarocks_functions::{
     FunctionArgument, FunctionBindingRequest, FunctionBindingSelection, FunctionKind,
     FunctionResultType, PureEngineFunctionCatalog, ResolvedFunctionBinding,
 };
 use novarocks_type_contract::{
     ArgumentControl, CompileCheckpoints, ControlShape, DecimalOverflowPolicy, FunctionValueType,
-    PureCompileControl, SemanticParameters,
+    OperatorFunction, PureCompileControl, SemanticParameters,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -100,8 +100,8 @@ impl ClaimAuthor {
         }
     }
 
-    /// Keep exact signature bindings and require the installed owner to declare eagerness.
-    pub fn with_exact_eager_binding(
+    /// Keep the exact signature and its installed ordinary argument protocol.
+    pub fn with_exact_ordinary_binding(
         functions: &PureEngineFunctionCatalog,
         name: &str,
         arguments: Vec<FunctionArgument>,
@@ -122,11 +122,11 @@ impl ClaimAuthor {
                 control,
             )
             .unwrap();
-        assert_eq!(
-            declaration.effects().argument_control,
-            ArgumentControl::Eager,
-            "the exact scalar owner must declare eager control",
-        );
+        let shape = match declaration.effects().argument_control {
+            ArgumentControl::Eager => ControlShape::Eager,
+            ArgumentControl::OrderedNull => ControlShape::OrderedNull,
+            other => panic!("the exact scalar owner must declare ordinary control, got {other:?}"),
+        };
         let function = BoundFunction::from_exact_signature(
             bound.function_id,
             selected.overload.clone(),
@@ -140,7 +140,7 @@ impl ClaimAuthor {
             arguments,
             decimal_policy: DecimalOverflowPolicy::ReportError,
             expected_result_type: None,
-            shape: ControlShape::Eager,
+            shape,
         }
     }
 
@@ -227,6 +227,131 @@ pub fn add_call(
     id
 }
 
+/// Bind a test predicate through the installed owner and the actual input definitions.
+pub fn add_catalogue_predicate(
+    draft: &mut BoundExprSetBuilder,
+    pools: &mut ConstantPools,
+    operator: novarocks_type_contract::OperatorFunction,
+    sources: Vec<ExprId>,
+) -> Result<ExprId, novarocks_functions::FunctionBindingError> {
+    let (binding, arguments) = resolve_catalogue_operator(draft, pools, operator, &sources)?;
+    let FunctionResultType::Scalar(result) = &binding.selected.result_type else {
+        panic!("operator selects a scalar");
+    };
+    let function = legacy_scalar_function(&binding, result);
+    let definition = draft
+        .add(
+            None,
+            result.clone(),
+            ExprKind::FunctionCall {
+                function,
+                args: sources.into_boxed_slice(),
+            },
+        )
+        .unwrap();
+    draft
+        .request(definition, physical_call_request(&arguments, None, pools))
+        .unwrap();
+    Ok(definition)
+}
+
+pub fn add_catalogue_infix_with_policy(
+    draft: &mut BoundExprSetBuilder,
+    pools: &ConstantPools,
+    authors: &mut BTreeMap<ExprId, ClaimAuthor>,
+    operator: OperatorFunction,
+    sources: [ExprId; 2],
+    decimal_policy: DecimalOverflowPolicy,
+) -> Result<ExprId, novarocks_functions::FunctionBindingError> {
+    assert!(operator.is_infix());
+    let (binding, arguments) = resolve_catalogue_operator(draft, pools, operator, &sources)?;
+    let author = catalogue_operator_author(binding, arguments, decimal_policy);
+    Ok(add_call(draft, authors, author, sources.to_vec()))
+}
+
+fn resolve_catalogue_operator(
+    draft: &BoundExprSetBuilder,
+    pools: &ConstantPools,
+    operator: OperatorFunction,
+    sources: &[ExprId],
+) -> Result<
+    (ResolvedFunctionBinding, Vec<FunctionArgument>),
+    novarocks_functions::FunctionBindingError,
+> {
+    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let control = &crate::testkit::HarnessControl;
+    let mut work = CompileCheckpoints::try_new(
+        control,
+        novarocks_type_contract::CompilePhase::FunctionSpecialization,
+    )?;
+    let mut arguments = Vec::new();
+    let mut children = Vec::new();
+    for &source in sources {
+        let source = draft
+            .definition(source)
+            .expect("predicate source is present");
+        let constant = match source.kind {
+            ExprKind::Constant(reference) => Some(
+                pools
+                    .resolve_observed(reference, &source.ty, &mut work)
+                    .unwrap(),
+            ),
+            _ => None,
+        };
+        arguments.push(FunctionArgument::Value {
+            value_type: source.ty.clone(),
+            constant: constant.clone(),
+        });
+        children.push(crate::typing::ChildTyping {
+            value_type: source.ty.clone(),
+            constant,
+            form: crate::typing::ChildForm::Other,
+        });
+    }
+    if operator == novarocks_type_contract::OperatorFunction::InList {
+        arguments = crate::typing::in_list_arguments(&children, &mut work)
+            .expect("fixture has one nonempty ordered candidate group")
+            .into();
+    }
+    work.finish()?;
+    let binding = functions.metadata().resolve_bound_trusted_by_id(
+        &operator.function_id(),
+        FunctionKind::Scalar,
+        FunctionBindingRequest {
+            logical_argument_count: arguments.len(),
+            arguments: &arguments,
+            expected_result_type: None,
+        },
+        control,
+    )?;
+    Ok((binding, arguments))
+}
+
+fn catalogue_operator_author(
+    binding: ResolvedFunctionBinding,
+    arguments: Vec<FunctionArgument>,
+    decimal_policy: DecimalOverflowPolicy,
+) -> ClaimAuthor {
+    let FunctionResultType::Scalar(result) = &binding.selected.result_type else {
+        panic!("operator selects a scalar")
+    };
+    let function = BoundFunction::from_exact_signature(
+        binding.function_id,
+        binding.selected.overload.clone(),
+        binding.kind,
+        binding.selected.argument_types.clone(),
+        result.clone(),
+    );
+    ClaimAuthor {
+        function,
+        selected: Arc::new(binding.selected),
+        arguments,
+        decimal_policy,
+        expected_result_type: None,
+        shape: ControlShape::OrderedNull,
+    }
+}
+
 /// Freeze the original requests using the explicit constant table of the caller.
 pub fn register_call_requests(
     draft: &mut BoundExprSetBuilder,
@@ -261,6 +386,22 @@ pub(super) fn physical_call_request(
                 constant: constant
                     .as_ref()
                     .map(|value| register_constant(constants, value)),
+            },
+            FunctionArgument::CandidateGroup {
+                element_type,
+                members,
+            } => StaticFunctionArgument::CandidateGroup {
+                element_type: element_type.clone(),
+                members: members
+                    .iter()
+                    .map(|member| FunctionCandidate {
+                        value_type: member.value_type.clone(),
+                        constant: member
+                            .constant
+                            .as_ref()
+                            .map(|value| register_constant(constants, value)),
+                    })
+                    .collect(),
             },
             FunctionArgument::Lambda {
                 parameter_types,
@@ -298,6 +439,31 @@ pub fn declare_call_controls(
     }
 }
 
+pub fn seal_catalogue_fixture(
+    mut draft: BoundExprSetBuilder,
+    ports: Vec<novarocks_expression_contract::ExprPort>,
+    constants: &ConstantPools,
+    parameters: &SemanticParameters,
+    control: &dyn PureCompileControl,
+) -> BoundExprSet {
+    let catalogue = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let mut work =
+        CompileCheckpoints::try_new(control, novarocks_type_contract::CompilePhase::Validate)
+            .unwrap();
+    declare_call_controls(&mut draft, &catalogue, constants, parameters, &mut work);
+    let sealed = draft.seal(ports, &mut work).unwrap();
+    let unit = finish_unit(
+        &catalogue,
+        sealed,
+        &BTreeMap::new(),
+        constants,
+        parameters,
+        &mut work,
+    );
+    work.finish().unwrap();
+    unit
+}
+
 /// Complete the actual uses of a unit from its sealed control graph.
 pub fn finish_unit(
     functions: &PureEngineFunctionCatalog,
@@ -319,10 +485,19 @@ pub fn try_finish_unit(
     parameters: &SemanticParameters,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<BoundExprSet, crate::CallAuthorError> {
-    let decimal_overflow = authors
+    let mut decimal_overflow = authors
         .iter()
         .map(|(&definition, owner)| (definition, owner.decimal_policy))
         .collect::<BTreeMap<_, _>>();
+    for definition in sealed.definitions() {
+        if let ExprKind::FunctionCall { function, .. } = &definition.kind
+            && OperatorFunction::from_function_id(&function.function_id).is_some()
+        {
+            decimal_overflow
+                .entry(definition.id)
+                .or_insert(DecimalOverflowPolicy::OutputNull);
+        }
+    }
     let inputs = crate::CallAuthorInputs {
         environment: crate::EvaluationEnvironment {
             constants,

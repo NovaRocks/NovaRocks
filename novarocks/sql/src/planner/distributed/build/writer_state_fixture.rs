@@ -188,7 +188,6 @@ pub fn writer_state_source_for_test(
             },
             functions,
             novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            false,
             crate::constant::test_constant_policy(),
             &setup,
         )
@@ -254,6 +253,7 @@ pub fn writer_state_source_for_test(
             version(),
             dop(),
             FinalChangeStreamWriteLowering {
+                input_completion: novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit,
                 reads: None,
                 dag: ChangeStreamWriteDagSpec {
                     effect_output_ordinal: 1,
@@ -264,7 +264,6 @@ pub fn writer_state_source_for_test(
             },
             functions,
             novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            false,
             crate::constant::test_constant_policy(),
             &setup,
         )

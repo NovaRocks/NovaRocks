@@ -567,6 +567,9 @@ fn prepare_compiled_task_in(
             Arc::get_mut(&mut state)
                 .expect("newly constructed runtime state has no aliases")
                 .install_join_build_control(context.join_build_control.clone());
+            Arc::get_mut(&mut state)
+                .expect("newly constructed runtime state has no aliases")
+                .install_content_apply_insert_control(context.content_apply_insert_control.clone());
             if let Some((task, observer)) = context
                 .result_identity
                 .zip(context.task_protocol_test_observer.clone())

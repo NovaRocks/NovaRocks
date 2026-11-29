@@ -19,9 +19,7 @@ use crate::unit_creation::{UnitValidationCreation, ValidationFailure};
 use crate::{ExprId, ExprKind, ValueType};
 use arrow_schema::DataType;
 use novarocks_type_contract::CompileCheckpoints;
-use novarocks_type_contract::{
-    FunctionArgumentType, FunctionKind, arithmetic_result_value_shape_with_op,
-};
+use novarocks_type_contract::{FunctionArgumentType, FunctionKind, OperatorFunction};
 use std::collections::BTreeSet;
 
 /// Borrow the first original diagnosis until the enclosing validator returns.
@@ -270,7 +268,36 @@ pub(crate) fn validate_expression_types<'a, H>(
 ) -> Result<(), ValidationFailure<'a, H>> {
     let path = expression.id;
     match &expression.kind {
-        ExprKind::Value(_) => {}
+        ExprKind::Value(crate::ValueAddress::Input(_)) => {}
+        ExprKind::Value(crate::ValueAddress::Local(binding)) => {
+            let matches = matches_definition(definitions, *binding, |owner| {
+                let ExprKind::Let { value, .. } = owner.kind else {
+                    return Ok(false);
+                };
+                if owner.lambda_scope != expression.lambda_scope {
+                    return Ok(false);
+                }
+                matches_definition(definitions, value, |value| {
+                    exact_type(&value.ty, &expression.ty, work)
+                })
+            })?;
+            if !matches {
+                errors.push(TypeIssue::new(
+                    path,
+                    "local value does not reference a matching Let initializer in its lambda scope",
+                ));
+            }
+        }
+        ExprKind::Let { body, .. } => {
+            if !matches_definition(definitions, *body, |body| {
+                exact_type(&body.ty, &expression.ty, work)
+            })? {
+                errors.push(TypeIssue::new(
+                    path,
+                    "Let result differs from its complete body type",
+                ));
+            }
+        }
         // Exact table/address/value checks are mandatory at plan/package publication.
         ExprKind::Constant(_) => {}
         ExprKind::LambdaParameter { lambda, ordinal } => {
@@ -342,71 +369,7 @@ pub(crate) fn validate_expression_types<'a, H>(
                 ));
             }
         }
-        ExprKind::Unary {
-            op: crate::UnaryOperator::Not,
-            expr,
-        } => {
-            if let Some(input) = definitions.get((*expr).get() as usize) {
-                let valid =
-                    novarocks_type_contract::supports_boolean_negation_value_type(&input.ty)
-                        && *expression.ty.data_type() == DataType::Boolean
-                        && (expression.ty.nullable() || !input.ty.nullable());
-                if !valid {
-                    errors.push(TypeIssue::new(
-                        path,
-                        "unary expression types are inconsistent with its operator",
-                    ));
-                }
-            }
-        }
-        ExprKind::Binary {
-            left,
-            op,
-            right,
-            decimal_overflow_policy,
-            allow_throw_exception,
-        } => {
-            let arithmetic = matches!(
-                op,
-                crate::BinaryOperator::Add
-                    | crate::BinaryOperator::Subtract
-                    | crate::BinaryOperator::Multiply
-                    | crate::BinaryOperator::Divide
-                    | crate::BinaryOperator::Modulo
-            );
-            if arithmetic != allow_throw_exception.is_some()
-                || allow_throw_exception.is_some_and(|reference| {
-                    reference.expected_key
-                        != novarocks_type_contract::SemanticParameterKey::AllowThrowException
-                })
-            {
-                errors.push(TypeIssue::new(
-                    path,
-                    "binary ALLOW_THROW_EXCEPTION reference differs from its operator profile",
-                ));
-            }
-            if !matches!(
-                op,
-                crate::BinaryOperator::Add
-                    | crate::BinaryOperator::Subtract
-                    | crate::BinaryOperator::Multiply
-                    | crate::BinaryOperator::Divide
-                    | crate::BinaryOperator::Modulo
-            ) && *decimal_overflow_policy
-                != novarocks_type_contract::DecimalOverflowPolicy::OutputNull
-            {
-                errors.push(TypeIssue::new(
-                    path,
-                    "non-arithmetic binary expression requires OutputNull decimal policy",
-                ));
-            }
-            if let (Some(left), Some(right)) = (
-                definitions.get((*left).get() as usize),
-                definitions.get((*right).get() as usize),
-            ) {
-                validate_binary_types(left, *op, right, expression, path, errors, work)?;
-            }
-        }
+
         ExprKind::Conjunction { args } | ExprKind::Disjunction { args } => {
             validate_boolean_connective_types(definitions, args, expression, path, errors, work)?;
         }
@@ -468,85 +431,8 @@ pub(crate) fn validate_expression_types<'a, H>(
                 ));
             }
         }
-        ExprKind::IsNull { .. } | ExprKind::IsTruthValue { .. } => {
+        ExprKind::IsNull { .. } => {
             require_non_nullable_boolean(&expression.ty, path, errors);
-        }
-        ExprKind::InList { expr, list, .. } => {
-            require_boolean_result(&expression.ty, path, errors);
-            if let Some(input) = definitions.get((*expr).get() as usize) {
-                let nullable = input.ty.nullable()
-                    || any_definition(
-                        definitions,
-                        list.iter().copied(),
-                        |candidate| candidate.ty.nullable(),
-                        work,
-                    )?;
-                if nullable && !expression.ty.nullable() {
-                    errors.push(TypeIssue::new(
-                        path,
-                        "IN-list result stops admitting null its operands admit",
-                    ));
-                }
-                for candidate in list {
-                    if matches_definition(definitions, *candidate, |candidate| {
-                        Ok(!same_domain(&candidate.ty, &input.ty, work)?)
-                    })? {
-                        errors.push(TypeIssue::new(
-                            path,
-                            "IN-list candidate type differs from its input",
-                        ));
-                    }
-                }
-            }
-        }
-        ExprKind::Between {
-            expr, low, high, ..
-        } => {
-            require_boolean_result(&expression.ty, path, errors);
-            if let Some(input) = definitions.get((*expr).get() as usize) {
-                let nullable = [*low, *high].into_iter().any(|bound| {
-                    definitions
-                        .get((bound).get() as usize)
-                        .is_some_and(|bound| bound.ty.nullable())
-                }) || input.ty.nullable();
-                if nullable && !expression.ty.nullable() {
-                    errors.push(TypeIssue::new(
-                        path,
-                        "BETWEEN result stops admitting null its operands admit",
-                    ));
-                }
-                for bound in [*low, *high] {
-                    if matches_definition(definitions, bound, |bound| {
-                        Ok(!same_domain(&bound.ty, &input.ty, work)?)
-                    })? {
-                        errors.push(TypeIssue::new(
-                            path,
-                            "BETWEEN bound type differs from its input",
-                        ));
-                    }
-                }
-            }
-        }
-        ExprKind::Like { expr, pattern, .. } => {
-            require_boolean_result(&expression.ty, path, errors);
-            let nullable = [*expr, *pattern].into_iter().any(|id| {
-                definitions
-                    .get((id).get() as usize)
-                    .is_some_and(|value| value.ty.nullable())
-            });
-            if nullable && !expression.ty.nullable() {
-                errors.push(TypeIssue::new(
-                    path,
-                    "LIKE result stops admitting null its operands admit",
-                ));
-            }
-            if [*expr, *pattern].into_iter().any(|id| {
-                definitions
-                    .get((id).get() as usize)
-                    .is_some_and(|value| !is_utf8(value.ty.data_type()))
-            }) {
-                errors.push(TypeIssue::new(path, "LIKE operands must use a UTF-8 type"));
-            }
         }
         ExprKind::Case {
             ieee_float_equality,
@@ -662,81 +548,6 @@ pub(crate) fn validate_boolean_connective_types<'a, H>(
     Ok(())
 }
 
-pub(crate) fn validate_binary_types<'a, H>(
-    left: &crate::ExprNode,
-    op: crate::BinaryOperator,
-    right: &crate::ExprNode,
-    output: &'a crate::ExprNode,
-    path: ExprId,
-    errors: &mut TypeChecks<'a>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<(), ValidationFailure<'a, H>> {
-    let same_inputs = same_domain(&left.ty, &right.ty, work)?;
-    // An operator may admit null neither operand does -- arithmetic answers
-    // with null where it cannot answer with a number, and a plan's nullability
-    // widens on the way out. It may not admit less than its operands do.
-    let nullable = left.ty.nullable() || right.ty.nullable();
-    let nullability_widens = |output: bool| output || !nullable;
-    let valid = match op {
-        crate::BinaryOperator::Add
-        | crate::BinaryOperator::Subtract
-        | crate::BinaryOperator::Multiply
-        | crate::BinaryOperator::Divide
-        | crate::BinaryOperator::Modulo => {
-            let operation = match op {
-                crate::BinaryOperator::Add => novarocks_type_contract::ArithmeticOperator::Add,
-                crate::BinaryOperator::Subtract => {
-                    novarocks_type_contract::ArithmeticOperator::Subtract
-                }
-                crate::BinaryOperator::Multiply => {
-                    novarocks_type_contract::ArithmeticOperator::Multiply
-                }
-                crate::BinaryOperator::Divide => {
-                    novarocks_type_contract::ArithmeticOperator::Divide
-                }
-                crate::BinaryOperator::Modulo => {
-                    novarocks_type_contract::ArithmeticOperator::Modulo
-                }
-                _ => unreachable!(),
-            };
-            arithmetic_result_value_shape_with_op(&left.ty, &right.ty, operation).is_some_and(
-                |(carrier, domain)| {
-                    output.ty.logical_type() == domain
-                        && novarocks_type_contract::arrow_data_types_exact(
-                            output.ty.data_type(),
-                            &carrier,
-                        )
-                        && nullability_widens(output.ty.nullable())
-                },
-            )
-        }
-        crate::BinaryOperator::Eq
-        | crate::BinaryOperator::NotEq
-        | crate::BinaryOperator::Lt
-        | crate::BinaryOperator::LtEq
-        | crate::BinaryOperator::Gt
-        | crate::BinaryOperator::GtEq => {
-            same_inputs
-                && *output.ty.data_type() == DataType::Boolean
-                && nullability_widens(output.ty.nullable())
-                // A Null carrier produces SQL NULL even when the source's
-                // outer declaration is required. TruthOnly cannot erase it.
-                && (output.ty.nullable()
-                    || (*left.ty.data_type()!=DataType::Null && *right.ty.data_type()!=DataType::Null))
-        }
-        crate::BinaryOperator::EqForNull => {
-            same_inputs && *output.ty.data_type() == DataType::Boolean && !output.ty.nullable()
-        }
-    };
-    if !valid {
-        errors.push(TypeIssue::new(
-            path,
-            "binary expression types are inconsistent with its operator",
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) fn validate_case_types<'a, H>(
     definitions: &'a [crate::ExprNode],
     expression: &'a crate::ExprNode,
@@ -753,15 +564,14 @@ pub(crate) fn validate_case_types<'a, H>(
     }
     let operand_type =
         operand.and_then(|id| definitions.get((id).get() as usize).map(|node| &node.ty));
-    if ieee_float_equality
-        && !operand_type.is_some_and(|ty| {
-            ty.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
-                && matches!(ty.data_type(), DataType::Float32 | DataType::Float64)
-        })
-    {
+    let floating_comparison = operand_type.is_some_and(|ty| {
+        ty.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
+            && matches!(ty.data_type(), DataType::Float32 | DataType::Float64)
+    });
+    if ieee_float_equality != floating_comparison {
         errors.push(TypeIssue::new(
             path,
-            "CASE IEEE equality requires a floating operand",
+            "CASE equality differs from the original floating declaration",
         ));
     }
     for (when, then) in when_then {
@@ -828,12 +638,6 @@ pub(crate) fn validate_case_types<'a, H>(
     Ok(())
 }
 
-pub(crate) fn require_boolean_result(ty: &ValueType, path: ExprId, errors: &mut TypeChecks<'_>) {
-    if *ty.data_type() != DataType::Boolean {
-        errors.push(TypeIssue::new(path, "expression result is not Boolean"));
-    }
-}
-
 pub(crate) fn require_non_nullable_boolean(
     ty: &ValueType,
     path: ExprId,
@@ -845,13 +649,6 @@ pub(crate) fn require_non_nullable_boolean(
             "expression result must be non-nullable Boolean",
         ));
     }
-}
-
-pub(crate) fn is_utf8(ty: &DataType) -> bool {
-    matches!(
-        ty,
-        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
-    )
 }
 
 pub(crate) fn validate_function_call<'a, H>(
@@ -890,7 +687,19 @@ pub(crate) fn validate_function_arguments<'a, H>(
     errors: &mut TypeChecks<'a>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ValidationFailure<'a, H>> {
-    if expected.len() != args.len() {
+    let group = match expected {
+        [
+            FunctionArgumentType::Value(_),
+            group @ FunctionArgumentType::CandidateGroup { .. },
+        ] if function.as_str() == OperatorFunction::InList.function_id_text() => Some(group),
+        _ => None,
+    };
+    let valid_arity = if group.is_some() {
+        args.len() >= expected.len()
+    } else {
+        args.len() == expected.len()
+    };
+    if !valid_arity {
         errors.push(TypeIssue::new(
             path,
             TypeIssueMessage::ArgumentCount {
@@ -900,7 +709,9 @@ pub(crate) fn validate_function_arguments<'a, H>(
         ));
         return Ok(());
     }
-    for (ordinal, (expected, argument)) in expected.iter().zip(args).enumerate() {
+    let scalar_arguments = expected.len() - usize::from(group.is_some());
+    for (ordinal, (expected, argument)) in expected[..scalar_arguments].iter().zip(args).enumerate()
+    {
         let valid = matches_definition(definitions, *argument, |actual| {
             Ok(match (expected, &actual.kind) {
                 (FunctionArgumentType::Value(_), ExprKind::Lambda { .. }) => false,
@@ -923,7 +734,11 @@ pub(crate) fn validate_function_arguments<'a, H>(
                     value_types_equal(actual_parameters, parameter_types.as_slice(), work)?
                         && exact_type(&actual.ty, result_type, work)?
                 }
-                (FunctionArgumentType::Lambda { .. }, _) => false,
+                (
+                    FunctionArgumentType::Lambda { .. }
+                    | FunctionArgumentType::CandidateGroup { .. },
+                    _,
+                ) => false,
             })
         })?;
         if !valid {
@@ -937,6 +752,52 @@ pub(crate) fn validate_function_arguments<'a, H>(
                         .get(argument.get() as usize)
                         .map(|actual| &actual.ty),
                 },
+            ));
+        }
+    }
+    if group.is_some()
+        && let [
+            FunctionArgumentType::Value(probe_type),
+            group @ FunctionArgumentType::CandidateGroup { element_type },
+        ] = expected
+    {
+        if !value_bindings_match_ignoring_root_nullability(probe_type, element_type, work)? {
+            errors.push(TypeIssue::new(
+                path,
+                "probe and candidate group must share a physical value domain",
+            ));
+        }
+        let mut nullable = false;
+        for (ordinal, &argument) in args.iter().enumerate().skip(1) {
+            let actual = definitions.get(argument.get() as usize);
+            if let Some(actual) = actual {
+                nullable |= actual.ty.nullable();
+                if !matches!(actual.kind, ExprKind::Lambda { .. })
+                    && value_bindings_match_ignoring_root_nullability(
+                        &actual.ty,
+                        element_type,
+                        work,
+                    )?
+                {
+                    work.step()?;
+                    continue;
+                }
+            }
+            errors.push(TypeIssue::new(
+                path,
+                TypeIssueMessage::FunctionArgument {
+                    function,
+                    ordinal,
+                    expected: group,
+                    actual: actual.map(|actual| &actual.ty),
+                },
+            ));
+            work.step()?;
+        }
+        if nullable != element_type.nullable() {
+            errors.push(TypeIssue::new(
+                path,
+                "candidate group root nullability differs from its members",
             ));
         }
     }

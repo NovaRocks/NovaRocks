@@ -475,6 +475,14 @@ fn to_optimizer_expr_unchecked(
             OptExpr::new(op, vec![outer, inner])
         }
 
+        LogicalPlanKind::ContentApply(node) => {
+            let weighted = to_optimizer_expr_unchecked(plan.left(), scalars, work)?;
+            let target = to_optimizer_expr_unchecked(plan.right(), scalars, work)?;
+            OptExpr::new(
+                Operator::LogicalContentApply(node.clone()),
+                vec![weighted, target],
+            )
+        }
         LogicalPlanKind::ImvDelta(node) => {
             // ImvDelta wraps a child subtree (the base plan being rewritten).
             let child = to_optimizer_expr_unchecked(plan.unary_input(), scalars, work)?;
@@ -665,6 +673,7 @@ pub(crate) fn to_logical_plan(expr: OptExpr, arena: &ScalarArena) -> LogicalPlan
                 .collect(),
             columns: op.columns,
         }),
+        Operator::LogicalContentApply(op) => LogicalPlanKind::ContentApply(op),
         Operator::LogicalImvDelta(op) => LogicalPlanKind::ImvDelta(LogicalImvDeltaNode {
             is_root: op.is_root,
             action_column: op.action_column,
@@ -1359,9 +1368,7 @@ mod tests {
     }
     #[test]
     fn actual_typed_filter_bridge_preserves_interner_control_errors() {
-        use novarocks_type_contract::{
-            CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
-        };
+        use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
         use std::sync::Mutex;
         struct StopInterner {
             reason: CompileControlError,
@@ -1396,14 +1403,12 @@ mod tests {
             },
             value_type: output.value_type.clone(),
         };
-        let predicate = TypedExpr {
-            kind: ExprKind::InList {
-                expr: novarocks_parser::ast::AstBox::new(child.clone()),
-                list: (vec![child; 320]).into(),
-                negated: false,
-            },
-            value_type: FunctionValueType::new(DataType::Boolean, false),
-        };
+        let predicate = crate::common::binary_operator::test_predicate(
+            novarocks_type_contract::OperatorFunction::InList,
+            std::iter::once(child.clone())
+                .chain(vec![child; 320])
+                .collect(),
+        );
         let plan = LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode { predicate }),
             vec![values_with_columns(vec![output])],

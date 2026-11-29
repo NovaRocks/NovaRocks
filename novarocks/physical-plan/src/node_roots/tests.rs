@@ -75,6 +75,7 @@ fn source(kind: NodeKind, inputs: usize, values: BTreeMap<ValueId, ValueDef>) ->
             requires_power_of_two: false,
         },
         stage_placement: StagePlacementPolicy::Singleton,
+        input_completion: crate::FragmentInputCompletion::MayShortCircuit,
         runtime_filters: Box::default(),
         call_requests: FragmentCallRequests::unpublished_empty(fragment),
         calls: FrozenFragmentCalls::unpublished_empty(fragment),
@@ -130,13 +131,15 @@ fn aggregate() -> AggregateCall {
         filter_root: None,
         id: AggregateCallId::new(0),
         binding: AggregateBinding {
-            state_interpretation: None,
-            state_argument_contract: AggregateStateArgumentContract::ExactSignature,
             function: function(FunctionKind::Aggregate),
             phase: AggregatePhase::Single,
             logical_argument_count: 0,
-            intermediate_type: ty(),
-            state_format: AggregateStateFormatId::try_new("fixture/node-root/state").unwrap(),
+            merge_state: Some(crate::AggregateMergeBinding {
+                state_interpretation: None,
+                state_argument_contract: AggregateStateArgumentContract::ExactSignature,
+                intermediate_type: ty(),
+                state_format: AggregateStateFormatId::try_new("fixture/node-root/state").unwrap(),
+            }),
         },
         arguments: Box::new([r(2), r(3)]),
         distinct: false,
@@ -756,7 +759,7 @@ fn actual_scan_unit_root_is_rechecked_after_the_value_origin_changes() {
     let mut builder = BoundExprSetBuilder::new(UnitLimits {
         expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
     });
-    let definition = builder.add(None, ty(), ExprKind::Value(v(0))).unwrap();
+    let definition = builder.add(None, ty(), ExprKind::input(v(0))).unwrap();
     assert_eq!(
         builder
             .root(definition, EvaluationDemand::TruthOnly, RootScope::Port(0))

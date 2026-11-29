@@ -27,7 +27,7 @@ use std::num::NonZeroU64;
 #[cfg(not(loom))]
 use crate::lane::{DeliveryError, DeliveryGroup, PreparedDelivery};
 
-// Design: ADR-0280 (docs/adr/ADR-0280-be-query-memory-is-decided-by-the-original-work.md)
+// Design: ADR-0282 (docs/adr/ADR-0282-be-query-memory-is-decided-by-the-original-work.md)
 #[derive(Debug)]
 pub(crate) struct WorkBudget {
     // This cell survives through the final ordinary backing refund.

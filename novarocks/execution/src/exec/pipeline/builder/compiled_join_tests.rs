@@ -29,21 +29,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arrow::datatypes::DataType;
-use novarocks_expression_contract::{BinaryOperator, ExprKind, RootOrdinal, RootScope};
+use novarocks_expression_contract::{ExprKind, RootOrdinal, RootScope};
 use novarocks_local_program::{
     JoinDistributionMode, JoinType, LocalProgram, NestedLoopJoinType, ProgramNodeKind,
 };
 use novarocks_physical_plan::{
-    Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource, ExprId,
-    FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink, FrozenFragmentPruning,
-    JoinDistribution, JoinKey, JoinKind, JoinSide, NestLoopJoinDistribution, NodeId, NodeKind,
-    PhysicalPlan, PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField,
-    ResultPort, RowMultiplicity, ValueId, ValueOrigin, extract_fragment_packages,
+    DeliveryRequirement, Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning,
+    EdgeSource, ExprId, FragmentId, FragmentInputCompletion, FragmentPackage,
+    FragmentPackageAdmission, FragmentSink, FrozenFragmentPruning, JoinDistribution, JoinKey,
+    JoinKind, JoinSide, NestLoopJoinDistribution, NodeId, NodeKind, PhysicalPlan, PlanLimits,
+    PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort, RowMultiplicity,
+    ValueId, ValueOrigin, extract_fragment_packages,
 };
 use novarocks_type_contract::{
-    ArithmeticOperator, DecimalOverflowPolicy, EvaluationDemand, FunctionValueType,
-    SemanticParameterId, SemanticParameterKey, SemanticParameterRef, SemanticParameterValue,
-    SemanticParameters, arithmetic_result_value_type_with_op,
+    ArithmeticOperator, EvaluationDemand, FunctionValueType, SemanticParameters,
+    arithmetic_result_value_type_with_op,
 };
 use novarocks_types::UniqueId;
 
@@ -339,7 +339,7 @@ fn value_root(
     let definition = builder
         .unit(node)
         .unwrap()
-        .add(None, ty, ExprKind::Value(value))
+        .add(None, ty, ExprKind::input(value))
         .unwrap();
     builder
         .unit(node)
@@ -373,7 +373,7 @@ fn add_join(
         let x = builder
             .unit(join)
             .unwrap()
-            .add(None, int64(true), ExprKind::Value(l[1]))
+            .add(None, int64(true), ExprKind::input(l[1]))
             .unwrap();
         let y = if checked_right {
             overflowing(builder, join, r[1])
@@ -381,24 +381,14 @@ fn add_join(
             builder
                 .unit(join)
                 .unwrap()
-                .add(None, int64(true), ExprKind::Value(r[1]))
+                .add(None, int64(true), ExprKind::input(r[1]))
                 .unwrap()
         };
-        builder
-            .unit(join)
-            .unwrap()
-            .add(
-                None,
-                FunctionValueType::new(DataType::Boolean, true),
-                ExprKind::Binary {
-                    left: x,
-                    op: BinaryOperator::Lt,
-                    right: y,
-                    decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    allow_throw_exception: None,
-                },
-            )
-            .unwrap()
+        builder.operator(
+            join,
+            novarocks_type_contract::OperatorFunction::LessThan,
+            [x, y],
+        )
     });
     let nested_predicate = if matches!(spec.family, Family::NestLoop)
         && spec.kind == JoinKind::NullAwareLeftAnti
@@ -672,7 +662,25 @@ pub(super) fn single_plan_with_dop(
     right: &[Row],
     pipeline_dop: u32,
 ) -> PhysicalPlan {
-    single_plan_with_predicate(spec, left, right, pipeline_dop, false)
+    single_plan_with_predicate(
+        spec,
+        left,
+        right,
+        pipeline_dop,
+        false,
+        novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit,
+    )
+}
+
+pub(super) fn drain_input_join_plan(spec: Spec, left: &[Row], right: &[Row]) -> PhysicalPlan {
+    single_plan_with_predicate(
+        spec,
+        left,
+        right,
+        1,
+        false,
+        novarocks_physical_plan::FragmentInputCompletion::MustDrain,
+    )
 }
 
 fn single_plan_with_predicate(
@@ -681,6 +689,7 @@ fn single_plan_with_predicate(
     right: &[Row],
     pipeline_dop: u32,
     checked_right: bool,
+    input_completion: novarocks_physical_plan::FragmentInputCompletion,
 ) -> PhysicalPlan {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
 
@@ -689,6 +698,7 @@ fn single_plan_with_predicate(
             SINGLE,
             &fixture_sources,
         );
+    builder.set_input_completion(input_completion);
     let left_node = builder.reserve_node_id().unwrap();
     let left_values = values(
         &mut builder,
@@ -713,7 +723,7 @@ fn single_plan_with_predicate(
         Placement::Single,
         checked_right,
     );
-    super::family_fixture::seal_no_call_units(&mut builder);
+    builder.seal_catalogue_units();
     let fragment = builder
         .finish_definition(
             join,
@@ -727,13 +737,7 @@ fn single_plan_with_predicate(
         &fixture_sources,
     );
     if checked_right {
-        plan = plan.with_semantic_parameters(
-            SemanticParameters::try_new([(
-                ALLOW.id,
-                SemanticParameterValue::AllowThrowException(true),
-            )])
-            .unwrap(),
-        );
+        plan = plan.with_semantic_parameters(SemanticParameters::default());
     }
     plan.add_fragment(fragment).unwrap();
     let mut port = result_port(SINGLE, join, &output);
@@ -750,7 +754,13 @@ fn single_plan_with_predicate(
 /// `Values(left) -> Stream(Hash[k])` and `Values(right) -> Stream(Broadcast
 /// or Hash[k])` into two join instances, whose outputs are gathered into one
 /// result instance.
-fn exchange_plan(spec: Spec, placement: Placement, left: &[Row], right: &[Row]) -> PhysicalPlan {
+fn exchange_plan(
+    spec: Spec,
+    placement: Placement,
+    left: &[Row],
+    right: &[Row],
+    input_completion: FragmentInputCompletion,
+) -> PhysicalPlan {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
 
     let source = |id: FragmentId, edge: EdgeId, rows: &[Row]| {
@@ -766,7 +776,7 @@ fn exchange_plan(spec: Spec, placement: Placement, left: &[Row], right: &[Row]) 
             &[int64(true), int64(true)],
             &literal_rows(rows),
         );
-        super::family_fixture::seal_no_call_units(&mut builder);
+        builder.seal_catalogue_units();
         let fragment = builder
             .finish_definition(
                 node,
@@ -785,6 +795,7 @@ fn exchange_plan(spec: Spec, placement: Placement, left: &[Row], right: &[Row]) 
             JOIN,
             &fixture_sources,
         );
+    builder.set_input_completion(input_completion);
     let probe_node = builder.reserve_node_id().unwrap();
     let probe = receive(
         &mut builder,
@@ -824,7 +835,7 @@ fn exchange_plan(spec: Spec, placement: Placement, left: &[Row], right: &[Row]) 
         placement,
         false,
     );
-    super::family_fixture::seal_no_call_units(&mut builder);
+    builder.seal_catalogue_units();
     let join_fragment = builder
         .finish_definition(
             join,
@@ -848,7 +859,7 @@ fn exchange_plan(spec: Spec, placement: Placement, left: &[Row], right: &[Row]) 
         |_| Distribution::Singleton,
         RowMultiplicity::SingleCopy,
     );
-    super::family_fixture::seal_no_call_units(&mut builder);
+    builder.seal_catalogue_units();
     let result_fragment = builder
         .finish_definition(
             receiver,
@@ -866,26 +877,30 @@ fn exchange_plan(spec: Spec, placement: Placement, left: &[Row], right: &[Row]) 
     plan.add_fragment(right_fragment).unwrap();
     plan.add_fragment(join_fragment).unwrap();
     plan.add_fragment(result_fragment).unwrap();
-    plan.add_edge(edge(
+    let mut probe_edge = edge(
         TO_PROBE,
         (LEFT_SOURCE, &left_columns),
         (JOIN, probe_node, &probe),
         hash(&left_columns[..1]),
         hash(&probe[..1]),
-    ))
-    .unwrap();
+    );
     let (build_source, build_destination) = match placement {
         Placement::Broadcast => (Distribution::Broadcast, Distribution::Broadcast),
         _ => (hash(&right_columns[..1]), hash(&build[..1])),
     };
-    plan.add_edge(edge(
+    let mut build_edge = edge(
         TO_BUILD,
         (RIGHT_SOURCE, &right_columns),
         (JOIN, build_node, &build),
         build_source,
         build_destination,
-    ))
-    .unwrap();
+    );
+    if input_completion == FragmentInputCompletion::MustDrain {
+        probe_edge.delivery = DeliveryRequirement::MustDrain;
+        build_edge.delivery = DeliveryRequirement::MustDrain;
+    }
+    plan.add_edge(probe_edge).unwrap();
+    plan.add_edge(build_edge).unwrap();
     plan.add_edge(edge(
         TO_RESULT,
         (JOIN, &output),
@@ -932,7 +947,7 @@ pub(super) fn compile(
     pipeline_dop: usize,
     result: bool,
 ) -> Arc<LocalProgram> {
-    let catalog = novarocks_functions::testkit::rng_subset();
+    let catalog = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
     try_compile(package, &catalog, pipeline_dop, result)
         .unwrap_or_else(|error| panic!("join fragment compiles: {error}"))
 }
@@ -1030,7 +1045,13 @@ struct ExchangeRun {
 }
 
 fn run_exchanged(spec: Spec, placement: Placement, left: &[Row], right: &[Row]) -> ExchangeRun {
-    let mut packages = packages(&exchange_plan(spec, placement, left, right));
+    let mut packages = packages(&exchange_plan(
+        spec,
+        placement,
+        left,
+        right,
+        FragmentInputCompletion::MayShortCircuit,
+    ));
     let left_source = compile(packages.remove(&LEFT_SOURCE).unwrap(), 1, false);
     let right_source = compile(packages.remove(&RIGHT_SOURCE).unwrap(), 1, false);
     let join = compile(packages.remove(&JOIN).unwrap(), JOIN_DOP, false);
@@ -1321,11 +1342,6 @@ fn nested_loop_joins_with_a_predicate_match_the_oracle() {
     ));
 }
 
-const ALLOW: SemanticParameterRef = SemanticParameterRef {
-    id: SemanticParameterId::new(3),
-    expected_key: SemanticParameterKey::AllowThrowException,
-};
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Overflow {
     ProbeKey,
@@ -1342,7 +1358,7 @@ fn overflowing(
     let read = builder
         .unit(owner)
         .unwrap()
-        .add(None, int64(true), ExprKind::Value(value))
+        .add(None, int64(true), ExprKind::input(value))
         .unwrap();
     let max = builder.constant(
         owner,
@@ -1353,21 +1369,11 @@ fn overflowing(
         arithmetic_result_value_type_with_op(&int64(true), &int64(false), ArithmeticOperator::Add)
             .unwrap();
     assert_eq!(ty, int64(true));
-    builder
-        .unit(owner)
-        .unwrap()
-        .add(
-            None,
-            ty,
-            ExprKind::Binary {
-                op: BinaryOperator::Add,
-                left: read,
-                right: max,
-                decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-                allow_throw_exception: Some(ALLOW),
-            },
-        )
-        .unwrap()
+    builder.operator(
+        owner,
+        novarocks_type_contract::OperatorFunction::Add,
+        [read, max],
+    )
 }
 
 /// An inner equi-join of the fixture rows whose `at` expression overflows.
@@ -1396,7 +1402,7 @@ pub(super) fn overflow_plan(at: Overflow) -> PhysicalPlan {
     let join = builder.reserve_node_id().unwrap();
     let read = |builder: &mut crate::exec::operators::family_fixture::constant_sources::FragmentBuilder, value| {
         builder
-            .unit(join).unwrap().add(None, int64(true), ExprKind::Value(value))
+            .unit(join).unwrap().add(None, int64(true), ExprKind::input(value))
             .unwrap()
     };
     let key = JoinKey {
@@ -1430,21 +1436,11 @@ pub(super) fn overflow_plan(at: Overflow) -> PhysicalPlan {
     let residual = (at == Overflow::Residual).then(|| {
         let x = overflowing(&mut builder, join, l[1]);
         let y = read(&mut builder, r[1]);
-        builder
-            .unit(join)
-            .unwrap()
-            .add(
-                None,
-                FunctionValueType::new(DataType::Boolean, true),
-                ExprKind::Binary {
-                    left: x,
-                    op: BinaryOperator::Lt,
-                    right: y,
-                    decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    allow_throw_exception: None,
-                },
-            )
-            .unwrap()
+        builder.operator(
+            join,
+            novarocks_type_contract::OperatorFunction::LessThan,
+            [x, y],
+        )
     });
     let residual = residual.map(|definition| {
         builder
@@ -1475,7 +1471,7 @@ pub(super) fn overflow_plan(at: Overflow) -> PhysicalPlan {
             },
         )
         .unwrap();
-    super::family_fixture::seal_no_call_units(&mut builder);
+    builder.seal_catalogue_units();
     let fragment = builder
         .finish_definition(
             join,
@@ -1488,13 +1484,7 @@ pub(super) fn overflow_plan(at: Overflow) -> PhysicalPlan {
         version(),
         &fixture_sources,
     )
-    .with_semantic_parameters(
-        SemanticParameters::try_new([(
-            ALLOW.id,
-            SemanticParameterValue::AllowThrowException(true),
-        )])
-        .unwrap(),
-    );
+    .with_semantic_parameters(SemanticParameters::default());
     plan.add_fragment(fragment).unwrap();
     plan.set_result_port(result_port(SINGLE, join, &output))
         .unwrap();
@@ -1522,17 +1512,20 @@ fn key_and_residual_row_errors_are_required_errors_of_their_own_roots() {
             ExchangeBindings::default(),
             None,
             1,
-            Arc::new(RuntimeState::for_local_execution(
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(crate::runtime::mem_tracker::MemTracker::new_root(
-                    "compiled join tests",
-                )),
-                Some(crate::runtime::execution_runtime::test_execution_runtime()),
-            )),
+            Arc::new(
+                RuntimeState::for_local_execution(
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(crate::runtime::mem_tracker::MemTracker::new_root(
+                        "compiled join tests",
+                    )),
+                    Some(crate::runtime::execution_runtime::test_execution_runtime()),
+                )
+                .with_test_query_memory(),
+            ),
             Arc::new(NoopTaskEventSink),
         )
         .expect("the join prepares its drivers");
@@ -3046,7 +3039,7 @@ fn b3_residual_gathers_only_original_referenced_columns_from_published_pages() {
         },
         None,
     ));
-    let runtime = RuntimeState::default();
+    let runtime = RuntimeState::default().with_test_query_memory();
     let error = runtime.error_state();
     let tracker = MemTracker::new_root("B3 real minimal residual projection");
     let factory = super::aggregate_fixture::runtime_construction_factory(
@@ -3271,25 +3264,13 @@ fn authored_naa_plan(
             let probe = builder
                 .unit(join)
                 .unwrap()
-                .add(None, int64(true), ExprKind::Value(l[1]))
+                .add(None, int64(true), ExprKind::input(l[1]))
                 .unwrap();
-            Some(
-                builder
-                    .unit(join)
-                    .unwrap()
-                    .add(
-                        None,
-                        FunctionValueType::new(DataType::Boolean, true),
-                        ExprKind::Binary {
-                            left: build,
-                            op: BinaryOperator::Gt,
-                            right: probe,
-                            decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                            allow_throw_exception: None,
-                        },
-                    )
-                    .unwrap(),
-            )
+            Some(builder.operator(
+                join,
+                novarocks_type_contract::OperatorFunction::GreaterThan,
+                [build, probe],
+            ))
         }
     };
     let eligibility = eligibility.map(|definition| {
@@ -3321,7 +3302,7 @@ fn authored_naa_plan(
             },
         )
         .unwrap();
-    super::family_fixture::seal_no_call_units(&mut builder);
+    builder.seal_catalogue_units();
     let fragment = builder
         .finish_definition(
             join,
@@ -3335,13 +3316,7 @@ fn authored_naa_plan(
         &fixture_sources,
     );
     if late_overflow {
-        plan = plan.with_semantic_parameters(
-            SemanticParameters::try_new([(
-                ALLOW.id,
-                SemanticParameterValue::AllowThrowException(true),
-            )])
-            .unwrap(),
-        );
+        plan = plan.with_semantic_parameters(SemanticParameters::default());
     }
     plan.add_fragment(fragment).unwrap();
     plan.set_result_port(result_port(SINGLE, join, &l)).unwrap();
@@ -3522,17 +3497,20 @@ fn b3_naa_required_eligibility_error_keeps_sparse_original_pair_row_after_earlie
         ExchangeBindings::default(),
         None,
         1,
-        Arc::new(RuntimeState::for_local_execution(
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(crate::runtime::mem_tracker::MemTracker::new_root(
-                "NAA original sparse E row",
-            )),
-            Some(crate::runtime::execution_runtime::test_execution_runtime()),
-        )),
+        Arc::new(
+            RuntimeState::for_local_execution(
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(crate::runtime::mem_tracker::MemTracker::new_root(
+                    "NAA original sparse E row",
+                )),
+                Some(crate::runtime::execution_runtime::test_execution_runtime()),
+            )
+            .with_test_query_memory(),
+        ),
         Arc::new(NoopTaskEventSink),
     )
     .unwrap();
@@ -3616,7 +3594,14 @@ fn nested_loop_left_mark_preserves_a_late_required_error_after_true() {
     let mut rhs = vec![(None, Some(0)); 530];
     rhs.push((None, Some(1)));
     let spec = Spec::nested(JoinKind::LeftMark, true);
-    let plan = single_plan_with_predicate(spec, &[(None, Some(10))], &rhs, 1, true);
+    let plan = single_plan_with_predicate(
+        spec,
+        &[(None, Some(10))],
+        &rhs,
+        1,
+        true,
+        novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit,
+    );
     let mut packages = packages(&plan);
     let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
     let output = ResultSinkBuffer::new();
@@ -3628,15 +3613,18 @@ fn nested_loop_left_mark_preserves_a_late_required_error_after_true() {
         ExchangeBindings::default(),
         None,
         1,
-        Arc::new(RuntimeState::for_local_execution(
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(tracker.clone()),
-            Some(crate::runtime::execution_runtime::test_execution_runtime()),
-        )),
+        Arc::new(
+            RuntimeState::for_local_execution(
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(tracker.clone()),
+                Some(crate::runtime::execution_runtime::test_execution_runtime()),
+            )
+            .with_test_query_memory(),
+        ),
         Arc::new(NoopTaskEventSink),
     )
     .unwrap();
@@ -3728,12 +3716,12 @@ fn hash_left_mark_preserves_probe_occurrences_and_reuses_null_aware_key_facts() 
         let probe = builder
             .unit(join)
             .unwrap()
-            .add(None, key_type.clone(), ExprKind::Value(l))
+            .add(None, key_type.clone(), ExprKind::input(l))
             .unwrap();
         let build = builder
             .unit(join)
             .unwrap()
-            .add(None, key_type.clone(), ExprKind::Value(r))
+            .add(None, key_type.clone(), ExprKind::input(r))
             .unwrap();
         let probe = builder
             .unit(join)
@@ -3775,7 +3763,7 @@ fn hash_left_mark_preserves_probe_occurrences_and_reuses_null_aware_key_facts() 
                 },
             )
             .unwrap();
-        super::family_fixture::seal_no_call_units(&mut builder);
+        builder.seal_catalogue_units();
         let fragment = builder
             .finish_definition(
                 join,

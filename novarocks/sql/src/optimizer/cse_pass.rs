@@ -27,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 use arrow::datatypes::DataType;
 
 use crate::column_id::{ColumnId, ColumnRefFactory};
-use crate::common::OutputColumn;
+use crate::common::{BooleanOp, OutputColumn};
 use crate::compiler::SqlCompileError;
 use crate::optimizer::cost::{CostInput, CostOptions, broadcast_decision, compute_cost_estimate};
 use crate::optimizer::operator::{Operator, ScalarProjectItem};
@@ -37,7 +37,10 @@ use crate::optimizer::property::PhysicalPropertySet;
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
 use crate::optimizer::scalar_expr;
 use crate::optimizer::statistics::Statistics;
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_type_contract::{CompilePhase, EvaluationDemand, PureCompileControl};
+
+mod use_sites;
+use use_sites::{UseRoot, UseSites, boolean_connective};
 
 /// Stable rule name for `SET disable_optimizer_rules`.
 pub(crate) const CSE_RULE: &str = "CommonSubexpressionReuse";
@@ -141,11 +144,11 @@ fn rewrite_node(
 
 fn child_ids(scalars: &ScalarArena, id: ScalarId) -> Vec<ScalarId> {
     match scalars.node(id) {
-        ScalarNode::BinaryOp { left, right, .. } => vec![*left, *right],
-        ScalarNode::UnaryOp { child, .. }
-        | ScalarNode::Cast { child, .. }
+        // Nothing inside this activation may be hoisted by this traversal.
+        ScalarNode::Let { .. } => Vec::new(),
+        ScalarNode::BooleanConnective { left, right, .. } => vec![*left, *right],
+        ScalarNode::Cast { child, .. }
         | ScalarNode::IsNull { child, .. }
-        | ScalarNode::IsTruthValue { child, .. }
         | ScalarNode::Nested(child) => vec![*child],
         ScalarNode::FunctionCall { args, .. } => args.clone(),
         ScalarNode::AggregateCall {
@@ -161,16 +164,6 @@ fn child_ids(scalars: &ScalarArena, id: ScalarId) -> Vec<ScalarId> {
             children.extend(*filter);
             children
         }
-        ScalarNode::InList { child, list, .. } => {
-            let mut children = Vec::with_capacity(1 + list.len());
-            children.push(*child);
-            children.extend(list.iter().copied());
-            children
-        }
-        ScalarNode::Between {
-            child, low, high, ..
-        } => vec![*child, *low, *high],
-        ScalarNode::Like { child, pattern, .. } => vec![*child, *pattern],
         ScalarNode::Case {
             operand,
             when_then,
@@ -189,29 +182,11 @@ fn child_ids(scalars: &ScalarArena, id: ScalarId) -> Vec<ScalarId> {
         ScalarNode::ColumnRef(_)
         | ScalarNode::Literal(_)
         | ScalarNode::Constant(_)
+        | ScalarNode::LocalValue(_)
         | ScalarNode::LambdaParamRef { .. }
         | ScalarNode::WindowCall { .. }
         | ScalarNode::Lambda { .. }
         | ScalarNode::LambdaFunction { .. } => Vec::new(),
-    }
-}
-
-fn count_subexprs(scalars: &ScalarArena, roots: &[ScalarId]) -> HashMap<ScalarId, usize> {
-    let mut counts = HashMap::new();
-    for &root in roots {
-        count_subexprs_inner(scalars, root, &mut counts);
-    }
-    counts
-}
-
-fn count_subexprs_inner(
-    scalars: &ScalarArena,
-    id: ScalarId,
-    counts: &mut HashMap<ScalarId, usize>,
-) {
-    *counts.entry(id).or_default() += 1;
-    for child in child_ids(scalars, id) {
-        count_subexprs_inner(scalars, child, counts);
     }
 }
 
@@ -223,31 +198,22 @@ fn subtree_size(scalars: &ScalarArena, id: ScalarId) -> usize {
 }
 
 fn eligible(scalars: &ScalarArena, id: ScalarId) -> bool {
-    if scalar_expr::can_fail(scalars, id) {
+    if !scalars.effects(id).can_share() {
         return false;
     }
     match scalars.node(id) {
-        ScalarNode::ColumnRef(_)
+        ScalarNode::Let { .. }
+        | ScalarNode::ColumnRef(_)
         | ScalarNode::Literal(_)
         | ScalarNode::Constant(_)
+        | ScalarNode::LocalValue(_)
         | ScalarNode::LambdaParamRef { .. }
         | ScalarNode::WindowCall { .. }
         | ScalarNode::Lambda { .. }
         | ScalarNode::LambdaFunction { .. } => false,
-        ScalarNode::Cast { child, .. } => {
-            !matches!(scalars.node(*child), ScalarNode::ColumnRef(_))
-                && !scalar_expr::contains_non_deterministic_function(scalars, id)
-        }
-        _ => !scalar_expr::contains_non_deterministic_function(scalars, id),
+        ScalarNode::Cast { child, .. } => !matches!(scalars.node(*child), ScalarNode::ColumnRef(_)),
+        _ => true,
     }
-}
-
-fn cse_semantic_guard_ids(scalars: &ScalarArena, roots: &[ScalarId]) -> HashSet<ScalarId> {
-    let mut guards = HashSet::new();
-    for &root in roots {
-        collect_cse_semantic_guard_ids(scalars, root, &mut guards);
-    }
-    guards
 }
 
 fn is_complex_data_type(data_type: &DataType) -> bool {
@@ -257,16 +223,37 @@ fn is_complex_data_type(data_type: &DataType) -> bool {
     )
 }
 
+fn guard_subtree(scalars: &ScalarArena, id: ScalarId, guards: &mut HashSet<ScalarId>) {
+    if guards.insert(id) {
+        for child in child_ids(scalars, id) {
+            guard_subtree(scalars, child, guards);
+        }
+    }
+}
+
 fn collect_cse_semantic_guard_ids(
     scalars: &ScalarArena,
     id: ScalarId,
     guards: &mut HashSet<ScalarId>,
 ) {
-    if let ScalarNode::InList { child, .. } = scalars.node(id)
-        && is_complex_data_type(scalars.data_type(*child))
-        && !scalar_contains_column_ref(scalars, *child)
+    use crate::common::BooleanOp::{ExpandedConjunction, ExpandedNegatedConjunction};
+
+    if let ScalarNode::BooleanConnective {
+        op: ExpandedConjunction | ExpandedNegatedConjunction,
+        left,
+        right,
+    } = scalars.node(id)
     {
-        guard_subtree(scalars, *child, guards);
+        // The generated comparison calls and their conjunction occupy one
+        // source control position. Keep that shape even when one comparison
+        // also appears independently in this operator.
+        guards.extend([id, *left, *right]);
+    }
+    if let Some((probe, _)) = crate::common::binary_operator::scalar_in_list(scalars, id)
+        && is_complex_data_type(scalars.data_type(probe))
+        && !scalar_contains_column_ref(scalars, probe)
+    {
+        guard_subtree(scalars, probe, guards);
     }
     for child in child_ids(scalars, id) {
         collect_cse_semantic_guard_ids(scalars, child, guards);
@@ -282,61 +269,15 @@ fn scalar_contains_column_ref(scalars: &ScalarArena, id: ScalarId) -> bool {
     }
 }
 
-fn guard_subtree(scalars: &ScalarArena, id: ScalarId, guards: &mut HashSet<ScalarId>) {
-    if !guards.insert(id) {
-        return;
-    }
-    for child in child_ids(scalars, id) {
-        guard_subtree(scalars, child, guards);
-    }
-}
-
-fn first_seen_order(scalars: &ScalarArena, roots: &[ScalarId]) -> HashMap<ScalarId, usize> {
-    let mut order = HashMap::new();
-    let mut next = 0;
-    for &root in roots {
-        record_first_seen(scalars, root, &mut order, &mut next);
-    }
-    order
-}
-
+#[cfg(test)]
 fn pick_commons(scalars: &ScalarArena, roots: &[ScalarId]) -> Vec<ScalarId> {
-    let counts = count_subexprs(scalars, roots);
-    let first_seen = first_seen_order(scalars, roots);
-    let semantic_guards = cse_semantic_guard_ids(scalars, roots);
-    let mut candidates = counts
-        .into_iter()
-        .filter_map(|(id, count)| {
-            if count >= 2 && !semantic_guards.contains(&id) && eligible(scalars, id) {
-                Some(id)
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
-    candidates.sort_by_key(|&id| {
-        (
-            subtree_size(scalars, id),
-            first_seen.get(&id).copied().unwrap_or(usize::MAX),
-        )
-    });
-    candidates
-}
-
-fn record_first_seen(
-    scalars: &ScalarArena,
-    id: ScalarId,
-    order: &mut HashMap<ScalarId, usize>,
-    next: &mut usize,
-) {
-    if order.contains_key(&id) {
-        return;
-    }
-    order.insert(id, *next);
-    *next += 1;
-    for child in child_ids(scalars, id) {
-        record_first_seen(scalars, child, order, next);
-    }
+    UseSites::inspect(
+        scalars,
+        roots.iter().copied().map(UseRoot::value),
+        crate::optimizer::test_optimizer_control(),
+    )
+    .expect("test CSE roots have valid control")
+    .candidates(scalars)
 }
 
 fn collect_column_refs(
@@ -363,14 +304,17 @@ fn collect_column_refs_inner(
                 refs.push((*column_id, scalars.value_type(id).clone()));
             }
         }
-        ScalarNode::BinaryOp { left, right, .. } => {
+        ScalarNode::BooleanConnective { left, right, .. }
+        | ScalarNode::Let {
+            initializer: left,
+            body: right,
+            ..
+        } => {
             collect_column_refs_inner(scalars, *left, seen, refs);
             collect_column_refs_inner(scalars, *right, seen, refs);
         }
-        ScalarNode::UnaryOp { child, .. }
-        | ScalarNode::Cast { child, .. }
+        ScalarNode::Cast { child, .. }
         | ScalarNode::IsNull { child, .. }
-        | ScalarNode::IsTruthValue { child, .. }
         | ScalarNode::Nested(child) => collect_column_refs_inner(scalars, *child, seen, refs),
         ScalarNode::FunctionCall { args, .. } => {
             for &arg in args {
@@ -392,23 +336,6 @@ fn collect_column_refs_inner(
             for key in order_by {
                 collect_column_refs_inner(scalars, key.expr, seen, refs);
             }
-        }
-        ScalarNode::InList { child, list, .. } => {
-            collect_column_refs_inner(scalars, *child, seen, refs);
-            for &item in list {
-                collect_column_refs_inner(scalars, item, seen, refs);
-            }
-        }
-        ScalarNode::Between {
-            child, low, high, ..
-        } => {
-            collect_column_refs_inner(scalars, *child, seen, refs);
-            collect_column_refs_inner(scalars, *low, seen, refs);
-            collect_column_refs_inner(scalars, *high, seen, refs);
-        }
-        ScalarNode::Like { child, pattern, .. } => {
-            collect_column_refs_inner(scalars, *child, seen, refs);
-            collect_column_refs_inner(scalars, *pattern, seen, refs);
         }
         ScalarNode::Case {
             operand,
@@ -446,175 +373,115 @@ fn collect_column_refs_inner(
         ScalarNode::LambdaFunction { body, .. } | ScalarNode::Lambda { body, .. } => {
             collect_column_refs_inner(scalars, *body, seen, refs);
         }
-        ScalarNode::Literal(_) | ScalarNode::Constant(_) | ScalarNode::LambdaParamRef { .. } => {}
+        ScalarNode::Literal(_)
+        | ScalarNode::Constant(_)
+        | ScalarNode::LambdaParamRef { .. }
+        | ScalarNode::LocalValue(_) => {}
     }
 }
 
-fn substitute(
-    scalars: &mut ScalarArena,
-    id: ScalarId,
-    subst: &HashMap<ScalarId, ScalarId>,
-    control: &dyn PureCompileControl,
-) -> Result<ScalarId, SqlCompileError> {
-    control.checkpoint(CompilePhase::Validate, 0)?;
-    if let Some(&replacement) = subst.get(&id) {
-        return Ok(replacement);
+struct Substitution<'a> {
+    replacements: &'a HashMap<ScalarId, ScalarId>,
+    unchanged_arguments: &'a HashSet<ScalarId>,
+    control: &'a dyn PureCompileControl,
+}
+
+impl Substitution<'_> {
+    fn apply(&self, scalars: &mut ScalarArena, id: ScalarId) -> Result<ScalarId, SqlCompileError> {
+        self.apply_below(scalars, id, None)
     }
 
-    let node = scalars.node(id).clone();
-    let value_type = scalars.value_type(id).clone();
-    let rewritten = match node {
-        ScalarNode::BinaryOp {
-            op,
-            left,
-            right,
-            decimal_overflow_policy,
-        } => ScalarNode::BinaryOp {
-            op,
-            left: substitute(scalars, left, subst, control)?,
-            right: substitute(scalars, right, subst, control)?,
-            decimal_overflow_policy,
-        },
-        ScalarNode::UnaryOp { op, child } => ScalarNode::UnaryOp {
-            op,
-            child: substitute(scalars, child, subst, control)?,
-        },
-        ScalarNode::FunctionCall {
-            name,
-            args,
-            distinct,
-            binding,
-            volatility,
-        } => ScalarNode::FunctionCall {
-            name,
-            args: args
-                .into_iter()
-                .map(|arg| substitute(scalars, arg, subst, control))
-                .collect::<Result<Vec<_>, SqlCompileError>>()?,
-            distinct,
-            binding,
-            volatility,
-        },
-        ScalarNode::AggregateCall {
-            occurrence,
-            filter,
-            name,
-            args,
-            distinct,
-            order_by,
-            resolved,
-        } => ScalarNode::AggregateCall {
-            occurrence,
-            filter: filter
-                .map(|id| substitute(scalars, id, subst, control))
-                .transpose()?,
-            name,
-            args: args
-                .into_iter()
-                .map(|arg| substitute(scalars, arg, subst, control))
-                .collect::<Result<Vec<_>, SqlCompileError>>()?,
-            distinct,
-            order_by: order_by
-                .into_iter()
-                .map(|mut key| {
-                    key.expr = substitute(scalars, key.expr, subst, control)?;
-                    Ok(key)
-                })
-                .collect::<Result<Vec<_>, SqlCompileError>>()?,
-            resolved,
-        },
-        ScalarNode::Cast {
-            cast_mode,
-            child,
-            target,
-            decimal_overflow_policy,
-        } => ScalarNode::Cast {
-            cast_mode,
-            child: substitute(scalars, child, subst, control)?,
-            target,
-            decimal_overflow_policy,
-        },
-        ScalarNode::IsNull { child, negated } => ScalarNode::IsNull {
-            child: substitute(scalars, child, subst, control)?,
-            negated,
-        },
-        ScalarNode::InList {
-            child,
-            list,
-            negated,
-        } => ScalarNode::InList {
-            child: substitute(scalars, child, subst, control)?,
-            list: list
-                .into_iter()
-                .map(|item| substitute(scalars, item, subst, control))
-                .collect::<Result<Vec<_>, SqlCompileError>>()?,
-            negated,
-        },
-        ScalarNode::Between {
-            child,
-            low,
-            high,
-            negated,
-        } => ScalarNode::Between {
-            child: substitute(scalars, child, subst, control)?,
-            low: substitute(scalars, low, subst, control)?,
-            high: substitute(scalars, high, subst, control)?,
-            negated,
-        },
-        ScalarNode::Like {
-            child,
-            pattern,
-            negated,
-        } => ScalarNode::Like {
-            child: substitute(scalars, child, subst, control)?,
-            pattern: substitute(scalars, pattern, subst, control)?,
-            negated,
-        },
-        ScalarNode::Case {
-            ieee_float_equality,
-            operand,
-            when_then,
-            else_expr,
-        } => ScalarNode::Case {
-            ieee_float_equality,
-            operand: operand
-                .map(|operand| substitute(scalars, operand, subst, control))
-                .transpose()?,
-            when_then: when_then
-                .into_iter()
-                .map(|(when, then)| {
-                    Ok((
-                        substitute(scalars, when, subst, control)?,
-                        substitute(scalars, then, subst, control)?,
-                    ))
-                })
-                .collect::<Result<Vec<_>, SqlCompileError>>()?,
-            else_expr: else_expr
-                .map(|else_expr| substitute(scalars, else_expr, subst, control))
-                .transpose()?,
-        },
-        ScalarNode::IsTruthValue {
-            child,
-            value,
-            negated,
-        } => ScalarNode::IsTruthValue {
-            child: substitute(scalars, child, subst, control)?,
-            value,
-            negated,
-        },
-        ScalarNode::Nested(child) => {
-            ScalarNode::Nested(substitute(scalars, child, subst, control)?)
+    #[recursive::recursive]
+    fn apply_below(
+        &self,
+        scalars: &mut ScalarArena,
+        id: ScalarId,
+        flattened_by: Option<BooleanOp>,
+    ) -> Result<ScalarId, SqlCompileError> {
+        self.control.checkpoint(CompilePhase::Validate, 0)?;
+        let node = scalars.node(id);
+        let connective = boolean_connective(node);
+        let flattened = connective.is_some() && connective == flattened_by;
+        if !flattened && let Some(&replacement) = self.replacements.get(&id) {
+            return Ok(replacement);
         }
-        ScalarNode::ColumnRef(_)
-        | ScalarNode::Literal(_)
-        | ScalarNode::Constant(_)
-        | ScalarNode::LambdaParamRef { .. }
-        | ScalarNode::WindowCall { .. }
-        | ScalarNode::Lambda { .. }
-        | ScalarNode::LambdaFunction { .. } => return Ok(id),
-    };
+        if self.unchanged_arguments.contains(&id) {
+            return Ok(id);
+        }
+        let node = node.clone();
+        let value_type = scalars.value_type(id).clone();
+        let rewritten = match node {
+            ScalarNode::BooleanConnective { op, left, right } => ScalarNode::BooleanConnective {
+                op,
+                left: self.apply_below(scalars, left, connective)?,
+                right: self.apply_below(scalars, right, connective)?,
+            },
+            ScalarNode::FunctionCall {
+                name,
+                args,
+                distinct,
+                binding,
+                volatility,
+            } => ScalarNode::FunctionCall {
+                name,
+                args: args
+                    .into_iter()
+                    .map(|arg| self.apply(scalars, arg))
+                    .collect::<Result<Vec<_>, SqlCompileError>>()?,
+                distinct,
+                binding,
+                volatility,
+            },
+            ScalarNode::Cast {
+                cast_mode,
+                child,
+                target,
+                decimal_overflow_policy,
+            } => ScalarNode::Cast {
+                cast_mode,
+                child: self.apply(scalars, child)?,
+                target,
+                decimal_overflow_policy,
+            },
+            ScalarNode::IsNull { child, negated } => ScalarNode::IsNull {
+                child: self.apply(scalars, child)?,
+                negated,
+            },
+            ScalarNode::Case {
+                ieee_float_equality,
+                operand,
+                when_then,
+                else_expr,
+            } => ScalarNode::Case {
+                ieee_float_equality,
+                operand: operand
+                    .map(|operand| self.apply(scalars, operand))
+                    .transpose()?,
+                when_then: when_then
+                    .into_iter()
+                    .map(|(when, then)| {
+                        Ok((self.apply(scalars, when)?, self.apply(scalars, then)?))
+                    })
+                    .collect::<Result<Vec<_>, SqlCompileError>>()?,
+                else_expr: else_expr
+                    .map(|else_expr| self.apply(scalars, else_expr))
+                    .transpose()?,
+            },
+            ScalarNode::Nested(child) => ScalarNode::Nested(self.apply(scalars, child)?),
+            ScalarNode::Let { .. }
+            | ScalarNode::ColumnRef(_)
+            | ScalarNode::Literal(_)
+            | ScalarNode::Constant(_)
+            | ScalarNode::LocalValue(_)
+            | ScalarNode::LambdaParamRef { .. }
+            | ScalarNode::AggregateCall { .. }
+            | ScalarNode::WindowCall { .. }
+            | ScalarNode::Lambda { .. }
+            | ScalarNode::LambdaFunction { .. } => return Ok(id),
+        };
 
-    scalars.intern_observed(rewritten, value_type, control)
+        scalars.intern_observed(rewritten, value_type, self.control)
+    }
 }
 
 fn build_commons(
@@ -834,19 +701,81 @@ fn available_output_ids(node: &OptimizedOperatorNode) -> HashSet<ColumnId> {
     }
 }
 
-fn prelude_binds_to_outputs(
+/// Compare every original value reference with the actual target inputs,
+/// including multiple references to one column with different declarations.
+fn binds_to_input(
     scalars: &ScalarArena,
-    prelude: &[ScalarProjectItem],
-    output_columns: &[OutputColumn],
+    root: ScalarId,
+    input: &OptimizedOperatorNode,
+    visible: &HashSet<ColumnId>,
+    passthrough: Option<&crate::optimizer::operator::ProjectOp>,
 ) -> bool {
-    let available = output_columns
-        .iter()
-        .map(|column| column.column_id)
-        .collect::<HashSet<_>>();
-    let roots = prelude.iter().map(|item| item.expr).collect::<Vec<_>>();
-    collect_column_refs(scalars, &roots)
+    fn all_columns(
+        scalars: &ScalarArena,
+        id: ScalarId,
+        visit: &impl Fn(ScalarId, ColumnId) -> bool,
+    ) -> bool {
+        let dependencies = match scalars.node(id) {
+            ScalarNode::ColumnRef(column) => return visit(id, *column),
+            ScalarNode::AggregateCall { .. }
+            | ScalarNode::WindowCall { .. }
+            | ScalarNode::LambdaParamRef { .. }
+            | ScalarNode::Lambda { .. }
+            | ScalarNode::LambdaFunction { .. } => return false,
+            _ => child_ids(scalars, id),
+        };
+        dependencies
+            .into_iter()
+            .all(|child| all_columns(scalars, child, visit))
+    }
+
+    all_columns(scalars, root, &|id, column| {
+        if column == ColumnId::UNSET || !visible.contains(&column) {
+            return false;
+        }
+        let mut inputs = input
+            .output_columns
+            .iter()
+            .filter(|item| item.column_id == column);
+        let input_type = if let Some(item) = inputs.next() {
+            if inputs.next().is_some() {
+                return false;
+            }
+            &item.value_type
+        } else {
+            return repeat_virtual_output_columns(input)
+                .iter()
+                .find(|item| item.column_id == column)
+                .is_some_and(|item| {
+                    passthrough.is_none() && &item.value_type == scalars.value_type(id)
+                });
+        };
+        if input_type != scalars.value_type(id) {
+            return false;
+        }
+
+        passthrough.is_none_or(|project| {
+            let mut items = project.items.iter().filter(|item| item.output_column_id == column);
+            items.next().is_some_and(|item| {
+                items.next().is_none()
+                    && matches!(scalars.node(item.expr), ScalarNode::ColumnRef(source) if *source == column)
+                    && scalars.value_type(item.expr) == input_type
+            })
+        })
+    })
+}
+
+fn candidates_for_input(
+    scalars: &ScalarArena,
+    sites: &UseSites,
+    input: &OptimizedOperatorNode,
+) -> Vec<ScalarId> {
+    let visible = available_output_ids(input);
+    sites
+        .candidates(scalars)
         .into_iter()
-        .all(|(column_id, _)| available.contains(&column_id))
+        .filter(|&common| binds_to_input(scalars, common, input, &visible, None))
+        .collect()
 }
 
 fn synthetic_project_explain_stats(
@@ -996,9 +925,12 @@ fn insert_or_reuse_project_below(
         return Ok(());
     }
 
-    let can_reuse_project = match &child.op {
-        Operator::PhysicalProject(_) if child.children.len() == 1 => {
-            prelude_binds_to_outputs(scalars, &prelude, &child.children[0].output_columns)
+    let can_reuse_project = match (&child.op, child.children.as_slice()) {
+        (Operator::PhysicalProject(project), [input]) => {
+            let visible = available_output_ids(input);
+            prelude
+                .iter()
+                .all(|item| binds_to_input(scalars, item.expr, input, &visible, Some(project)))
         }
         _ => false,
     };
@@ -1059,20 +991,26 @@ fn rewrite_project(
         .iter()
         .map(|item| item.expr)
         .collect::<Vec<_>>();
-    let commons = pick_commons(scalars, &roots);
-    if commons.is_empty() {
+    let [child] = node.children.as_slice() else {
         return Ok(());
-    }
-    if node.children.len() != 1 {
+    };
+    let sites = UseSites::inspect(scalars, roots.iter().copied().map(UseRoot::value), control)?;
+    let commons = candidates_for_input(scalars, &sites, child);
+    if commons.is_empty() {
         return Ok(());
     }
 
     let (prelude, subst) = build_commons(scalars, factory, &commons, control)?;
+    let substitution = Substitution {
+        replacements: &subst,
+        unchanged_arguments: sites.unchanged_call_arguments(),
+        control,
+    };
     let Operator::PhysicalProject(project) = &mut node.op else {
         unreachable!("checked project operator above");
     };
     for item in &mut project.items {
-        item.expr = substitute(scalars, item.expr, &subst, control)?;
+        item.expr = substitution.apply(scalars, item.expr)?;
     }
 
     let input_refs = collect_column_refs(scalars, &roots);
@@ -1168,20 +1106,29 @@ fn rewrite_filter(
     let Operator::PhysicalFilter(filter) = &node.op else {
         return Ok(());
     };
-    let roots = [filter.predicate];
-    let commons = pick_commons(scalars, &roots);
-    if commons.is_empty() {
+    let [child] = node.children.as_slice() else {
         return Ok(());
-    }
-    if node.children.len() != 1 {
+    };
+    let sites = UseSites::inspect(
+        scalars,
+        [UseRoot::new(filter.predicate, EvaluationDemand::TruthOnly)],
+        control,
+    )?;
+    let commons = candidates_for_input(scalars, &sites, child);
+    if commons.is_empty() {
         return Ok(());
     }
 
     let (prelude, subst) = build_commons(scalars, factory, &commons, control)?;
+    let substitution = Substitution {
+        replacements: &subst,
+        unchanged_arguments: sites.unchanged_call_arguments(),
+        control,
+    };
     let Operator::PhysicalFilter(filter) = &mut node.op else {
         unreachable!("checked filter operator above");
     };
-    filter.predicate = substitute(scalars, filter.predicate, &subst, control)?;
+    filter.predicate = substitution.apply(scalars, filter.predicate)?;
     insert_or_reuse_project_below(
         &mut node.children[0],
         prelude,
@@ -1217,17 +1164,23 @@ fn rewrite_aggregate(
         roots.extend(spec.source.arguments().iter().copied());
         roots.extend(spec.source.order_by().iter().map(|key| key.expr));
     }
-    let commons = pick_commons(scalars, &roots);
+    let sites = UseSites::inspect(scalars, roots.into_iter().map(UseRoot::value), control)?;
+    let commons = candidates_for_input(scalars, &sites, &node.children[0]);
     if commons.is_empty() {
         return Ok(());
     }
 
     let (prelude, subst) = build_commons(scalars, factory, &commons, control)?;
+    let substitution = Substitution {
+        replacements: &subst,
+        unchanged_arguments: sites.unchanged_call_arguments(),
+        control,
+    };
     let Operator::PhysicalHashAggregate(aggregate) = &mut node.op else {
         unreachable!("checked aggregate operator above");
     };
     for group_by in &mut aggregate.group_by {
-        *group_by = substitute(scalars, *group_by, &subst, control)?;
+        *group_by = substitution.apply(scalars, *group_by)?;
     }
     let is_merge = aggregate.is_merge.clone();
     for (index, spec) in aggregate.aggregates.iter_mut().enumerate() {
@@ -1236,10 +1189,10 @@ fn rewrite_aggregate(
         }
         spec.source.rewrite_channels(|arguments, order_by| {
             for arg in arguments {
-                *arg = substitute(scalars, *arg, &subst, control)?;
+                *arg = substitution.apply(scalars, *arg)?;
             }
             for key in order_by {
-                key.expr = substitute(scalars, key.expr, &subst, control)?;
+                key.expr = substitution.apply(scalars, key.expr)?;
             }
             Ok::<_, SqlCompileError>(())
         })?;
@@ -1266,9 +1219,27 @@ fn rewrite_join(
     if node.children.len() != 2 {
         return Ok(());
     }
-    let condition = match &node.op {
-        Operator::PhysicalHashJoin(join) => *join.condition.residual(),
-        Operator::PhysicalNestLoopJoin(join) => join.condition,
+    let (condition, demand) = match &node.op {
+        Operator::PhysicalHashJoin(join) => (
+            *join.condition.residual(),
+            if join.condition.is_null_aware() {
+                EvaluationDemand::Value
+            } else {
+                EvaluationDemand::TruthOnly
+            },
+        ),
+        Operator::PhysicalNestLoopJoin(join) => (
+            join.condition,
+            if matches!(
+                join.join_type,
+                crate::common::JoinKind::NullAwareLeftAnti
+                    | crate::common::JoinKind::LeftMark { .. }
+            ) {
+                EvaluationDemand::Value
+            } else {
+                EvaluationDemand::TruthOnly
+            },
+        ),
         _ => return Ok(()),
     };
     let Some(condition) = condition else {
@@ -1277,7 +1248,10 @@ fn rewrite_join(
 
     let left_columns = output_column_set(&node.children[0]);
     let right_columns = output_column_set(&node.children[1]);
-    let commons = pick_commons(scalars, &[condition]);
+    let sites = UseSites::inspect(scalars, [UseRoot::new(condition, demand)], control)?;
+    let commons = sites.candidates(scalars);
+    let left_visible = available_output_ids(&node.children[0]);
+    let right_visible = available_output_ids(&node.children[1]);
     let mut left_commons = Vec::new();
     let mut right_commons = Vec::new();
     for common in commons {
@@ -1285,8 +1259,16 @@ fn rewrite_join(
             side_subset(scalars, common, &left_columns),
             side_subset(scalars, common, &right_columns),
         ) {
-            (true, false) => left_commons.push(common),
-            (false, true) => right_commons.push(common),
+            (true, false)
+                if binds_to_input(scalars, common, &node.children[0], &left_visible, None) =>
+            {
+                left_commons.push(common)
+            }
+            (false, true)
+                if binds_to_input(scalars, common, &node.children[1], &right_visible, None) =>
+            {
+                right_commons.push(common)
+            }
             _ => {}
         }
     }
@@ -1317,7 +1299,13 @@ fn rewrite_join(
             control,
         )?;
     }
-    let new_condition = substitute(scalars, condition, &subst, control)?;
+
+    let substitution = Substitution {
+        replacements: &subst,
+        unchanged_arguments: sites.unchanged_call_arguments(),
+        control,
+    };
+    let new_condition = substitution.apply(scalars, condition)?;
     match &mut node.op {
         Operator::PhysicalHashJoin(join) => *join.condition.residual_mut() = Some(new_condition),
         Operator::PhysicalNestLoopJoin(join) => join.condition = Some(new_condition),
@@ -1343,20 +1331,26 @@ fn rewrite_sort(
     };
     let mut roots = sort.items.iter().map(|key| key.expr).collect::<Vec<_>>();
     roots.extend(sort.analytic_partition_exprs.iter().copied());
-    let commons = pick_commons(scalars, &roots);
+    let sites = UseSites::inspect(scalars, roots.into_iter().map(UseRoot::value), control)?;
+    let commons = candidates_for_input(scalars, &sites, &node.children[0]);
     if commons.is_empty() {
         return Ok(());
     }
 
     let (prelude, subst) = build_commons(scalars, factory, &commons, control)?;
+    let substitution = Substitution {
+        replacements: &subst,
+        unchanged_arguments: sites.unchanged_call_arguments(),
+        control,
+    };
     let Operator::PhysicalSort(sort) = &mut node.op else {
         unreachable!("checked sort operator above");
     };
     for key in &mut sort.items {
-        key.expr = substitute(scalars, key.expr, &subst, control)?;
+        key.expr = substitution.apply(scalars, key.expr)?;
     }
     for expr in &mut sort.analytic_partition_exprs {
-        *expr = substitute(scalars, *expr, &subst, control)?;
+        *expr = substitution.apply(scalars, *expr)?;
     }
     insert_or_reuse_project_below(
         &mut node.children[0],
@@ -1384,17 +1378,23 @@ fn rewrite_topn(
         return Ok(());
     };
     let roots = topn.items.iter().map(|key| key.expr).collect::<Vec<_>>();
-    let commons = pick_commons(scalars, &roots);
+    let sites = UseSites::inspect(scalars, roots.into_iter().map(UseRoot::value), control)?;
+    let commons = candidates_for_input(scalars, &sites, &node.children[0]);
     if commons.is_empty() {
         return Ok(());
     }
 
     let (prelude, subst) = build_commons(scalars, factory, &commons, control)?;
+    let substitution = Substitution {
+        replacements: &subst,
+        unchanged_arguments: sites.unchanged_call_arguments(),
+        control,
+    };
     let Operator::PhysicalTopN(topn) = &mut node.op else {
         unreachable!("checked topn operator above");
     };
     for key in &mut topn.items {
-        key.expr = substitute(scalars, key.expr, &subst, control)?;
+        key.expr = substitution.apply(scalars, key.expr)?;
     }
     insert_or_reuse_project_below(
         &mut node.children[0],
@@ -1427,24 +1427,30 @@ fn rewrite_window(
         roots.extend(spec.partition_by.iter().copied());
         roots.extend(spec.order_by.iter().map(|key| key.expr));
     }
-    let commons = pick_commons(scalars, &roots);
+    let sites = UseSites::inspect(scalars, roots.into_iter().map(UseRoot::value), control)?;
+    let commons = candidates_for_input(scalars, &sites, &node.children[0]);
     if commons.is_empty() {
         return Ok(());
     }
 
     let (prelude, subst) = build_commons(scalars, factory, &commons, control)?;
+    let substitution = Substitution {
+        replacements: &subst,
+        unchanged_arguments: sites.unchanged_call_arguments(),
+        control,
+    };
     let Operator::PhysicalWindow(window) = &mut node.op else {
         unreachable!("checked window operator above");
     };
     for spec in &mut window.window_exprs {
         for arg in &mut spec.args {
-            *arg = substitute(scalars, *arg, &subst, control)?;
+            *arg = substitution.apply(scalars, *arg)?;
         }
         for partition in &mut spec.partition_by {
-            *partition = substitute(scalars, *partition, &subst, control)?;
+            *partition = substitution.apply(scalars, *partition)?;
         }
         for key in &mut spec.order_by {
-            key.expr = substitute(scalars, key.expr, &subst, control)?;
+            key.expr = substitution.apply(scalars, key.expr)?;
         }
     }
     insert_or_reuse_project_below(
@@ -1474,30 +1480,40 @@ fn rewrite_change_event_expand(
     };
     let mut roots = Vec::new();
     for event in &expand.events {
-        roots.extend(event.predicate);
+        roots.extend(
+            event
+                .predicate
+                .map(|expr| UseRoot::new(expr, EvaluationDemand::TruthOnly)),
+        );
         roots.extend(
             event
                 .assignments
                 .iter()
-                .filter_map(|assignment| assignment.expr),
+                .filter_map(|assignment| assignment.expr.map(UseRoot::selected_value)),
         );
     }
-    let commons = pick_commons(scalars, &roots);
+    let sites = UseSites::inspect(scalars, roots, control)?;
+    let commons = candidates_for_input(scalars, &sites, &node.children[0]);
     if commons.is_empty() {
         return Ok(());
     }
 
     let (prelude, subst) = build_commons(scalars, factory, &commons, control)?;
+    let substitution = Substitution {
+        replacements: &subst,
+        unchanged_arguments: sites.unchanged_call_arguments(),
+        control,
+    };
     let Operator::PhysicalChangeEventExpand(expand) = &mut node.op else {
         unreachable!("checked change-event expand operator above");
     };
     for event in &mut expand.events {
         if let Some(predicate) = event.predicate {
-            event.predicate = Some(substitute(scalars, predicate, &subst, control)?);
+            event.predicate = Some(substitution.apply(scalars, predicate)?);
         }
         for assignment in &mut event.assignments {
             if let Some(expr) = assignment.expr {
-                assignment.expr = Some(substitute(scalars, expr, &subst, control)?);
+                assignment.expr = Some(substitution.apply(scalars, expr)?);
             }
         }
     }
@@ -1515,7 +1531,7 @@ fn rewrite_change_event_expand(
 #[cfg(test)]
 mod tests {
     use arrow::datatypes::{DataType, Field, Fields};
-    use std::sync::Arc;
+    use std::{collections::HashSet, sync::Arc};
 
     use crate::column_id::{ColumnId, ColumnRefFactory};
     use crate::common::OutputColumn;
@@ -1542,61 +1558,97 @@ mod tests {
         )
     }
 
-    fn add(arena: &mut ScalarArena, left: ScalarId, right: ScalarId) -> ScalarId {
+    fn bitwise_call(
+        arena: &mut ScalarArena,
+        name: &str,
+        left: ScalarId,
+        right: ScalarId,
+    ) -> ScalarId {
+        use novarocks_functions::{
+            FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionResultType,
+        };
+        let arguments = [left, right].map(|argument| FunctionArgument::Value {
+            value_type: arena.value_type(argument).clone(),
+            constant: None,
+        });
+        let selected = crate::functions::builtin_engine_function_catalog()
+            .resolve_bound_user(
+                name,
+                FunctionKind::Scalar,
+                FunctionBindingRequest {
+                    arguments: &arguments,
+                    logical_argument_count: 2,
+                    expected_result_type: None,
+                },
+                crate::optimizer::test_optimizer_control(),
+            )
+            .expect("positive CSE fixtures select an installed total scalar call");
+        let FunctionResultType::Scalar(result) = &selected.selected.result_type else {
+            panic!("expected a scalar CSE fixture");
+        };
+        let result = result.clone();
+        let volatility = selected.semantics.volatility;
+        let binding = crate::binding::SqlFunctionBinding::from_plan(
+            crate::optimizer::BINDING_AUTHORITY,
+            selected,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         arena.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::Add,
-                left,
-                right,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            ScalarNode::FunctionCall {
+                name: name.to_owned(),
+                args: vec![left, right],
+                binding,
+                distinct: false,
+                volatility,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            result,
         )
     }
 
-    fn mul(arena: &mut ScalarArena, left: ScalarId, right: ScalarId) -> ScalarId {
-        arena.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::Mul,
-                left,
-                right,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
-        )
+    fn bit_or(arena: &mut ScalarArena, left: ScalarId, right: ScalarId) -> ScalarId {
+        bitwise_call(arena, "bitwise_or", left, right)
     }
 
-    fn gt(arena: &mut ScalarArena, left: ScalarId, right: ScalarId) -> ScalarId {
-        arena.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::Gt,
-                left,
-                right,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        )
+    fn bit_and(arena: &mut ScalarArena, left: ScalarId, right: ScalarId) -> ScalarId {
+        bitwise_call(arena, "bitwise_and", left, right)
     }
 
     fn lt(arena: &mut ScalarArena, left: ScalarId, right: ScalarId) -> ScalarId {
-        arena.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::Lt,
-                left,
-                right,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+        arena.test_intern_operator(
+            BinOp::Lt,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
         )
+    }
+
+    fn call_pair(arena: &ScalarArena, expr: ScalarId, function: &str) -> [ScalarId; 2] {
+        let ScalarNode::FunctionCall { args, binding, .. } = arena.node(expr) else {
+            panic!("expected an installed call to {function}");
+        };
+        assert_eq!(binding.function_id.as_str(), function);
+        args.as_slice().try_into().expect("binary original call")
+    }
+
+    fn assert_shared_comparison_input(
+        arena: &ScalarArena,
+        first: ScalarId,
+        second: ScalarId,
+        column: ColumnId,
+    ) {
+        let [lower_probe, _] = call_pair(arena, first, "builtin.scalar/__operator_less_than/v1");
+        let [upper_probe, _] = call_pair(arena, second, "builtin.scalar/__operator_less_than/v1");
+        for probe in [lower_probe, upper_probe] {
+            assert!(matches!(arena.node(probe), ScalarNode::ColumnRef(id) if *id == column));
+        }
     }
 
     fn and(arena: &mut ScalarArena, left: ScalarId, right: ScalarId) -> ScalarId {
         arena.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::And,
+            ScalarNode::BooleanConnective {
+                op: crate::common::BooleanOp::And,
                 left,
                 right,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
             novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
         )
@@ -1606,6 +1658,13 @@ mod tests {
         arena.intern(
             ScalarNode::Literal(HashableLiteral(LiteralValue::Int(value))),
             novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+        )
+    }
+
+    fn double_lit(arena: &mut ScalarArena, value: i64) -> ScalarId {
+        arena.intern(
+            ScalarNode::Literal(HashableLiteral(LiteralValue::Float(value as f64))),
+            novarocks_type_contract::FunctionValueType::new(DataType::Float64, false),
         )
     }
 
@@ -1619,7 +1678,7 @@ mod tests {
             arena,
             name,
             &args,
-            DataType::Int64,
+            DataType::Float64,
             true,
             volatility,
         );
@@ -1631,7 +1690,7 @@ mod tests {
                 distinct: false,
                 volatility,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_type_contract::FunctionValueType::new(DataType::Float64, true),
         )
     }
 
@@ -1640,10 +1699,10 @@ mod tests {
             ScalarNode::Cast {
                 cast_mode: None,
                 child,
-                target: DataType::Int64,
+                target: DataType::Float64,
                 decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_type_contract::FunctionValueType::new(DataType::Float64, true),
         )
     }
 
@@ -1702,14 +1761,14 @@ mod tests {
     }
 
     #[test]
-    fn repeated_binary_op_is_common_candidate() {
+    fn repeated_total_call_is_common_candidate() {
         let mut arena = ScalarArena::new();
         let a = col(&mut arena, 1);
         let b = col(&mut arena, 2);
-        let a_plus_b = add(&mut arena, a, b);
-        let root = add(&mut arena, a_plus_b, a);
+        let a_or_b = bit_or(&mut arena, a, b);
+        let root = bit_or(&mut arena, a_or_b, a);
 
-        assert_eq!(pick_commons(&arena, &[a_plus_b, root]), vec![a_plus_b]);
+        assert_eq!(pick_commons(&arena, &[a_or_b, root]), vec![a_or_b]);
     }
 
     #[test]
@@ -1717,7 +1776,7 @@ mod tests {
         let mut arena = ScalarArena::new();
         let a = col(&mut arena, 1);
         let b = col(&mut arena, 2);
-        let root = add(&mut arena, a, b);
+        let root = bit_or(&mut arena, a, b);
 
         assert_eq!(pick_commons(&arena, &[a, root]), Vec::<ScalarId>::new());
     }
@@ -1814,21 +1873,15 @@ mod tests {
             ScalarNode::ColumnRef(ColumnId(10)),
             novarocks_type_contract::FunctionValueType::new(array_map_type.clone(), true),
         );
-        let in_list = arena.intern(
-            ScalarNode::InList {
-                child: cast_null_array,
-                list: vec![candidate],
-                negated: false,
-            },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+        let in_list = crate::common::binary_operator::intern_test_predicate(
+            &mut arena,
+            novarocks_type_contract::OperatorFunction::InList,
+            vec![cast_null_array, candidate],
         );
-        let not_in_list = arena.intern(
-            ScalarNode::InList {
-                child: cast_null_array,
-                list: vec![candidate],
-                negated: true,
-            },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+        let not_in_list = crate::common::binary_operator::intern_test_predicate(
+            &mut arena,
+            novarocks_type_contract::OperatorFunction::BooleanNot,
+            vec![in_list],
         );
 
         assert_eq!(
@@ -1840,14 +1893,22 @@ mod tests {
     #[test]
     fn nested_non_deterministic_expression_is_not_common_candidate() {
         let mut arena = ScalarArena::new();
-        let a = col(&mut arena, 1);
+        let a = arena.intern(
+            ScalarNode::ColumnRef(ColumnId(1)),
+            novarocks_type_contract::FunctionValueType::new(DataType::Float64, true),
+        );
         let rand = call(
             &mut arena,
             "rand",
             vec![],
             crate::functions::FunctionVolatility::Volatile,
         );
-        let rand_plus_a = add(&mut arena, rand, a);
+        let rand_plus_a = arena.test_intern_operator(
+            BinOp::Add,
+            rand,
+            a,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
 
         assert_eq!(
             pick_commons(&arena, &[rand_plus_a, rand_plus_a]),
@@ -1874,12 +1935,12 @@ mod tests {
         let b = col(&mut arena, 2);
         let c = col(&mut arena, 3);
         let d = col(&mut arena, 4);
-        let c_plus_d = add(&mut arena, c, d);
-        let a_plus_b = add(&mut arena, a, b);
+        let c_or_d = bit_or(&mut arena, c, d);
+        let a_or_b = bit_or(&mut arena, a, b);
 
         assert_eq!(
-            pick_commons(&arena, &[c_plus_d, a_plus_b, c_plus_d, a_plus_b]),
-            vec![c_plus_d, a_plus_b]
+            pick_commons(&arena, &[c_or_d, a_or_b, c_or_d, a_or_b]),
+            vec![c_or_d, a_or_b]
         );
     }
 
@@ -1888,36 +1949,32 @@ mod tests {
         let mut arena = ScalarArena::new();
         let a = col(&mut arena, 1);
         let b = col(&mut arena, 2);
-        let a_plus_b = add(&mut arena, a, b);
+        let a_or_b = bit_or(&mut arena, a, b);
         let cse_ref = arena.intern(
             ScalarNode::ColumnRef(ColumnId(99)),
             novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
         );
         let mut subst = std::collections::HashMap::new();
-        subst.insert(a_plus_b, cse_ref);
+        subst.insert(a_or_b, cse_ref);
 
-        let root = add(&mut arena, a_plus_b, a);
-        let rewritten = super::substitute(
-            &mut arena,
-            root,
-            &subst,
-            crate::optimizer::test_optimizer_control(),
-        )
+        let root = bit_or(&mut arena, a_or_b, a);
+        let rewritten = super::Substitution {
+            replacements: &subst,
+            unchanged_arguments: &HashSet::new(),
+            control: crate::optimizer::test_optimizer_control(),
+        }
+        .apply(&mut arena, root)
         .unwrap();
 
-        match arena.node(rewritten) {
-            ScalarNode::BinaryOp { left, right, .. } => {
-                assert!(matches!(
-                    arena.node(*left),
-                    ScalarNode::ColumnRef(ColumnId(99))
-                ));
-                assert!(matches!(
-                    arena.node(*right),
-                    ScalarNode::ColumnRef(ColumnId(1))
-                ));
-            }
-            other => panic!("unexpected node: {other:?}"),
-        }
+        let [left, right] = call_pair(&arena, rewritten, "builtin.scalar/bitwise_or/v1");
+        assert!(matches!(
+            arena.node(left),
+            ScalarNode::ColumnRef(ColumnId(99))
+        ));
+        assert!(matches!(
+            arena.node(right),
+            ScalarNode::ColumnRef(ColumnId(1))
+        ));
     }
 
     #[test]
@@ -1926,25 +1983,24 @@ mod tests {
         let mut factory = crate::column_id::ColumnRefFactory::new();
         let a = col(&mut arena, 1);
         let b = col(&mut arena, 2);
-        let a_plus_b = add(&mut arena, a, b);
-        let doubled = add(&mut arena, a_plus_b, a_plus_b);
+        let a_or_b = bit_or(&mut arena, a, b);
+        let doubled = bit_or(&mut arena, a_or_b, a_or_b);
 
         let (items, subst) = super::build_commons(
             &mut arena,
             &mut factory,
-            &[a_plus_b, doubled],
+            &[a_or_b, doubled],
             crate::optimizer::test_optimizer_control(),
         )
         .unwrap();
 
         assert_eq!(items.len(), 2);
         let first_cse = items[0].output_column_id;
-        assert!(matches!(
-            arena.node(items[1].expr),
-            ScalarNode::BinaryOp { left, right, .. }
-                if !matches!(arena.node(*left), ScalarNode::ColumnRef(column_id) if *column_id == first_cse)
-                    && !matches!(arena.node(*right), ScalarNode::ColumnRef(column_id) if *column_id == first_cse)
-        ));
+        let operands = call_pair(&arena, items[1].expr, "builtin.scalar/bitwise_or/v1");
+        for operand in operands {
+            assert!(!matches!(arena.node(operand), ScalarNode::ColumnRef(id) if *id == first_cse));
+            assert_eq!(operand, a_or_b);
+        }
         assert!(matches!(
             arena.node(*subst.get(&doubled).expect("doubled replacement")),
             ScalarNode::ColumnRef(column_id) if *column_id == items[1].output_column_id
@@ -1962,7 +2018,7 @@ mod tests {
             },
             novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
         );
-        let body = add(&mut arena, lambda_param, captured);
+        let body = bit_or(&mut arena, lambda_param, captured);
         let lambda = arena.intern(
             ScalarNode::Lambda {
                 params: vec!["x".to_string()],
@@ -1987,8 +2043,8 @@ mod tests {
         let mut factory = crate::column_id::ColumnRefFactory::new();
         let a = col(&mut arena, 101);
         let b = col(&mut arena, 102);
-        let a_plus_b = add(&mut arena, a, b);
-        let doubled = add(&mut arena, a_plus_b, a_plus_b);
+        let a_or_b = bit_or(&mut arena, a, b);
+        let combined = bit_or(&mut arena, a_or_b, a);
         let child = OptimizedOperatorNode {
             op: Operator::PhysicalValues(ValuesOp {
                 rows: vec![],
@@ -2013,8 +2069,8 @@ mod tests {
         let mut node = OptimizedOperatorNode {
             op: Operator::PhysicalProject(ProjectOp {
                 items: vec![
-                    project_item(a_plus_b, 110, "x"),
-                    project_item(doubled, 111, "y"),
+                    project_item(a_or_b, 110, "x"),
+                    project_item(combined, 111, "y"),
                 ],
                 output_qualifier: None,
             }),
@@ -2054,20 +2110,25 @@ mod tests {
         };
         assert_eq!(cse_project.items[2].output_name, "__cse_0");
         let common_col = cse_project.items[2].output_column_id;
-        assert!(matches!(
-            arena.node(cse_project.items[2].expr),
-            ScalarNode::BinaryOp { .. }
-        ));
+        assert_eq!(
+            call_pair(
+                &arena,
+                cse_project.items[2].expr,
+                "builtin.scalar/bitwise_or/v1"
+            ),
+            [a, b],
+        );
         assert!(matches!(
             arena.node(project.items[0].expr),
             ScalarNode::ColumnRef(column_id) if *column_id == common_col
         ));
-        assert!(matches!(
-            arena.node(project.items[1].expr),
-            ScalarNode::BinaryOp { left, right, .. }
-                if matches!(arena.node(*left), ScalarNode::ColumnRef(column_id) if *column_id == common_col)
-                    && matches!(arena.node(*right), ScalarNode::ColumnRef(column_id) if *column_id == common_col)
-        ));
+        let [shared, original] = call_pair(
+            &arena,
+            project.items[1].expr,
+            "builtin.scalar/bitwise_or/v1",
+        );
+        assert!(matches!(arena.node(shared), ScalarNode::ColumnRef(id) if *id == common_col));
+        assert_eq!(original, a);
         assert_eq!(
             node.output_columns
                 .iter()
@@ -2166,8 +2227,8 @@ mod tests {
         let mut factory = crate::column_id::ColumnRefFactory::new();
         let a = col(&mut arena, 1);
         let b = col(&mut arena, 2);
-        let a_plus_b = add(&mut arena, a, b);
-        let doubled = add(&mut arena, a_plus_b, a_plus_b);
+        let a_or_b = bit_or(&mut arena, a, b);
+        let combined = bit_or(&mut arena, a_or_b, a);
         let values = values_node(vec![output_column(1, "a"), output_column(2, "b")]);
         let child = OptimizedOperatorNode {
             op: Operator::PhysicalRepeat(RepeatOp {
@@ -2189,10 +2250,7 @@ mod tests {
         };
         let mut node = OptimizedOperatorNode {
             op: Operator::PhysicalProject(ProjectOp {
-                items: vec![
-                    project_item(a_plus_b, 3, "x"),
-                    project_item(doubled, 4, "y"),
-                ],
+                items: vec![project_item(a_or_b, 3, "x"), project_item(combined, 4, "y")],
                 output_qualifier: None,
             }),
             children: vec![child],
@@ -2234,8 +2292,8 @@ mod tests {
         let a = col(&mut arena, 101);
         let b = col(&mut arena, 102);
         let c = col(&mut arena, 103);
-        let b_plus_c = add(&mut arena, b, c);
-        let doubled = add(&mut arena, b_plus_c, b_plus_c);
+        let b_or_c = bit_or(&mut arena, b, c);
+        let combined = bit_or(&mut arena, b_or_c, b);
         let lambda_param = arena.intern(
             ScalarNode::LambdaParamRef {
                 name: "x".to_string(),
@@ -2243,7 +2301,7 @@ mod tests {
             },
             novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
         );
-        let lambda_body = add(&mut arena, lambda_param, a);
+        let lambda_body = bit_or(&mut arena, lambda_param, a);
         let lambda = arena.intern(
             ScalarNode::Lambda {
                 params: vec!["x".to_string()],
@@ -2273,8 +2331,8 @@ mod tests {
         let mut node = OptimizedOperatorNode {
             op: Operator::PhysicalProject(ProjectOp {
                 items: vec![
-                    project_item(b_plus_c, 110, "x"),
-                    project_item(doubled, 111, "y"),
+                    project_item(b_or_c, 110, "x"),
+                    project_item(combined, 111, "y"),
                     project_item(lambda, 112, "lambda_capture"),
                 ],
                 output_qualifier: None,
@@ -2315,11 +2373,11 @@ mod tests {
         let mut factory = crate::column_id::ColumnRefFactory::new();
         let a = col(&mut arena, 101);
         let b = col(&mut arena, 102);
-        let a_plus_b = add(&mut arena, a, b);
+        let a_or_b = bit_or(&mut arena, a, b);
         let (prelude, _) = super::build_commons(
             &mut arena,
             &mut factory,
-            &[a_plus_b],
+            &[a_or_b],
             crate::optimizer::test_optimizer_control(),
         )
         .unwrap();
@@ -2339,7 +2397,7 @@ mod tests {
         };
         let mut parent = OptimizedOperatorNode {
             op: Operator::PhysicalFilter(FilterOp {
-                predicate: gt(&mut arena, a, b),
+                predicate: lt(&mut arena, b, a),
             }),
             children: vec![child],
             stats: Statistics::default(),
@@ -2386,11 +2444,11 @@ mod tests {
         let mut factory = crate::column_id::ColumnRefFactory::new();
         let a = col(&mut arena, 101);
         let b = col(&mut arena, 102);
-        let a_plus_b = add(&mut arena, a, b);
+        let a_or_b = bit_or(&mut arena, a, b);
         let (prelude, _) = super::build_commons(
             &mut arena,
             &mut factory,
-            &[a_plus_b],
+            &[a_or_b],
             crate::optimizer::test_optimizer_control(),
         )
         .unwrap();
@@ -2410,7 +2468,7 @@ mod tests {
         };
         let mut stale_filter = OptimizedOperatorNode {
             op: Operator::PhysicalFilter(FilterOp {
-                predicate: gt(&mut arena, a, b),
+                predicate: lt(&mut arena, b, a),
             }),
             children: vec![values],
             stats: Statistics::default(),
@@ -2459,11 +2517,11 @@ mod tests {
         let mut factory = crate::column_id::ColumnRefFactory::new();
         let a = col(&mut arena, 101);
         let b = col(&mut arena, 102);
-        let a_plus_b = add(&mut arena, a, b);
+        let a_or_b = bit_or(&mut arena, a, b);
         let (prelude, _) = super::build_commons(
             &mut arena,
             &mut factory,
-            &[a_plus_b],
+            &[a_or_b],
             crate::optimizer::test_optimizer_control(),
         )
         .unwrap();
@@ -2545,11 +2603,11 @@ mod tests {
         let b = col(&mut arena, 102);
         let x = col(&mut arena, 201);
         let y = col(&mut arena, 202);
-        let x_plus_y = add(&mut arena, x, y);
+        let x_or_y = bit_or(&mut arena, x, y);
         let (prelude, _) = super::build_commons(
             &mut arena,
             &mut factory,
-            &[x_plus_y],
+            &[x_or_y],
             crate::optimizer::test_optimizer_control(),
         )
         .unwrap();
@@ -2623,11 +2681,11 @@ mod tests {
         let mut factory = crate::column_id::ColumnRefFactory::new();
         let a = col(&mut arena, 101);
         let b = col(&mut arena, 102);
-        let a_plus_b = add(&mut arena, a, b);
+        let a_or_b = bit_or(&mut arena, a, b);
         let (prelude, _) = super::build_commons(
             &mut arena,
             &mut factory,
-            &[a_plus_b],
+            &[a_or_b],
             crate::optimizer::test_optimizer_control(),
         )
         .unwrap();
@@ -2701,11 +2759,14 @@ mod tests {
             .find(|item| item.output_name == "__cse_0")
             .expect("CSE project item")
             .expr;
+        let [left, right] = call_pair(&arena, cse_expr, "builtin.scalar/bitwise_or/v1");
         assert!(matches!(
-            arena.node(cse_expr),
-            ScalarNode::BinaryOp { left, right, .. }
-                if matches!(arena.node(*left), ScalarNode::ColumnRef(ColumnId(101)))
-                    && matches!(arena.node(*right), ScalarNode::ColumnRef(ColumnId(102)))
+            arena.node(left),
+            ScalarNode::ColumnRef(ColumnId(101))
+        ));
+        assert!(matches!(
+            arena.node(right),
+            ScalarNode::ColumnRef(ColumnId(102))
         ));
     }
 
@@ -2715,12 +2776,12 @@ mod tests {
         let mut factory = crate::column_id::ColumnRefFactory::new();
         let a = col(&mut arena, 101);
         let b = col(&mut arena, 102);
-        let a_plus_b = add(&mut arena, a, b);
+        let a_or_b = bit_or(&mut arena, a, b);
         let ten = int_lit(&mut arena, 10);
         let twenty = int_lit(&mut arena, 20);
-        let lower = gt(&mut arena, a_plus_b, ten);
-        let upper = lt(&mut arena, a_plus_b, twenty);
-        let predicate = and(&mut arena, lower, upper);
+        let first = lt(&mut arena, a_or_b, ten);
+        let second = lt(&mut arena, a_or_b, twenty);
+        let predicate = and(&mut arena, first, second);
         let stale_filter_estimate = CostEstimate {
             cpu_cost: 1.0,
             memory_cost: 2.0,
@@ -2784,19 +2845,10 @@ mod tests {
         let Operator::PhysicalFilter(filter) = &node.op else {
             panic!("expected physical filter");
         };
-        let ScalarNode::BinaryOp { left, right, .. } = arena.node(filter.predicate) else {
+        let ScalarNode::BooleanConnective { left, right, .. } = arena.node(filter.predicate) else {
             panic!("expected conjunction");
         };
-        assert!(matches!(
-            arena.node(*left),
-            ScalarNode::BinaryOp { left, .. }
-                if matches!(arena.node(*left), ScalarNode::ColumnRef(column_id) if *column_id == cse_column)
-        ));
-        assert!(matches!(
-            arena.node(*right),
-            ScalarNode::BinaryOp { left, .. }
-                if matches!(arena.node(*left), ScalarNode::ColumnRef(column_id) if *column_id == cse_column)
-        ));
+        assert_shared_comparison_input(&arena, *left, *right, cse_column);
         assert_eq!(
             node.output_columns
                 .iter()
@@ -2827,12 +2879,12 @@ mod tests {
         let mut factory = crate::column_id::ColumnRefFactory::new();
         let a = col(&mut arena, 101);
         let b = col(&mut arena, 102);
-        let a_plus_b = add(&mut arena, a, b);
+        let a_or_b = bit_or(&mut arena, a, b);
         let ten = int_lit(&mut arena, 10);
         let twenty = int_lit(&mut arena, 20);
-        let lower = gt(&mut arena, a_plus_b, ten);
-        let upper = lt(&mut arena, a_plus_b, twenty);
-        let predicate = and(&mut arena, lower, upper);
+        let first = lt(&mut arena, a_or_b, ten);
+        let second = lt(&mut arena, a_or_b, twenty);
+        let predicate = and(&mut arena, first, second);
         let child = OptimizedOperatorNode {
             op: Operator::PhysicalValues(ValuesOp {
                 rows: vec![],
@@ -2890,12 +2942,12 @@ mod tests {
         let b = col(&mut arena, 102);
         let x = col(&mut arena, 201);
         let y = col(&mut arena, 202);
-        let x_plus_y = add(&mut arena, x, y);
+        let x_or_y = bit_or(&mut arena, x, y);
         let ten = int_lit(&mut arena, 10);
         let twenty = int_lit(&mut arena, 20);
-        let lower = gt(&mut arena, x_plus_y, ten);
-        let upper = lt(&mut arena, x_plus_y, twenty);
-        let predicate = and(&mut arena, lower, upper);
+        let first = lt(&mut arena, x_or_y, ten);
+        let second = lt(&mut arena, x_or_y, twenty);
+        let predicate = and(&mut arena, first, second);
         let values = OptimizedOperatorNode {
             op: Operator::PhysicalValues(ValuesOp {
                 rows: vec![],
@@ -2975,19 +3027,10 @@ mod tests {
         let Operator::PhysicalFilter(filter) = &node.op else {
             panic!("expected physical filter");
         };
-        let ScalarNode::BinaryOp { left, right, .. } = arena.node(filter.predicate) else {
+        let ScalarNode::BooleanConnective { left, right, .. } = arena.node(filter.predicate) else {
             panic!("expected conjunction");
         };
-        assert!(matches!(
-            arena.node(*left),
-            ScalarNode::BinaryOp { left, .. }
-                if matches!(arena.node(*left), ScalarNode::ColumnRef(column_id) if *column_id == cse_column)
-        ));
-        assert!(matches!(
-            arena.node(*right),
-            ScalarNode::BinaryOp { left, .. }
-                if matches!(arena.node(*left), ScalarNode::ColumnRef(column_id) if *column_id == cse_column)
-        ));
+        assert_shared_comparison_input(&arena, *left, *right, cse_column);
         assert_eq!(
             node.output_columns
                 .iter()
@@ -3003,7 +3046,7 @@ mod tests {
         let mut factory = crate::column_id::ColumnRefFactory::new();
         let a = col(&mut arena, 101);
         let b = col(&mut arena, 102);
-        let a_mul_b = mul(&mut arena, a, b);
+        let a_and_b = bit_and(&mut arena, a, b);
         let child = values_node(vec![output_column(101, "a"), output_column(102, "b")]);
         let mut node = OptimizedOperatorNode {
             op: Operator::PhysicalHashAggregate(PhysicalHashAggregateOp {
@@ -3015,11 +3058,11 @@ mod tests {
                         name: "sum".to_string(),
                         distinct: false,
                         source: crate::binding::AggregateArgumentSource::uncertified(
-                            vec![a_mul_b],
+                            vec![a_and_b],
                             vec![],
                             crate::functions::test_resolved_aggregate(
                                 "sum",
-                                &[DataType::Int64],
+                                &[DataType::Float64],
                                 false,
                             ),
                         ),
@@ -3029,11 +3072,11 @@ mod tests {
                         name: "avg".to_string(),
                         distinct: false,
                         source: crate::binding::AggregateArgumentSource::uncertified(
-                            vec![a_mul_b],
+                            vec![a_and_b],
                             vec![],
                             crate::functions::test_resolved_aggregate(
                                 "avg",
-                                &[DataType::Int64],
+                                &[DataType::Float64],
                                 false,
                             ),
                         ),
@@ -3070,10 +3113,10 @@ mod tests {
             .iter()
             .find(|item| item.output_name == "__cse_0")
             .expect("CSE project item");
-        assert!(matches!(
-            arena.node(cse_item.expr),
-            ScalarNode::BinaryOp { op: BinOp::Mul, .. }
-        ));
+        assert_eq!(
+            call_pair(&arena, cse_item.expr, "builtin.scalar/bitwise_and/v1"),
+            [a, b],
+        );
         let cse_column = cse_item.output_column_id;
         let Operator::PhysicalHashAggregate(aggregate) = &node.op else {
             panic!("expected physical aggregate");
@@ -3093,7 +3136,7 @@ mod tests {
         let a = col(&mut arena, 101);
         let b = col(&mut arena, 102);
         let grouping = col(&mut arena, 109);
-        let a_plus_b = add(&mut arena, a, b);
+        let a_or_b = bit_or(&mut arena, a, b);
         let values = values_node(vec![output_column(101, "a"), output_column(102, "b")]);
         let repeat = OptimizedOperatorNode {
             op: Operator::PhysicalRepeat(RepeatOp {
@@ -3133,11 +3176,11 @@ mod tests {
                         name: "sum".to_string(),
                         distinct: false,
                         source: crate::binding::AggregateArgumentSource::uncertified(
-                            vec![a_plus_b],
+                            vec![a_or_b],
                             vec![],
                             crate::functions::test_resolved_aggregate(
                                 "sum",
-                                &[DataType::Int64],
+                                &[DataType::Float64],
                                 false,
                             ),
                         ),
@@ -3147,11 +3190,11 @@ mod tests {
                         name: "avg".to_string(),
                         distinct: false,
                         source: crate::binding::AggregateArgumentSource::uncertified(
-                            vec![a_plus_b],
+                            vec![a_or_b],
                             vec![],
                             crate::functions::test_resolved_aggregate(
                                 "avg",
-                                &[DataType::Int64],
+                                &[DataType::Float64],
                                 false,
                             ),
                         ),
@@ -3210,7 +3253,7 @@ mod tests {
         let mut factory = crate::column_id::ColumnRefFactory::new();
         let a = col(&mut arena, 101);
         let b = col(&mut arena, 102);
-        let a_mul_b = mul(&mut arena, a, b);
+        let a_and_b = bit_and(&mut arena, a, b);
         let child = values_node(vec![
             output_column(301, "sum_state"),
             output_column(302, "avg_state"),
@@ -3225,11 +3268,11 @@ mod tests {
                         name: "sum".to_string(),
                         distinct: false,
                         source: crate::binding::AggregateArgumentSource::uncertified(
-                            vec![a_mul_b],
+                            vec![a_and_b],
                             vec![],
                             crate::functions::test_resolved_aggregate(
                                 "sum",
-                                &[DataType::Int64],
+                                &[DataType::Float64],
                                 false,
                             ),
                         ),
@@ -3239,11 +3282,11 @@ mod tests {
                         name: "avg".to_string(),
                         distinct: false,
                         source: crate::binding::AggregateArgumentSource::uncertified(
-                            vec![a_mul_b],
+                            vec![a_and_b],
                             vec![],
                             crate::functions::test_resolved_aggregate(
                                 "avg",
-                                &[DataType::Int64],
+                                &[DataType::Float64],
                                 false,
                             ),
                         ),
@@ -3277,7 +3320,7 @@ mod tests {
             panic!("expected physical aggregate");
         };
         for spec in &aggregate.aggregates {
-            assert_eq!(spec.source.arguments()[0], a_mul_b);
+            assert_eq!(spec.source.arguments()[0], a_and_b);
         }
     }
 
@@ -3287,7 +3330,7 @@ mod tests {
         let mut factory = crate::column_id::ColumnRefFactory::new();
         let a = col(&mut arena, 101);
         let b = col(&mut arena, 102);
-        let a_mul_b = mul(&mut arena, a, b);
+        let a_and_b = bit_and(&mut arena, a, b);
         let child = values_node(vec![output_column(101, "a"), output_column(102, "b")]);
         let mut node = OptimizedOperatorNode {
             op: Operator::PhysicalHashAggregate(PhysicalHashAggregateOp {
@@ -3300,10 +3343,10 @@ mod tests {
                         distinct: false,
                         source: crate::binding::AggregateArgumentSource::uncertified(
                             vec![a],
-                            vec![sort_key(a_mul_b)],
+                            vec![sort_key(a_and_b)],
                             crate::functions::test_resolved_aggregate(
                                 "array_agg",
-                                &[DataType::Int64],
+                                &[DataType::Float64],
                                 false,
                             ),
                         ),
@@ -3314,10 +3357,10 @@ mod tests {
                         distinct: false,
                         source: crate::binding::AggregateArgumentSource::uncertified(
                             vec![b],
-                            vec![sort_key(a_mul_b)],
+                            vec![sort_key(a_and_b)],
                             crate::functions::test_resolved_aggregate(
                                 "array_agg",
-                                &[DataType::Int64],
+                                &[DataType::Float64],
                                 false,
                             ),
                         ),
@@ -3383,12 +3426,12 @@ mod tests {
         let mut factory = crate::column_id::ColumnRefFactory::new();
         let a = col(&mut arena, 101);
         let b = col(&mut arena, 102);
-        let a_mul_b = mul(&mut arena, a, b);
+        let a_and_b = bit_and(&mut arena, a, b);
         let child = values_node(vec![output_column(101, "a"), output_column(102, "b")]);
         let mut node = OptimizedOperatorNode {
             op: Operator::PhysicalSort(SortOp {
-                items: vec![sort_key(a_mul_b)],
-                analytic_partition_exprs: vec![a_mul_b],
+                items: vec![sort_key(a_and_b)],
+                analytic_partition_exprs: vec![a_and_b],
                 partition_limit: None,
                 topn_type: None,
             }),
@@ -3436,11 +3479,11 @@ mod tests {
         let mut factory = crate::column_id::ColumnRefFactory::new();
         let a = col(&mut arena, 101);
         let b = col(&mut arena, 102);
-        let a_mul_b = mul(&mut arena, a, b);
+        let a_and_b = bit_and(&mut arena, a, b);
         let child = values_node(vec![output_column(101, "a"), output_column(102, "b")]);
         let mut node = OptimizedOperatorNode {
             op: Operator::PhysicalTopN(TopNOp {
-                items: vec![sort_key(a_mul_b), sort_key(a_mul_b)],
+                items: vec![sort_key(a_and_b), sort_key(a_and_b)],
                 limit: Some(10),
                 offset: None,
                 phase: TopNPhase::Final,
@@ -3488,26 +3531,26 @@ mod tests {
         let mut factory = crate::column_id::ColumnRefFactory::new();
         let a = col(&mut arena, 101);
         let b = col(&mut arena, 102);
-        let a_mul_b = mul(&mut arena, a, b);
+        let a_and_b = bit_and(&mut arena, a, b);
         let child = values_node(vec![output_column(101, "a"), output_column(102, "b")]);
         let mut node = OptimizedOperatorNode {
             op: Operator::PhysicalWindow(WindowOp {
                 window_exprs: vec![ScalarWindowSpec {
                     output_column_id: ColumnId::new_for_test(201),
                     name: "sum".to_string(),
-                    args: vec![a_mul_b],
+                    args: vec![a_and_b],
                     distinct: false,
                     binding: crate::optimizer::scalar::test_window_binding(
                         &arena,
                         "sum",
-                        &[a_mul_b],
+                        &[a_and_b],
                         DataType::Int64,
                         true,
                     ),
                     function_order_by: vec![],
                     aggregate_binding: None,
-                    partition_by: vec![a_mul_b],
-                    order_by: vec![sort_key(a_mul_b)],
+                    partition_by: vec![a_and_b],
+                    order_by: vec![sort_key(a_and_b)],
                     window_frame: None,
                     ignore_nulls: false,
                 }],
@@ -3568,11 +3611,11 @@ mod tests {
         let right_b = col(&mut arena, 201);
         let two = int_lit(&mut arena, 2);
         let ten = int_lit(&mut arena, 10);
-        let left_a_times_two = mul(&mut arena, left_a, two);
-        let lower = gt(&mut arena, left_a_times_two, right_b);
-        let upper_bound = add(&mut arena, right_b, ten);
-        let upper = lt(&mut arena, left_a_times_two, upper_bound);
-        let condition = and(&mut arena, lower, upper);
+        let masked_left_a = bit_and(&mut arena, left_a, two);
+        let first = lt(&mut arena, masked_left_a, right_b);
+        let upper_bound = bit_or(&mut arena, right_b, ten);
+        let second = lt(&mut arena, masked_left_a, upper_bound);
+        let condition = and(&mut arena, first, second);
         let left = values_node(vec![output_column(101, "left_a")]);
         let right = values_node(vec![output_column(201, "right_b")]);
         let mut node = OptimizedOperatorNode {
@@ -3609,21 +3652,12 @@ mod tests {
         let Operator::PhysicalNestLoopJoin(join) = &node.op else {
             panic!("expected nested loop join");
         };
-        let ScalarNode::BinaryOp { left, right, .. } =
+        let ScalarNode::BooleanConnective { left, right, .. } =
             arena.node(join.condition.expect("join condition"))
         else {
             panic!("expected conjunction");
         };
-        assert!(matches!(
-            arena.node(*left),
-            ScalarNode::BinaryOp { left, .. }
-                if matches!(arena.node(*left), ScalarNode::ColumnRef(column_id) if *column_id == cse_column)
-        ));
-        assert!(matches!(
-            arena.node(*right),
-            ScalarNode::BinaryOp { left, .. }
-                if matches!(arena.node(*left), ScalarNode::ColumnRef(column_id) if *column_id == cse_column)
-        ));
+        assert_shared_comparison_input(&arena, *left, *right, cse_column);
     }
 
     #[test]
@@ -3635,11 +3669,11 @@ mod tests {
         let right_key = col(&mut arena, 202);
         let two = int_lit(&mut arena, 2);
         let ten = int_lit(&mut arena, 10);
-        let right_b_times_two = mul(&mut arena, right_b, two);
-        let lower = gt(&mut arena, right_b_times_two, left_a);
-        let upper_bound = add(&mut arena, left_a, ten);
-        let upper = lt(&mut arena, right_b_times_two, upper_bound);
-        let condition = and(&mut arena, lower, upper);
+        let masked_right_b = bit_and(&mut arena, right_b, two);
+        let first = lt(&mut arena, masked_right_b, left_a);
+        let upper_bound = bit_or(&mut arena, left_a, ten);
+        let second = lt(&mut arena, masked_right_b, upper_bound);
+        let condition = and(&mut arena, first, second);
         let left = values_node(vec![output_column(101, "left_a")]);
         let right = values_node(vec![
             output_column(201, "right_b"),
@@ -3693,21 +3727,12 @@ mod tests {
         let Operator::PhysicalHashJoin(join) = &node.op else {
             panic!("expected hash join");
         };
-        let ScalarNode::BinaryOp { left, right, .. } =
+        let ScalarNode::BooleanConnective { left, right, .. } =
             arena.node(join.condition.residual().expect("join other condition"))
         else {
             panic!("expected conjunction");
         };
-        assert!(matches!(
-            arena.node(*left),
-            ScalarNode::BinaryOp { left, .. }
-                if matches!(arena.node(*left), ScalarNode::ColumnRef(column_id) if *column_id == cse_column)
-        ));
-        assert!(matches!(
-            arena.node(*right),
-            ScalarNode::BinaryOp { left, .. }
-                if matches!(arena.node(*left), ScalarNode::ColumnRef(column_id) if *column_id == cse_column)
-        ));
+        assert_shared_comparison_input(&arena, *left, *right, cse_column);
     }
 
     #[test]
@@ -3718,10 +3743,10 @@ mod tests {
         let right_b = col(&mut arena, 201);
         let ten = int_lit(&mut arena, 10);
         let twenty = int_lit(&mut arena, 20);
-        let left_times_right = mul(&mut arena, left_a, right_b);
-        let lower = gt(&mut arena, left_times_right, ten);
-        let upper = lt(&mut arena, left_times_right, twenty);
-        let condition = and(&mut arena, lower, upper);
+        let left_and_right = bit_and(&mut arena, left_a, right_b);
+        let first = lt(&mut arena, left_and_right, ten);
+        let second = lt(&mut arena, left_and_right, twenty);
+        let condition = and(&mut arena, first, second);
         let left = values_node(vec![output_column(101, "left_a")]);
         let right = values_node(vec![output_column(201, "right_b")]);
         let mut node = OptimizedOperatorNode {
@@ -3761,10 +3786,10 @@ mod tests {
         let one = int_lit(&mut arena, 1);
         let ten = int_lit(&mut arena, 10);
         let twenty = int_lit(&mut arena, 20);
-        let shared_plus_one = add(&mut arena, shared, one);
-        let lower = gt(&mut arena, shared_plus_one, ten);
-        let upper = lt(&mut arena, shared_plus_one, twenty);
-        let condition = and(&mut arena, lower, upper);
+        let shared_or_one = bit_or(&mut arena, shared, one);
+        let first = lt(&mut arena, shared_or_one, ten);
+        let second = lt(&mut arena, shared_or_one, twenty);
+        let condition = and(&mut arena, first, second);
         let left = values_node(vec![output_column(101, "shared_left")]);
         let right = values_node(vec![output_column(101, "shared_right")]);
         let mut node = OptimizedOperatorNode {
@@ -3802,8 +3827,8 @@ mod tests {
         let mut factory = crate::column_id::ColumnRefFactory::new();
         let left_a = col(&mut arena, 101);
         let right_b = col(&mut arena, 201);
-        let ten = int_lit(&mut arena, 10);
-        let twenty = int_lit(&mut arena, 20);
+        let ten = double_lit(&mut arena, 10);
+        let twenty = double_lit(&mut arena, 20);
         let lambda_param = arena.intern(
             ScalarNode::LambdaParamRef {
                 name: "x".to_string(),
@@ -3811,7 +3836,7 @@ mod tests {
             },
             novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
         );
-        let lambda_body = add(&mut arena, lambda_param, right_b);
+        let lambda_body = bit_or(&mut arena, lambda_param, right_b);
         let lambda = arena.intern(
             ScalarNode::Lambda {
                 params: vec!["x".to_string()],
@@ -3823,7 +3848,7 @@ mod tests {
             &arena,
             "test_lambda_wrapper",
             &[left_a, lambda],
-            DataType::Int64,
+            DataType::Float64,
             true,
             crate::functions::FunctionVolatility::Immutable,
         );
@@ -3835,11 +3860,11 @@ mod tests {
                 args: vec![left_a, lambda],
                 distinct: false,
             },
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+            novarocks_type_contract::FunctionValueType::new(DataType::Float64, true),
         );
-        let lower = gt(&mut arena, captures_right, ten);
-        let upper = lt(&mut arena, captures_right, twenty);
-        let condition = and(&mut arena, lower, upper);
+        let first = lt(&mut arena, captures_right, ten);
+        let second = lt(&mut arena, captures_right, twenty);
+        let condition = and(&mut arena, first, second);
         let left = values_node(vec![output_column(101, "left_a")]);
         let right = values_node(vec![output_column(201, "right_b")]);
         let mut node = OptimizedOperatorNode {
@@ -3873,11 +3898,18 @@ mod tests {
     #[test]
     fn cse_real_project_insertion_keeps_original_control_failure_and_no_scalar_publication() {
         use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
-        struct RefuseInsertion(CompileControlError, std::sync::Mutex<Vec<u32>>);
+        struct RefuseInsertion(
+            CompileControlError,
+            std::sync::Mutex<Vec<(CompilePhase, u32)>>,
+        );
         impl PureCompileControl for RefuseInsertion {
-            fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-                self.1.lock().unwrap().push(units);
-                if units > 0 {
+            fn checkpoint(
+                &self,
+                phase: CompilePhase,
+                units: u32,
+            ) -> Result<(), CompileControlError> {
+                self.1.lock().unwrap().push((phase, units));
+                if phase == CompilePhase::Validate && units > 0 {
                     Err(self.0.clone())
                 } else {
                     Ok(())
@@ -3892,13 +3924,13 @@ mod tests {
             let mut arena = ScalarArena::new();
             let a = col(&mut arena, 101);
             let b = col(&mut arena, 102);
-            let repeated = add(&mut arena, a, b);
-            let doubled = add(&mut arena, repeated, repeated);
+            let repeated = bit_or(&mut arena, a, b);
+            let combined = bit_or(&mut arena, repeated, a);
             let mut node = OptimizedOperatorNode {
                 op: Operator::PhysicalProject(ProjectOp {
                     items: vec![
                         project_item(repeated, 110, "x"),
-                        project_item(doubled, 111, "y"),
+                        project_item(combined, 111, "y"),
                     ],
                     output_qualifier: None,
                 }),
@@ -3925,14 +3957,23 @@ mod tests {
             // The positive observation comes from actual scalar interning,
             // after discovery selected the repeated arithmetic expression.
             let observations = control.1.lock().unwrap();
-            assert!(observations.last().is_some_and(|units| *units > 0));
-            assert_eq!(observations.iter().filter(|units| **units > 0).count(), 1);
+            let is_insertion = |(phase, units): &(CompilePhase, u32)| {
+                *phase == CompilePhase::Validate && *units > 0
+            };
+            assert!(observations.last().is_some_and(is_insertion));
+            assert_eq!(
+                observations
+                    .iter()
+                    .filter(|event| is_insertion(event))
+                    .count(),
+                1
+            );
             assert!(matches!(node.children[0].op, Operator::PhysicalValues(_)));
             let Operator::PhysicalProject(project) = &node.op else {
                 panic!("project must remain")
             };
             assert_eq!(project.items[0].expr, repeated);
-            assert_eq!(project.items[1].expr, doubled);
+            assert_eq!(project.items[1].expr, combined);
             let next = col(&mut arena, 999);
             assert_eq!(next, col(&mut expected_arena, 999));
         }
@@ -3967,12 +4008,12 @@ mod tests {
         );
         let refs = super::collect_column_refs(&arena, &[nested]);
         assert_eq!(refs, vec![(ColumnId(41), source_type.clone())]);
-        let rewritten = super::substitute(
-            &mut arena,
-            nested,
-            &std::collections::HashMap::new(),
-            crate::optimizer::test_optimizer_control(),
-        )
+        let rewritten = super::Substitution {
+            replacements: &std::collections::HashMap::new(),
+            unchanged_arguments: &HashSet::new(),
+            control: crate::optimizer::test_optimizer_control(),
+        }
+        .apply(&mut arena, nested)
         .unwrap();
         assert_eq!(arena.value_type(rewritten), &source_type);
     }
@@ -4068,25 +4109,27 @@ mod intrinsic_eligibility_tests {
         }
     }
     #[test]
-    fn legacy_nullable_decimal_multiply_cannot_be_hoisted_as_an_error_free_expression() {
+    fn selected_decimal_arithmetic_cannot_be_hoisted_as_an_error_free_expression() {
         use crate::analysis::BinOp;
-        use novarocks_type_contract::DecimalOverflowPolicy::OutputNull;
+
         let mut arena = ScalarArena::new();
-        let child = arena.intern(
-            ScalarNode::ColumnRef(ColumnId(1)),
-            novarocks_type_contract::FunctionValueType::new(DataType::Decimal128(38, 0), true),
-        );
-        for (op, expected) in [(BinOp::Mul, false), (BinOp::Add, true)] {
-            let expr = arena.intern(
-                ScalarNode::BinaryOp {
-                    op,
-                    left: child,
-                    right: child,
-                    decimal_overflow_policy: OutputNull,
-                },
-                novarocks_type_contract::FunctionValueType::new(DataType::Decimal128(38, 0), true),
+        for (carrier, total) in [
+            (DataType::Decimal128(38, 0), false),
+            (DataType::Float64, true),
+        ] {
+            let child = arena.intern(
+                ScalarNode::ColumnRef(ColumnId(1)),
+                novarocks_type_contract::FunctionValueType::new(carrier.clone(), true),
             );
-            assert_eq!(eligible(&arena, expr), expected, "{op:?}");
+            for op in [BinOp::Mul, BinOp::Add] {
+                let expr = arena.test_intern_operator(
+                    op,
+                    child,
+                    child,
+                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                );
+                assert_eq!(eligible(&arena, expr), total, "{carrier:?}/{op:?}");
+            }
         }
     }
 }

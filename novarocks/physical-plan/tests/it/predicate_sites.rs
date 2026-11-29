@@ -16,7 +16,7 @@
 // under the License.
 
 use arrow_schema::DataType;
-use novarocks_expression_contract::{ExprKind, ExprPort, RootScope, UnaryOperator};
+use novarocks_expression_contract::{ExprKind, ExprPort, RootScope};
 use novarocks_physical_plan::*;
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
@@ -81,7 +81,7 @@ fn filter(demand: EvaluationDemand, scope: RootScope) -> (FragmentBuilder, NodeI
     let node = builder.reserve_node_id().unwrap();
     let draft = builder.unit(node).unwrap();
     let definition = draft
-        .add(None, boolean(false), ExprKind::Value(value))
+        .add(None, boolean(false), ExprKind::input(value))
         .unwrap();
     let root = draft.root(definition, demand, scope).unwrap();
     builder
@@ -126,15 +126,15 @@ fn aggregate_filter(
     let node = builder.reserve_node_id().unwrap();
     let draft = builder.unit(node).unwrap();
     let filter_input = draft
-        .add(None, filter_type.clone(), ExprKind::Value(input_values[0]))
+        .add(None, filter_type.clone(), ExprKind::input(input_values[0]))
         .unwrap();
     let filter_definition = match predicate {
         AggregateFilterDefinition::ComputedBoolean => draft
             .add(
                 None,
-                filter_type,
-                ExprKind::Unary {
-                    op: UnaryOperator::Not,
+                boolean(false),
+                ExprKind::IsNull {
+                    negated: true,
                     expr: filter_input,
                 },
             )
@@ -155,7 +155,7 @@ fn aggregate_filter(
         .root(filter_definition, filter_demand, filter_scope)
         .unwrap();
     let argument = draft
-        .add(None, argument_type, ExprKind::Value(input_values[1]))
+        .add(None, argument_type, ExprKind::input(input_values[1]))
         .unwrap();
     let argument_root = draft
         .root(argument, EvaluationDemand::Value, RootScope::Port(0))
@@ -202,11 +202,15 @@ fn aggregate_filter(
                         ),
                         phase,
                         logical_argument_count: 1,
-                        intermediate_type: state_type,
-                        state_format: AggregateStateFormatId::try_new("fixture/aggregate/state")
+                        merge_state: Some(novarocks_physical_plan::AggregateMergeBinding {
+                            intermediate_type: state_type,
+                            state_format: AggregateStateFormatId::try_new(
+                                "fixture/aggregate/state",
+                            )
                             .unwrap(),
-                        state_argument_contract: AggregateStateArgumentContract::ExactSignature,
-                        state_interpretation: None,
+                            state_argument_contract: AggregateStateArgumentContract::ExactSignature,
+                            state_interpretation: None,
+                        }),
                     },
                     arguments: Box::new([argument_root]),
                     distinct: false,
@@ -248,7 +252,7 @@ fn aggregate_filter_root_reads_the_original_boolean_input_only_on_update() {
         assert_eq!(root.get(), 0);
         let expression = fragment.root_expression(node.id, root).unwrap();
         let filter_value = fragment.nodes()[&node.inputs[0]].output.columns[0];
-        assert!(matches!(expression.kind, ExprKind::Value(value) if value == filter_value));
+        assert_eq!(expression.kind.input_value(), Some(filter_value));
         assert_eq!(expression.ty, boolean(true));
     }
     for phase in [
@@ -300,23 +304,16 @@ fn predicate_fragment(
     let node = b.reserve_node_id().unwrap();
     let draft = b.unit(node).unwrap();
     let leaf = draft
-        .add(None, boolean(true), ExprKind::Value(value))
+        .add(None, boolean(true), ExprKind::input(value))
         .unwrap();
-    let definition = if let Some(null_test) = wrappers {
+    let definition = if let Some(negated) = wrappers {
         draft
             .add(
                 None,
-                boolean(!null_test),
-                if null_test {
-                    ExprKind::IsNull {
-                        expr: leaf,
-                        negated: false,
-                    }
-                } else {
-                    ExprKind::Unary {
-                        op: UnaryOperator::Not,
-                        expr: leaf,
-                    }
+                boolean(false),
+                ExprKind::IsNull {
+                    expr: leaf,
+                    negated,
                 },
             )
             .unwrap()
@@ -398,7 +395,7 @@ fn positive_sources_keep_nullable_truth_uses_and_original_root_responsibility() 
 }
 
 #[test]
-fn positive_sources_do_not_cross_not_or_null_testing() {
+fn positive_sources_do_not_cross_null_tests() {
     for wrapper in [false, true] {
         let (fragment, site, _) = predicate_fragment(1, Some(wrapper), 1);
         assert_eq!(
@@ -416,7 +413,7 @@ fn truth_only_change_condition_is_not_a_relation_search_predicate() {
     let node = b.reserve_node_id().unwrap();
     let draft = b.unit(node).unwrap();
     let leaf = draft
-        .add(None, boolean(true), ExprKind::Value(value))
+        .add(None, boolean(true), ExprKind::input(value))
         .unwrap();
     let root = draft
         .root(leaf, EvaluationDemand::TruthOnly, RootScope::Port(0))

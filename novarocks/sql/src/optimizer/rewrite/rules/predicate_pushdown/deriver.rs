@@ -29,6 +29,7 @@ use crate::optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNod
 use crate::optimizer::scalar_expr;
 
 pub(crate) fn derive_inner_join_predicates(
+    function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     left_ids: &HashSet<ColumnId>,
     right_ids: &HashSet<ColumnId>,
@@ -39,7 +40,7 @@ pub(crate) fn derive_inner_join_predicates(
     if join_groups
         .iter()
         .chain(filter_groups.iter())
-        .any(|group| !group.deterministic || group.can_fail)
+        .any(|group| !group.effects.can_share())
     {
         return Ok(Vec::new());
     }
@@ -81,6 +82,7 @@ pub(crate) fn derive_inner_join_predicates(
             };
             if let Some(target) = target
                 && let Some(group) = substitute_constraint_column(
+                    function_catalog,
                     arena,
                     constraint,
                     target,
@@ -95,11 +97,16 @@ pub(crate) fn derive_inner_join_predicates(
 
     for group in filter_groups {
         derived.extend(derive_or_branch_side_filters(
-            arena, left_ids, right_ids, group, control,
+            function_catalog,
+            arena,
+            left_ids,
+            right_ids,
+            group,
+            control,
         )?);
     }
 
-    Ok(dedupe_groups(derived))
+    Ok(dedupe_groups(arena, derived))
 }
 
 fn extract_column_pair_equality(
@@ -142,42 +149,38 @@ fn extract_column_literal_constraint(
             return build_binary_constraint(right, reverse_comparison(operator)?, left);
         }
     }
+    if let Some((probe, candidates)) = crate::common::binary_operator::scalar_in_list(arena, expr)
+        && is_constraint_operand(arena, probe)
+        && crate::common::binary_operator::permits_equality_substitution(arena.data_type(probe))
+        && candidates
+            .iter()
+            .all(|candidate| is_literal(arena, *candidate))
+    {
+        return Some(ColumnConstraint {
+            column: probe,
+            kind: ConstraintKind::InList(candidates.to_vec()),
+        });
+    }
+    if let Some((probe, low, high)) =
+        crate::common::binary_operator::scalar_inclusive_range(arena, expr)
+        && is_constraint_operand(arena, probe)
+        && crate::common::binary_operator::permits_equality_substitution(arena.data_type(probe))
+        && is_literal(arena, low)
+        && is_literal(arena, high)
+    {
+        return Some(ColumnConstraint {
+            column: probe,
+            kind: ConstraintKind::Between { low, high },
+        });
+    }
     match arena.node(expr) {
         ScalarNode::Nested(inner) => extract_column_literal_constraint(arena, *inner),
-        ScalarNode::InList {
-            child,
-            list,
-            negated: false,
-        } if is_constraint_operand(arena, *child)
-            && list.iter().all(|item| is_literal(arena, *item)) =>
-        {
-            Some(ColumnConstraint {
-                column: *child,
-                kind: ConstraintKind::InList(list.clone()),
-            })
-        }
-        ScalarNode::Between {
-            child,
-            low,
-            high,
-            negated: false,
-        } if is_constraint_operand(arena, *child)
-            && is_literal(arena, *low)
-            && is_literal(arena, *high) =>
-        {
-            Some(ColumnConstraint {
-                column: *child,
-                kind: ConstraintKind::Between {
-                    low: *low,
-                    high: *high,
-                },
-            })
-        }
         _ => None,
     }
 }
 
 fn substitute_constraint_column(
+    function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     constraint: &ColumnConstraint,
     target_column: ScalarId,
@@ -201,36 +204,56 @@ fn substitute_constraint_column(
         return Ok(None);
     }
     let expr = match &constraint.kind {
-        ConstraintKind::Eq(value) => binary_bool(arena, target_column, BinOp::Eq, *value, control)?,
+        ConstraintKind::Eq(value) => binary_bool(
+            function_catalog,
+            arena,
+            target_column,
+            BinOp::Eq,
+            *value,
+            control,
+        )?,
         ConstraintKind::InList(list) => {
-            let nullable =
-                arena.nullable(target_column) || list.iter().any(|expr| arena.nullable(*expr));
-            arena.intern_observed(
-                ScalarNode::InList {
-                    child: target_column,
-                    list: list.clone(),
-                    negated: false,
-                },
-                novarocks_type_contract::FunctionValueType::new(DataType::Boolean, nullable),
-                control,
-            )?
+            let equalities = list
+                .iter()
+                .map(|&candidate| {
+                    binary_bool(
+                        function_catalog,
+                        arena,
+                        target_column,
+                        BinOp::Eq,
+                        candidate,
+                        control,
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let Some(disjunction) = scalar_expr::combine_disjuncts(arena, equalities, control)?
+            else {
+                return Ok(None);
+            };
+            disjunction
         }
         ConstraintKind::Lower { op, value } | ConstraintKind::Upper { op, value } => {
-            binary_bool(arena, target_column, *op, *value, control)?
+            binary_bool(function_catalog, arena, target_column, *op, *value, control)?
         }
         ConstraintKind::Between { low, high } => {
-            let nullable =
-                arena.nullable(target_column) || arena.nullable(*low) || arena.nullable(*high);
-            arena.intern_observed(
-                ScalarNode::Between {
-                    child: target_column,
-                    low: *low,
-                    high: *high,
-                    negated: false,
-                },
-                novarocks_type_contract::FunctionValueType::new(DataType::Boolean, nullable),
+            let lower = binary_bool(
+                function_catalog,
+                arena,
+                *low,
+                BinOp::Le,
+                target_column,
                 control,
-            )?
+            )?;
+            let upper = binary_bool(
+                function_catalog,
+                arena,
+                target_column,
+                BinOp::Le,
+                *high,
+                control,
+            )?;
+            scalar_expr::combine_conjuncts(arena, vec![lower, upper], control)?
+                .expect("inclusive derived range has two bounds")
         }
     };
     Ok(Some(PredicateGroup::new(
@@ -242,13 +265,14 @@ fn substitute_constraint_column(
 }
 
 fn derive_or_branch_side_filters(
+    function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     left_ids: &HashSet<ColumnId>,
     right_ids: &HashSet<ColumnId>,
     group: &PredicateGroup,
     control: &dyn novarocks_type_contract::PureCompileControl,
 ) -> Result<Vec<PredicateGroup>, crate::compiler::SqlCompileError> {
-    if !group.deterministic || group.can_fail {
+    if !group.effects.can_share() {
         return Ok(Vec::new());
     }
 
@@ -331,13 +355,15 @@ fn derive_or_branch_side_filters(
             continue;
         }
 
-        if let Some(group) = derive_or_in_list(arena, comparison, &per_branch, control)? {
+        if let Some(group) =
+            derive_or_in_list(function_catalog, arena, comparison, &per_branch, control)?
+        {
             if let Some(side) = single_column_side(arena, group.expr, left_ids, right_ids) {
                 specialized_sides.insert(side);
             }
             derived.push(group);
         } else if let Some(group) =
-            derive_or_range_envelope(arena, comparison, &per_branch, control)?
+            derive_or_range_envelope(function_catalog, arena, comparison, &per_branch, control)?
         {
             if let Some(side) = single_column_side(arena, group.expr, left_ids, right_ids) {
                 specialized_sides.insert(side);
@@ -350,12 +376,14 @@ fn derive_or_branch_side_filters(
         if specialized_sides.contains(&side) {
             continue;
         }
-        if let Some(group) = derive_or_side_fallback(arena, side, &per_branch, control)? {
+        if let Some(group) =
+            derive_or_side_fallback(function_catalog, arena, side, &per_branch, control)?
+        {
             derived.push(group);
         }
     }
 
-    Ok(dedupe_groups(derived))
+    Ok(dedupe_groups(arena, derived))
 }
 
 #[derive(Clone, Debug)]
@@ -420,6 +448,7 @@ fn derived_kind_for_constraint(kind: &ConstraintKind) -> PredicateDerivedKind {
 }
 
 fn derive_or_in_list(
+    function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     comparison: ScalarId,
     per_branch: &[BranchCandidates],
@@ -451,6 +480,7 @@ fn derive_or_in_list(
         return Ok(None);
     };
     substitute_constraint_column(
+        function_catalog,
         arena,
         &constraint,
         constraint.column,
@@ -460,6 +490,7 @@ fn derive_or_in_list(
 }
 
 fn derive_or_range_envelope(
+    function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     comparison: ScalarId,
     per_branch: &[BranchCandidates],
@@ -518,6 +549,7 @@ fn derive_or_range_envelope(
         return Ok(None);
     };
     substitute_constraint_column(
+        function_catalog,
         arena,
         &constraint,
         constraint.column,
@@ -714,6 +746,7 @@ fn is_cross_side_pair(
 }
 
 fn derive_or_side_fallback(
+    function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     side: Side,
     per_branch: &[BranchCandidates],
@@ -729,7 +762,8 @@ fn derive_or_side_fallback(
         }
         let mut exprs = Vec::with_capacity(constraints.len());
         for constraint in constraints {
-            let Some(expr) = constraint_to_expr(arena, constraint, control)? else {
+            let Some(expr) = constraint_to_expr(function_catalog, arena, constraint, control)?
+            else {
                 return Ok(None);
             };
             exprs.push(expr);
@@ -955,31 +989,41 @@ fn is_literal(arena: &ScalarArena, expr: ScalarId) -> bool {
 }
 
 fn binary_bool(
+    function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     left: ScalarId,
     op: BinOp,
     right: ScalarId,
     control: &dyn novarocks_type_contract::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
-    let nullable = arena.nullable(left) || arena.nullable(right);
-    arena.intern_observed(
-        ScalarNode::BinaryOp {
-            op,
-            left,
-            right,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-        },
-        novarocks_type_contract::FunctionValueType::new(DataType::Boolean, nullable),
+    use novarocks_type_contract::OperatorFunction as Operator;
+
+    let (operator, args) = match op {
+        BinOp::Eq => (Operator::Equal, [left, right]),
+        BinOp::Lt => (Operator::LessThan, [left, right]),
+        BinOp::Le => (Operator::LessThanOrEqual, [left, right]),
+        BinOp::Gt => (Operator::LessThan, [right, left]),
+        BinOp::Ge => (Operator::LessThanOrEqual, [right, left]),
+        _ => unreachable!("constraint extraction admits only supported comparison kinds"),
+    };
+    crate::optimizer::scalar::intern_scalar_operator(
+        function_catalog,
+        arena,
+        operator,
+        args,
+        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
         control,
     )
 }
 
 fn constraint_to_expr(
+    function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     constraint: &ColumnConstraint,
     control: &dyn novarocks_type_contract::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
     Ok(substitute_constraint_column(
+        function_catalog,
         arena,
         constraint,
         constraint.column,
@@ -1038,13 +1082,22 @@ mod tests {
         }
     }
 
+    fn int32_lit(v: i32) -> TypedExpr {
+        TypedExpr {
+            kind: ExprKind::Literal(LiteralValue::Int(i64::from(v))),
+            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
+        }
+    }
+
     fn large_int_lit(v: i128) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::LargeInt(v)),
-            value_type: novarocks_type_contract::FunctionValueType::new(
-                DataType::Decimal128(38, 0),
+            value_type: novarocks_type_contract::FunctionValueType::try_with_logical_type(
+                DataType::FixedSizeBinary(16),
                 false,
-            ),
+                novarocks_type_contract::ValueLogicalType::LargeInt,
+            )
+            .unwrap(),
         }
     }
 
@@ -1065,16 +1118,17 @@ mod tests {
         }
     }
 
-    fn bool_expr(left: TypedExpr, op: BinOp, right: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op,
-                right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        }
+    fn bool_expr(
+        left: TypedExpr,
+        op: impl Into<crate::common::binary_operator::TestOperator>,
+        right: TypedExpr,
+    ) -> TypedExpr {
+        crate::common::binary_operator::test_operator(
+            op,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn group(arena: &mut ScalarArena, expr: TypedExpr) -> PredicateGroup {
@@ -1142,6 +1196,7 @@ mod tests {
         );
 
         let derived = derive_inner_join_predicates(
+            crate::functions::builtin_sql_function_catalog(),
             &mut arena,
             &ids(&[1]),
             &ids(&[2]),
@@ -1169,6 +1224,7 @@ mod tests {
         );
 
         let derived = derive_inner_join_predicates(
+            crate::functions::builtin_sql_function_catalog(),
             &mut arena,
             &ids(&[1]),
             &ids(&[2]),
@@ -1184,22 +1240,27 @@ mod tests {
     }
 
     #[test]
-    fn skips_equivalence_derivation_for_incompatible_key_types() {
+    fn skips_equivalence_derivation_for_keys_compared_in_a_wider_domain() {
         let mut arena = ScalarArena::new();
         let join_eq = group(
             &mut arena,
             bool_expr(
                 col_ty("l", "a", 1, DataType::Int32),
                 BinOp::Eq,
-                col_ty("r", "b", 2, DataType::Utf8),
+                col_ty("r", "b", 2, DataType::Int64),
             ),
         );
         let left_filter = group(
             &mut arena,
-            bool_expr(col_ty("l", "a", 1, DataType::Int32), BinOp::Eq, int_lit(7)),
+            bool_expr(
+                col_ty("l", "a", 1, DataType::Int32),
+                BinOp::Eq,
+                int32_lit(7),
+            ),
         );
 
         let derived = derive_inner_join_predicates(
+            crate::functions::builtin_sql_function_catalog(),
             &mut arena,
             &ids(&[1]),
             &ids(&[2]),
@@ -1211,7 +1272,7 @@ mod tests {
 
         assert!(
             derived.is_empty(),
-            "incompatible key types must not derive predicates: {:?}",
+            "equality of widened keys must not assign the original INTEGER predicate to BIGINT: {:?}",
             derived
         );
     }
@@ -1232,11 +1293,12 @@ mod tests {
             bool_expr(
                 col_meta("l", "a", 1, DataType::Int32, false),
                 BinOp::Eq,
-                int_lit(7),
+                int32_lit(7),
             ),
         );
 
         let derived = derive_inner_join_predicates(
+            crate::functions::builtin_sql_function_catalog(),
             &mut arena,
             &ids(&[1]),
             &ids(&[2]),
@@ -1257,19 +1319,20 @@ mod tests {
         let or_pred = bool_expr(
             bool_expr(
                 bool_expr(col("l", "a", 1), BinOp::Eq, col("r", "b", 2)),
-                BinOp::And,
+                crate::common::BooleanOp::And,
                 bool_expr(col("l", "a", 1), BinOp::Eq, int_lit(1)),
             ),
-            BinOp::Or,
+            crate::common::BooleanOp::Or,
             bool_expr(
                 bool_expr(col("l", "a", 1), BinOp::Eq, col("r", "b", 2)),
-                BinOp::And,
+                crate::common::BooleanOp::And,
                 bool_expr(col("l", "a", 1), BinOp::Eq, int_lit(2)),
             ),
         );
 
         let or_group = group(&mut arena, or_pred);
         let derived = derive_inner_join_predicates(
+            crate::functions::builtin_sql_function_catalog(),
             &mut arena,
             &ids(&[1]),
             &ids(&[2]),
@@ -1292,19 +1355,20 @@ mod tests {
         let or_pred = bool_expr(
             bool_expr(
                 bool_expr(col("l", "a", 1), BinOp::Eq, col("r", "b", 2)),
-                BinOp::And,
+                crate::common::BooleanOp::And,
                 bool_expr(col("l", "a", 1), BinOp::Eq, int_lit(1)),
             ),
-            BinOp::Or,
+            crate::common::BooleanOp::Or,
             bool_expr(
                 bool_expr(col("l", "c", 3), BinOp::Eq, col("r", "d", 4)),
-                BinOp::And,
+                crate::common::BooleanOp::And,
                 bool_expr(col("l", "c", 3), BinOp::Eq, int_lit(2)),
             ),
         );
 
         let or_group = group(&mut arena, or_pred);
         let derived = derive_inner_join_predicates(
+            crate::functions::builtin_sql_function_catalog(),
             &mut arena,
             &ids(&[1, 3]),
             &ids(&[2, 4]),
@@ -1335,6 +1399,7 @@ mod tests {
         );
         let nondeterministic = nondeterministic_group(&mut arena);
         let derived = derive_inner_join_predicates(
+            crate::functions::builtin_sql_function_catalog(),
             &mut arena,
             &ids(&[1]),
             &ids(&[2]),
@@ -1353,15 +1418,16 @@ mod tests {
         let or_pred = bool_expr(
             bool_expr(
                 bool_expr(col("l", "a", 1), BinOp::Eq, col("r", "b", 2)),
-                BinOp::And,
+                crate::common::BooleanOp::And,
                 bool_expr(col("l", "a", 1), BinOp::Eq, int_lit(1)),
             ),
-            BinOp::Or,
+            crate::common::BooleanOp::Or,
             bool_expr(col("l", "a", 1), BinOp::Eq, col("r", "b", 2)),
         );
 
         let or_group = group(&mut arena, or_pred);
         let derived = derive_inner_join_predicates(
+            crate::functions::builtin_sql_function_catalog(),
             &mut arena,
             &ids(&[1]),
             &ids(&[2]),
@@ -1382,35 +1448,22 @@ mod tests {
     fn derives_range_envelope_from_or_branches() {
         let mut arena = ScalarArena::new();
         let or_pred = bool_expr(
-            TypedExpr {
-                kind: ExprKind::Between {
-                    expr: novarocks_parser::ast::AstBox::new(col("s", "price", 3)),
-                    low: novarocks_parser::ast::AstBox::new(int_lit(100)),
-                    high: novarocks_parser::ast::AstBox::new(int_lit(150)),
-                    negated: false,
-                },
-                value_type: novarocks_type_contract::FunctionValueType::new(
-                    DataType::Boolean,
-                    true,
-                ),
-            },
-            BinOp::Or,
-            TypedExpr {
-                kind: ExprKind::Between {
-                    expr: novarocks_parser::ast::AstBox::new(col("s", "price", 3)),
-                    low: novarocks_parser::ast::AstBox::new(int_lit(50)),
-                    high: novarocks_parser::ast::AstBox::new(int_lit(200)),
-                    negated: false,
-                },
-                value_type: novarocks_type_contract::FunctionValueType::new(
-                    DataType::Boolean,
-                    true,
-                ),
-            },
+            crate::common::binary_operator::test_inclusive_range(
+                col("s", "price", 3),
+                int_lit(100),
+                int_lit(150),
+            ),
+            crate::common::BooleanOp::Or,
+            crate::common::binary_operator::test_inclusive_range(
+                col("s", "price", 3),
+                int_lit(50),
+                int_lit(200),
+            ),
         );
 
         let or_group = group(&mut arena, or_pred);
         let derived = derive_inner_join_predicates(
+            crate::functions::builtin_sql_function_catalog(),
             &mut arena,
             &ids(&[1]),
             &ids(&[3]),
@@ -1429,36 +1482,33 @@ mod tests {
     #[test]
     fn range_envelope_compares_large_int_bounds_exactly() {
         let mut arena = ScalarArena::new();
+        let probe = || {
+            let mut column = col("s", "price", 3);
+            column.value_type = novarocks_type_contract::FunctionValueType::try_with_logical_type(
+                DataType::FixedSizeBinary(16),
+                false,
+                novarocks_type_contract::ValueLogicalType::LargeInt,
+            )
+            .unwrap();
+            column
+        };
         let or_pred = bool_expr(
-            TypedExpr {
-                kind: ExprKind::Between {
-                    expr: novarocks_parser::ast::AstBox::new(col("s", "price", 3)),
-                    low: novarocks_parser::ast::AstBox::new(large_int_lit(9_007_199_254_740_993)),
-                    high: novarocks_parser::ast::AstBox::new(large_int_lit(9_007_199_254_741_500)),
-                    negated: false,
-                },
-                value_type: novarocks_type_contract::FunctionValueType::new(
-                    DataType::Boolean,
-                    true,
-                ),
-            },
-            BinOp::Or,
-            TypedExpr {
-                kind: ExprKind::Between {
-                    expr: novarocks_parser::ast::AstBox::new(col("s", "price", 3)),
-                    low: novarocks_parser::ast::AstBox::new(large_int_lit(9_007_199_254_740_992)),
-                    high: novarocks_parser::ast::AstBox::new(large_int_lit(9_007_199_254_741_600)),
-                    negated: false,
-                },
-                value_type: novarocks_type_contract::FunctionValueType::new(
-                    DataType::Boolean,
-                    true,
-                ),
-            },
+            crate::common::binary_operator::test_inclusive_range(
+                probe(),
+                large_int_lit(9_007_199_254_740_993),
+                large_int_lit(9_007_199_254_741_500),
+            ),
+            crate::common::BooleanOp::Or,
+            crate::common::binary_operator::test_inclusive_range(
+                probe(),
+                large_int_lit(9_007_199_254_740_992),
+                large_int_lit(9_007_199_254_741_600),
+            ),
         );
 
         let or_group = group(&mut arena, or_pred);
         let derived = derive_inner_join_predicates(
+            crate::functions::builtin_sql_function_catalog(),
             &mut arena,
             &ids(&[1]),
             &ids(&[3]),
@@ -1476,36 +1526,24 @@ mod tests {
     #[test]
     fn range_envelope_compares_decimal_bounds_exactly() {
         let mut arena = ScalarArena::new();
+        let probe = || col_ty("s", "price", 3, DataType::Decimal128(38, 2));
         let or_pred = bool_expr(
-            TypedExpr {
-                kind: ExprKind::Between {
-                    expr: novarocks_parser::ast::AstBox::new(col("s", "price", 3)),
-                    low: novarocks_parser::ast::AstBox::new(decimal_lit("10.25")),
-                    high: novarocks_parser::ast::AstBox::new(decimal_lit("20.00")),
-                    negated: false,
-                },
-                value_type: novarocks_type_contract::FunctionValueType::new(
-                    DataType::Boolean,
-                    true,
-                ),
-            },
-            BinOp::Or,
-            TypedExpr {
-                kind: ExprKind::Between {
-                    expr: novarocks_parser::ast::AstBox::new(col("s", "price", 3)),
-                    low: novarocks_parser::ast::AstBox::new(decimal_lit("9.50")),
-                    high: novarocks_parser::ast::AstBox::new(decimal_lit("30.00")),
-                    negated: false,
-                },
-                value_type: novarocks_type_contract::FunctionValueType::new(
-                    DataType::Boolean,
-                    true,
-                ),
-            },
+            crate::common::binary_operator::test_inclusive_range(
+                probe(),
+                decimal_lit("10.25"),
+                decimal_lit("20.00"),
+            ),
+            crate::common::BooleanOp::Or,
+            crate::common::binary_operator::test_inclusive_range(
+                probe(),
+                decimal_lit("9.50"),
+                decimal_lit("30.00"),
+            ),
         );
 
         let or_group = group(&mut arena, or_pred);
         let derived = derive_inner_join_predicates(
+            crate::functions::builtin_sql_function_catalog(),
             &mut arena,
             &ids(&[1]),
             &ids(&[3]),
@@ -1522,36 +1560,29 @@ mod tests {
     #[test]
     fn unsupported_range_literal_skips_range_envelope() {
         let mut arena = ScalarArena::new();
+        let probe = || {
+            let mut column = col("s", "price", 3);
+            column.value_type =
+                novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false);
+            column
+        };
         let or_pred = bool_expr(
-            TypedExpr {
-                kind: ExprKind::Between {
-                    expr: novarocks_parser::ast::AstBox::new(col("s", "price", 3)),
-                    low: novarocks_parser::ast::AstBox::new(string_lit("a")),
-                    high: novarocks_parser::ast::AstBox::new(string_lit("z")),
-                    negated: false,
-                },
-                value_type: novarocks_type_contract::FunctionValueType::new(
-                    DataType::Boolean,
-                    true,
-                ),
-            },
-            BinOp::Or,
-            TypedExpr {
-                kind: ExprKind::Between {
-                    expr: novarocks_parser::ast::AstBox::new(col("s", "price", 3)),
-                    low: novarocks_parser::ast::AstBox::new(string_lit("b")),
-                    high: novarocks_parser::ast::AstBox::new(string_lit("y")),
-                    negated: false,
-                },
-                value_type: novarocks_type_contract::FunctionValueType::new(
-                    DataType::Boolean,
-                    true,
-                ),
-            },
+            crate::common::binary_operator::test_inclusive_range(
+                probe(),
+                string_lit("a"),
+                string_lit("z"),
+            ),
+            crate::common::BooleanOp::Or,
+            crate::common::binary_operator::test_inclusive_range(
+                probe(),
+                string_lit("b"),
+                string_lit("y"),
+            ),
         );
 
         let or_group = group(&mut arena, or_pred);
         let derived = derive_inner_join_predicates(
+            crate::functions::builtin_sql_function_catalog(),
             &mut arena,
             &ids(&[1]),
             &ids(&[3]),

@@ -36,7 +36,9 @@ use crate::optimizer::rewrite::context::RewriteContext;
 use crate::optimizer::rewrite::phase::RewritePhase;
 use crate::optimizer::rewrite::result::RewriteResult;
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
-use crate::optimizer::rewrite::rules::utils::wrap_remaining_filter_opt_scalar;
+use crate::optimizer::rewrite::rules::utils::{
+    collect_output_ids_opt, wrap_remaining_filter_opt_scalar,
+};
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode, SortKey};
 use crate::optimizer::scalar_expr;
 
@@ -97,30 +99,36 @@ impl LogicalRewriteRule for PushDownPredicateProject {
 
         let arena_rc = ctx.scalar_arena();
         let mut arena = arena_rc.borrow_mut();
-        // Moving a filter below a throwing projection can suppress a required
-        // evaluation on filtered rows. Keep that evaluation at its owner.
-        if scalar_expr::can_fail(&arena, filter.predicate)
-            || proj
-                .items
-                .iter()
-                .any(|item| scalar_expr::can_fail(&arena, item.expr))
-        {
+        // The new Filter can discard rows before any projected value is
+        // needed. Only ordinary row errors in otherwise pure projections may
+        // disappear with those rows.
+        if proj.items.iter().any(|item| {
+            let effects = arena.effects(item.expr);
+            !effects.expression.permits_same_row_kernel_replay()
+                || !effects.permits_filter_row_elimination
+                || scalar_expr::is_internal_assertion(&arena, item.expr)
+        }) {
             return Ok(RewriteResult::Unchanged);
         }
 
+        let bindings = project_bindings(&arena, &proj.items, &project_input);
         let mut conjuncts = Vec::new();
         scalar_expr::split_conjuncts(&arena, filter.predicate, &mut conjuncts);
         let mut pushable = Vec::new();
         let mut remaining = Vec::new();
-        for conj in conjuncts {
-            match remap_predicate_through_project(
-                &mut arena,
-                conj,
-                &proj.items,
-                &ctx.control_view(),
-            )? {
-                Some(rewritten) => pushable.push(rewritten),
-                None => remaining.push(conj),
+        let mut can_move = true;
+        for conjunct in conjuncts {
+            let can_skip = arena.effects(conjunct).can_skip_for_earlier_filter();
+            if can_move
+                && can_skip
+                && let Some(rewritten) =
+                    remap_scalar(&mut arena, conjunct, &bindings, &ctx.control_view())?
+                && arena.effects(rewritten).can_skip_for_earlier_filter()
+            {
+                pushable.push(rewritten);
+            } else {
+                remaining.push(conjunct);
+                can_move &= can_skip;
             }
         }
 
@@ -167,30 +175,29 @@ macro_rules! candidate_or_none {
     };
 }
 
-fn remap_predicate_through_project(
-    arena: &mut ScalarArena,
-    predicate: ScalarId,
-    project_items: &[ScalarProjectItem],
-    control: &dyn novarocks_type_contract::PureCompileControl,
-) -> Result<Option<ScalarId>, SqlCompileError> {
-    let bindings = project_bindings(arena, project_items);
-    remap_scalar(arena, predicate, &bindings, control)
-}
-
 fn project_bindings(
     arena: &ScalarArena,
     project_items: &[ScalarProjectItem],
+    input: &OptExpr,
 ) -> HashMap<ColumnId, Option<ScalarId>> {
+    let input_ids = collect_output_ids_opt(input);
     let mut bindings = HashMap::new();
     for item in project_items {
         if item.output_column_id == ColumnId::UNSET {
             continue;
         }
         let input = match arena.node(item.expr) {
-            ScalarNode::ColumnRef(input_id) if *input_id != ColumnId::UNSET => Some(item.expr),
+            ScalarNode::ColumnRef(input_id)
+                if *input_id != ColumnId::UNSET && input_ids.contains(input_id) =>
+            {
+                Some(item.expr)
+            }
             _ => None,
         };
-        bindings.insert(item.output_column_id, input);
+        bindings
+            .entry(item.output_column_id)
+            .and_modify(|binding| *binding = None)
+            .or_insert(input);
     }
     bindings
 }
@@ -204,32 +211,23 @@ fn remap_scalar(
     let node = arena.node(expr).clone();
     let value_type = arena.value_type(expr).clone();
     Ok(match node {
-        ScalarNode::ColumnRef(column_id) => bindings.get(&column_id).copied().flatten(),
+        ScalarNode::Let { .. } | ScalarNode::LocalValue(_) => None,
+        ScalarNode::ColumnRef(column_id) => bindings
+            .get(&column_id)
+            .copied()
+            .flatten()
+            .filter(|&input| arena.value_type(input) == &value_type),
         ScalarNode::LambdaParamRef { .. } | ScalarNode::Literal(_) | ScalarNode::Constant(_) => {
             Some(expr)
         }
-        ScalarNode::BinaryOp {
-            op,
-            left,
-            right,
-            decimal_overflow_policy,
-        } => {
+        ScalarNode::BooleanConnective { op, left, right } => {
             let left = candidate_or_none!(remap_scalar(arena, left, bindings, control)?);
             let right = candidate_or_none!(remap_scalar(arena, right, bindings, control)?);
             Some(arena.intern_observed(
-                ScalarNode::BinaryOp {
-                    op,
-                    left,
-                    right,
-                    decimal_overflow_policy,
-                },
+                ScalarNode::BooleanConnective { op, left, right },
                 value_type,
                 control,
             )?)
-        }
-        ScalarNode::UnaryOp { op, child } => {
-            let child = candidate_or_none!(remap_scalar(arena, child, bindings, control)?);
-            Some(arena.intern_observed(ScalarNode::UnaryOp { op, child }, value_type, control)?)
         }
         ScalarNode::FunctionCall {
             name,
@@ -313,60 +311,6 @@ fn remap_scalar(
                 control,
             )?)
         }
-        ScalarNode::InList {
-            child,
-            list,
-            negated,
-        } => {
-            let child = candidate_or_none!(remap_scalar(arena, child, bindings, control)?);
-            let list = candidate_or_none!(remap_scalar_vec(arena, list, bindings, control)?);
-            Some(arena.intern_observed(
-                ScalarNode::InList {
-                    child,
-                    list,
-                    negated,
-                },
-                value_type,
-                control,
-            )?)
-        }
-        ScalarNode::Between {
-            child,
-            low,
-            high,
-            negated,
-        } => {
-            let child = candidate_or_none!(remap_scalar(arena, child, bindings, control)?);
-            let low = candidate_or_none!(remap_scalar(arena, low, bindings, control)?);
-            let high = candidate_or_none!(remap_scalar(arena, high, bindings, control)?);
-            Some(arena.intern_observed(
-                ScalarNode::Between {
-                    child,
-                    low,
-                    high,
-                    negated,
-                },
-                value_type,
-                control,
-            )?)
-        }
-        ScalarNode::Like {
-            child,
-            pattern,
-            negated,
-        } => {
-            let child = candidate_or_none!(remap_scalar(arena, child, bindings, control)?);
-            let pattern = candidate_or_none!(remap_scalar(arena, pattern, bindings, control)?);
-            Some(arena.intern_observed(
-                ScalarNode::Like {
-                    child,
-                    pattern,
-                    negated,
-                },
-                value_type,
-                control,
-            )?)
-        }
         ScalarNode::Case {
             ieee_float_equality,
             operand,
@@ -390,22 +334,6 @@ fn remap_scalar(
                     operand,
                     when_then,
                     else_expr,
-                },
-                value_type,
-                control,
-            )?)
-        }
-        ScalarNode::IsTruthValue {
-            child,
-            value,
-            negated,
-        } => {
-            let child = candidate_or_none!(remap_scalar(arena, child, bindings, control)?);
-            Some(arena.intern_observed(
-                ScalarNode::IsTruthValue {
-                    child,
-                    value,
-                    negated,
                 },
                 value_type,
                 control,
@@ -583,27 +511,22 @@ mod tests {
     }
 
     fn eq(a: TypedExpr, b: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(a),
-                op: BinOp::Eq,
-                right: novarocks_parser::ast::AstBox::new(b),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-        }
+        crate::common::binary_operator::test_operator(
+            BinOp::Eq,
+            a,
+            b,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn and(a: TypedExpr, b: TypedExpr) -> TypedExpr {
         TypedExpr {
             value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
 
-            kind: ExprKind::BinaryOp {
+            kind: ExprKind::BooleanConnective {
                 left: novarocks_parser::ast::AstBox::new(a),
-                op: BinOp::And,
+                op: crate::common::BooleanOp::And,
                 right: novarocks_parser::ast::AstBox::new(b),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
         }
     }
@@ -811,16 +734,12 @@ mod tests {
         let x_id = col_id(2);
         let scan = scan_opt(&mut arena, &[("a", a_id)]);
         // Build: Project(Scan) with computed item x = a + 1.
-        let computed_expr = TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
-
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(col_ref("a", a_id)),
-                op: BinOp::Add,
-                right: novarocks_parser::ast::AstBox::new(int_lit(1)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-        };
+        let computed_expr = crate::common::binary_operator::test_operator(
+            BinOp::Add,
+            col_ref("a", a_id),
+            int_lit(1),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         let computed_id = crate::planner::optimizer_bridge::scalar::intern_typed(
             &mut arena,
             &computed_expr,
@@ -881,7 +800,7 @@ mod tests {
         }
     }
 
-    // Test 3: AND of a pass-through ref (a = 1) and a computed-expr ref (x = 5)
+    // Test 3: AND of a pass-through ref (a = 1) and a computed-expr ref (x = 1)
     // Expected shape: Filter(Project(Filter(Scan)))
     #[test]
     fn partial_pushdown_through_project() {
@@ -889,16 +808,12 @@ mod tests {
         let a_id = col_id(1);
         let x_id = col_id(2);
         let scan = scan_opt(&mut arena, &[("a", a_id)]);
-        let computed_expr = TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
-
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(col_ref("a", a_id)),
-                op: BinOp::Add,
-                right: novarocks_parser::ast::AstBox::new(int_lit(1)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-        };
+        let computed_expr = crate::common::binary_operator::test_operator(
+            BinOp::Add,
+            col_ref("a", a_id),
+            int_lit(1),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         let passthrough_id = crate::planner::optimizer_bridge::scalar::intern_typed(
             &mut arena,
             &col_ref("a", a_id),
@@ -933,10 +848,9 @@ mod tests {
         );
         let pred = and(
             eq(col_ref("a", a_id), int_lit(1)),
-            eq(col_ref("x", x_id), int_lit(5)),
+            eq(col_ref("x", x_id), int_lit(1)),
         );
         let filter = filter_opt(&mut arena, pred, project);
-
         let rule = PushDownPredicateProject;
         let mut ctx = make_ctx(arena);
         let result = rule.apply(filter, &mut ctx).unwrap();
@@ -945,15 +859,18 @@ mod tests {
         match result {
             RewriteResult::Changed(out) => match &out.op {
                 Operator::LogicalFilter(_) => match &out.children[0].op {
-                    Operator::LogicalProject(_) => match &out.children[0].children[0].op {
-                        Operator::LogicalFilter(_) => {
-                            match &out.children[0].children[0].children[0].op {
-                                Operator::LogicalScan(_) => {}
-                                other => panic!("expected Scan at bottom, got {:?}", other),
+                    Operator::LogicalProject(project) => {
+                        assert_eq!(project.items[1].expr, computed_id);
+                        match &out.children[0].children[0].op {
+                            Operator::LogicalFilter(_) => {
+                                match &out.children[0].children[0].children[0].op {
+                                    Operator::LogicalScan(_) => {}
+                                    other => panic!("expected Scan at bottom, got {:?}", other),
+                                }
                             }
+                            other => panic!("expected Filter under Project, got {:?}", other),
                         }
-                        other => panic!("expected Filter under Project, got {:?}", other),
-                    },
+                    }
                     other => panic!("expected Project under outer Filter, got {:?}", other),
                 },
                 other => panic!("expected outer Filter at top, got {:?}", other),
@@ -962,15 +879,64 @@ mod tests {
         }
     }
     #[test]
-    fn own_row_errors_block_filter_pushdown_but_caught_parse_errors_do_not() {
+    fn project_moves_a_guard_only_before_the_original_filter_error() {
+        let a = col_ref("a", col_id(1));
+        let b = col_ref("b", col_id(2));
+        let guard = eq(a, int_lit(3));
+        let checked = eq(
+            crate::common::binary_operator::test_operator(
+                BinOp::Div,
+                int_lit(12),
+                b,
+                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            ),
+            int_lit(4),
+        );
+        for (guard_first, predicate) in [
+            (true, and(guard.clone(), checked.clone())),
+            (false, and(checked, guard)),
+        ] {
+            let mut arena = ScalarArena::new();
+            let columns = [("a", col_id(1)), ("b", col_id(2))];
+            let scan = scan_opt(&mut arena, &columns);
+            let project = passthrough_project_opt(&mut arena, &columns, None, scan);
+            let filter = filter_opt(&mut arena, predicate, project);
+            let Operator::LogicalFilter(original) = &filter.op else {
+                unreachable!()
+            };
+            let mut conjuncts = Vec::new();
+            scalar_expr::split_conjuncts(&arena, original.predicate, &mut conjuncts);
+            let mut ctx = make_ctx(arena);
+            let result = PushDownPredicateProject.apply(filter, &mut ctx).unwrap();
+            match (guard_first, result) {
+                (true, RewriteResult::Changed(out)) => {
+                    let Operator::LogicalFilter(residual) = &out.op else {
+                        panic!("checked predicate remains above the Project");
+                    };
+                    assert_eq!(residual.predicate, conjuncts[1]);
+                    let project = out.unary_input();
+                    assert!(matches!(project.op, Operator::LogicalProject(_)));
+                    let Operator::LogicalFilter(pushed) = &project.unary_input().op else {
+                        panic!("guard moves below the Project");
+                    };
+                    assert_eq!(pushed.predicate, conjuncts[0]);
+                }
+                (false, RewriteResult::Unchanged) => {}
+                (_, other) => panic!("unexpected rewrite: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn filter_eliminates_unused_rows_of_pure_projection_but_retains_internal_assertions() {
         use novarocks_functions::{
             FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionResultType,
             FunctionValueType,
         };
-        for (name, input_type, expected_change) in [
-            ("assert_true", DataType::Boolean, false),
-            ("json_parse", DataType::Utf8, false),
-            ("__json_try_read_text", DataType::Utf8, true),
+        for (name, input_type, ordinary_row_error, expected_change) in [
+            ("assert_true", DataType::Boolean, true, false),
+            ("json_parse", DataType::Utf8, true, true),
+            ("__json_try_read_text", DataType::Utf8, false, true),
         ] {
             let mut arena = ScalarArena::new();
             let scan = scan_opt(&mut arena, &[("a", col_id(1))]);
@@ -1032,6 +998,9 @@ mod tests {
                 },
                 output,
             );
+            let effects = arena.effects(call).expression;
+            assert_eq!(effects.may_raise_row_error, ordinary_row_error, "{name}");
+            assert!(!effects.may_raise_invocation_data, "{name}");
             let Operator::LogicalProject(proj) = &mut project.op else {
                 unreachable!()
             };
@@ -1044,11 +1013,70 @@ mod tests {
             let filter = filter_opt(&mut arena, eq(col_ref("a", col_id(1)), int_lit(1)), project);
             let mut ctx = make_ctx(arena);
             let result = PushDownPredicateProject.apply(filter, &mut ctx).unwrap();
-            assert_eq!(
-                matches!(result, RewriteResult::Changed(_)),
-                expected_change,
-                "{name}"
+            match (expected_change, result) {
+                (true, RewriteResult::Changed(out)) => {
+                    let Operator::LogicalProject(project) = &out.op else {
+                        panic!("new Filter belongs below the original Project");
+                    };
+                    assert!(project.items.iter().any(|item| item.expr == call));
+                    assert!(matches!(out.unary_input().op, Operator::LogicalFilter(_)));
+                }
+                (false, RewriteResult::Unchanged) => {}
+                (_, other) => panic!("unexpected {name} rewrite: {other:?}"),
+            }
+        }
+    }
+    #[test]
+    fn filter_can_eliminate_rows_before_strict_or_catching_cast_without_omitting_projection() {
+        use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, TrinoCastMode};
+
+        for (cast_mode, raises) in [(TrinoCastMode::Explicit, true), (TrinoCastMode::Try, false)] {
+            let mut arena = ScalarArena::new();
+            let key = col_id(1);
+            let text = col_id(2);
+            let result = col_id(3);
+            let mut scan = scan_opt(&mut arena, &[("key", key), ("text", text)]);
+            let Operator::LogicalScan(scan_op) = &mut scan.op else {
+                unreachable!()
+            };
+            let source_type = FunctionValueType::new(DataType::Utf8, true);
+            scan_op.columns[1].value_type = source_type.clone();
+            let input = arena.intern(ScalarNode::ColumnRef(text), source_type);
+            let cast = arena.intern(
+                ScalarNode::Cast {
+                    child: input,
+                    target: DataType::Int64,
+                    decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
+                    cast_mode: Some(cast_mode),
+                },
+                FunctionValueType::new(DataType::Int64, true),
             );
+            let effects = arena.effects(cast);
+            assert_eq!(effects.expression.may_raise_row_error, raises);
+            assert!(effects.permits_filter_row_elimination);
+
+            let mut project = passthrough_project_opt(&mut arena, &[("key", key)], None, scan);
+            let Operator::LogicalProject(project_op) = &mut project.op else {
+                unreachable!()
+            };
+            project_op.items.push(ScalarProjectItem {
+                expr: cast,
+                output_name: "cast_result".into(),
+                output_column_id: result,
+                expr_display: None,
+            });
+            let filter = filter_opt(&mut arena, eq(col_ref("key", key), int_lit(42)), project);
+            let mut ctx = make_ctx(arena);
+            let RewriteResult::Changed(out) =
+                PushDownPredicateProject.apply(filter, &mut ctx).unwrap()
+            else {
+                panic!("the bare key can filter before {cast_mode:?}");
+            };
+            let Operator::LogicalProject(project) = &out.op else {
+                panic!("the required Project remains the output owner");
+            };
+            assert_eq!(project.items[1].expr, cast);
+            assert!(matches!(out.unary_input().op, Operator::LogicalFilter(_)));
         }
     }
 }

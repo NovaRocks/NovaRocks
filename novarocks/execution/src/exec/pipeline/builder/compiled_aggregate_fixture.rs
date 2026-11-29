@@ -192,11 +192,6 @@ impl Bound {
         }
     }
     pub(crate) fn binding(&self, phase: AggregatePhase) -> AggregateBinding {
-        let aggregate = self
-            .selected
-            .aggregate
-            .as_ref()
-            .expect("aggregate selection");
         // The plan is published through its original producer facts, as the
         // FE does; the package's frozen calls stay the only effect authority.
         let mut function = BoundFunction::from_exact_signature(
@@ -214,15 +209,17 @@ impl Bound {
             semantic_parameters: Box::default(),
         });
         AggregateBinding {
-            // The physical port owns this small facts projection. Its guarded
-            // order collection shares the original immutable backing.
-            state_interpretation: self.state_interpretation.as_deref().cloned(),
-            state_argument_contract: aggregate.state_argument_contract,
             function,
             phase,
             logical_argument_count: u32::try_from(self.arguments.len()).unwrap(),
-            intermediate_type: aggregate.intermediate_type.clone(),
-            state_format: aggregate.state_format.clone(),
+            merge_state: self.selected.aggregate.as_ref().map(|aggregate| {
+                novarocks_physical_plan::AggregateMergeBinding {
+                    state_interpretation: self.state_interpretation.as_deref().cloned(),
+                    state_argument_contract: aggregate.state_argument_contract,
+                    intermediate_type: aggregate.intermediate_type.clone(),
+                    state_format: aggregate.state_format.clone(),
+                }
+            }),
         }
     }
 }
@@ -314,7 +311,7 @@ pub(crate) fn add_aggregate(
             let definition = builder
                 .unit(node)
                 .unwrap()
-                .add(None, ty, ExprKind::Value(*value))
+                .add(None, ty, ExprKind::input(*value))
                 .unwrap();
             let root = builder
                 .unit(node)
@@ -335,7 +332,7 @@ pub(crate) fn add_aggregate(
                 let definition = builder
                     .unit(node)
                     .unwrap()
-                    .add(None, ty, ExprKind::Value(*value))
+                    .add(None, ty, ExprKind::input(*value))
                     .unwrap();
                 builder
                     .unit(node)
@@ -553,7 +550,10 @@ pub(crate) fn finish(
                         value_type: value_type.clone(),
                         constant: None,
                     },
-                    FunctionArgumentType::Lambda { .. } => panic!("aggregate value channel"),
+                    FunctionArgumentType::Lambda { .. }
+                    | FunctionArgumentType::CandidateGroup { .. } => {
+                        panic!("aggregate value channel")
+                    }
                 })
                 .collect();
             entries.push((
@@ -631,10 +631,12 @@ fn freeze(
             overload: binding.function.overload.clone(),
             argument_types: binding.function.argument_types.clone(),
             result_type: FunctionResultType::Scalar(binding.function.result_type.clone()),
-            aggregate: Some(novarocks_functions::AggregateBindingSelection {
-                state_argument_contract: binding.state_argument_contract,
-                intermediate_type: binding.intermediate_type.clone(),
-                state_format: binding.state_format.clone(),
+            aggregate: binding.merge_state.as_ref().map(|state| {
+                novarocks_functions::AggregateBindingSelection {
+                    state_argument_contract: state.state_argument_contract,
+                    intermediate_type: state.intermediate_type.clone(),
+                    state_format: state.state_format.clone(),
+                }
             }),
         });
         let request = binding
@@ -646,7 +648,8 @@ fn freeze(
                     value_type: value_type.clone(),
                     constant: None,
                 },
-                FunctionArgumentType::Lambda { .. } => panic!("aggregate value channel"),
+                FunctionArgumentType::Lambda { .. }
+                | FunctionArgumentType::CandidateGroup { .. } => panic!("aggregate value channel"),
             })
             .collect::<Vec<_>>();
         let unit = fragment.unit(node);
@@ -669,7 +672,7 @@ fn freeze(
                 // A call's frozen effects do not depend on DISTINCT; whether
                 // the owner implements DISTINCT is the compiler's preparation.
                 AggregatePreparationOptions {
-                    state_interpretation: binding.state_interpretation.clone().map(Arc::new),
+                    state_interpretation: binding.state_interpretation().cloned().map(Arc::new),
                     phase,
                     distinct: false,
                     order_keys: Arc::from([]),
@@ -692,7 +695,7 @@ fn freeze(
                     state_input_type: &state_type,
                 },
                 AggregatePreparationOptions {
-                    state_interpretation: binding.state_interpretation.clone().map(Arc::new),
+                    state_interpretation: binding.state_interpretation().cloned().map(Arc::new),
                     phase,
                     distinct: false,
                     order_keys: Arc::from([]),
@@ -1115,6 +1118,7 @@ fn try_run_in(
     tracked: bool,
 ) -> Result<(), String> {
     let dop = i32::try_from(program.graph().profile().pipeline_dop().get()).unwrap();
+    let state = Arc::new(Arc::unwrap_or_clone(state).with_test_query_memory());
     let running = prepare_compiled_program_pipeline_execution_with_profiler(
         Arc::clone(program),
         Duration::from_millis(10),

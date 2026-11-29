@@ -29,6 +29,7 @@ use super::*;
 
 mod aggregate_sequence_contract;
 pub(crate) mod constant_fixture;
+pub(crate) mod content_apply_contract;
 mod contract_regressions;
 mod exchange_occurrence_contract;
 mod guarantee_admission;
@@ -568,7 +569,7 @@ fn complete_plan_preserves_repeated_result_occurrences_and_exact_cuts() {
         .define(
             result_node,
             ty(DataType::Int64, false),
-            ExprKind::Value(destination_value),
+            ExprKind::input(destination_value),
         )
         .unwrap();
     let result_root_0 = destination_builder.root_definition(
@@ -1747,83 +1748,6 @@ fn exchange_partitioning_maps_source_and_destination_value_domains() {
 }
 
 #[test]
-fn integer_division_keeps_its_resolved_signed_result() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    let mut builder = FragmentBuilder::new(FragmentId::new(23));
-    let node = builder.reserve_node_id().unwrap();
-    let left = builder
-        .define(
-            node,
-            (ty(DataType::Int64, false)).clone(),
-            fixture_constants.i64(6, &(ty(DataType::Int64, false))),
-        )
-        .unwrap();
-    let right = builder
-        .define(
-            node,
-            (ty(DataType::Int64, false)).clone(),
-            fixture_constants.i64(2, &(ty(DataType::Int64, false))),
-        )
-        .unwrap();
-    let divide = builder
-        .define(
-            node,
-            ty(DataType::Int64, false),
-            ExprKind::Binary {
-                allow_throw_exception: Some(novarocks_type_contract::SemanticParameterRef {
-                    id: novarocks_type_contract::SemanticParameterId::new(0),
-                    expected_key:
-                        novarocks_type_contract::SemanticParameterKey::AllowThrowException,
-                }),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-                left,
-                op: BinaryOperator::Divide,
-                right,
-            },
-        )
-        .unwrap();
-    let output = builder
-        .add_value(
-            ty(DataType::Int64, false),
-            ValueOrigin::NodeOutput {
-                node,
-                output_ordinal: 0,
-            },
-        )
-        .unwrap();
-    let value_field_root_0 = builder.root_definition(
-        node,
-        divide,
-        novarocks_type_contract::EvaluationDemand::Value,
-        crate::RootScope::AllPorts,
-    );
-    builder
-        .insert_node_unchecked(PhysicalNode {
-            expressions: None,
-            id: node,
-            inputs: Box::default(),
-            required_inputs: Box::default(),
-            output_properties: singleton(),
-            output: OutputPort {
-                node,
-                columns: Box::from([output]),
-            },
-            kind: NodeKind::Values {
-                rows: Box::from([Box::from([value_field_root_0])]),
-            },
-        })
-        .unwrap();
-    builder
-        .finish_fixture_definition(
-            node,
-            FragmentSink::Noop,
-            dop(),
-            crate::StagePlacementPolicy::Singleton,
-        )
-        .unwrap();
-}
-
-#[test]
 fn left_outer_join_cannot_publish_the_original_build_value() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
     let mut builder = FragmentBuilder::new(FragmentId::new(24));
@@ -1972,7 +1896,7 @@ fn project_drops_ordering_when_its_key_is_not_projected() {
         .unwrap();
     let sort = builder.reserve_node_id().unwrap();
     let sort_key = builder
-        .define(sort, ty(DataType::Int64, false), ExprKind::Value(a))
+        .define(sort, ty(DataType::Int64, false), ExprKind::input(a))
         .unwrap();
     let sort_key = builder.root_definition(
         sort,
@@ -2016,7 +1940,7 @@ fn project_drops_ordering_when_its_key_is_not_projected() {
         .unwrap();
     let project = builder.reserve_node_id().unwrap();
     let project_b = builder
-        .define(project, ty(DataType::Int64, false), ExprKind::Value(b))
+        .define(project, ty(DataType::Int64, false), ExprKind::input(b))
         .unwrap();
     let project_b = builder.root_definition(
         project,
@@ -2138,12 +2062,13 @@ fn repeat_publishes_a_distinct_nullable_grouping_value() {
 
 #[test]
 fn arrow_data_type_depth_is_bounded_iteratively() {
+    use novarocks_type_contract::MAX_VALUE_TYPE_DEPTH;
     use std::sync::Arc;
 
     use arrow_schema::Field;
 
     let mut data_type = DataType::Int64;
-    for _ in 0..MAX_DATA_TYPE_DEPTH {
+    for _ in 0..MAX_VALUE_TYPE_DEPTH {
         data_type = DataType::List(Arc::new(Field::new_list_field(data_type, true)));
     }
     assert_eq!(
@@ -2158,23 +2083,22 @@ fn arrow_data_type_depth_is_bounded_iteratively() {
 }
 
 #[test]
-fn arrow_data_type_node_count_is_bounded_before_stack_growth() {
+fn wide_arrow_data_type_has_no_recursive_node_budget() {
     use std::sync::Arc;
 
     use arrow_schema::{Field, Fields};
 
-    let fields = (0..MAX_DATA_TYPE_NODES)
+    let width = 4096;
+    let fields = (0..width)
         .map(|index| Arc::new(Field::new(index.to_string(), DataType::Int64, true)))
         .collect::<Vec<_>>();
-    assert_eq!(
-        ValueType::try_with_logical_type(
-            DataType::Struct(Fields::from(fields)),
-            true,
-            novarocks_type_contract::ValueLogicalType::Physical
-        )
-        .unwrap_err(),
-        novarocks_type_contract::ValueTypeError::TooManyNodes
-    );
+    let value = ValueType::try_with_logical_type(
+        DataType::Struct(Fields::from(fields)),
+        true,
+        novarocks_type_contract::ValueLogicalType::Physical,
+    )
+    .unwrap();
+    assert_eq!(value.value_type().expanded_nodes(), width + 1);
 }
 
 #[test]
@@ -2197,28 +2121,24 @@ fn declared_value_type_author_rejects_invalid_carrier_parameters() {
 }
 
 #[test]
-fn declared_value_names_are_bounded_and_provider_metadata_is_not_execution_semantics() {
+fn declared_value_names_are_exact_and_provider_metadata_is_not_execution_semantics() {
     use arrow_schema::Field;
     use std::{collections::HashMap, sync::Arc};
     let mut metadata = HashMap::new();
-    metadata.insert(
-        "key".to_owned(),
-        "v".repeat(MAX_DATA_TYPE_FIELD_METADATA_VALUE_BYTES + 1),
-    );
-    let field = Field::new(
-        "n".repeat(MAX_DATA_TYPE_FIELD_NAME_BYTES + 1),
-        DataType::Int64,
+    metadata.insert("key".to_owned(), "v".repeat((16 * 1024) + 1));
+    let name = "n".repeat(1025);
+    let field = Field::new(name.clone(), DataType::Int64, true).with_metadata(metadata.clone());
+    let structure = ValueType::try_with_logical_type(
+        DataType::Struct(vec![Arc::new(field)].into()),
         true,
+        novarocks_type_contract::ValueLogicalType::Physical,
     )
-    .with_metadata(metadata.clone());
-    assert!(
-        ValueType::try_with_logical_type(
-            DataType::Struct(vec![Arc::new(field)].into()),
-            true,
-            novarocks_type_contract::ValueLogicalType::Physical
-        )
-        .is_err()
-    );
+    .unwrap();
+    let DataType::Struct(fields) = structure.data_type() else {
+        unreachable!()
+    };
+    assert_eq!(fields[0].name(), &name);
+    assert!(fields[0].metadata().is_empty());
     let list = ValueType::new(
         DataType::List(Arc::new(
             Field::new("role", DataType::Int64, true).with_metadata(metadata),

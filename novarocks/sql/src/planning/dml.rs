@@ -87,6 +87,21 @@ impl DmlStatisticsSnapshot {
     /// statistics representation. The public input is immutable data only;
     /// provider handles, leases, and resolver callbacks cannot cross this
     /// boundary.
+    pub fn with_mv_scan_volumes(
+        mut self,
+        volumes: Vec<crate::planning::mv::SqlMvCostScanVolume>,
+    ) -> Result<Self, String> {
+        let mut keys = std::collections::HashSet::new();
+        if volumes
+            .iter()
+            .any(|volume| !keys.insert((volume.binding, volume.version)))
+        {
+            return Err("MV statistics repeats a frozen scan volume".to_string());
+        }
+        self.0.mv_scan_volumes = volumes;
+        Ok(self)
+    }
+
     pub fn from_evidence(entries: impl IntoIterator<Item = DmlStatisticsEvidence>) -> Self {
         use crate::optimizer::stats_input::{
             BaseTableStatistics, SqlTableStatisticsEvidence, StatsMissingReason,
@@ -152,7 +167,7 @@ fn match_failure(
 /// confidence rather than a veto: a value that bounds the truth, or estimates
 /// it in both directions, is still better input than the missing-stats
 /// fallback. What it must never do is claim to be exact.
-fn evidence_to_base_statistics(
+pub(super) fn evidence_to_base_statistics(
     evidence: &novarocks_spi::connector::StatisticsEvidence,
     columns: &[novarocks_types::schema::ColumnDef],
 ) -> crate::optimizer::stats_input::BaseTableStatistics {
@@ -489,6 +504,11 @@ impl DmlFinalWritePlanContext {
 }
 
 impl DmlWritePlanInput {
+    pub(crate) fn require_input_drain(mut self) -> Self {
+        self.0.input_completion = novarocks_physical_plan::FragmentInputCompletion::MustDrain;
+        self
+    }
+
     /// Carry the Provider route's original placement preference into planning.
     pub fn with_write_layout(
         mut self,
@@ -625,6 +645,7 @@ impl DmlWritePlanInput {
         )?;
         Ok(Self(
             crate::planner::distributed::write::contract::SqlWritePlanInput {
+                input_completion: novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit,
                 contract: SqlWriteSinkContract::try_new(mode.into(), target, input_columns)?,
                 position_materialization: None,
                 write_layout:
@@ -687,7 +708,6 @@ pub fn build_final_frozen_connector_write_plan(
     settings: &crate::compiler::SessionOptimizerSettings,
     final_write: DmlFinalWritePlanContext,
     decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
-    root_allow_throw_exception: bool,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError> {
@@ -754,7 +774,6 @@ pub fn build_final_frozen_connector_write_plan(
         final_write,
         functions,
         sealed_functions,
-        root_allow_throw_exception,
         constant_policy,
         control,
     )
@@ -769,7 +788,6 @@ pub fn build_final_frozen_connector_write_plan(
 /// leave, the facts come back, and the plan is lowered against them.
 pub struct DmlWriteCompletion {
     constant_policy: novarocks_functions::ConstantValidation,
-    root_allow_throw_exception: bool,
     functions: std::sync::Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
@@ -820,22 +838,26 @@ pub fn begin_final_connector_write_plan(
     // Runtime filters are placed before the reads are stated, because a filter
     // a scan applies is part of what that scan asks its provider for.
     let mut physical = physical;
+    let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
+        functions: Some(compiled.function_catalog.as_ref()),
+        control: &control,
+    };
     crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled(
         &mut physical,
         settings,
-    );
+        &effects,
+    )?;
     let (physical, needs, system_needs) = crate::compiler::collect_provider_inputs(
         physical,
         0,
         settings.connector_static_predicate_pushdown_enabled(),
         row_mutation_match,
         true,
-        &control,
+        &effects,
     )?;
     Ok((
         DmlWriteCompletion {
             constant_policy,
-            root_allow_throw_exception: compiled.root_allow_throw_exception,
             functions: compiled.function_catalog,
             sealed_functions: compiled.sealed_functions,
             query_statistics: compiled.statistics.snapshot,
@@ -890,7 +912,6 @@ impl DmlWriteCompletion {
             },
             self.functions,
             self.sealed_functions,
-            self.root_allow_throw_exception,
             self.constant_policy,
             control,
         )
@@ -946,7 +967,6 @@ pub fn compile_final_connector_write_plan(
         final_write,
         compiled.function_catalog,
         compiled.sealed_functions,
-        compiled.root_allow_throw_exception,
         constant_policy,
         &control,
     )
@@ -966,14 +986,17 @@ fn complete_connector_write_plan(
     final_write: DmlFinalWritePlanContext,
     functions: std::sync::Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    root_allow_throw_exception: bool,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError> {
     crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled(
         &mut physical,
         settings,
-    );
+        &crate::analysis::scalar_effects::ScalarEffectQuery {
+            functions: Some(functions.as_ref()),
+            control,
+        },
+    )?;
     let (final_context, finalized_targets) = final_write.into_parts();
     let (version, dop_domain, reads) = final_context.into_parts();
     let mut draft = crate::planner::distributed::build::lower_final_physical_write_plan(
@@ -989,7 +1012,6 @@ fn complete_connector_write_plan(
         },
         functions,
         sealed_functions,
-        root_allow_throw_exception,
         constant_policy,
         control,
     )
@@ -1006,7 +1028,6 @@ fn complete_connector_write_plan(
 #[derive(Clone, Debug)]
 pub struct DmlCtasSourcePlan {
     constant_policy: novarocks_functions::ConstantValidation,
-    root_allow_throw_exception: bool,
     semantic_settings: crate::sql_mode::SqlSemanticSettings,
     private_output_domain: bool,
     output_domains: Box<[novarocks_physical_plan::ResultValueDomain]>,
@@ -1072,12 +1093,10 @@ impl DmlCtasSourcePlan {
             (&self.output_domains, &self.output_names),
             self.private_output_domain
         );
-        let root_allow = [u8::from(self.root_allow_throw_exception)];
         let mut digest = Sha256::new();
         for part in [
             b"novarocks.ctas-optimized-capture.v2".as_slice(),
             material.as_bytes(),
-            root_allow.as_slice(),
         ] {
             digest.update((part.len() as u64).to_be_bytes());
             digest.update(part);
@@ -1110,7 +1129,6 @@ pub fn compile_ctas_source(
     let private_output_domain = compiled.root_semantics.has_private_persistence_domain();
     Ok(DmlCtasSourcePlan {
         constant_policy,
-        root_allow_throw_exception: compiled.root_allow_throw_exception,
         semantic_settings,
         private_output_domain,
         output_domains,
@@ -1156,22 +1174,26 @@ pub fn begin_final_ctas_connector_write_plan(
         source.constant_policy,
         control,
     )?;
+    let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
+        functions: Some(source.function_catalog.as_ref()),
+        control,
+    };
     crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled(
         &mut physical,
         settings,
-    );
+        &effects,
+    )?;
     let (physical, needs, system_needs) = crate::compiler::collect_provider_inputs(
         physical,
         0,
         settings.connector_static_predicate_pushdown_enabled(),
         None,
         true,
-        control,
+        &effects,
     )?;
     Ok((
         DmlWriteCompletion {
             constant_policy: source.constant_policy,
-            root_allow_throw_exception: source.root_allow_throw_exception,
             functions: source.function_catalog.clone(),
             sealed_functions: source.sealed_functions.clone(),
             query_statistics: source.query_statistics.clone(),
@@ -1324,6 +1346,7 @@ pub struct DmlFinalChangeStreamCompileRequest<'a> {
 }
 
 pub(crate) struct DmlFinalChangeStreamSealContext {
+    pub(crate) input_completion: novarocks_physical_plan::FragmentInputCompletion,
     pub(crate) pre_expand_keyed_assert: Option<DmlPreExpandKeyedAssert>,
     pub(crate) shape: DmlWritePlanShape,
     pub(crate) final_write: DmlFinalWritePlanContext,
@@ -1351,6 +1374,8 @@ pub fn dml_change_stream_optimizer_settings() -> crate::optimizer::options::Sess
     // A generated mutation plan carries before/after rows over independent
     // branches. A query runtime filter can describe only one branch, so it
     // must not suppress locator rows required by a DELETE route.
+    // ContentApply authors its own target demand after the complete weighted
+    // input. That filter is placed during lowering from its admitted fields.
     crate::optimizer::options::SessionOptimizerSettings {
         enable_global_runtime_filter: Some(false),
         ..Default::default()
@@ -1374,8 +1399,8 @@ pub struct DmlFinalChangeStreamPlan {
 /// An optimized change stream whose provider reads have been stated but not
 /// frozen. The application supplies their exact facts before lowering.
 pub struct DmlChangeStreamCompletion {
+    input_completion: novarocks_physical_plan::FragmentInputCompletion,
     constant_policy: novarocks_functions::ConstantValidation,
-    root_allow_throw_exception: bool,
     functions: std::sync::Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
@@ -1399,12 +1424,12 @@ impl DmlChangeStreamCompletion {
             crate::planner::distributed::build::FinalChangeStreamWriteLowering {
                 reads,
                 dag: self.dag,
+                input_completion: self.input_completion,
                 auxiliary: &self.auxiliary,
                 targets: finalized_targets.0,
             },
             self.functions,
             self.sealed_functions,
-            self.root_allow_throw_exception,
             self.constant_policy,
             control,
         )
@@ -1436,8 +1461,8 @@ pub(crate) fn begin_final_change_stream_producer_with_effect_ordinal(
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     pre_expand_keyed_assert: Option<DmlPreExpandKeyedAssert>,
     shape: DmlWritePlanShape,
+    input_completion: novarocks_physical_plan::FragmentInputCompletion,
     decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
-    root_allow_throw_exception: bool,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<
@@ -1487,21 +1512,26 @@ pub(crate) fn begin_final_change_stream_producer_with_effect_ordinal(
             },
         )?;
     }
+    let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
+        functions: Some(functions.as_ref()),
+        control,
+    };
     crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled(
         &mut physical,
         &settings,
-    );
+        &effects,
+    )?;
     let (physical, needs) = crate::compiler::collect_provider_needs(
         physical,
         0,
         settings.connector_static_predicate_pushdown_enabled(),
         row_mutation_match,
-        control,
+        &effects,
     )?;
     Ok((
         DmlChangeStreamCompletion {
+            input_completion,
             constant_policy,
-            root_allow_throw_exception,
             functions,
             sealed_functions,
             query_statistics,
@@ -1586,6 +1616,7 @@ pub fn begin_final_dml_change_stream(
                 not_matched_insert,
                 &control,
                 file_metadata,
+                compiled.function_catalog.as_ref(),
             )?;
             if let Some(assertion) = &mut keyed_assert {
                 assertion.applicability_output_ordinal = Some(applicability_ordinal);
@@ -1610,8 +1641,8 @@ pub fn begin_final_dml_change_stream(
         compiled.sealed_functions,
         keyed_assert,
         request.shape,
+        novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit,
         decimal_overflow_policy,
-        compiled.root_allow_throw_exception,
         constant_policy,
         &control,
     )
@@ -1659,6 +1690,7 @@ pub fn compile_final_dml_change_stream(
                 not_matched_insert,
                 &control,
                 file_metadata,
+                compiled.function_catalog.as_ref(),
             )?;
             if let Some(assertion) = &mut keyed_assert {
                 assertion.applicability_output_ordinal = Some(applicability_ordinal);
@@ -1675,11 +1707,11 @@ pub fn compile_final_dml_change_stream(
         compiled.sealed_functions,
         DmlFinalChangeStreamSealContext {
             pre_expand_keyed_assert: keyed_assert,
+            input_completion: novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit,
             shape: request.shape,
             final_write: request.final_write,
         },
         decimal_overflow_policy,
-        compiled.root_allow_throw_exception,
         constant_policy,
         &control,
     )
@@ -1698,7 +1730,6 @@ pub(crate) fn seal_final_change_stream_producer(
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     context: DmlFinalChangeStreamSealContext,
     decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
-    root_allow_throw_exception: bool,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<DmlFinalChangeStreamPlan, crate::compiler::SqlCompileError> {
@@ -1733,7 +1764,6 @@ pub(crate) fn seal_final_change_stream_producer(
         sealed_functions,
         context,
         decimal_overflow_policy,
-        root_allow_throw_exception,
         constant_policy,
         control,
     )
@@ -1753,7 +1783,6 @@ pub(crate) fn seal_final_change_stream_producer_with_effect_ordinal(
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     context: DmlFinalChangeStreamSealContext,
     decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
-    root_allow_throw_exception: bool,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<DmlFinalChangeStreamPlan, crate::compiler::SqlCompileError> {
@@ -1802,7 +1831,11 @@ pub(crate) fn seal_final_change_stream_producer_with_effect_ordinal(
     crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled(
         &mut physical,
         &settings,
-    );
+        &crate::analysis::scalar_effects::ScalarEffectQuery {
+            functions: Some(functions.as_ref()),
+            control,
+        },
+    )?;
     let (final_context, finalized_targets) = context.final_write.into_parts();
     let (version, dop_domain, reads) = final_context.into_parts();
     let mut draft = crate::planner::distributed::build::lower_final_change_stream_write_plan(
@@ -1812,12 +1845,12 @@ pub(crate) fn seal_final_change_stream_producer_with_effect_ordinal(
         crate::planner::distributed::build::FinalChangeStreamWriteLowering {
             reads,
             dag,
+            input_completion: context.input_completion,
             auxiliary: &auxiliary,
             targets: finalized_targets.0,
         },
         functions,
         sealed_functions,
-        root_allow_throw_exception,
         constant_policy,
         control,
     )
@@ -2291,6 +2324,7 @@ fn build_merge_change_event_expand(
     not_matched_insert: bool,
     control: &dyn novarocks_type_contract::PureCompileControl,
     file_metadata: Option<[usize; 2]>,
+    functions: &dyn crate::compiler::SqlFunctionCatalog,
 ) -> Result<(crate::optimizer::OptimizedOperatorNode, usize), crate::compiler::SqlCompileError> {
     control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
     let mut arena = clone_scalar_arena(&optimized_tree, "MOR MERGE")?;
@@ -2400,6 +2434,7 @@ fn build_merge_change_event_expand(
                 &child_outputs,
                 1,
                 control,
+                functions,
             )?),
             effect: novarocks_spi::connector::ConnectorRowMutationEffect::Replace,
             assignments: reuse_assignments,
@@ -2412,6 +2447,7 @@ fn build_merge_change_event_expand(
                 &child_outputs,
                 2,
                 control,
+                functions,
             )?),
             effect: novarocks_spi::connector::ConnectorRowMutationEffect::Delete,
             assignments: delete_assignments,
@@ -2424,6 +2460,7 @@ fn build_merge_change_event_expand(
                 &child_outputs,
                 3,
                 control,
+                functions,
             )?),
             effect: novarocks_spi::connector::ConnectorRowMutationEffect::Insert,
             assignments: fresh_assignments,
@@ -2687,6 +2724,7 @@ fn merge_action_predicate(
     columns: &[crate::analysis::OutputColumn],
     action: i32,
     control: &dyn novarocks_type_contract::PureCompileControl,
+    functions: &dyn crate::compiler::SqlFunctionCatalog,
 ) -> Result<crate::optimizer::scalar::ScalarId, crate::compiler::SqlCompileError> {
     let action_expr = child_expr(arena, columns, "__nr_merge_action", "MERGE action", control)?;
     let literal = arena.intern_observed(
@@ -2696,14 +2734,12 @@ fn merge_action_predicate(
         novarocks_type_contract::FunctionValueType::new(arrow::datatypes::DataType::Int64, false),
         control,
     )?;
-    arena.intern_observed(
-        crate::optimizer::scalar::ScalarNode::BinaryOp {
-            op: crate::common::BinOp::Eq,
-            left: action_expr,
-            right: literal,
-            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-        },
-        novarocks_type_contract::FunctionValueType::new(arrow::datatypes::DataType::Boolean, false),
+    crate::optimizer::scalar::intern_scalar_operator(
+        functions,
+        arena,
+        novarocks_type_contract::OperatorFunction::Equal,
+        [action_expr, literal],
+        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
         control,
     )
 }
@@ -2843,7 +2879,6 @@ pub fn build_final_statistics_connector_plan(
     settings: &crate::compiler::SessionOptimizerSettings,
     final_context: DmlFinalPlanContext,
     decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
-    root_allow_throw_exception: bool,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError> {
@@ -2878,7 +2913,11 @@ pub fn build_final_statistics_connector_plan(
     crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled(
         &mut physical,
         settings,
-    );
+        &crate::analysis::scalar_effects::ScalarEffectQuery {
+            functions: Some(functions.as_ref()),
+            control,
+        },
+    )?;
     let draft = crate::planner::distributed::build::lower_final_physical_plan_with_provider_reads(
         &physical,
         version,
@@ -2886,7 +2925,6 @@ pub fn build_final_statistics_connector_plan(
         reads,
         functions,
         sealed_functions,
-        root_allow_throw_exception,
         constant_policy,
         control,
     )
@@ -3484,6 +3522,7 @@ mod tests {
             true,
             &control,
             file_metadata,
+            crate::functions::builtin_sql_function_catalog(),
         )
         .unwrap();
         for expanded in [update, merge] {
@@ -3600,6 +3639,7 @@ mod tests {
                     false,
                     &crate::compiler::SqlCompileControl::unbounded(),
                     None,
+                    crate::functions::builtin_sql_function_catalog(),
                 )
                 .unwrap()
                 .0
@@ -3696,6 +3736,7 @@ mod tests {
             true,
             &crate::compiler::SqlCompileControl::unbounded(),
             None,
+            crate::functions::builtin_sql_function_catalog(),
         )
         .unwrap();
         assert_replace_inherits_sequence_and_preserves_row_id(&producer);
@@ -3816,6 +3857,7 @@ mod tests {
                 true,
                 &control,
                 None,
+                crate::functions::builtin_sql_function_catalog(),
             )
             .unwrap();
             let Operator::PhysicalProject(project) = &producer.children[0].op else {
@@ -3847,22 +3889,21 @@ mod tests {
                 .events
                 .iter()
                 .map(|event| {
-                    let ScalarNode::BinaryOp {
-                        op: crate::common::BinOp::Eq,
-                        left,
-                        right,
-                        ..
-                    } = arena.node(event.predicate.unwrap())
+                    let Some((crate::common::BinOp::Eq, [left, right])) =
+                        crate::common::binary_operator::scalar_comparison(
+                            arena,
+                            event.predicate.unwrap(),
+                        )
                     else {
                         panic!("each event consumes the original selected action")
                     };
                     assert!(matches!(
-                        arena.node(*left),
+                        arena.node(left),
                         ScalarNode::ColumnRef(crate::column_id::ColumnId(4))
                     ));
                     let ScalarNode::Literal(crate::optimizer::scalar::HashableLiteral(
                         crate::analysis::LiteralValue::Int(action),
-                    )) = arena.node(*right)
+                    )) = arena.node(right)
                     else {
                         panic!("each event has its exact selected action")
                     };
@@ -3948,6 +3989,7 @@ mod tests {
             false,
             &crate::compiler::SqlCompileControl::unbounded(),
             None,
+            crate::functions::builtin_sql_function_catalog(),
         )
         .unwrap();
         assert_replace_inherits_sequence_and_preserves_row_id(&expanded);
@@ -4286,7 +4328,6 @@ mod tests {
                     .unwrap(),
             ),
             novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            false,
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -4476,7 +4517,6 @@ mod tests {
             &SessionOptimizerSettings::default(),
             statistics_final_context(),
             novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            false,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -4585,7 +4625,12 @@ mod tests {
                                 .root_expression(node.id, calls[0].arguments[0])
                                 .unwrap()
                                 .ty,
-                            calls[0].binding.intermediate_type,
+                            calls[0]
+                                .binding
+                                .merge_state
+                                .as_ref()
+                                .unwrap()
+                                .intermediate_type,
                             "Final runtime channel reads the actual materialized state"
                         );
                         assert_eq!(
@@ -5297,7 +5342,7 @@ mod tests {
     }
 
     #[test]
-    fn ctas_keeps_actual_analyzed_root_allow_across_move_handoffs() {
+    fn ctas_keeps_constant_policy_across_move_handoffs() {
         use crate::compiler::{
             SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler,
             SqlOptimizeRequest, SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext,
@@ -5312,35 +5357,24 @@ mod tests {
                 ..crate::constant::test_constant_fixture()
             },
         );
-        for (session_mode, sql, expected) in [
-            ("32", "SELECT 1 AS x", false),
-            ("ALLOW_THROW_EXCEPTION", "SELECT 1 AS x", true),
-            ("ERROR_IF_OVERFLOW", "SELECT 1 AS x", false),
+        for (session_mode, sql) in [
+            ("32", "SELECT 1 AS x"),
+            ("ALLOW_THROW_EXCEPTION", "SELECT 1 AS x"),
+            ("ERROR_IF_OVERFLOW", "SELECT 1 AS x"),
             (
                 "32",
                 "WITH SESSION sql_mode = 'ALLOW_THROW_EXCEPTION' SELECT 1 AS x",
-                true,
             ),
             (
                 "ALLOW_THROW_EXCEPTION",
                 "WITH SESSION sql_mode = 32 SELECT 1 AS x",
-                false,
             ),
-            ("32", "SELECT x FROM (SELECT 1 AS x) s", false),
-            (
-                "ALLOW_THROW_EXCEPTION",
-                "SELECT x FROM (SELECT 1 AS x) s",
-                true,
-            ),
-            (
-                "ALLOW_THROW_EXCEPTION",
-                "SELECT 1 AS x UNION ALL SELECT 2",
-                true,
-            ),
+            ("32", "SELECT x FROM (SELECT 1 AS x) s"),
+            ("ALLOW_THROW_EXCEPTION", "SELECT x FROM (SELECT 1 AS x) s"),
+            ("ALLOW_THROW_EXCEPTION", "SELECT 1 AS x UNION ALL SELECT 2"),
             (
                 "ALLOW_THROW_EXCEPTION",
                 "WITH s AS (SELECT 1 AS x) SELECT x FROM s",
-                true,
             ),
         ] {
             let request = |intent| {
@@ -5365,14 +5399,11 @@ mod tests {
                 .unwrap()
                 .into_pending()
                 .unwrap();
-                assert_eq!(analyzed.root_allow_throw_exception(), expected);
                 let request =
                     SqlOptimizeRequest::new(analyzed, &statistics, SqlCompileControl::unbounded());
-                assert_eq!(request.root_allow_throw_exception(), expected);
                 request
             };
             let source = super::compile_ctas_source(request(SqlCompileIntent::Query)).unwrap();
-            assert_eq!(source.root_allow_throw_exception, expected);
             assert_eq!(source.constant_policy, constant_policy);
             assert_eq!(source.output_columns().len(), 1);
         }
@@ -5432,7 +5463,7 @@ mod tests {
     }
 
     #[test]
-    fn ctas_capture_fingerprint_binds_root_allow_for_identical_actual_optimized_sources() {
+    fn ctas_capture_fingerprint_ignores_retired_legacy_mode() {
         use crate::compiler::{
             SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler,
             SqlOptimizeRequest, SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext,
@@ -5441,7 +5472,7 @@ mod tests {
         let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         let catalog = SqlPlannerTableSnapshot::new(&catalog);
         let statistics = DmlStatisticsSnapshot::empty();
-        let sources = ["32", "ALLOW_THROW_EXCEPTION"].map(|session_mode| {
+        let sources = ["32", "32,ALLOW_THROW_EXCEPTION"].map(|session_mode| {
             let analyzed = SqlCompiler::analyze(SqlAnalyzeRequest::new(
                 SqlStatementInput::parsed_query(crate::compiler::test_query("SELECT 1 AS x")),
                 SqlCompileIntent::Query,
@@ -5470,15 +5501,11 @@ mod tests {
             ))
             .unwrap()
         });
-        assert!(!sources[0].root_allow_throw_exception);
-        assert!(sources[1].root_allow_throw_exception);
-        // The previous capture material was identical for these two admitted
-        // statements, even though their frozen terminal exception modes differ.
         assert_eq!(
             format!("{:#?}", sources[0].optimized),
             format!("{:#?}", sources[1].optimized)
         );
-        assert_ne!(
+        assert_eq!(
             sources[0].capture_fingerprint(),
             sources[1].capture_fingerprint()
         );

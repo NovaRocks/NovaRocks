@@ -19,8 +19,9 @@
 use super::SqlCompileError;
 use super::completion::{CompileNeedId, SystemTableSnapshotFact, SystemTableSnapshotNeed};
 use super::completion_predicate::{
-    ProviderPredicateColumn, lower_atom_with_literal, lower_literal,
+    ProviderPredicateColumn, lower_atom_with_literal, lower_literal, reads_predicate_value,
 };
+use crate::analysis::scalar_effects::ScalarEffectQuery;
 use crate::analysis::{BinOp, ExprKind, TypedExpr};
 use crate::column_id::ColumnId;
 use crate::common::binary_operator::typed_comparison;
@@ -105,18 +106,16 @@ fn lower_varchar_literal(expression: &TypedExpr) -> Option<ConnectorValue> {
 
 fn like_operands(expression: &TypedExpr) -> Option<(&TypedExpr, &TypedExpr, Option<&TypedExpr>)> {
     match &expression.kind {
-        ExprKind::Like {
-            expr,
-            pattern,
-            negated: false,
-        } => Some((expr, pattern, None)),
         ExprKind::FunctionCall { binding, args, .. }
-            if binding.function_id.as_str() == native_like::ESCAPE_FUNCTION_ID =>
+            if novarocks_type_contract::OperatorFunction::from_function_id(
+                &binding.function_id,
+            ) == Some(novarocks_type_contract::OperatorFunction::Like) =>
         {
-            let [input, pattern, escape] = &args[..] else {
-                return None;
-            };
-            Some((input, pattern, Some(escape)))
+            match &args[..] {
+                [input, pattern] => Some((input, pattern, None)),
+                [input, pattern, escape] => Some((input, pattern, Some(escape))),
+                _ => None,
+            }
         }
         _ => None,
     }
@@ -145,59 +144,108 @@ fn exact_like_key(
         },
         None => None,
     };
-    let literal =
-        native_like::exact_literal_observed(
-            &pattern,
-            escape.as_deref(),
-            &mut |event| match event {
-                LikeObservation::Step => work.step(),
-                LikeObservation::OpaqueBoundary => work.flush(),
-            },
-        );
-    match literal {
-        Ok(literal) => Ok(literal.map(|literal| (column.ordinal as usize, literal.into_owned()))),
+    Ok(exact_like_literal(&pattern, escape.as_deref(), work)?
+        .map(|literal| (column.ordinal as usize, literal)))
+}
+
+fn exact_like_literal(
+    pattern: &str,
+    escape: Option<&str>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Option<String>, SqlCompileError> {
+    match native_like::exact_literal_observed(pattern, escape, &mut |event| match event {
+        LikeObservation::Step => work.step(),
+        LikeObservation::OpaqueBoundary => work.flush(),
+    }) {
+        Ok(literal) => Ok(literal.map(|literal| literal.into_owned())),
         Err(LikeError::Host(error)) => Err(error.into()),
         Err(LikeError::Pattern(_) | LikeError::Operation(_)) => Ok(None),
     }
 }
 
-fn add_conjuncts(expression: &TypedExpr, predicates: &mut Vec<Predicate>) {
+fn total_literal_like(
+    expression: &TypedExpr,
+    effects: &ScalarEffectQuery<'_>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, SqlCompileError> {
+    let Some((input, pattern, escape)) = like_operands(expression) else {
+        return Ok(false);
+    };
+    let Some(ConnectorValue::Varchar(pattern)) = lower_varchar_literal(pattern) else {
+        return Ok(false);
+    };
+    let escape = match escape.map(lower_varchar_literal) {
+        Some(Some(ConnectorValue::Varchar(value))) => Some(value),
+        Some(_) => return Ok(false),
+        None => None,
+    };
+    // The pattern owner discharges the call's possible row error for this
+    // exact literal. Its input still has its own original demand.
+    Ok(effects.typed(input)?.can_skip_for_earlier_filter()
+        && exact_like_literal(&pattern, escape.as_deref(), work)?.is_some())
+}
+
+/// Retain only terms that may reject snapshot rows before the original Filter.
+#[recursive::recursive]
+fn collect_filter_prefix(
+    expression: &TypedExpr,
+    predicates: &mut Vec<Predicate>,
+    effects: &ScalarEffectQuery<'_>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, SqlCompileError> {
+    work.step()?;
     let expression = unnest(expression);
-    if let ExprKind::BinaryOp {
+    if let ExprKind::BooleanConnective {
         left,
-        op: BinOp::And,
+        op: crate::common::BooleanOp::And,
         right,
         ..
     } = &expression.kind
     {
-        add_conjuncts(left, predicates);
-        add_conjuncts(right, predicates);
-    } else {
-        predicates.push(Predicate {
-            expression: expression.clone(),
-            mapping: None,
-        });
+        return Ok(collect_filter_prefix(left, predicates, effects, work)?
+            && collect_filter_prefix(right, predicates, effects, work)?);
     }
+    let fact = effects.typed(expression)?;
+    if !(fact.can_skip_for_earlier_filter()
+        || fact.permits_filter_row_elimination
+            && fact.expression.permits_same_row_kernel_replay()
+            && total_literal_like(expression, effects, work)?)
+    {
+        return Ok(false);
+    }
+    predicates.push(Predicate {
+        expression: expression.clone(),
+        mapping: None,
+    });
+    Ok(true)
 }
 
 pub(super) fn collect(
     mut plan: PhysicalPlanNode,
     next_need: &mut u32,
     materialize: bool,
-    control: &dyn PureCompileControl,
+    effects: &ScalarEffectQuery<'_>,
 ) -> Result<(PhysicalPlanNode, Box<[SystemTableSnapshotNeed]>), SqlCompileError> {
     fn walk(
         plan: &mut PhysicalPlanNode,
         mut predicates: Vec<Predicate>,
         next_need: &mut u32,
-        next_occurrence: &mut u32,
         materialize: bool,
         needs: &mut Vec<SystemTableSnapshotNeed>,
+        effects: &ScalarEffectQuery<'_>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), SqlCompileError> {
         work.step()?;
         match &mut plan.kind {
-            PhysicalPlanKind::Filter(filter) => add_conjuncts(&filter.predicate, &mut predicates),
+            PhysicalPlanKind::Filter(filter) => {
+                let mut local = Vec::new();
+                if !collect_filter_prefix(&filter.predicate, &mut local, effects, work)? {
+                    // This child filter executes before every inherited condition.
+                    predicates.clear();
+                }
+                local.append(&mut predicates);
+                predicates = local;
+            }
             PhysicalPlanKind::Project(project) => {
                 let mapping = project
                     .items
@@ -246,6 +294,9 @@ pub(super) fn collect(
                 for predicate in predicates {
                     work.step()?;
                     let expression = unnest(&predicate.expression);
+                    if reads_predicate_value(expression) {
+                        continue;
+                    }
                     let resolve_column = |expression: &TypedExpr| {
                         let expression = varchar_widening_source(expression)?;
                         let ExprKind::ColumnRef { column_id, .. } = &expression.kind else {
@@ -289,51 +340,54 @@ pub(super) fn collect(
                         }
                         lower_varchar_literal(expression)
                     };
+                    // Snapshot keys discard rows before the original filters.
+                    // Allow exact leading atoms, then stop at the first
+                    // operation we cannot establish as safe to evaluate past.
                     if let Some((input, pattern, escape)) = like_operands(expression) {
-                        if let Some((ordinal, literal)) = exact_like_key(
+                        let Some((ordinal, literal)) = exact_like_key(
                             input,
                             pattern,
                             escape,
                             resolve_column,
                             resolve_literal,
                             work,
-                        )? {
-                            constraint.set_values(
-                                ordinal,
-                                SystemTableKeyValues::Values([literal].into()),
-                            );
-                        }
+                        )?
+                        else {
+                            break;
+                        };
+                        constraint
+                            .set_values(ordinal, SystemTableKeyValues::Values([literal].into()));
                         continue;
                     }
                     if !matches!(typed_comparison(expression), Some((BinOp::Eq, _)))
-                        && !matches!(&expression.kind, ExprKind::InList { negated: false, .. })
+                        && crate::common::binary_operator::typed_in_list(expression).is_none()
                     {
-                        continue;
+                        break;
                     }
                     let Some((ordinal, domain)) = lower_atom_with_literal(
                         &predicate.expression,
                         resolve_column,
                         resolve_literal,
                     ) else {
-                        continue;
+                        break;
                     };
                     if domain.null_allowed() {
-                        continue;
+                        break;
                     }
                     let Some(values) = domain.values().discrete_values() else {
-                        continue;
+                        break;
                     };
-                    let values = values
+                    let Some(values) = values
                         .into_iter()
                         .map(|value| match value {
                             ConnectorValue::Varchar(value) => Some(value.to_string()),
                             _ => None,
                         })
-                        .collect::<Option<std::collections::BTreeSet<_>>>();
-                    if let Some(values) = values {
-                        constraint
-                            .set_values(ordinal as usize, SystemTableKeyValues::Values(values));
-                    }
+                        .collect::<Option<std::collections::BTreeSet<_>>>()
+                    else {
+                        break;
+                    };
+                    constraint.set_values(ordinal as usize, SystemTableKeyValues::Values(values));
                 }
                 table.key_constraint = constraint;
                 if materialize {
@@ -346,12 +400,15 @@ pub(super) fn collect(
                     *next_need = next_need.checked_add(1).ok_or_else(|| {
                         SqlCompileError::Compilation("system table need identity overflow".into())
                     })?;
-                    let occurrence = SystemTableOccurrenceId::new(*next_occurrence);
-                    *next_occurrence = next_occurrence.checked_add(1).ok_or_else(|| {
-                        SqlCompileError::Compilation(
-                            "system table occurrence identity overflow".into(),
-                        )
-                    })?;
+                    let ordinal = u32::try_from(needs.len())
+                        .ok()
+                        .filter(|&ordinal| ordinal < u32::MAX)
+                        .ok_or_else(|| {
+                            SqlCompileError::Compilation(
+                                "system table occurrence identity overflow".into(),
+                            )
+                        })?;
+                    let occurrence = SystemTableOccurrenceId::new(ordinal);
                     table.occurrence = Some(occurrence);
                     needs.push(SystemTableSnapshotNeed::new(
                         id,
@@ -371,23 +428,36 @@ pub(super) fn collect(
                 child,
                 predicates.clone(),
                 next_need,
-                next_occurrence,
                 materialize,
                 needs,
+                effects,
                 work,
             )?;
         }
         Ok(())
     }
-    let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+    let mut work = CompileCheckpoints::try_new(effects.control, CompilePhase::ProviderValidation)?;
+    // Ordinary queries should not analyze Filter effects for snapshot offers.
+    let mut pending = vec![&plan];
+    loop {
+        let Some(node) = pending.pop() else {
+            work.finish()?;
+            return Ok((plan, Box::default()));
+        };
+        work.step()?;
+        if matches!(node.kind, PhysicalPlanKind::SystemTable(_)) {
+            break;
+        }
+        pending.extend(node.children.iter());
+    }
     let mut needs = Vec::new();
     walk(
         &mut plan,
         Vec::new(),
         next_need,
-        &mut 0,
         materialize,
         &mut needs,
+        effects,
         &mut work,
     )?;
     work.finish()?;

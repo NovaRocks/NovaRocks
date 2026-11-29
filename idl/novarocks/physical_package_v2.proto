@@ -43,6 +43,7 @@ message FragmentPackage {
   Fragment fragment = 3;
   novarocks.physical_type_v2.TypeTable types = 4;
   repeated SchemaDefinition schemas = 5;
+  // Each constant carries one RecordBatch frame.
   repeated novarocks.call_request.IpcConstantPool constants = 6;
   repeated FunctionBindingDefinition function_bindings = 7;
   repeated AggregateBindingDefinition aggregate_bindings = 8;
@@ -71,7 +72,10 @@ message FragmentPackage {
   reserved 27;
   reserved "source_constant_policy";
 }
-message RequiredContracts { uint32 plan_contract_revision = 1; }
+message RequiredContracts {
+  // Check the exact revision before interpreting the package's typed tables.
+  uint32 plan_contract_revision = 1;
+}
 message Fragment {
   uint32 id = 1;
   optional uint32 root_node_id = 2;
@@ -86,6 +90,13 @@ message Fragment {
   novarocks.call_request.FragmentCallRequests call_requests = 9;
   StagePlacementPolicy stage_placement = 10;
   repeated SummaryOutput summaries = 11;
+  FragmentInputCompletion input_completion = 12;
+}
+
+enum FragmentInputCompletion {
+  FRAGMENT_INPUT_COMPLETION_UNSPECIFIED = 0;
+  FRAGMENT_INPUT_COMPLETION_MAY_SHORT_CIRCUIT = 1;
+  FRAGMENT_INPUT_COMPLETION_MUST_DRAIN = 2;
 }
 
 // Exact placement policy; edge distribution never supplies an implicit width.
@@ -139,6 +150,7 @@ message FunctionArgumentType {
   oneof kind {
     uint32 value_type_id = 1;
     novarocks.call_request.LambdaArgumentType lambda = 2;
+    uint32 candidate_group_element_value_type_id = 3;
   }
 }
 
@@ -152,6 +164,12 @@ message AggregateBindingDefinition {
   string state_format = 6;
   novarocks.common.AggregateStateArgumentContract state_argument_contract = 7;
   AggregateStateInterpretation state_interpretation = 8;
+  AggregateStateCapability state_capability = 9;
+}
+enum AggregateStateCapability {
+  AGGREGATE_STATE_CAPABILITY_UNSPECIFIED = 0;
+  AGGREGATE_STATE_CAPABILITY_SINGLE_ONLY = 1;
+  AGGREGATE_STATE_CAPABILITY_MERGEABLE = 2;
 }
 message AggregateStateInterpretation {
   optional bool distinct = 1;
@@ -358,72 +376,37 @@ enum WriterDerivedKind {
 }
 message ExpressionDefinition {
   uint32 id = 1;
-  reserved 2, 21;
+  reserved 2, 8, 9, 16 to 18, 20, 21;
   reserved "owner_node_id", "window_call", "literal";
+  reserved "unary", "binary", "in_list", "between", "like", "is_truth_value";
   optional uint32 lambda_scope_expr_id = 3;
   optional uint32 value_type_id = 4;
   oneof kind {
     uint32 value_id = 5;
     LambdaParameter lambda_parameter = 6;
     novarocks.call_request.ConstantReference constant = 7;
-    UnaryExpression unary = 8;
-    BinaryExpression binary = 9;
     ExpressionIds conjunction = 10;
     ExpressionIds disjunction = 11;
     FunctionCall function_call = 12;
     LambdaExpression lambda = 13;
     CastExpression cast = 14;
     IsNullExpression is_null = 15;
-    InListExpression in_list = 16;
-    BetweenExpression between = 17;
-    LikeExpression like = 18;
     CaseExpression case_expression = 19;
-    TruthValueExpression is_truth_value = 20;
+    // Local addresses name the owning Let in this exact expression unit.
+    uint32 local_value_expr_id = 22;
+    LetExpression let_expression = 23;
 
   }
+}
+message LetExpression {
+  optional uint32 value_expr_id = 1;
+  optional uint32 body_expr_id = 2;
 }
 message ExpressionIds { repeated uint32 expr_ids = 1; }
 message ValueIds { repeated uint32 value_ids = 1; }
 message LambdaParameter {
   optional uint32 lambda_expr_id = 1;
   uint32 ordinal = 2;
-}
-message UnaryExpression {
-  UnaryOperator op = 1;
-  optional uint32 expr_id = 2;
-}
-enum UnaryOperator {
-  reserved 1, 2, 4;
-  reserved "UNARY_OPERATOR_PLUS", "UNARY_OPERATOR_MINUS", "UNARY_OPERATOR_BITWISE_NOT";
-  UNARY_OPERATOR_UNSPECIFIED = 0;
-  UNARY_OPERATOR_NOT = 3;
-}
-message BinaryExpression {
-  optional uint32 left_expr_id = 1;
-  BinaryOperator op = 2;
-  optional uint32 right_expr_id = 3;
-  novarocks.physical_semantics_v2.DecimalOverflowPolicy decimal_overflow_policy = 4;
-  // Required for all five arithmetic operations; absent for comparisons.
-  // The typed decoder checks the closed AllowThrowException key and resolves
-  // this exact lexical reference from the package's sole parameter table.
-  novarocks.physical_semantics_v2.SemanticParameterRef allow_throw_exception = 5;
-}
-enum BinaryOperator {
-  reserved 13 to 15;
-  reserved "BINARY_OPERATOR_BIT_AND", "BINARY_OPERATOR_BIT_OR", "BINARY_OPERATOR_BIT_XOR";
-  BINARY_OPERATOR_UNSPECIFIED = 0;
-  BINARY_OPERATOR_ADD = 1;
-  BINARY_OPERATOR_SUBTRACT = 2;
-  BINARY_OPERATOR_MULTIPLY = 3;
-  BINARY_OPERATOR_DIVIDE = 4;
-  BINARY_OPERATOR_MODULO = 5;
-  BINARY_OPERATOR_EQ = 6;
-  BINARY_OPERATOR_EQ_FOR_NULL = 7;
-  BINARY_OPERATOR_NOT_EQ = 8;
-  BINARY_OPERATOR_LT = 9;
-  BINARY_OPERATOR_LT_EQ = 10;
-  BINARY_OPERATOR_GT = 11;
-  BINARY_OPERATOR_GT_EQ = 12;
 }
 message FunctionCall {
   optional uint32 function_binding_id = 1;
@@ -451,22 +434,6 @@ message IsNullExpression {
   optional uint32 expr_id = 1;
   bool negated = 2;
 }
-message InListExpression {
-  optional uint32 expr_id = 1;
-  repeated uint32 list_expr_ids = 2;
-  bool negated = 3;
-}
-message BetweenExpression {
-  optional uint32 expr_id = 1;
-  optional uint32 low_expr_id = 2;
-  optional uint32 high_expr_id = 3;
-  bool negated = 4;
-}
-message LikeExpression {
-  optional uint32 expr_id = 1;
-  optional uint32 pattern_expr_id = 2;
-  bool negated = 3;
-}
 message CaseExpression {
   optional uint32 operand_expr_id = 1;
   repeated WhenThen arms = 2;
@@ -476,11 +443,6 @@ message CaseExpression {
 message WhenThen {
   optional uint32 when_expr_id = 1;
   optional uint32 then_expr_id = 2;
-}
-message TruthValueExpression {
-  optional uint32 expr_id = 1;
-  bool value = 2;
-  bool negated = 3;
 }
 message WindowCall {
   optional uint32 function_binding_id = 1;
@@ -634,6 +596,15 @@ message ExpressionUnit {
   novarocks.physical_control_v2.ExpressionControl control = 4;
   novarocks.physical_semantics_v2.ExpressionClaims claims = 5;
   repeated novarocks.call_request.UnitCallRequest requests = 6;
+  repeated SourceControlExpansion control_expansions = 7;
+}
+// Authored control wrappers sharing one source position in the depth budget.
+message SourceControlExpansion {
+  optional uint32 root_expr_id = 1;
+  optional uint32 positive_expr_id = 2;
+  optional uint32 conjunction_expr_id = 3;
+  optional uint32 first_branch_expr_id = 4;
+  optional uint32 second_branch_expr_id = 5;
 }
 message ExpressionPort { repeated ExpressionInput values = 1; }
 message ExpressionInput {
@@ -686,7 +657,18 @@ message PhysicalNode {
     SystemRelationNode system_relation = 27;
     PositionShardNode position_shard = 28;
     WriteLayoutKeyNode write_layout_key = 29;
+    ContentApplyNode content_apply = 31;
   }
+}
+message ContentApplyNode {
+  repeated uint32 weighted_content_value_ids = 1;
+  repeated uint32 target_content_value_ids = 2;
+  repeated uint32 route_key_ordinals = 3;
+  optional uint32 weight_value_id = 4;
+  optional uint32 file_value_id = 5;
+  optional uint32 position_value_id = 6;
+  optional uint32 spec_id_value_id = 7;
+  optional uint32 partition_value_id = 8;
 }
 message OutputPort {
   optional uint32 node_id = 1;
@@ -1424,6 +1406,7 @@ message RuntimeFilterProducerTarget {
   oneof kind {
     uint32 join_build_equality_id = 1;
     RuntimeFilterAggregateTopNKey aggregate_topn_key = 2;
+    uint32 content_demand_ordinal = 3;
   }
 }
 message RuntimeFilterAggregateTopNKey {
@@ -1462,6 +1445,7 @@ message RuntimeFilterConsumerTarget {
     uint32 join_probe_equality_id = 1;
     RuntimeFilterScanField scan_field = 2;
     RuntimeFilterAggregateTopNScanField aggregate_topn_scan_field = 3;
+    RuntimeFilterContentDemandScanField content_demand_scan_field = 4;
   }
 }
 message RuntimeFilterScanField {
@@ -1469,6 +1453,10 @@ message RuntimeFilterScanField {
   repeated RuntimeFilterLineageStep lineage = 2;
 }
 message RuntimeFilterAggregateTopNScanField {
+  optional uint32 producer_witness_id = 1;
+  repeated RuntimeFilterLineageStep lineage = 2;
+}
+message RuntimeFilterContentDemandScanField {
   optional uint32 producer_witness_id = 1;
   repeated RuntimeFilterLineageStep lineage = 2;
 }

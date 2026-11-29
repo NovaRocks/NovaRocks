@@ -31,13 +31,12 @@ use novarocks_expression::{
     EvaluationEnvironment, ScopeColumn, ScopeLayout, ScopeLayouts, compile_expr_set_pure,
 };
 use novarocks_expression_contract::{
-    BinaryOperator, ExprKind, LegacyBindingMetadata, PhysicalCallRequest, RootScope,
+    ExprKind, LegacyBindingMetadata, PhysicalCallRequest, RootScope,
 };
 use novarocks_functions::{
-    CallEffectInput, ConstantPool, EngineFunctionCatalogBuilder, FunctionArgument,
-    FunctionBindingRequest, FunctionBindingSelection, FunctionId, FunctionKind, FunctionOverloadId,
-    FunctionResultType, InstalledPureKernel, PureCallPreparation, PureEngineFunctionCatalog,
-    PureImplementationDeclaration, PureImplementationId, PureKernelAbi, ScopedRelationalEffects,
+    CallEffectInput, ConstantPool, FunctionArgument, FunctionBindingRequest,
+    FunctionBindingSelection, FunctionKind, FunctionResultType, PureCallPreparation,
+    PureEngineFunctionCatalog, ScopedRelationalEffects,
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::{
@@ -52,8 +51,7 @@ use novarocks_physical_plan::{
 use novarocks_type_contract::{
     CallProofScope, CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     ExpressionEffects, FunctionValueType, RelationCallId, RelationEffectContext,
-    SemanticParameterId, SemanticParameterKey, SemanticParameterRef, SemanticParameterValue,
-    SemanticParameters, ValueTypeStorageLifetime, arithmetic_result_value_type_with_op,
+    SemanticParameters, ValueTypeStorageLifetime,
 };
 
 use novarocks_types::UniqueId;
@@ -78,42 +76,9 @@ const TO_CONSUMER: EdgeId = EdgeId::new(9);
 const SOURCE_FINST: UniqueId = UniqueId::new(0xa1, 0x01);
 const CONSUMER_FINST: UniqueId = UniqueId::new(0xa2, 0x01);
 const POLICY: DecimalOverflowPolicy = DecimalOverflowPolicy::ReportError;
-const ALLOW: SemanticParameterRef = SemanticParameterRef {
-    id: SemanticParameterId::new(3),
-    expected_key: SemanticParameterKey::AllowThrowException,
-};
 
 /// One row: its key and one optional array per list column.
 type Row = (i64, Vec<Option<Vec<Option<i64>>>>);
-
-/// The sealed builtin UNNEST owner with its actually installed TableV1 kernel.
-fn unnest_catalog() -> PureEngineFunctionCatalog {
-    let actual =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    builder
-        .register(
-            actual
-                .definition("unnest", FunctionKind::Table)
-                .unwrap()
-                .clone(),
-        )
-        .unwrap();
-    builder
-        .seal_pure([InstalledPureKernel {
-            function: FunctionId::try_new("builtin.table/unnest/v1").unwrap(),
-            kind: FunctionKind::Table,
-            implementation: PureImplementationDeclaration {
-                overload: FunctionOverloadId::try_new("builtin.table/unnest/array-variadic-v1")
-                    .unwrap(),
-                implementation: PureImplementationId::try_new("builtin.table/unnest/selected-v1")
-                    .unwrap(),
-                abi: PureKernelAbi::TableV1,
-            },
-            aggregate_state_format: None,
-        }])
-        .unwrap()
-}
 
 fn list_type() -> FunctionValueType {
     FunctionValueType::new(
@@ -257,7 +222,7 @@ fn values(
 /// Add `UNNEST(args)` over `input`, whose key and list columns are given, with
 /// the spec's outputs and the output properties the physical law derives.
 struct TableSource {
-    functions: PureEngineFunctionCatalog,
+    functions: Arc<PureEngineFunctionCatalog>,
     selected: Arc<FunctionBindingSelection>,
     arguments: Vec<FunctionArgument>,
 }
@@ -278,7 +243,7 @@ fn add_table_function(
             constant: None,
         })
         .collect::<Vec<_>>();
-    let functions = unnest_catalog();
+    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
     let bound = functions
         .metadata()
         .resolve_bound_user(
@@ -315,7 +280,7 @@ fn add_table_function(
             Arg::List(list) => builder
                 .unit(node)
                 .unwrap()
-                .add(None, list_type(), ExprKind::Value(lists[list]))
+                .add(None, list_type(), ExprKind::input(lists[list]))
                 .unwrap(),
             Arg::Faulty(list) => faulty_argument(builder, node, key, lists[list]),
         })
@@ -415,41 +380,21 @@ fn faulty_argument(
     list: ValueId,
 ) -> ExprId {
     let operand = int64(false);
-    // The prepared arithmetic owner publishes a nullable result.
-    let mut sum_type = arithmetic_result_value_type_with_op(
-        &operand,
-        &operand,
-        novarocks_type_contract::ArithmeticOperator::Add,
-    )
-    .unwrap();
-    sum_type = sum_type
-        .with_nullable(true)
-        .expect("valid test root nullability");
     let left = builder
         .unit(node)
         .unwrap()
-        .add(None, operand.clone(), ExprKind::Value(key))
+        .add(None, operand.clone(), ExprKind::input(key))
         .unwrap();
     let right = builder.constant(
         node,
         operand,
         crate::exec::operators::family_fixture::constant_sources::i64(i64::MAX),
     );
-    let sum = builder
-        .unit(node)
-        .unwrap()
-        .add(
-            None,
-            sum_type,
-            ExprKind::Binary {
-                op: BinaryOperator::Add,
-                left,
-                right,
-                decimal_overflow_policy: POLICY,
-                allow_throw_exception: Some(ALLOW),
-            },
-        )
-        .unwrap();
+    let sum = builder.operator(
+        node,
+        novarocks_type_contract::OperatorFunction::Add,
+        [left, right],
+    );
     let condition = builder
         .unit(node)
         .unwrap()
@@ -465,12 +410,12 @@ fn faulty_argument(
     let then = builder
         .unit(node)
         .unwrap()
-        .add(None, list_type(), ExprKind::Value(list))
+        .add(None, list_type(), ExprKind::input(list))
         .unwrap();
     let otherwise = builder
         .unit(node)
         .unwrap()
-        .add(None, list_type(), ExprKind::Value(list))
+        .add(None, list_type(), ExprKind::input(list))
         .unwrap();
     builder
         .unit(node)
@@ -498,7 +443,8 @@ fn finish(
     source_pools: &ConstantPools,
     parameters: &SemanticParameters,
 ) -> crate::exec::operators::family_fixture::constant_sources::Fragment {
-    super::super::family_fixture::seal_no_call_units(&mut builder);
+    builder.include_constant_pools(source_pools);
+    builder.seal_catalogue_units();
     let fragment = builder
         .finish_structure(
             root,
@@ -514,8 +460,6 @@ fn finish(
         )
         .unwrap();
     let (fragment, constants) = fragment.into_parts();
-    let mut evaluation_pools = source_pools.clone();
-    super::super::family_fixture::constant_sources::merge(&mut evaluation_pools, &constants);
     let entries = sources
         .iter()
         .map(|(&node, source)| {
@@ -597,7 +541,7 @@ fn finish(
         let compiled = compile_expr_set_pure(
             unit,
             EvaluationEnvironment {
-                constants: &evaluation_pools,
+                constants: &constants,
                 parameters,
             },
             ScopeLayouts {
@@ -683,16 +627,6 @@ fn admission() -> FragmentPackageAdmission {
     }
 }
 
-/// The authored parameter table: ALLOW only when a faulty argument cites it.
-fn parameters(spec: &Spec) -> SemanticParameters {
-    if spec.args.iter().any(|arg| matches!(arg, Arg::Faulty(_))) {
-        SemanticParameters::try_new([(ALLOW.id, SemanticParameterValue::AllowThrowException(true))])
-            .unwrap()
-    } else {
-        SemanticParameters::try_new([]).unwrap()
-    }
-}
-
 /// Every fragment of `plan` as a checked package with its frozen calls.
 fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
     let mut pruning = BTreeMap::new();
@@ -760,7 +694,7 @@ fn single_program(rows: &[Row], spec: &Spec, sorted: bool) -> Result<Arc<LocalPr
         let expr = builder
             .unit(sort)
             .unwrap()
-            .add(None, int64(false), ExprKind::Value(key))
+            .add(None, int64(false), ExprKind::input(key))
             .unwrap();
         let expr = builder
             .unit(sort)
@@ -784,7 +718,7 @@ fn single_program(rows: &[Row], spec: &Spec, sorted: bool) -> Result<Arc<LocalPr
         values_node
     };
     let (table, _, source_call) = add_table_function(&mut builder, input, key, &lists, spec);
-    let actual_parameters = parameters(spec);
+    let actual_parameters = SemanticParameters::default();
     let fragment = finish(
         builder,
         table,
@@ -807,7 +741,8 @@ fn single_program(rows: &[Row], spec: &Spec, sorted: bool) -> Result<Arc<LocalPr
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the table function plan validates: {error:?}"));
     let package = packages(&plan).remove(&SOLE).unwrap();
-    try_compile(package, &unnest_catalog(), 1, true)
+    let executable = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    try_compile(package, &executable, 1, true)
 }
 
 /// Prepare and run the program with an explicit chunk size; a preparation
@@ -816,17 +751,20 @@ fn try_run_single(
     program: &Arc<LocalProgram>,
     batch_size: u32,
 ) -> crate::runtime::task::ExecutionResult<Vec<Chunk>> {
-    let state = Arc::new(RuntimeState::for_local_execution(
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(crate::runtime::mem_tracker::MemTracker::new_root(
-            "compiled table function tests",
-        )),
-        Some(crate::runtime::execution_runtime::test_execution_runtime()),
-    ));
+    let state = Arc::new(
+        RuntimeState::for_local_execution(
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(crate::runtime::mem_tracker::MemTracker::new_root(
+                "compiled table function tests",
+            )),
+            Some(crate::runtime::execution_runtime::test_execution_runtime()),
+        )
+        .with_test_query_memory(),
+    );
     let output = ResultSinkBuffer::new();
     let dop = i32::try_from(program.graph().profile().pipeline_dop().get()).unwrap();
     let sink = Box::new(ResultSinkFactory::new(output.clone()));
@@ -1127,7 +1065,7 @@ fn exchanged_programs(
             },
         )
         .unwrap();
-    let actual_parameters = parameters(spec);
+    let actual_parameters = SemanticParameters::default();
     let source = finish(
         source,
         union,
@@ -1189,7 +1127,7 @@ fn exchanged_programs(
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the exchanged table function plan validates: {error:?}"));
     let mut packages = packages(&plan);
-    let catalog = unnest_catalog();
+    let catalog = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
     let source = try_compile(packages.remove(&SOURCE).unwrap(), &catalog, 1, false)
         .unwrap_or_else(|error| panic!("source compiles: {error}"));
     let consumer = try_compile(packages.remove(&CONSUMER).unwrap(), &catalog, dop, true)

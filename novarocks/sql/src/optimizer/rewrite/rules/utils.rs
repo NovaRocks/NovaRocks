@@ -23,12 +23,12 @@
 use std::collections::HashSet;
 
 use crate::column_id::ColumnId;
-use crate::common::BinOp;
 use crate::optimizer::operator::{FilterOp, LogicalJoinOp, Operator};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
 
-/// Qualified column reference: (qualifier, column), both lowercase.
+/// Qualified column reference in the test-only TypedExpr utilities.
+#[cfg(test)]
 pub(crate) type QualifiedRef = (Option<String>, String);
 
 pub(crate) fn collect_scalar_column_id_refs_strict(
@@ -52,15 +52,21 @@ fn collect_scalar_column_id_refs_strict_inner(
             }
             out.insert(*column_id);
         }
-        ScalarNode::LambdaParamRef { .. } | ScalarNode::Literal(_) | ScalarNode::Constant(_) => {}
-        ScalarNode::BinaryOp { left, right, .. } => {
+        ScalarNode::LocalValue(_)
+        | ScalarNode::LambdaParamRef { .. }
+        | ScalarNode::Literal(_)
+        | ScalarNode::Constant(_) => {}
+        ScalarNode::BooleanConnective { left, right, .. }
+        | ScalarNode::Let {
+            initializer: left,
+            body: right,
+            ..
+        } => {
             collect_scalar_column_id_refs_strict_inner(arena, *left, out)?;
             collect_scalar_column_id_refs_strict_inner(arena, *right, out)?;
         }
-        ScalarNode::UnaryOp { child, .. }
-        | ScalarNode::Cast { child, .. }
+        ScalarNode::Cast { child, .. }
         | ScalarNode::IsNull { child, .. }
-        | ScalarNode::IsTruthValue { child, .. }
         | ScalarNode::Nested(child) => {
             collect_scalar_column_id_refs_strict_inner(arena, *child, out)?;
         }
@@ -76,23 +82,6 @@ fn collect_scalar_column_id_refs_strict_inner(
         }
         ScalarNode::LambdaFunction { body, .. } | ScalarNode::Lambda { body, .. } => {
             collect_scalar_column_id_refs_strict_inner(arena, *body, out)?;
-        }
-        ScalarNode::InList { child, list, .. } => {
-            collect_scalar_column_id_refs_strict_inner(arena, *child, out)?;
-            for item in list {
-                collect_scalar_column_id_refs_strict_inner(arena, *item, out)?;
-            }
-        }
-        ScalarNode::Between {
-            child, low, high, ..
-        } => {
-            collect_scalar_column_id_refs_strict_inner(arena, *child, out)?;
-            collect_scalar_column_id_refs_strict_inner(arena, *low, out)?;
-            collect_scalar_column_id_refs_strict_inner(arena, *high, out)?;
-        }
-        ScalarNode::Like { child, pattern, .. } => {
-            collect_scalar_column_id_refs_strict_inner(arena, *child, out)?;
-            collect_scalar_column_id_refs_strict_inner(arena, *pattern, out)?;
         }
         ScalarNode::Case {
             operand,
@@ -133,117 +122,19 @@ fn collect_scalar_column_id_refs_strict_inner(
 
 /// ScalarId-native equi-join key pair for the OptExpr rewrite path.
 ///
-/// Operands are ids of the unwrapped inner `ScalarNode::ColumnRef`
-/// (Cast/Nested peeled).
+/// Operands are column references proven to remain NULL through the original
+/// comparison's explicit and implicit conversions.
 #[derive(Debug)]
 pub(crate) struct ScalarJoinEquiKey {
     pub(crate) left: ScalarId,
     pub(crate) right: ScalarId,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum JoinSide {
     Left,
     Right,
-}
-
-fn unwrap_scalar_column_ref(arena: &ScalarArena, expr: ScalarId) -> Option<ScalarId> {
-    match arena.node(expr) {
-        ScalarNode::ColumnRef(_) => Some(expr),
-        ScalarNode::Cast { child, .. } | ScalarNode::Nested(child) => {
-            unwrap_scalar_column_ref(arena, *child)
-        }
-        _ => None,
-    }
-}
-
-fn scalar_column_display_key(
-    arena: &ScalarArena,
-    expr: ScalarId,
-) -> Option<(Option<String>, String)> {
-    let ScalarNode::ColumnRef(column_id) = arena.node(expr) else {
-        return None;
-    };
-    let display = arena.column_display(*column_id);
-    Some((
-        display.and_then(|item| item.qualifier.as_ref().map(|q| q.to_lowercase())),
-        display
-            .map(|item| item.column.to_lowercase())
-            .unwrap_or_else(|| format!("col{}", column_id.0).to_lowercase()),
-    ))
-}
-
-fn classify_scalar_operand(
-    arena: &ScalarArena,
-    expr: ScalarId,
-    left_ids: &HashSet<crate::column_id::ColumnId>,
-    right_ids: &HashSet<crate::column_id::ColumnId>,
-    left_cols: &HashSet<QualifiedRef>,
-    right_cols: &HashSet<QualifiedRef>,
-) -> Option<(JoinSide, ScalarId)> {
-    let inner_id = unwrap_scalar_column_ref(arena, expr)?;
-    let ScalarNode::ColumnRef(column_id) = arena.node(inner_id) else {
-        unreachable!("unwrap_scalar_column_ref only returns a ColumnRef scalar");
-    };
-    if *column_id != crate::column_id::ColumnId::UNSET {
-        match (left_ids.contains(column_id), right_ids.contains(column_id)) {
-            (true, false) => return Some((JoinSide::Left, inner_id)),
-            (false, true) => return Some((JoinSide::Right, inner_id)),
-            _ => {}
-        }
-    }
-
-    let key = scalar_column_display_key(arena, inner_id)?;
-    match (left_cols.contains(&key), right_cols.contains(&key)) {
-        (true, false) => Some((JoinSide::Left, inner_id)),
-        (false, true) => Some((JoinSide::Right, inner_id)),
-        _ => None,
-    }
-}
-
-fn collect_join_equi_keys_opt(
-    arena: &ScalarArena,
-    expr: ScalarId,
-    left_ids: &HashSet<crate::column_id::ColumnId>,
-    right_ids: &HashSet<crate::column_id::ColumnId>,
-    left_cols: &HashSet<QualifiedRef>,
-    right_cols: &HashSet<QualifiedRef>,
-    keys: &mut Vec<ScalarJoinEquiKey>,
-) {
-    if let Some((BinOp::Eq, [left, right])) =
-        crate::common::binary_operator::scalar_comparison(arena, expr)
-    {
-        if let (Some((JoinSide::Left, le)), Some((JoinSide::Right, re)))
-        | (Some((JoinSide::Right, re)), Some((JoinSide::Left, le))) = (
-            classify_scalar_operand(arena, left, left_ids, right_ids, left_cols, right_cols),
-            classify_scalar_operand(arena, right, left_ids, right_ids, left_cols, right_cols),
-        ) {
-            keys.push(ScalarJoinEquiKey {
-                left: le,
-                right: re,
-            });
-        }
-        return;
-    }
-    match arena.node(expr) {
-        ScalarNode::BinaryOp {
-            left,
-            op: BinOp::And,
-            right,
-            ..
-        } => {
-            collect_join_equi_keys_opt(
-                arena, *left, left_ids, right_ids, left_cols, right_cols, keys,
-            );
-            collect_join_equi_keys_opt(
-                arena, *right, left_ids, right_ids, left_cols, right_cols, keys,
-            );
-        }
-        ScalarNode::Nested(inner) => collect_join_equi_keys_opt(
-            arena, *inner, left_ids, right_ids, left_cols, right_cols, keys,
-        ),
-        _ => {}
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -317,122 +208,6 @@ pub(crate) fn collect_output_ids_opt(expr: &OptExpr) -> HashSet<ColumnId> {
     collect_output_ids_ordered_opt(expr).into_iter().collect()
 }
 
-/// Qualified column reference for `OptExpr`: (qualifier, column), both lowercase.
-pub(crate) fn collect_qualified_output_columns_opt(expr: &OptExpr) -> HashSet<QualifiedRef> {
-    let mut out = HashSet::new();
-    collect_qualified_output_columns_opt_inner(expr, &mut out);
-    out
-}
-
-fn collect_qualified_output_columns_opt_inner(expr: &OptExpr, out: &mut HashSet<QualifiedRef>) {
-    match &expr.op {
-        Operator::LogicalScan(s) => {
-            let alias = s
-                .alias
-                .as_ref()
-                .map(|a| a.to_lowercase())
-                .or_else(|| Some(s.table.name.to_lowercase()));
-            for c in &s.columns {
-                let col = c.name.to_lowercase();
-                if let Some(ref q) = alias {
-                    out.insert((Some(q.clone()), col.clone()));
-                }
-                out.insert((None, col));
-            }
-        }
-        Operator::LogicalFilter(_) => {
-            collect_qualified_output_columns_opt_inner(expr.unary_input(), out)
-        }
-        Operator::LogicalProject(p) => {
-            for item in &p.items {
-                out.insert((None, item.output_name.to_lowercase()));
-            }
-        }
-        Operator::LogicalJoin(join) => {
-            collect_qualified_output_columns_opt_inner(expr.left(), out);
-            if let Some(mark) = join.join_type.mark_output() {
-                out.insert((None, mark.name.to_lowercase()));
-            } else {
-                collect_qualified_output_columns_opt_inner(expr.right(), out);
-            }
-        }
-        Operator::LogicalAggregate(a) => {
-            for c in &a.output_columns {
-                out.insert((None, c.name.to_lowercase()));
-            }
-        }
-        Operator::LogicalSort(_) | Operator::LogicalLimit(_) => {
-            collect_qualified_output_columns_opt_inner(expr.unary_input(), out)
-        }
-        Operator::LogicalWindow(w) => {
-            for c in &w.output_columns {
-                out.insert((None, c.name.to_lowercase()));
-            }
-        }
-        Operator::LogicalUnion(_) => {
-            if let Some(first) = expr.children.first() {
-                collect_qualified_output_columns_opt_inner(first, out);
-            }
-        }
-        Operator::LogicalIntersect(_) => {
-            if let Some(first) = expr.children.first() {
-                collect_qualified_output_columns_opt_inner(first, out);
-            }
-        }
-        Operator::LogicalExcept(_) => {
-            if let Some(first) = expr.children.first() {
-                collect_qualified_output_columns_opt_inner(first, out);
-            }
-        }
-        Operator::LogicalSystemTable(v) => {
-            for c in &v.columns {
-                out.insert((None, c.name.to_lowercase()));
-            }
-        }
-        Operator::LogicalValues(v) => {
-            for c in &v.columns {
-                out.insert((None, c.name.to_lowercase()));
-            }
-        }
-        Operator::LogicalGenerateSeries(g) => {
-            out.insert((None, g.column_name.to_lowercase()));
-        }
-        Operator::LogicalTableFunction(t) => {
-            collect_qualified_output_columns_opt_inner(expr.unary_input(), out);
-            for col in &t.output_columns {
-                out.insert((
-                    t.alias.as_ref().map(|alias| alias.to_lowercase()),
-                    col.name.to_lowercase(),
-                ));
-            }
-        }
-        Operator::LogicalCTEAnchor(_) => {
-            collect_qualified_output_columns_opt_inner(expr.child(1), out);
-        }
-        Operator::LogicalCTEProduce(p) => {
-            for col in &p.output_columns {
-                out.insert((None, col.name.to_lowercase()));
-            }
-        }
-        Operator::LogicalRepeat(_) => {
-            collect_qualified_output_columns_opt_inner(expr.unary_input(), out)
-        }
-        Operator::LogicalCTEConsume(c) => {
-            let alias_lower = c.alias.to_lowercase();
-            for col in &c.output_columns {
-                let col_name = col.name.to_lowercase();
-                out.insert((Some(alias_lower.clone()), col_name.clone()));
-                out.insert((None, col_name));
-            }
-        }
-        Operator::LogicalAssertOneRow(_) => {
-            collect_qualified_output_columns_opt_inner(expr.unary_input(), out)
-        }
-        // Physical operators are not expected during the RBO phase.
-        _ => {}
-    }
-}
-
 /// Wrap an `OptExpr` in a `LogicalFilter` if scalar conjuncts remain.
 pub(crate) fn wrap_remaining_filter_opt_scalar(
     plan: OptExpr,
@@ -454,34 +229,84 @@ pub(crate) fn wrap_remaining_filter_opt_scalar(
     ))
 }
 
-/// Extract equi-join key pairs from an `OptExpr` join.
+/// Find the source columns of the ordinary equalities that reject NULL.
 pub(crate) fn join_equi_keys_opt(
-    join_op: &LogicalJoinOp,
+    join: &LogicalJoinOp,
     left: &OptExpr,
     right: &OptExpr,
     arena: &ScalarArena,
 ) -> Vec<ScalarJoinEquiKey> {
-    let Some(cond_id) = join_op.condition else {
+    let Some(condition) = join.condition else {
         return Vec::new();
     };
-    if !crate::optimizer::cascades_rules::implement::safe_key_operand(arena, cond_id) {
+    // Deriving an input filter also removes pairs before ON is evaluated.
+    if !arena.effects(condition).can_share() {
         return Vec::new();
     }
-    let left_cols = collect_qualified_output_columns_opt(left);
-    let right_cols = collect_qualified_output_columns_opt(right);
     let left_ids = collect_output_ids_opt(left);
     let right_ids = collect_output_ids_opt(right);
-    let mut keys = Vec::new();
-    collect_join_equi_keys_opt(
-        arena,
-        cond_id,
-        &left_ids,
-        &right_ids,
-        &left_cols,
-        &right_cols,
-        &mut keys,
-    );
-    keys
+    let is_left = |id| left_ids.contains(&id) && !right_ids.contains(&id);
+    let is_right = |id| right_ids.contains(&id) && !left_ids.contains(&id);
+    let mut conjuncts = Vec::new();
+    crate::optimizer::scalar_expr::split_conjuncts(arena, condition, &mut conjuncts);
+    conjuncts
+        .into_iter()
+        .filter_map(|predicate| null_rejecting_columns(arena, predicate))
+        .filter_map(|[first, second]| {
+            let first_id = crate::optimizer::scalar_expr::column_id(arena, first)?;
+            let second_id = crate::optimizer::scalar_expr::column_id(arena, second)?;
+            if is_left(first_id) && is_right(second_id) {
+                Some(ScalarJoinEquiKey {
+                    left: first,
+                    right: second,
+                })
+            } else if is_right(first_id) && is_left(second_id) {
+                Some(ScalarJoinEquiKey {
+                    left: second,
+                    right: first,
+                })
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn null_rejecting_columns(arena: &ScalarArena, predicate: ScalarId) -> Option<[ScalarId; 2]> {
+    let [left, right] =
+        crate::optimizer::cascades_rules::implement::strict_comparison_operands(arena, predicate)?;
+    use crate::compiler::selected_scalar_call::{comparison_target, comparison_type};
+    let left_type = arena.value_type(left);
+    let right_type = arena.value_type(right);
+    let comparison = comparison_type(left_type, right_type).ok()?;
+    let can_follow_comparison_cast = |source: &novarocks_type_contract::FunctionValueType| {
+        let target = comparison_target(&comparison, source);
+        source == &target
+            || crate::optimizer::scalar_expr::lossless_signed_widening(source, &target)
+    };
+    if !can_follow_comparison_cast(left_type) || !can_follow_comparison_cast(right_type) {
+        return None;
+    }
+    Some([
+        nullable_source_column(arena, left)?,
+        nullable_source_column(arena, right)?,
+    ])
+}
+
+fn nullable_source_column(arena: &ScalarArena, operand: ScalarId) -> Option<ScalarId> {
+    match arena.node(operand) {
+        ScalarNode::ColumnRef(_) => Some(operand),
+        ScalarNode::Nested(inner) => nullable_source_column(arena, *inner),
+        ScalarNode::Cast { child, .. }
+            if crate::optimizer::scalar_expr::lossless_signed_widening(
+                arena.value_type(*child),
+                arena.value_type(operand),
+            ) =>
+        {
+            nullable_source_column(arena, *child)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -515,9 +340,9 @@ mod typed_legacy {
 
     fn split_and_inner(expr: TypedExpr, out: &mut Vec<TypedExpr>) {
         match expr.kind {
-            ExprKind::BinaryOp {
+            ExprKind::BooleanConnective {
                 left,
-                op: BinOp::And,
+                op: crate::common::BooleanOp::And,
                 right,
                 ..
             } => {
@@ -538,12 +363,10 @@ mod typed_legacy {
                     left.value_type.nullable() || result.value_type.nullable(),
                 ),
 
-                kind: ExprKind::BinaryOp {
+                kind: ExprKind::BooleanConnective {
                     left: novarocks_parser::ast::AstBox::new(left),
-                    op: BinOp::And,
+                    op: crate::common::BooleanOp::And,
                     right: novarocks_parser::ast::AstBox::new(result),
-                    decimal_overflow_policy:
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
                 },
             };
         }
@@ -563,15 +386,21 @@ mod typed_legacy {
                     out.insert(*column_id);
                 }
             }
-            ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {}
-            ExprKind::BinaryOp { left, right, .. } => {
+            ExprKind::LocalValue(_)
+            | ExprKind::LambdaParamRef { .. }
+            | ExprKind::Literal(_)
+            | ExprKind::Constant(_) => {}
+            ExprKind::BooleanConnective { left, right, .. }
+            | ExprKind::Let {
+                initializer: left,
+                body: right,
+                ..
+            } => {
                 collect_column_id_refs_inner(left, out);
                 collect_column_id_refs_inner(right, out);
             }
-            ExprKind::UnaryOp { expr, .. }
-            | ExprKind::Cast { expr, .. }
+            ExprKind::Cast { expr, .. }
             | ExprKind::IsNull { expr, .. }
-            | ExprKind::IsTruthValue { expr, .. }
             | ExprKind::Nested(expr) => collect_column_id_refs_inner(expr, out),
             ExprKind::FunctionCall { args, .. } | ExprKind::AggregateCall { args, .. } => {
                 for arg in args {
@@ -585,23 +414,6 @@ mod typed_legacy {
             }
             ExprKind::LambdaFunction { body, .. } | ExprKind::Lambda { body, .. } => {
                 collect_column_id_refs_inner(body, out);
-            }
-            ExprKind::InList { expr, list, .. } => {
-                collect_column_id_refs_inner(expr, out);
-                for item in list {
-                    collect_column_id_refs_inner(item, out);
-                }
-            }
-            ExprKind::Between {
-                expr, low, high, ..
-            } => {
-                collect_column_id_refs_inner(expr, out);
-                collect_column_id_refs_inner(low, out);
-                collect_column_id_refs_inner(high, out);
-            }
-            ExprKind::Like { expr, pattern, .. } => {
-                collect_column_id_refs_inner(expr, out);
-                collect_column_id_refs_inner(pattern, out);
             }
             ExprKind::Case {
                 operand,
@@ -690,6 +502,11 @@ mod typed_legacy {
                 ids
             }
             LogicalPlanKind::AssertOneRow(_) => collect_output_ids_ordered(plan.unary_input()),
+            LogicalPlanKind::ContentApply(apply) => apply
+                .output_columns
+                .iter()
+                .map(|column| column.column_id)
+                .collect(),
             LogicalPlanKind::ImvDelta(_) | LogicalPlanKind::ImvVersion(_) => {
                 panic!("imv marker should not appear in non-IMV pruning")
             }
@@ -847,34 +664,35 @@ mod typed_legacy {
         keys: &mut Vec<JoinEquiKey>,
     ) {
         match &expr.kind {
-            ExprKind::BinaryOp {
+            ExprKind::BooleanConnective {
                 left,
-                op: BinOp::And,
+                op: crate::common::BooleanOp::And,
                 right,
                 ..
             } => {
                 collect_join_equi_keys(left, left_ids, right_ids, left_cols, right_cols, keys);
                 collect_join_equi_keys(right, left_ids, right_ids, left_cols, right_cols, keys);
             }
-            ExprKind::BinaryOp {
-                left,
-                op: BinOp::Eq,
-                right,
-                ..
-            } => match (
-                classify_operand(left, left_ids, right_ids, left_cols, right_cols),
-                classify_operand(right, left_ids, right_ids, left_cols, right_cols),
-            ) {
-                (Some((JoinSide::Left, le)), Some((JoinSide::Right, re)))
-                | (Some((JoinSide::Right, re)), Some((JoinSide::Left, le))) => {
-                    keys.push(JoinEquiKey {
-                        left: le,
-                        right: re,
-                    });
+            _ => {
+                let Some((BinOp::Eq, [left, right])) =
+                    crate::common::binary_operator::typed_comparison(expr)
+                else {
+                    return;
+                };
+                match (
+                    classify_operand(left, left_ids, right_ids, left_cols, right_cols),
+                    classify_operand(right, left_ids, right_ids, left_cols, right_cols),
+                ) {
+                    (Some((JoinSide::Left, le)), Some((JoinSide::Right, re)))
+                    | (Some((JoinSide::Right, re)), Some((JoinSide::Left, le))) => {
+                        keys.push(JoinEquiKey {
+                            left: le,
+                            right: re,
+                        });
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
-            _ => {}
+            }
         }
     }
 
@@ -923,15 +741,12 @@ mod column_id_helper_tests {
     fn binary_op_collects_both_ids() {
         let id_left = ColumnId::new_for_test(1);
         let id_right = ColumnId::new_for_test(2);
-        let expr = TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(col_ref_expr(id_left)),
-                op: crate::analysis::BinOp::Eq,
-                right: novarocks_parser::ast::AstBox::new(col_ref_expr(id_right)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-        };
+        let expr = crate::common::binary_operator::test_operator(
+            crate::analysis::BinOp::Eq,
+            col_ref_expr(id_left),
+            col_ref_expr(id_right),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         let result = collect_column_id_refs(&expr);
         assert_eq!(result.len(), 2);
         assert!(result.contains(&id_left));
@@ -1096,7 +911,7 @@ mod column_id_helper_tests {
     /// `output_column_id` instead of peeking at the expr's ColumnRef.
     #[test]
     fn project_passthrough_and_computed_both_collected() {
-        use crate::analysis::{BinOp, ProjectItem, TypedExpr};
+        use crate::analysis::{BinOp, ProjectItem};
 
         let pass_id = ColumnId::new_for_test(10);
         let comp_id = ColumnId::new_for_test(20);
@@ -1116,18 +931,12 @@ mod column_id_helper_tests {
 
         // Computed item: expr is a BinaryOp (not a ColumnRef), but output_column_id is set.
         let computed_item = ProjectItem {
-            expr: TypedExpr {
-                kind: crate::analysis::ExprKind::BinaryOp {
-                    left: novarocks_parser::ast::AstBox::new(col_ref_expr(pass_id)),
-                    op: BinOp::Add,
-                    right: novarocks_parser::ast::AstBox::new(col_ref_expr(
-                        ColumnId::new_for_test(11),
-                    )),
-                    decimal_overflow_policy:
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-                },
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
-            },
+            expr: crate::common::binary_operator::test_operator(
+                BinOp::Add,
+                col_ref_expr(pass_id),
+                col_ref_expr(ColumnId::new_for_test(11)),
+                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            ),
             output_name: "computed".to_string(),
             output_column_id: comp_id,
         };
@@ -1275,24 +1084,20 @@ mod column_id_helper_tests {
     }
 
     fn eq_expr(left: TypedExpr, right: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op: crate::analysis::BinOp::Eq,
-                right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        }
+        crate::common::binary_operator::test_operator(
+            crate::analysis::BinOp::Eq,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn and_expr(left: TypedExpr, right: TypedExpr) -> TypedExpr {
         TypedExpr {
-            kind: ExprKind::BinaryOp {
+            kind: ExprKind::BooleanConnective {
                 left: novarocks_parser::ast::AstBox::new(left),
-                op: crate::analysis::BinOp::And,
+                op: crate::common::BooleanOp::And,
                 right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
             value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
         }
@@ -1377,15 +1182,12 @@ mod column_id_helper_tests {
     #[test]
     fn join_equi_keys_skips_non_equi_and_missing_condition() {
         assert!(test_join_equi_keys(&two_table_join(None)).is_empty());
-        let gt = TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(qcol("l", "a", 1)),
-                op: crate::analysis::BinOp::Gt,
-                right: novarocks_parser::ast::AstBox::new(qcol("r", "b", 2)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        };
+        let gt = crate::common::binary_operator::test_operator(
+            crate::analysis::BinOp::Gt,
+            qcol("l", "a", 1),
+            qcol("r", "b", 2),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         assert!(test_join_equi_keys(&two_table_join(Some(gt))).is_empty());
     }
 
@@ -1408,29 +1210,23 @@ mod column_id_helper_tests {
 
     #[test]
     fn join_equi_keys_excludes_null_safe_eq() {
-        let cond = TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(qcol("l", "a", 1)),
-                op: crate::analysis::BinOp::EqForNull,
-                right: novarocks_parser::ast::AstBox::new(qcol("r", "b", 2)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-        };
+        let cond = crate::common::binary_operator::test_operator(
+            crate::analysis::BinOp::EqForNull,
+            qcol("l", "a", 1),
+            qcol("r", "b", 2),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         assert!(test_join_equi_keys(&two_table_join(Some(cond))).is_empty());
     }
 
     #[test]
     fn join_equi_keys_opt_excludes_null_safe_eq() {
-        let cond = TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(qcol("l", "a", 1)),
-                op: crate::analysis::BinOp::EqForNull,
-                right: novarocks_parser::ast::AstBox::new(qcol("r", "b", 2)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-        };
+        let cond = crate::common::binary_operator::test_operator(
+            crate::analysis::BinOp::EqForNull,
+            qcol("l", "a", 1),
+            qcol("r", "b", 2),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         assert!(
             test_join_equi_keys_opt(&two_table_join(Some(cond)))
                 .0

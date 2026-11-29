@@ -21,7 +21,16 @@ pub use crate::mv_refresh::{
     AggregateFunctionKind, MvRefreshFinalizeFacts, MvRefreshStatement, SqlMvTarget,
     VisibleAggregateOutput, first_refresh,
 };
+pub use crate::planner::imv_rewrite::content_apply::{ContentKeyInadmissible, content_route_keys};
 pub use crate::planner::vocabulary::ApplyKeySource;
+mod maintenance_cost;
+pub use maintenance_cost::{
+    SqlMvCostScanVersion, SqlMvCostScanVolume, SqlMvRefreshCostInput, cost_mv_refresh_candidate,
+};
+mod join_amplification;
+pub use join_amplification::{
+    SqlMvContentJoinKey, SqlMvContentJoinSource, estimate_content_join_amplification,
+};
 use novarocks_parser::{
     ast::{self as ast, Expr, ObjectName, Query, Select, SelectItem, SetExpr},
     printer,
@@ -541,7 +550,7 @@ mod refresh_property_facade_tests {
         .into_refresh_contract()
         .expect("single scan property is supported");
         assert_eq!(facts.base_refs[0].table.fqn(), "ice.sales.orders");
-        assert_eq!(facts.apply_key, SqlImvApplyKeyFacts::ProjectionFilter);
+        assert_eq!(facts.shape, SqlImvRefreshShape::ProjectionFilter);
         assert!(facts.aggregate.is_none());
     }
 
@@ -553,7 +562,7 @@ mod refresh_property_facade_tests {
         .refresh_contract(crate::optimizer::test_optimizer_control())
         .expect("projection contract");
         assert_eq!(projection.base_refs[0].table.fqn(), "ice.sales.fact_east");
-        assert_eq!(projection.apply_key, SqlImvApplyKeyFacts::ProjectionFilter);
+        assert_eq!(projection.shape, SqlImvRefreshShape::ProjectionFilter);
         assert_eq!(projection.aggregate, None);
 
         let union = analyzed_refresh_input(
@@ -561,7 +570,7 @@ mod refresh_property_facade_tests {
         )
         .refresh_contract(crate::optimizer::test_optimizer_control())
         .expect("union contract");
-        assert_eq!(union.apply_key, SqlImvApplyKeyFacts::UnionProjectionFilter);
+        assert_eq!(union.shape, SqlImvRefreshShape::UnionProjectionFilter);
         assert_eq!(union.branch, Some(SqlImvBranchFacts { branch_count: 2 }));
     }
 
@@ -573,7 +582,7 @@ mod refresh_property_facade_tests {
         )
         .refresh_contract(crate::optimizer::test_optimizer_control())
         .expect("join aggregate contract");
-        assert_eq!(facts.apply_key, SqlImvApplyKeyFacts::JoinAggregateGroupRow);
+        assert_eq!(facts.shape, SqlImvRefreshShape::JoinAggregate);
         assert_eq!(
             facts.aggregate,
             Some(SqlImvAggregateFacts {
@@ -2059,20 +2068,20 @@ pub struct SqlImvRefreshContractFacts {
     /// Ordered, one entry per base scan, in the definition's own canonical
     /// relation order. Two entries may name one table.
     pub base_refs: Vec<SqlImvBaseRelationOccurrence>,
-    pub apply_key: SqlImvApplyKeyFacts,
+    pub shape: SqlImvRefreshShape,
     pub aggregate: Option<SqlImvAggregateFacts>,
     pub join: Option<SqlImvJoinFacts>,
     pub branch: Option<SqlImvBranchFacts>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SqlImvApplyKeyFacts {
+pub enum SqlImvRefreshShape {
     ProjectionFilter,
     UnionProjectionFilter,
     JoinProjectionFilter,
-    AggregateGroupRow,
-    JoinAggregateGroupRow,
-    BranchUnionAggregateGroupRow,
+    Aggregate,
+    JoinAggregate,
+    BranchUnionAggregate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3549,7 +3558,7 @@ fn reject_unsupported_function(function: &ast::FunctionCall) -> Result<(), Strin
         );
     }
     if is_aggregate_function(&function_name)
-        || is_window_only_function(&function_name)
+        || crate::functions::builtin_sql_function_catalog().contains_window(&function_name)
         || is_grouping_function(&function_name)
         || is_unsafe_scalar_function(&function_name)
         || function_name == "match"
@@ -3595,23 +3604,6 @@ fn is_non_deterministic_bare_identifier(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
         "current_timestamp" | "localtime" | "localtimestamp" | "current_date" | "current_time"
-    )
-}
-
-fn is_window_only_function(name: &str) -> bool {
-    // Keep in sync with sql::analyzer::functions::is_window_only_function.
-    matches!(
-        name,
-        "row_number"
-            | "rank"
-            | "dense_rank"
-            | "cume_dist"
-            | "percent_rank"
-            | "ntile"
-            | "lag"
-            | "lead"
-            | "first_value"
-            | "last_value"
     )
 }
 
@@ -5067,7 +5059,7 @@ impl RefreshFragmentProperty {
             (TargetIdentity::BaseRowId, StateContract::Stateless) => {
                 Ok(SqlImvRefreshContractFacts {
                     base_refs,
-                    apply_key: SqlImvApplyKeyFacts::ProjectionFilter,
+                    shape: SqlImvRefreshShape::ProjectionFilter,
                     aggregate: None,
                     join: None,
                     branch: None,
@@ -5086,7 +5078,7 @@ impl RefreshFragmentProperty {
                 }
                 Ok(SqlImvRefreshContractFacts {
                     base_refs,
-                    apply_key: SqlImvApplyKeyFacts::JoinProjectionFilter,
+                    shape: SqlImvRefreshShape::JoinProjectionFilter,
                     aggregate: None,
                     join: Some(SqlImvJoinFacts { join_key_count }),
                     branch: None,
@@ -5117,7 +5109,7 @@ impl RefreshFragmentProperty {
                 })?;
                 Ok(SqlImvRefreshContractFacts {
                     base_refs,
-                    apply_key: SqlImvApplyKeyFacts::UnionProjectionFilter,
+                    shape: SqlImvRefreshShape::UnionProjectionFilter,
                     aggregate: None,
                     join: None,
                     branch: Some(SqlImvBranchFacts { branch_count }),
@@ -5152,7 +5144,7 @@ impl RefreshFragmentProperty {
                         }
                         Ok(SqlImvRefreshContractFacts {
                             base_refs,
-                            apply_key: SqlImvApplyKeyFacts::AggregateGroupRow,
+                            shape: SqlImvRefreshShape::Aggregate,
                             aggregate: Some(aggregate),
                             join: None,
                             branch: Some(SqlImvBranchFacts { branch_count }),
@@ -5168,7 +5160,7 @@ impl RefreshFragmentProperty {
                         }
                         Ok(SqlImvRefreshContractFacts {
                             base_refs,
-                            apply_key: SqlImvApplyKeyFacts::JoinAggregateGroupRow,
+                            shape: SqlImvRefreshShape::JoinAggregate,
                             aggregate: Some(aggregate),
                             join: Some(SqlImvJoinFacts { join_key_count }),
                             branch: None,
@@ -5177,7 +5169,7 @@ impl RefreshFragmentProperty {
                     // Aggregate directly over a single scan.
                     (None, None) => Ok(SqlImvRefreshContractFacts {
                         base_refs,
-                        apply_key: SqlImvApplyKeyFacts::AggregateGroupRow,
+                        shape: SqlImvRefreshShape::Aggregate,
                         aggregate: Some(aggregate),
                         join: None,
                         branch: None,
@@ -5237,7 +5229,7 @@ impl RefreshFragmentProperty {
                 };
                 Ok(SqlImvRefreshContractFacts {
                     base_refs,
-                    apply_key: SqlImvApplyKeyFacts::BranchUnionAggregateGroupRow,
+                    shape: SqlImvRefreshShape::BranchUnionAggregate,
                     aggregate: Some(SqlImvAggregateFacts {
                         group_key_count,
                         aggregate_count,
@@ -6017,14 +6009,12 @@ fn validate_non_contract_aggregate_projection_expr(expr: &TypedExpr) -> Result<(
             "Iceberg IMV refresh contract does not support aggregate or window expressions outside direct aggregate outputs"
                 .to_string(),
         ),
-        ExprKind::BinaryOp { left, right, .. } => {
+        ExprKind::BooleanConnective { left, right, .. }
+        | ExprKind::Let { initializer: left, body: right, .. } => {
             validate_non_contract_aggregate_projection_expr(left)?;
             validate_non_contract_aggregate_projection_expr(right)
         }
-        ExprKind::UnaryOp { expr, .. }
-        | ExprKind::Cast { expr, .. }
-        | ExprKind::IsNull { expr, .. }
-        | ExprKind::IsTruthValue { expr, .. } => {
+        ExprKind::Cast { expr, .. } | ExprKind::IsNull { expr, .. } => {
             validate_non_contract_aggregate_projection_expr(expr)
         }
         ExprKind::Nested(expr) => validate_non_contract_aggregate_projection_expr(expr),
@@ -6050,22 +6040,6 @@ fn validate_non_contract_aggregate_projection_expr(expr: &TypedExpr) -> Result<(
         ExprKind::LambdaFunction { body, .. } => {
             validate_non_contract_aggregate_projection_expr(body)
         }
-        ExprKind::InList { expr, list, .. } => {
-            validate_non_contract_aggregate_projection_expr(expr)?;
-            list.iter()
-                .try_for_each(validate_non_contract_aggregate_projection_expr)
-        }
-        ExprKind::Between {
-            expr, low, high, ..
-        } => {
-            validate_non_contract_aggregate_projection_expr(expr)?;
-            validate_non_contract_aggregate_projection_expr(low)?;
-            validate_non_contract_aggregate_projection_expr(high)
-        }
-        ExprKind::Like { expr, pattern, .. } => {
-            validate_non_contract_aggregate_projection_expr(expr)?;
-            validate_non_contract_aggregate_projection_expr(pattern)
-        }
         ExprKind::Case {
             operand,
             when_then,
@@ -6089,7 +6063,7 @@ fn validate_non_contract_aggregate_projection_expr(expr: &TypedExpr) -> Result<(
             "Iceberg IMV refresh contract does not support subquery expressions in aggregate projections"
                 .to_string(),
         ),
-        ExprKind::ColumnRef { .. } | ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {
+        ExprKind::LocalValue(_) | ExprKind::ColumnRef { .. } | ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {
             Ok(())
         }
     }
@@ -6175,17 +6149,12 @@ fn validate_projection_filter_expr(expr: &TypedExpr) -> Result<(), String> {
             "Iceberg IMV refresh contract does not support subquery expressions in projection/filter shapes"
                 .to_string(),
         ),
-        ExprKind::BinaryOp { left, right, .. } => {
+        ExprKind::BooleanConnective { left, right, .. }
+        | ExprKind::Let { initializer: left, body: right, .. } => {
             validate_projection_filter_expr(left)?;
             validate_projection_filter_expr(right)
         }
-        ExprKind::UnaryOp { expr, .. }
-        | ExprKind::Cast { expr, .. }
-        | ExprKind::IsNull { expr, .. }
-        | ExprKind::IsTruthValue { expr, .. }
-        | ExprKind::Nested(expr)
-        | ExprKind::LambdaFunction { body: expr, .. }
-        | ExprKind::Lambda { body: expr, .. } => validate_projection_filter_expr(expr),
+        ExprKind::Cast { expr, .. } | ExprKind::IsNull { expr, .. } | ExprKind::Nested(expr) | ExprKind::LambdaFunction { body: expr, .. } | ExprKind::Lambda { body: expr, .. } => validate_projection_filter_expr(expr),
         ExprKind::FunctionCall {
             name,
             args,
@@ -6207,24 +6176,6 @@ fn validate_projection_filter_expr(expr: &TypedExpr) -> Result<(), String> {
             }
             Ok(())
         }
-        ExprKind::InList { expr, list, .. } => {
-            validate_projection_filter_expr(expr)?;
-            for item in list {
-                validate_projection_filter_expr(item)?;
-            }
-            Ok(())
-        }
-        ExprKind::Between {
-            expr, low, high, ..
-        } => {
-            validate_projection_filter_expr(expr)?;
-            validate_projection_filter_expr(low)?;
-            validate_projection_filter_expr(high)
-        }
-        ExprKind::Like { expr, pattern, .. } => {
-            validate_projection_filter_expr(expr)?;
-            validate_projection_filter_expr(pattern)
-        }
         ExprKind::Case {
             operand,
             when_then,
@@ -6243,7 +6194,7 @@ fn validate_projection_filter_expr(expr: &TypedExpr) -> Result<(), String> {
             }
             Ok(())
         }
-        ExprKind::ColumnRef { .. } | ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {
+        ExprKind::LocalValue(_) | ExprKind::ColumnRef { .. } | ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {
             Ok(())
         }
     }
@@ -6287,9 +6238,9 @@ fn count_equality_join_keys(
         return Ok(1);
     }
     match &expr.kind {
-        ExprKind::BinaryOp {
+        ExprKind::BooleanConnective {
             left,
-            op: BinOp::And,
+            op: crate::common::BooleanOp::And,
             right,
             ..
         } => Ok(

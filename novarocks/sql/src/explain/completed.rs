@@ -1759,13 +1759,22 @@ struct ExprDefinitionDisplay<'a> {
 
 impl fmt::Display for ExprDefinitionDisplay<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        use novarocks_expression_contract::ExprKind;
+        use novarocks_expression_contract::{ExprKind, ValueAddress};
         let expr = |id: ExprId| DefinitionRef(self.node, id);
         match &self.expression.kind {
-            ExprKind::Value(value) => self
+            ExprKind::Value(ValueAddress::Input(value)) => self
                 .context
                 .value_name(self.fragment, *value)
                 .fmt(formatter),
+            ExprKind::Value(ValueAddress::Local(binder)) => {
+                write!(formatter, "local-value(binding={})", expr(*binder))
+            }
+            ExprKind::Let { value, body } => write!(
+                formatter,
+                "let(value={}, body={})",
+                expr(*value),
+                expr(*body)
+            ),
             ExprKind::LambdaParameter { lambda, ordinal } => {
                 write!(
                     formatter,
@@ -1778,14 +1787,6 @@ impl fmt::Display for ExprDefinitionDisplay<'_> {
                 "constant-reference(pool={}, ordinal={})",
                 reference.pool.get(),
                 reference.ordinal,
-            ),
-            ExprKind::Unary { op, expr: inner } => write!(
-                formatter,
-                "({}{})",
-                match op {
-                    novarocks_expression_contract::UnaryOperator::Not => "NOT ",
-                },
-                expr(*inner)
             ),
             ExprKind::Conjunction { args } => write!(
                 formatter,
@@ -1805,15 +1806,7 @@ impl fmt::Display for ExprDefinitionDisplay<'_> {
                     |arg: &ExprId, out: &mut fmt::Formatter<'_>| expr(*arg).fmt(out)
                 )
             ),
-            ExprKind::Binary {
-                left, op, right, ..
-            } => write!(
-                formatter,
-                "({} {} {})",
-                expr(*left),
-                binary_operator(*op),
-                expr(*right)
-            ),
+
             ExprKind::FunctionCall { function, args } if is_negation(&function.function_id) => {
                 let [operand] = args.as_ref() else {
                     return Err(fmt::Error);
@@ -1889,49 +1882,6 @@ impl fmt::Display for ExprDefinitionDisplay<'_> {
                 expr(*inner),
                 if *negated { "NOT " } else { "" }
             ),
-            ExprKind::InList {
-                expr: inner,
-                list,
-                negated,
-            } => write!(
-                formatter,
-                "({} {}IN ({}))",
-                expr(*inner),
-                if *negated { "NOT " } else { "" },
-                joined(
-                    list,
-                    ", ",
-                    |item: &ExprId, output: &mut fmt::Formatter<'_>| write!(
-                        output,
-                        "{}",
-                        expr(*item)
-                    )
-                )
-            ),
-            ExprKind::Between {
-                expr: inner,
-                low,
-                high,
-                negated,
-            } => write!(
-                formatter,
-                "({} {}BETWEEN {} AND {})",
-                expr(*inner),
-                if *negated { "NOT " } else { "" },
-                expr(*low),
-                expr(*high)
-            ),
-            ExprKind::Like {
-                expr: inner,
-                pattern,
-                negated,
-            } => write!(
-                formatter,
-                "({} {}LIKE {})",
-                expr(*inner),
-                if *negated { "NOT " } else { "" },
-                expr(*pattern)
-            ),
             ExprKind::Case {
                 operand,
                 when_then,
@@ -1950,17 +1900,6 @@ impl fmt::Display for ExprDefinitionDisplay<'_> {
                 }
                 formatter.write_str(" END")
             }
-            ExprKind::IsTruthValue {
-                expr: inner,
-                value,
-                negated,
-            } => write!(
-                formatter,
-                "({} IS {}{})",
-                expr(*inner),
-                if *negated { "NOT " } else { "" },
-                if *value { "TRUE" } else { "FALSE" }
-            ),
         }
     }
 }
@@ -1976,23 +1915,6 @@ fn format_expr_definition<'a>(
         fragment: fragment_id,
         node,
         expression,
-    }
-}
-
-fn binary_operator(operator: novarocks_expression_contract::BinaryOperator) -> &'static str {
-    match operator {
-        novarocks_expression_contract::BinaryOperator::Add => "+",
-        novarocks_expression_contract::BinaryOperator::Subtract => "-",
-        novarocks_expression_contract::BinaryOperator::Multiply => "*",
-        novarocks_expression_contract::BinaryOperator::Divide => "/",
-        novarocks_expression_contract::BinaryOperator::Modulo => "%",
-        novarocks_expression_contract::BinaryOperator::Eq => "=",
-        novarocks_expression_contract::BinaryOperator::EqForNull => "<=>",
-        novarocks_expression_contract::BinaryOperator::NotEq => "!=",
-        novarocks_expression_contract::BinaryOperator::Lt => "<",
-        novarocks_expression_contract::BinaryOperator::LtEq => "<=",
-        novarocks_expression_contract::BinaryOperator::Gt => ">",
-        novarocks_expression_contract::BinaryOperator::GtEq => ">=",
     }
 }
 
@@ -2351,6 +2273,9 @@ fn runtime_filter_producer_target(
         novarocks_physical_plan::RuntimeFilterProducerTarget::JoinBuildKey { equality } => {
             format!("JoinBuildKey(equality={})", equality.get())
         }
+        novarocks_physical_plan::RuntimeFilterProducerTarget::ContentDemand { content_ordinal } => {
+            format!("ContentDemand(content_ordinal={content_ordinal})")
+        }
         novarocks_physical_plan::RuntimeFilterProducerTarget::AggregateTopNKey {
             group_key_ordinal,
             topn,
@@ -2395,6 +2320,15 @@ impl fmt::Display for RuntimeFilterConsumerTargetDisplay<'_> {
             } => write!(
                 formatter,
                 "AggregateTopNScanField(producer={}, lineage=[{}])",
+                producer.get(),
+                format_runtime_filter_lineage(lineage)
+            ),
+            novarocks_physical_plan::RuntimeFilterConsumerTarget::ContentDemandScanField {
+                producer,
+                lineage,
+            } => write!(
+                formatter,
+                "ContentDemandScanField(producer={}, lineage=[{}])",
                 producer.get(),
                 format_runtime_filter_lineage(lineage)
             ),
@@ -3314,6 +3248,13 @@ condition,
             format_value_ids(key_inputs),
             output_key.get(),
         )),
+        NodeKind::ContentApply(spec) => lines.push(format_args!(
+            "{pad}  weighted-content=[{}], target-content=[{}], route-keys={:?}, weight=v{}",
+            format_value_ids(&spec.weighted_content),
+            format_value_ids(&spec.target_content),
+            spec.route_keys,
+            spec.weight.get(),
+        )),
         NodeKind::PositionShard(spec) => lines.push(format_args!(
             "{pad}  target={}, contribution-routes={}",
             spec.target.get(),
@@ -3899,6 +3840,7 @@ impl fmt::Display for NodeHeaderDisplay<'_> {
             NodeKind::AssertOneRow(_) => formatter.write_str("ASSERT ONE ROW")?,
             NodeKind::ChangeEventExpand { .. } => formatter.write_str("CHANGE EVENT EXPAND")?,
             NodeKind::WriteLayoutKey { .. } => formatter.write_str("WRITE LAYOUT KEY")?,
+            NodeKind::ContentApply(_) => formatter.write_str("CONTENT APPLY")?,
             NodeKind::PositionShard(_) => formatter.write_str("POSITION SHARD AGGREGATION")?,
             NodeKind::ExchangeSource { edge, .. } => {
                 let label = context.plan.edges().get(edge).map_or("EXCHANGE", |edge| {
@@ -5133,10 +5075,13 @@ mod tests {
             panic!("the projection input must expose x, y, and z");
         };
         for (operand, expected) in [(x, input_x), (y, input_y), (z, input_z)] {
-            assert!(matches!(
-                &unit.definition(*operand).expect("input definition").kind,
-                ExprKind::Value(value) if value == expected
-            ));
+            assert_eq!(
+                unit.definition(*operand)
+                    .expect("input definition")
+                    .kind
+                    .input_value(),
+                Some(*expected),
+            );
         }
         for (definition, binding, left, right) in [
             (add, add_binding, y, z),
