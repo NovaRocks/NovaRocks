@@ -2120,7 +2120,7 @@ mod original_stage_tests {
         use crate::mv::domain::application::{MvCreateStatement, MvCreateStorage};
         use arrow::datatypes::DataType;
         use novarocks_mv_application::persistence::codec::{
-            encode_binding, encode_definition, encode_interpretation,
+            encode_definition, encode_interpretation, keyed::encode_binding,
         };
         let instance_id = ConnectorInstanceId::parse("iceberg").unwrap();
         let sql = "SELECT id, count(*) AS n FROM iceberg.db.orders GROUP BY id";
