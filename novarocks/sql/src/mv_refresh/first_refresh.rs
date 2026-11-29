@@ -823,6 +823,7 @@ pub fn compile_final_mv_incremental_refresh_change_stream(
         &compiled.change_stream,
         analyzed.write_mode,
         decimal_overflow_policy,
+        compiled.function_catalog.as_ref(),
         &control,
     )?;
     let effect_output_ordinal = producer
@@ -845,7 +846,6 @@ pub fn compile_final_mv_incremental_refresh_change_stream(
             final_write,
         },
         decimal_overflow_policy,
-        compiled.root_allow_throw_exception,
         constant_policy,
         &control,
     )
@@ -878,6 +878,7 @@ pub fn begin_final_mv_incremental_refresh_change_stream(
         &compiled.change_stream,
         analyzed.write_mode,
         decimal_overflow_policy,
+        compiled.function_catalog.as_ref(),
         &control,
     )?;
     let effect_output_ordinal = producer
@@ -898,7 +899,6 @@ pub fn begin_final_mv_incremental_refresh_change_stream(
         shape,
         novarocks_physical_plan::FragmentInputCompletion::MustDrain,
         decimal_overflow_policy,
-        compiled.root_allow_throw_exception,
         constant_policy,
         &control,
     )
@@ -1076,15 +1076,18 @@ fn validate_join_incremental_snapshot(
     Ok(())
 }
 
+pub(crate) struct BindingAuthority(());
+
 fn add_join_incremental_change_stream_effect(
     optimized_tree: crate::optimizer::OptimizedOperatorNode,
     change_stream: &crate::planner::imv_rewrite::change_stream::ImvChangeStreamDescriptor,
     write_mode: SqlMvIncrementalWriteMode,
     decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    functions: &dyn crate::compiler::SqlFunctionCatalog,
     control: &dyn novarocks_type_contract::PureCompileControl,
 ) -> Result<crate::optimizer::OptimizedOperatorNode, crate::compiler::SqlCompileError> {
     control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
-    use crate::common::{BinOp, CHANGE_OP_DELETE, LiteralValue};
+    use crate::common::{CHANGE_OP_DELETE, LiteralValue};
     use crate::optimizer::operator::{ChangeEventOutputExpr, ChangeEventSpec};
     use crate::optimizer::scalar::{HashableLiteral, ScalarNode};
     use novarocks_spi::connector::ConnectorRowMutationEffect;
@@ -1235,28 +1238,47 @@ fn add_join_incremental_change_stream_effect(
                     .expect("valid value root nullability transform"),
                 control,
             )?;
-            let is_delete = arena.intern_observed(
-                ScalarNode::BinaryOp {
-                    op: BinOp::Eq,
-                    left: action_ref,
-                    right: delete,
-                    decimal_overflow_policy,
-                },
-                novarocks_type_contract::FunctionValueType::new(
-                    arrow::datatypes::DataType::Boolean,
-                    action.value_type.nullable(),
-                ),
+            let is_delete = crate::optimizer::scalar::intern_scalar_operator(
+                functions,
+                &mut arena,
+                novarocks_type_contract::OperatorFunction::Equal,
+                [action_ref, delete],
+                decimal_overflow_policy,
                 control,
             )?;
-            let is_not_delete = arena.intern_observed(
-                ScalarNode::UnaryOp {
-                    op: crate::common::UnOp::Not,
-                    child: is_delete,
+            let operator = novarocks_type_contract::OperatorFunction::BooleanNot;
+            let arguments = [crate::optimizer::scalar::function_argument(
+                &arena, is_delete, control,
+            )?];
+            let resolved = functions.resolve_scalar_operator_binding(
+                operator,
+                novarocks_functions::FunctionBindingRequest {
+                    arguments: &arguments,
+                    logical_argument_count: arguments.len(),
+                    expected_result_type: None,
                 },
-                novarocks_type_contract::FunctionValueType::new(
-                    arrow::datatypes::DataType::Boolean,
-                    action.value_type.nullable(),
-                ),
+                control,
+            )?;
+            let binding = crate::binding::SqlFunctionBinding::from_plan(
+                crate::binding::PlanBindingAuthority::MvRefresh(BindingAuthority(())),
+                resolved,
+                decimal_overflow_policy,
+            );
+            let novarocks_functions::FunctionResultType::Scalar(result) =
+                &binding.selected.result_type
+            else {
+                return Err("Boolean NOT requires a scalar result".to_owned().into());
+            };
+            let result = result.clone();
+            let is_not_delete = arena.intern_observed(
+                ScalarNode::FunctionCall {
+                    name: operator.catalog_name().to_owned(),
+                    args: vec![is_delete],
+                    distinct: false,
+                    volatility: binding.semantics.volatility,
+                    binding,
+                },
+                result,
                 control,
             )?;
             Ok::<_, crate::compiler::SqlCompileError>((is_delete, is_not_delete))
@@ -1311,25 +1333,13 @@ fn add_join_incremental_change_stream_effect(
                 control,
             )?;
             events.push(ChangeEventSpec {
-                predicate: Some(conjoin(
-                    &mut arena,
-                    surviving,
-                    is_fresh,
-                    decimal_overflow_policy,
-                    control,
-                )?),
+                predicate: Some(conjoin(&mut arena, surviving, is_fresh, control)?),
                 effect: ConnectorRowMutationEffect::Insert,
                 assignments: assignments.clone(),
             });
             if !content_apply {
                 events.push(ChangeEventSpec {
-                    predicate: Some(conjoin(
-                        &mut arena,
-                        surviving,
-                        is_existing,
-                        decimal_overflow_policy,
-                        control,
-                    )?),
+                    predicate: Some(conjoin(&mut arena, surviving, is_existing, control)?),
                     effect: ConnectorRowMutationEffect::Replace,
                     assignments,
                 });
@@ -1368,17 +1378,15 @@ fn conjoin(
     arena: &mut crate::optimizer::scalar::ScalarArena,
     left: Option<crate::optimizer::scalar::ScalarId>,
     right: crate::optimizer::scalar::ScalarId,
-    decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
     control: &dyn novarocks_type_contract::PureCompileControl,
 ) -> Result<crate::optimizer::scalar::ScalarId, crate::compiler::SqlCompileError> {
     match left {
         None => Ok(right),
         Some(left) => arena.intern_observed(
-            crate::optimizer::scalar::ScalarNode::BinaryOp {
-                op: crate::common::BinOp::And,
+            crate::optimizer::scalar::ScalarNode::BooleanConnective {
+                op: crate::common::BooleanOp::And,
                 left,
                 right,
-                decimal_overflow_policy,
             },
             novarocks_type_contract::FunctionValueType::new(
                 arrow::datatypes::DataType::Boolean,
@@ -2731,6 +2739,7 @@ mod tests {
                 &optimized.change_stream,
                 analyzed.write_mode,
                 novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                optimized.function_catalog.as_ref(),
                 crate::optimizer::test_optimizer_control(),
             )
             .unwrap();
@@ -2842,6 +2851,7 @@ mod tests {
             &crate::planner::imv_rewrite::change_stream::ImvChangeStreamDescriptor::default(),
             SqlMvIncrementalWriteMode::FastAppend,
             novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            crate::functions::builtin_sql_function_catalog(),
             crate::optimizer::test_optimizer_control(),
         )
         .expect("an append-only producer expands");
@@ -2883,6 +2893,7 @@ mod tests {
             &crate::planner::imv_rewrite::change_stream::ImvChangeStreamDescriptor::default(),
             SqlMvIncrementalWriteMode::RowDelta,
             novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            crate::functions::builtin_sql_function_catalog(),
             crate::optimizer::test_optimizer_control(),
         )
         .expect("a row-delta producer expands");
@@ -2945,6 +2956,7 @@ mod tests {
             &crate::planner::imv_rewrite::change_stream::ImvChangeStreamDescriptor::default(),
             SqlMvIncrementalWriteMode::RowDelta,
             novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            crate::functions::builtin_sql_function_catalog(),
             crate::optimizer::test_optimizer_control(),
         )
         .expect("content application binds the managed writer layout");
@@ -3682,6 +3694,7 @@ mod tests {
                     ),
                     SqlMvIncrementalWriteMode::FastAppend,
                     novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    crate::functions::builtin_sql_function_catalog(),
                     &control,
                 );
                 assert!(

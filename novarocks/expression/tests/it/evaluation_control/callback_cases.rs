@@ -30,8 +30,7 @@ use novarocks_expression::{
     },
 };
 use novarocks_expression_contract::{
-    BinaryOperator, BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope,
-    UnitLimits, ValueId,
+    BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
 };
 use novarocks_functions::{
     AggregateStateAllocator, FunctionArgument, KernelEvaluationControl, KernelFailure,
@@ -166,9 +165,9 @@ fn md5_actual_frame_seven_causes_exact_prefix_and_failed_group_latch() {
         EvaluationDemand::Value,
         |functions, draft, _, authors, column| {
             let input = draft
-                .add(None, ty.clone(), ExprKind::Value(column))
+                .add(None, ty.clone(), ExprKind::input(column))
                 .unwrap();
-            let author = ClaimAuthor::with_exact_eager_binding(
+            let author = ClaimAuthor::with_exact_ordinary_binding(
                 functions,
                 "md5",
                 vec![FunctionArgument::Value {
@@ -188,7 +187,7 @@ fn md5_actual_frame_seven_causes_exact_prefix_and_failed_group_latch() {
     );
     let compiled_root = unit.root(root).unwrap();
     let invocation = &unit.control_flow().uses()[&compiled_root.use_id];
-    assert_eq!(invocation.control, ControlShape::Eager);
+    assert_eq!(invocation.control, ControlShape::OrderedNull);
     let StaticExprKind::BoundCall { args, .. } = unit
         .definitions()
         .node(compiled_root.definition)
@@ -315,10 +314,9 @@ fn scan_ordered_required_all_seven_actual_callback_causes_stop_and_latch() {
         EvaluationDemand::TruthOnly,
         |_, draft, constants, _, column| {
             let nonnull = FunctionValueType::new(DataType::Boolean, false);
-            let boolean = FunctionValueType::new(DataType::Boolean, true);
             let literal_type = FunctionValueType::new(DataType::Int32, false);
             let input = draft
-                .add(None, column_type.clone(), ExprKind::Value(column))
+                .add(None, column_type.clone(), ExprKind::input(column))
                 .unwrap();
             let not_null = draft
                 .add(
@@ -332,7 +330,7 @@ fn scan_ordered_required_all_seven_actual_callback_causes_stop_and_latch() {
                 .unwrap();
             let mut comparison = |op, value| {
                 let left = draft
-                    .add(None, column_type.clone(), ExprKind::Value(column))
+                    .add(None, column_type.clone(), ExprKind::input(column))
                     .unwrap();
                 let literal = ConstantValue::from_i32(
                     Arc::new(literal_type.try_to_field("constant").unwrap()),
@@ -347,25 +345,22 @@ fn scan_ordered_required_all_seven_actual_callback_causes_stop_and_latch() {
                 let right = draft
                     .add(None, literal_type.clone(), ExprKind::Constant(reference))
                     .unwrap();
-                draft
-                    .add(
-                        None,
-                        boolean.clone(),
-                        ExprKind::Binary {
-                            left,
-                            op,
-                            right,
-                            decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                            allow_throw_exception: None,
-                        },
-                    )
-                    .unwrap()
+                novarocks_expression::testkit::add_catalogue_predicate(
+                    draft,
+                    constants,
+                    op,
+                    vec![left, right],
+                )
+                .unwrap()
             };
             // The original scan emits three roots in this order.
             [
                 not_null,
-                comparison(BinaryOperator::GtEq, 10),
-                comparison(BinaryOperator::Lt, 20),
+                comparison(
+                    novarocks_type_contract::OperatorFunction::GreaterThanOrEqual,
+                    10,
+                ),
+                comparison(novarocks_type_contract::OperatorFunction::LessThan, 20),
             ]
         },
     );

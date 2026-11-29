@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use arrow::datatypes::DataType;
 
 use crate::column_id::ColumnId;
-use crate::common::{BinOp, LiteralValue, UnOp};
+use crate::common::{BinOp, LiteralValue};
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
 use crate::optimizer::statistics::{
     ColumnStatistic, Confidence, IN_PREDICATE_DEFAULT_FILTER, IS_NULL_FILTER,
@@ -37,6 +37,17 @@ pub(crate) fn estimate_selectivity(
     expr: ScalarId,
     column_stats: &HashMap<ColumnId, ColumnStatistic>,
 ) -> f64 {
+    if let Some(operand) = crate::common::negation::scalar_boolean_operand(arena, expr) {
+        return 1.0 - estimate_selectivity(arena, operand, column_stats);
+    }
+    if let Some((probe, candidates)) = crate::common::binary_operator::scalar_in_list(arena, expr) {
+        let ndv = extract_column_id(arena, probe)
+            .and_then(|column_id| column_stats.get(&column_id))
+            .and_then(ColumnStatistic::trusted_ndv_value);
+        return ndv.map_or(IN_PREDICATE_DEFAULT_FILTER, |ndv| {
+            (candidates.len() as f64 / ndv).min(1.0)
+        });
+    }
     if let Some((operator, [left, right])) =
         crate::common::binary_operator::scalar_comparison(arena, expr)
     {
@@ -52,10 +63,10 @@ pub(crate) fn estimate_selectivity(
         };
     }
     match arena.node(expr) {
-        ScalarNode::BinaryOp {
+        ScalarNode::BooleanConnective {
             left, op, right, ..
         } => match op {
-            BinOp::And => {
+            crate::common::BooleanOp::And => {
                 let mut conjuncts = Vec::new();
                 flatten_and(arena, expr, &mut conjuncts);
                 let sels: Vec<f64> = conjuncts
@@ -64,12 +75,16 @@ pub(crate) fn estimate_selectivity(
                     .collect();
                 damped_conjunction(&sels)
             }
-            BinOp::Or => {
+            crate::common::BooleanOp::ExpandedConjunction
+            | crate::common::BooleanOp::ExpandedNegatedConjunction => {
+                estimate_selectivity(arena, *left, column_stats)
+                    * estimate_selectivity(arena, *right, column_stats)
+            }
+            crate::common::BooleanOp::Or => {
                 let l = estimate_selectivity(arena, *left, column_stats);
                 let r = estimate_selectivity(arena, *right, column_stats);
                 l + r - l * r
             }
-            _ => PREDICATE_UNKNOWN_FILTER,
         },
         ScalarNode::IsNull { negated, child } => {
             let col_id = extract_column_id(arena, *child);
@@ -84,50 +99,6 @@ pub(crate) fn estimate_selectivity(
                 })
                 .unwrap_or(IS_NULL_FILTER);
             if *negated { 1.0 - null_frac } else { null_frac }
-        }
-        ScalarNode::InList {
-            child,
-            list,
-            negated,
-        } => {
-            let col_id = extract_column_id(arena, *child);
-            let ndv = col_id
-                .and_then(|column_id| column_stats.get(&column_id))
-                .and_then(ColumnStatistic::trusted_ndv_value);
-
-            let sel = if let Some(ndv) = ndv {
-                (list.len() as f64 / ndv).min(1.0)
-            } else {
-                IN_PREDICATE_DEFAULT_FILTER
-            };
-            if *negated { 1.0 - sel } else { sel }
-        }
-        ScalarNode::Between {
-            negated,
-            child,
-            low,
-            high,
-        } => {
-            // a BETWEEN low AND high  ==  a >= low AND a <= high
-            // Keep BETWEEN as a direct range-bound product; generic AND
-            // conjunctions use damped_conjunction to avoid collapse.
-            let ge = estimate_range_selectivity(arena, *child, *low, BinOp::Ge, column_stats);
-            let le = estimate_range_selectivity(arena, *child, *high, BinOp::Le, column_stats);
-            let sel = ge * le;
-            if *negated { 1.0 - sel } else { sel }
-        }
-        ScalarNode::Like { negated, .. } => {
-            let sel = PREDICATE_UNKNOWN_FILTER;
-            if *negated { 1.0 - sel } else { sel }
-        }
-        ScalarNode::UnaryOp {
-            op: UnOp::Not,
-            child,
-        } => 1.0 - estimate_selectivity(arena, *child, column_stats),
-        ScalarNode::IsTruthValue { negated, .. } => {
-            // IS TRUE / IS NOT TRUE / IS FALSE / IS NOT FALSE
-            let base = 0.5;
-            if *negated { 1.0 - base } else { base }
         }
         ScalarNode::Nested(inner) => estimate_selectivity(arena, *inner, column_stats),
         _ => PREDICATE_UNKNOWN_FILTER,
@@ -163,8 +134,8 @@ pub(crate) fn apply_filter(
 
 /// Flatten a left/right-nested AND tree into its leaf conjuncts.
 fn flatten_and(arena: &ScalarArena, expr: ScalarId, out: &mut Vec<ScalarId>) {
-    if let ScalarNode::BinaryOp {
-        op: BinOp::And,
+    if let ScalarNode::BooleanConnective {
+        op: crate::common::BooleanOp::And,
         left,
         right,
         ..
@@ -267,8 +238,8 @@ fn estimate_range_selectivity(
     column_stats: &HashMap<ColumnId, ColumnStatistic>,
 ) -> f64 {
     // Try to use min/max range if available.
-    let col_id = extract_column_id(arena, left);
-    let literal_val = extract_literal_f64(arena, right);
+    let (col_id, literal, op) = range_column_and_bound(arena, left, right, op);
+    let literal_val = extract_literal_f64(arena, literal);
 
     if let (Some(column_id), Some(val)) = (col_id, literal_val)
         && let Some(cs) = column_stats.get(&column_id)
@@ -287,6 +258,31 @@ fn estimate_range_selectivity(
         }
     }
     0.5 // default for range predicates
+}
+
+pub(crate) fn range_column_and_bound(
+    arena: &ScalarArena,
+    left: ScalarId,
+    right: ScalarId,
+    op: BinOp,
+) -> (Option<ColumnId>, ScalarId, BinOp) {
+    let column = extract_column_id(arena, left);
+    if column.is_none()
+        && let Some(right_column) = extract_column_id(arena, right)
+    {
+        // Selected > and >= calls use reversed operands. Orient the estimate
+        // around the column without changing the selected expression.
+        let reversed = match op {
+            BinOp::Lt => BinOp::Gt,
+            BinOp::Le => BinOp::Ge,
+            BinOp::Gt => BinOp::Lt,
+            BinOp::Ge => BinOp::Le,
+            _ => return (column, right, op),
+        };
+        (Some(right_column), left, reversed)
+    } else {
+        (column, right, op)
+    }
 }
 
 fn extract_literal_f64(arena: &ScalarArena, expr: ScalarId) -> Option<f64> {
@@ -345,24 +341,20 @@ mod tests {
     }
 
     fn eq(left: TypedExpr, right: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op: BinOp::Eq,
-                right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-        }
+        crate::common::binary_operator::test_operator(
+            BinOp::Eq,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn and(left: TypedExpr, right: TypedExpr) -> TypedExpr {
         TypedExpr {
-            kind: ExprKind::BinaryOp {
+            kind: ExprKind::BooleanConnective {
                 left: novarocks_parser::ast::AstBox::new(left),
-                op: BinOp::And,
+                op: crate::common::BooleanOp::And,
                 right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
             value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
         }
@@ -481,6 +473,32 @@ mod tests {
     }
 
     #[test]
+    fn selected_range_operators_use_the_column_on_either_side() {
+        let stats = HashMap::from([(
+            ColumnId::new_for_test(1),
+            ColumnStatistic {
+                min_value: 0.0,
+                max_value: 10.0,
+                ..ColumnStatistic::for_test_with_ndv(11.0, Confidence::Exact)
+            },
+        )]);
+        for (op, expected) in [
+            (BinOp::Lt, 0.7),
+            (BinOp::Le, 0.8),
+            (BinOp::Gt, 0.3),
+            (BinOp::Ge, 0.4),
+        ] {
+            let predicate = crate::common::binary_operator::test_operator(
+                op,
+                col("range_key", 1),
+                int_lit(7),
+                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            );
+            assert_eq!(estimate_typed(&predicate, &stats), expected, "{op:?}");
+        }
+    }
+
+    #[test]
     fn fallback_ndv_does_not_drive_in_list_selectivity() {
         let mut stats = HashMap::new();
         stats.insert(
@@ -489,14 +507,12 @@ mod tests {
                 ..ColumnStatistic::for_test_with_ndv(10_000.0, Confidence::Fallback)
             },
         );
-        let predicate = TypedExpr {
-            kind: ExprKind::InList {
-                expr: novarocks_parser::ast::AstBox::new(col("c", 1)),
-                list: (vec![int_lit(1), int_lit(2), int_lit(3)]).into(),
-                negated: false,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        };
+        let predicate = crate::common::binary_operator::test_predicate(
+            novarocks_type_contract::OperatorFunction::InList,
+            std::iter::once(col("c", 1))
+                .chain(vec![int_lit(1), int_lit(2), int_lit(3)])
+                .collect(),
+        );
 
         assert_eq!(
             estimate_typed(&predicate, &stats),

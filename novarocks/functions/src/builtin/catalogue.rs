@@ -62,9 +62,11 @@ pub fn resolved_aggregate_signature_from_binding(
         .into_iter()
         .map(|argument| match argument {
             FunctionArgumentType::Value(value) => Ok(value.data_type().clone()),
-            FunctionArgumentType::Lambda { .. } => Err(FunctionResolutionError::BadSignature(
-                "aggregate update channel cannot be a lambda".into(),
-            )),
+            FunctionArgumentType::Lambda { .. } | FunctionArgumentType::CandidateGroup { .. } => {
+                Err(FunctionResolutionError::BadSignature(
+                    "aggregate update channel requires a value".into(),
+                ))
+            }
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(ResolvedAggregateSignature {
@@ -918,6 +920,75 @@ fn validate_builtin_selected_domain(
     Ok(())
 }
 
+/// Existing MV state channels require a declared carrier at the source.
+/// A signature's generic UNKNOWN matching and integer widening cannot
+/// supply the serialized state or its scale.
+fn validate_mv_state_arguments(
+    function: &FunctionId,
+    arguments: &[FunctionArgument],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), FunctionBindingError> {
+    let value = |ordinal| match arguments.get(ordinal) {
+        Some(FunctionArgument::Value { value_type, .. }) => Some(value_type.data_type()),
+        _ => None,
+    };
+    let binary_count = match function.as_str() {
+        "builtin.scalar/mv_group_row_id/v1" => {
+            return if arguments.is_empty() {
+                Err(FunctionBindingError::NoMatchingOverload)
+            } else {
+                Ok(())
+            };
+        }
+        "builtin.scalar/state_all_zero/v1" => {
+            work.step()?;
+            return if matches!(
+                value(0),
+                Some(DataType::Binary | DataType::LargeBinary | DataType::Int64)
+            ) {
+                Ok(())
+            } else {
+                Err(FunctionBindingError::NoMatchingOverload)
+            };
+        }
+        "builtin.scalar/avg_state_visible/v1" => {
+            work.step()?;
+            if arguments.len() >= 3 && value(2) != Some(&DataType::Int64) {
+                return Err(FunctionBindingError::NoMatchingOverload);
+            }
+            2
+        }
+        "builtin.scalar/count_state_union/v1"
+        | "builtin.scalar/count_distinct_state_union/v1"
+        | "builtin.scalar/approx_count_distinct_state_union/v1"
+        | "builtin.scalar/avg_state_union/v1"
+        | "builtin.scalar/sum_state_union/v1"
+        | "builtin.scalar/min_state_union/v1"
+        | "builtin.scalar/max_state_union/v1"
+        | "builtin.scalar/bool_or_state_union/v1"
+        | "builtin.scalar/bool_and_state_union/v1" => 2,
+        "builtin.scalar/count_state_visible/v1"
+        | "builtin.scalar/count_distinct_state_visible/v1"
+        | "builtin.scalar/approx_count_distinct_state_visible/v1"
+        | "builtin.scalar/sum_state_visible/v1"
+        | "builtin.scalar/min_state_visible/v1"
+        | "builtin.scalar/max_state_visible/v1"
+        | "builtin.scalar/bool_or_state_visible/v1"
+        | "builtin.scalar/bool_and_state_visible/v1" => 1,
+        _ => return Ok(()),
+    };
+    for ordinal in 0..binary_count {
+        work.step()?;
+        if !matches!(
+            value(ordinal),
+            Some(DataType::Binary | DataType::LargeBinary)
+        ) {
+            return Err(FunctionBindingError::NoMatchingOverload);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) struct BuiltinScalarResolver {
     function_id: FunctionId,
     canonical_name: Box<str>,
@@ -986,7 +1057,7 @@ fn scalar_result_nullable(
     let value_nullable = |index: usize| match request.arguments.get(index) {
         Some(FunctionArgument::Value { value_type, .. }) => value_type.nullable(),
         Some(FunctionArgument::Lambda { result_type, .. }) => result_type.nullable(),
-        None => false,
+        Some(FunctionArgument::CandidateGroup { .. }) | None => false,
     };
     let first_value = match request.arguments.first() {
         Some(FunctionArgument::Value { value_type, .. }) => Some(value_type),
@@ -1027,7 +1098,7 @@ fn scalar_result_nullable_from_types(
             child_nullable
                 || nullable_arguments(0..logical_argument_count, false, &value_nullable, work)?
         }
-        crate::native_like::ESCAPE_FUNCTION_NAME => {
+        super::like_escape_owner::BOOLEAN_NOT | super::like_escape_owner::LIKE => {
             nullable_arguments(0..logical_argument_count, false, &value_nullable, work)?
         }
         // FIELD returns zero for NULL or absence, and a non-NULL first-match index otherwise.
@@ -1308,6 +1379,7 @@ impl BuiltinScalarResolver {
         }
         let carriers = ScalarCarriers::from_values(ScalarTypes::from_values(argument_types));
         validate_builtin_selected_domain(&self.canonical_name, carriers, work)?;
+        validate_mv_state_arguments(&self.function_id, request.arguments, work)?;
         let name = self.canonical_name.as_ref();
         if let Some(operation) = super::json_sql::JsonFunction::from_name(name) {
             operation.check_arguments(argument_types.iter().map(Some), work)?;
@@ -1960,6 +2032,9 @@ fn dynamic_argument_data_types_with_creation<H>(
         types.push(match argument {
             FunctionArgument::Value { value_type, .. } => value_type.data_type().clone(),
             FunctionArgument::Lambda { result_type, .. } => result_type.data_type().clone(),
+            FunctionArgument::CandidateGroup { .. } => {
+                return Err(FunctionBindingError::NoMatchingOverload.into());
+            }
         });
     }
     Ok(types)
@@ -2580,14 +2655,25 @@ fn bind_dynamic_scalar_result_with_creation<H>(
         }
     };
     if matches!(name, "variant_get" | "try_variant_get") {
-        if !(2..=3).contains(&request.arguments.len())
-            || utf8_constant(request.arguments.get(1), work)?.is_none()
-        {
-            return Err(FunctionBindingError::NoMatchingOverload.into());
+        let count = request.arguments.len();
+        if !(2..=3).contains(&count) {
+            return Err(FunctionBindingError::InvalidArguments(
+                format!("{name} expects 2 or 3 arguments, got {count}").into(),
+            )
+            .into());
         }
-        if request.arguments.len() == 3 {
+        if utf8_constant(request.arguments.get(1), work)?.is_none() {
+            return Err(FunctionBindingError::InvalidArguments(
+                format!("{name} path argument must be a string literal").into(),
+            )
+            .into());
+        }
+        if count == 3 {
             let Some(target) = utf8_constant(request.arguments.get(2), work)? else {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
+                return Err(FunctionBindingError::InvalidArguments(
+                    format!("{name} type argument must be a string literal").into(),
+                )
+                .into());
             };
             with_binding_creation(borrow_creator(&mut creation), work, |cx| {
                 cx.array::<u8>(target.trim().len())
@@ -3218,13 +3304,28 @@ impl FunctionBindingResolver for BuiltinDynamicScalarResolver {
     }
 }
 
-pub(super) fn strict_on_unknown(name: &str, signature: &str) -> bool {
-    matches!(
+pub(super) fn returns_null_on_unknown(
+    name: &str,
+    signature: &str,
+    actuals: ScalarTypes<'_>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, novarocks_type_contract::CompileControlError> {
+    if matches!(
         builtin_disposition(name),
         Some(BuiltinDisposition::WindowBoundary)
-    ) || scalar_overload_effects(name, signature).is_some_and(|effects| {
-        effects.null_behavior == novarocks_type_contract::FunctionNullBehavior::Strict
-    })
+    ) {
+        return Ok(true);
+    }
+    let Some(effects) = scalar_overload_effects(name, signature) else {
+        return Ok(false);
+    };
+    for (ordinal, actual) in actuals.iter().enumerate() {
+        work.step()?;
+        if actual.data_type() == &DataType::Null && effects.null_behavior.rejects_null_at(ordinal) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn scalar_overload_effects(
@@ -3261,7 +3362,9 @@ fn scalar_overload_effects(
             Some(super::parse_json_owner::effects(operation))
         }
         "__json_canonical_key" => Some(super::json_canonical_owner::effects()),
-        crate::native_like::ESCAPE_FUNCTION_NAME => Some(super::like_escape_owner::effects()),
+        super::like_escape_owner::BOOLEAN_NOT | super::like_escape_owner::LIKE => {
+            Some(super::like_escape_owner::effects(name, signature))
+        }
         "chr" | "codepoint" => Some(super::string_measure_owner::codepoint_effects()),
         name if super::string_measure_owner::operation(name).is_some() => {
             Some(super::string_measure_owner::effects())
@@ -3303,7 +3406,7 @@ fn scalar_overload_effects(
             Some(super::string_split_part_owner::trino_effects())
         }
         name if super::string_concat_ws_owner::operation(name).is_some() => {
-            Some(super::string_concat_ws_owner::trino_effects())
+            Some(super::string_concat_ws_owner::trino_effects(signature))
         }
         "split" => Some(super::string_split_owner::trino_effects()),
         "slice" => Some(super::array_slice_owner::effects()),
@@ -3316,7 +3419,7 @@ fn scalar_overload_effects(
         }
         "array_join" => Some(super::array_join_owner::effects()),
         "__map_element_at" | "__map_subscript" | "element_at" => {
-            Some(super::map_element_at_owner::effects())
+            Some(super::map_element_at_owner::effects(name))
         }
         "__array_element_at" => Some(super::array_element_at_owner::effects()),
         super::array_element_at_owner::SUBSCRIPT_NAME => {
@@ -3619,6 +3722,7 @@ pub fn contribute_builtin_functions(
         }
     }
     builder.register(super::binary_operator_owner::modulus_definition()?)?;
+    builder.register(super::in_list_owner::definition()?)?;
     super::collection_lambda::register(builder, Some(super::collection_lambda::prepare_kernel))?;
     builder.register(super::array_generation_owner::sequence_definition()?)?;
     for name in DYNAMIC_SCALAR_FUNCTIONS {
@@ -3767,8 +3871,8 @@ pub fn contribute_builtin_functions(
             "__json_canonical_key" => {
                 super::json_canonical_owner::definition(declaration, resolver)?
             }
-            crate::native_like::ESCAPE_FUNCTION_NAME => {
-                super::like_escape_owner::definition(declaration, resolver)?
+            name @ (super::like_escape_owner::BOOLEAN_NOT | super::like_escape_owner::LIKE) => {
+                super::like_escape_owner::definition(name, declaration, resolver)?
             }
             name if super::string_measure_owner::operation(name).is_some() => {
                 super::string_measure_owner::definition(name, declaration, resolver)?
@@ -4960,6 +5064,164 @@ mod tests {
             builtin_disposition("negative"),
             Some(BuiltinDisposition::LoweredOnly)
         ));
+    }
+
+    #[test]
+    fn two_stage_collection_selection_keeps_all_eight_installed_overloads() {
+        let catalog = builtin_engine_function_catalog();
+        let integer = FunctionValueType::new(DataType::Int32, false);
+        let list = FunctionValueType::new(
+            DataType::List(Arc::new(arrow_schema::Field::new(
+                "item",
+                DataType::Int32,
+                true,
+            ))),
+            false,
+        );
+        let map = FunctionValueType::new(
+            DataType::Map(
+                Arc::new(arrow_schema::Field::new(
+                    "entries",
+                    DataType::Struct(
+                        [
+                            Arc::new(arrow_schema::Field::new("key", DataType::Int32, false)),
+                            Arc::new(arrow_schema::Field::new("value", DataType::Int32, true)),
+                        ]
+                        .into(),
+                    ),
+                    false,
+                )),
+                false,
+            ),
+            false,
+        );
+        let boolean = FunctionValueType::new(DataType::Boolean, false);
+        let control = crate::binding_test_control();
+        for (name, value, arity, body) in [
+            ("any_match", &list, 1, &boolean),
+            ("all_match", &list, 1, &boolean),
+            ("filter", &list, 1, &boolean),
+            ("transform", &list, 1, &integer),
+            ("array_sort", &list, 2, &integer),
+            ("map_filter", &map, 2, &boolean),
+            ("transform_keys", &map, 2, &integer),
+            ("transform_values", &map, 2, &integer),
+        ] {
+            let argument = FunctionArgument::Value {
+                value_type: value.clone(),
+                constant: None,
+            };
+            let candidate = catalog
+                .begin_higher_order_binding(name, 0, &argument, 1, arity, control)
+                .unwrap();
+            assert_eq!(candidate.parameter_types().len(), arity);
+            let arguments = [
+                FunctionArgument::Value {
+                    value_type: candidate.collection_target().clone(),
+                    constant: None,
+                },
+                FunctionArgument::Lambda {
+                    parameter_types: candidate.parameter_types().clone(),
+                    result_type: body.clone(),
+                },
+            ];
+            let selected = catalog
+                .finish_higher_order_binding(
+                    &candidate,
+                    FunctionBindingRequest {
+                        arguments: &arguments,
+                        logical_argument_count: 2,
+                        expected_result_type: None,
+                    },
+                    control,
+                )
+                .unwrap();
+            assert_eq!(&selected.selected.overload, candidate.overload());
+            assert_eq!(
+                selected.admitted_execution_abi,
+                Some(crate::PureKernelAbi::HigherOrderV1)
+            );
+        }
+    }
+
+    #[test]
+    fn mv_state_scalar_owners_validate_their_original_argument_channels() {
+        let catalog = builtin_engine_function_catalog();
+        let control = crate::binding_test_control();
+        let select = |name, arguments: &[FunctionArgument]| {
+            catalog.resolve_bound_user(
+                name,
+                FunctionKind::Scalar,
+                FunctionBindingRequest {
+                    arguments,
+                    logical_argument_count: arguments.len(),
+                    expected_result_type: None,
+                },
+                control,
+            )
+        };
+        for (name, arguments) in [
+            (
+                "count_state_union",
+                vec![
+                    value_argument(DataType::Binary, false, None),
+                    value_argument(DataType::LargeBinary, false, None),
+                ],
+            ),
+            (
+                "avg_state_visible",
+                vec![
+                    value_argument(DataType::Binary, false, None),
+                    value_argument(DataType::Binary, false, None),
+                    value_argument(DataType::Int64, false, None),
+                    value_argument(DataType::Float64, true, None),
+                ],
+            ),
+            (
+                "state_all_zero",
+                vec![value_argument(DataType::Int64, false, None)],
+            ),
+            (
+                "mv_group_row_id",
+                vec![
+                    value_argument(DataType::Int32, false, None),
+                    value_argument(DataType::Utf8, false, None),
+                ],
+            ),
+        ] {
+            select(name, &arguments).unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
+        for (name, arguments) in [
+            ("mv_group_row_id", vec![]),
+            (
+                "count_state_visible",
+                vec![value_argument(DataType::Utf8, false, None)],
+            ),
+            (
+                "count_state_visible",
+                vec![value_argument(DataType::Null, true, None)],
+            ),
+            (
+                "state_all_zero",
+                vec![value_argument(DataType::Int32, false, None)],
+            ),
+            (
+                "avg_state_visible",
+                vec![
+                    value_argument(DataType::Binary, false, None),
+                    value_argument(DataType::Binary, false, None),
+                    value_argument(DataType::Int32, false, None),
+                ],
+            ),
+        ] {
+            assert!(
+                matches!(
+                    select(name, &arguments),
+                    Err(FunctionBindingError::NoMatchingOverload)
+                ),
+                "{name}"
+            );
+        }
     }
 
     #[test]

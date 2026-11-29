@@ -1283,7 +1283,6 @@ mod tests {
     /// including required COUNT state roots. Local slot IDs and labels differ.
     #[test]
     fn count_shuffle_frozen_peers_share_exact_partial_state_declarations() {
-        use novarocks_expression_contract::ExprKind;
         use novarocks_physical_plan::{AggregatePhase, Distribution, NodeKind};
         use novarocks_plan_codec::physical_package_v2::decode_fragment_package;
         use novarocks_plan_codec::physical_package_v2::test_support::decode_limits;
@@ -1375,13 +1374,24 @@ mod tests {
                                 Distribution::Singleton
                             ));
                             let final_count = receiver.fragment().nodes().values().any(|node| {
-                                let NodeKind::Aggregate { calls, .. } = &node.kind else { return false };
+                                let NodeKind::Aggregate { calls, .. } = &node.kind else {
+                                    return false;
+                                };
                                 calls.iter().any(|call| {
-                                    call.binding.function.function_id == partial.binding.function.function_id
-                                        && matches!(call.binding.phase, AggregatePhase::Final { .. })
-                                        && call.binding.phase.sequence() == partial.binding.phase.sequence()
+                                    call.binding.function.function_id
+                                        == partial.binding.function.function_id
+                                        && matches!(
+                                            call.binding.phase,
+                                            AggregatePhase::Final { .. }
+                                        )
+                                        && call.binding.phase.sequence()
+                                            == partial.binding.phase.sequence()
                                         && call.arguments.len() == 1
-                                        && matches!(receiver.fragment().root_expression(node.id, call.arguments[0]).map(|expr| &expr.kind), Some(ExprKind::Value(value)) if *value == imported.destination)
+                                        && receiver
+                                            .fragment()
+                                            .root_expression(node.id, call.arguments[0])
+                                            .and_then(|expr| expr.kind.input_value())
+                                            == Some(imported.destination)
                                 })
                             });
                             assert!(
@@ -2619,6 +2629,67 @@ mod tests {
                 "{sql}"
             );
         }
+    }
+
+    #[test]
+    fn between_keeps_its_comparisons_when_project_cse_sees_the_same_predicate() {
+        let sql = "WITH t(v) AS (SELECT CAST(120.00 AS DECIMAL(7,2)) \
+            UNION ALL SELECT CAST(90.00 AS DECIMAL(7,2))) \
+            SELECT v, v >= CAST(100 AS DECIMAL(5,0)), \
+                v <= CAST(150.000 AS DECIMAL(9,3)), \
+                v BETWEEN CAST(100.0 AS DECIMAL(6,1)) AND CAST(150 AS DECIMAL(4,0)), \
+                v NOT BETWEEN CAST(100.0 AS DECIMAL(6,1)) AND CAST(150 AS DECIMAL(4,0)) \
+            FROM t ORDER BY v";
+        let (_, encoded) = encode_with(sql, &compiled_carrier());
+        encoded.unwrap_or_else(|error| panic!("decimal comparison and BETWEEN package: {error}"));
+    }
+
+    #[test]
+    fn floating_membership_preserves_grouping_while_join_on_keeps_ieee_equality() {
+        use novarocks_physical_plan::JoinKind;
+        use novarocks_type_contract::JoinKeyMatch;
+
+        let source = "WITH l(x) AS (VALUES DOUBLE 'NaN', CAST(NULL AS DOUBLE)), \
+            r(y) AS (VALUES DOUBLE 'NaN', CAST(NULL AS DOUBLE))";
+        let has_key = |sql: &str, kind, relation| {
+            let (plan, encoded) = encode_with(&format!("{source} {sql}"), &compiled_carrier());
+            encoded.unwrap_or_else(|error| panic!("{sql}: {error}"));
+            assert!(
+                plan.fragments().values().any(|fragment| {
+                    fragment.nodes().values().any(|node| {
+                        let NodeKind::HashJoin {
+                            kind: actual,
+                            condition,
+                            ..
+                        } = &node.kind
+                        else {
+                            return false;
+                        };
+                        *actual == kind
+                            && condition
+                                .keys()
+                                .iter()
+                                .any(|key| key.match_relation == relation)
+                    })
+                }),
+                "{sql}: expected {kind:?} with {relation:?}"
+            );
+        };
+        has_key(
+            "SELECT x FROM l WHERE x IN (SELECT y FROM r)",
+            JoinKind::LeftSemi,
+            JoinKeyMatch::Grouping,
+        );
+        has_key(
+            "SELECT x FROM l WHERE x NOT IN (SELECT y FROM r)",
+            JoinKind::NullAwareLeftAnti,
+            JoinKeyMatch::Grouping,
+        );
+        has_key(
+            "SELECT x FROM l JOIN r ON x = y",
+            JoinKind::Inner,
+            JoinKeyMatch::IeeeFloat,
+        );
     }
 
     #[test]

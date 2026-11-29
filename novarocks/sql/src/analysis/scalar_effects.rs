@@ -17,23 +17,15 @@
 
 // Design: ADR-0280 (docs/adr/ADR-0280-scalar-effects-and-relational-evaluation-demand-govern-sql-rewrites.md)
 use crate::binding::SqlFunctionBinding;
-use crate::common::BinOp;
-use crate::compiler::selected_scalar_call::{
-    PlannedConversion, arithmetic_operator, comparison_operator, comparison_target,
-    comparison_type, membership_operand_can_return_null, plan_conversion,
-};
+use crate::compiler::selected_scalar_call::{PlannedConversion, plan_conversion};
 use crate::compiler::{SqlCompileError, SqlFunctionCatalog};
 use novarocks_functions::{
-    ArithmeticPrepareError, CastPrepareError, ComparisonPrepareError, FunctionBindingError,
-    FunctionSpecializationFailure, PreparedArithmeticRecipe, PreparedCastRecipe,
-    PreparedComparisonRecipe, PreparedNativeBetweenRecipe, PreparedNativeInListRecipe,
-    PreparedNativeLikeRecipe, PreparedNullSafeComparisonRecipe, ResolvedFunctionBinding,
-    StaticScalarCallEffects,
+    CastPrepareError, FunctionBindingError, FunctionSpecializationFailure, PreparedCastRecipe,
+    ResolvedFunctionBinding, StaticScalarCallEffects,
 };
 use novarocks_type_contract::{
-    ArgumentControl, CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
-    ExpressionEffects, FunctionValueType, FunctionVolatility, NativeBetweenPlan, ObservableEffects,
-    PureCompileControl, TrinoCastMode,
+    ArgumentControl, CompileCheckpoints, CompileControlError, CompilePhase, ExpressionEffects,
+    FunctionValueType, FunctionVolatility, ObservableEffects, PureCompileControl, TrinoCastMode,
 };
 
 /// Definition facts are independent of a use's position. A rewrite must
@@ -100,7 +92,6 @@ impl ScalarEffects {
 
 pub(crate) struct ScalarEffectQuery<'a> {
     pub(crate) functions: Option<&'a dyn SqlFunctionCatalog>,
-    pub(crate) allow_throw_exception: bool,
     pub(crate) control: &'a dyn PureCompileControl,
 }
 
@@ -210,209 +201,15 @@ impl ScalarEffectQuery<'_> {
         }
     }
 
-    fn common_inputs<'a>(
-        &self,
-        first: &FunctionValueType,
-        others: impl IntoIterator<Item = &'a FunctionValueType>,
-    ) -> Result<Option<FunctionValueType>> {
-        let mut work = CompileCheckpoints::try_new(self.control, CompilePhase::Validate)?;
-        let mut common = first.clone();
-        for other in others {
-            work.step()?;
-            let Ok(value) = comparison_type(&common, other) else {
-                work.finish()?;
-                return Ok(None);
-            };
-            common = value;
-        }
-        work.finish()?;
-        Ok(Some(common))
-    }
-
-    fn compared_value(
-        &self,
-        source: &FunctionValueType,
-        common: &FunctionValueType,
-    ) -> Result<(FunctionValueType, ScalarEffects)> {
-        let target = comparison_target(common, source);
-        let effects = self.cast(source, &target, None)?;
-        Ok((target, effects))
-    }
-
-    pub(crate) fn comparison_casts_can_share(
-        &self,
-        left: &FunctionValueType,
-        right: &FunctionValueType,
-    ) -> Result<bool> {
-        let Some(common) = self.common_inputs(left, [right])? else {
-            return Ok(false);
-        };
-        let (_, left_cast) = self.compared_value(left, &common)?;
-        let (_, right_cast) = self.compared_value(right, &common)?;
-        Ok(left_cast.join(right_cast).can_share())
-    }
-
-    pub(crate) fn binary(
-        &self,
-        op: BinOp,
-        left: &FunctionValueType,
-        right: &FunctionValueType,
-        result: &FunctionValueType,
-        policy: DecimalOverflowPolicy,
-    ) -> Result<ScalarEffects> {
-        if matches!(op, BinOp::And | BinOp::Or) {
-            return Ok(ScalarEffects::PURE);
-        }
-        if let Some(op) = arithmetic_operator(op) {
-            return match PreparedArithmeticRecipe::try_new(
-                op,
-                left,
-                right,
-                result,
-                policy,
-                self.allow_throw_exception,
-                self.control,
-            ) {
-                Ok(recipe) => Ok(ScalarEffects::primitive(recipe.static_own_effects())),
-                Err(error) => primitive_refusal(
-                    error.control_error(),
-                    matches!(error, ArithmeticPrepareError::Kernel(_)),
-                    &error,
-                ),
-            };
-        }
-        let Some(common) = self.common_inputs(left, [right])? else {
-            return Ok(ScalarEffects::UNKNOWN);
-        };
-        let (left, left_cast) = self.compared_value(left, &common)?;
-        let (right, right_cast) = self.compared_value(right, &common)?;
-        let comparison = match comparison_operator(op) {
-            Some(operator) => {
-                PreparedComparisonRecipe::try_new(operator, &left, &right, self.control)
-                    .map(|recipe| recipe.static_own_effects())
-            }
-            None => {
-                debug_assert_eq!(op, BinOp::EqForNull);
-                PreparedNullSafeComparisonRecipe::try_new(&left, &right, self.control)
-                    .map(|recipe| recipe.static_own_effects())
-            }
-        };
-        Ok(comparison_effects(comparison)?
-            .join(left_cast)
-            .join(right_cast))
-    }
-
-    pub(crate) fn in_list<'a>(
-        &self,
-        source: &FunctionValueType,
-        candidates: impl ExactSizeIterator<Item = &'a FunctionValueType> + Clone,
-        result: &FunctionValueType,
-    ) -> Result<ScalarEffects> {
-        let Some(common) = self.common_inputs(source, candidates.clone())? else {
-            return Ok(ScalarEffects::UNKNOWN);
-        };
-        let (source, mut effects) = self.compared_value(source, &common)?;
-        let mut targets = Vec::new();
-        targets
-            .try_reserve_exact(candidates.len())
-            .map_err(|_| SqlCompileError::ResourceExhausted)?;
-        for candidate in candidates {
-            let (target, conversion) = self.compared_value(candidate, &common)?;
-            effects = effects.join(conversion);
-            targets.push(target);
-        }
-        // Lowering widens the declared result if equality can produce NULL
-        // independently of the original argument declarations.
-        let mut nullable = result.nullable() || source.nullable();
-        for target in &targets {
-            if nullable {
-                break;
-            }
-            nullable = match membership_operand_can_return_null(&source, target, self.control) {
-                Ok(nullable) => nullable,
-                Err(error) => return comparison_effects(Err(error)),
-            };
-        }
-        let result = result
-            .with_nullable(nullable)
-            .expect("validated Boolean result");
-        Ok(effects.join(comparison_effects(
-            PreparedNativeInListRecipe::static_effects_for_profile(
-                &source,
-                targets.iter(),
-                &result,
-                self.control,
-            ),
-        )?))
-    }
-
-    pub(crate) fn between(
-        &self,
-        source: &FunctionValueType,
-        low: &FunctionValueType,
-        high: &FunctionValueType,
-        result: &FunctionValueType,
-        negated: bool,
-    ) -> Result<ScalarEffects> {
-        let Some(common) = self.common_inputs(source, [low, high])? else {
-            return Ok(ScalarEffects::UNKNOWN);
-        };
-        let (source, source_cast) = self.compared_value(source, &common)?;
-        let (low, low_cast) = self.compared_value(low, &common)?;
-        let (high, high_cast) = self.compared_value(high, &common)?;
-        Ok(comparison_effects(
-            PreparedNativeBetweenRecipe::try_new(
-                NativeBetweenPlan::new(negated),
-                &source,
-                &low,
-                &high,
-                result,
-                self.control,
-            )
-            .map(|recipe| recipe.static_own_effects()),
-        )?
-        .join(source_cast)
-        .join(low_cast)
-        .join(high_cast))
-    }
-
-    pub(crate) fn like(
-        &self,
-        source: &FunctionValueType,
-        pattern: &FunctionValueType,
-        result: &FunctionValueType,
-        negated: bool,
-    ) -> Result<ScalarEffects> {
-        comparison_effects(
-            PreparedNativeLikeRecipe::try_new(negated, source, pattern, result, self.control)
-                .map(|recipe| recipe.static_own_effects()),
-        )
-    }
-
     pub(crate) fn simple_case<'a>(
         &self,
         operand: &FunctionValueType,
-        labels: impl ExactSizeIterator<Item = &'a FunctionValueType> + Clone,
-        values: impl Iterator<Item = &'a FunctionValueType>,
-        result: &FunctionValueType,
+        labels: impl Iterator<Item = &'a FunctionValueType>,
     ) -> Result<ScalarEffects> {
-        let Some(common) = self.common_inputs(operand, labels.clone())? else {
-            return Ok(ScalarEffects::UNKNOWN);
-        };
-        let (operand, mut effects) = self.compared_value(operand, &common)?;
-        let mut targets = Vec::new();
-        targets
-            .try_reserve_exact(labels.len())
-            .map_err(|_| SqlCompileError::ResourceExhausted)?;
-        for label in labels {
-            let (target, conversion) = self.compared_value(label, &common)?;
-            effects = effects.join(conversion);
-            targets.push(target);
-        }
         let mut work = CompileCheckpoints::try_new(self.control, CompilePhase::Validate)?;
         let intrinsic = novarocks_expression::case_static_own_effects(
-            Some(&operand),
-            targets.iter().map(Ok),
+            Some(operand),
+            labels.map(Ok),
             &mut work,
             |error| match error.control_error() {
                 Some(error) => SqlCompileError::from(error),
@@ -420,13 +217,7 @@ impl ScalarEffectQuery<'_> {
             },
         )?;
         work.finish()?;
-        for value in values {
-            let target = result
-                .with_nullable(result.nullable() || value.nullable())
-                .expect("validated CASE result");
-            effects = effects.join(self.cast(value, &target, None)?);
-        }
-        Ok(effects.join(ScalarEffects::primitive(intrinsic)))
+        Ok(ScalarEffects::primitive(intrinsic))
     }
 }
 
@@ -446,7 +237,7 @@ pub(crate) fn call_effects(
         expression: call.own_effects,
         permits_filter_row_elimination: !has_internal_assertion
             && (call.permits_filter_row_elimination
-                || call.own_effects.permits_boolean_reordering()),
+                || call.own_effects.permits_same_row_kernel_replay()),
         has_internal_assertion,
     }
 }
@@ -459,19 +250,6 @@ fn unavailable_binding<T>(error: FunctionBindingError) -> Result<Option<T>> {
         | FunctionBindingError::NoMatchingOverload
         | FunctionBindingError::UnavailableImplementation(_) => Ok(None),
         other => Err(other.into()),
-    }
-}
-
-fn comparison_effects(
-    result: std::result::Result<ExpressionEffects, ComparisonPrepareError>,
-) -> Result<ScalarEffects> {
-    match result {
-        Ok(effects) => Ok(ScalarEffects::primitive(effects)),
-        Err(error) => primitive_refusal(
-            error.control_error(),
-            matches!(error, ComparisonPrepareError::Kernel(_)),
-            &error,
-        ),
     }
 }
 
@@ -514,6 +292,7 @@ impl ScalarEffectQuery<'_> {
         self.control.checkpoint(CompilePhase::Validate, 0)?;
         let effects = match &expr.kind {
             ExprKind::ColumnRef { .. }
+            | ExprKind::LocalValue(_)
             | ExprKind::LambdaParamRef { .. }
             | ExprKind::Literal(_)
             | ExprKind::Constant(_) => ScalarEffects::PURE,
@@ -529,54 +308,17 @@ impl ScalarEffectQuery<'_> {
                     effects
                 }
             }
-            ExprKind::BinaryOp {
-                left,
-                right,
-                op,
-                decimal_overflow_policy,
-            } => self
-                .binary(
-                    *op,
-                    &left.value_type,
-                    &right.value_type,
-                    ty,
-                    *decimal_overflow_policy,
-                )?
-                .join(self.typed(left)?)
-                .join(self.typed(right)?),
+            ExprKind::BooleanConnective { left, right, .. }
+            | ExprKind::Let {
+                initializer: left,
+                body: right,
+                ..
+            } => self.typed(left)?.join(self.typed(right)?),
             ExprKind::Cast {
                 expr, cast_mode, ..
             } => self
                 .cast(&expr.value_type, ty, *cast_mode)?
                 .join(self.typed(expr)?),
-            ExprKind::InList { expr, list, .. } => self
-                .in_list(&expr.value_type, list.iter().map(|arg| &arg.value_type), ty)?
-                .join(self.typed(expr)?)
-                .join(children(list)?),
-            ExprKind::Between {
-                expr,
-                low,
-                high,
-                negated,
-            } => self
-                .between(
-                    &expr.value_type,
-                    &low.value_type,
-                    &high.value_type,
-                    ty,
-                    *negated,
-                )?
-                .join(self.typed(expr)?)
-                .join(self.typed(low)?)
-                .join(self.typed(high)?),
-            ExprKind::Like {
-                expr,
-                pattern,
-                negated,
-            } => self
-                .like(&expr.value_type, &pattern.value_type, ty, *negated)?
-                .join(self.typed(expr)?)
-                .join(self.typed(pattern)?),
             ExprKind::Case {
                 operand,
                 when_then,
@@ -587,11 +329,6 @@ impl ScalarEffectQuery<'_> {
                     self.simple_case(
                         &operand.value_type,
                         when_then.iter().map(|(when, _)| &when.value_type),
-                        when_then
-                            .iter()
-                            .map(|(_, then)| &then.value_type)
-                            .chain(else_expr.iter().map(|branch| &branch.value_type)),
-                        ty,
                     )?
                 } else {
                     ScalarEffects::PURE
@@ -617,9 +354,7 @@ impl ScalarEffectQuery<'_> {
                     .chain(filter.as_deref()),
             )?,
             ExprKind::WindowCall { .. } => ScalarEffects::UNKNOWN,
-            ExprKind::UnaryOp { expr: input, .. }
-            | ExprKind::IsNull { expr: input, .. }
-            | ExprKind::IsTruthValue { expr: input, .. }
+            ExprKind::IsNull { expr: input, .. }
             | ExprKind::Nested(input)
             | ExprKind::LambdaFunction { body: input, .. }
             | ExprKind::Lambda { body: input, .. } => self.typed(input)?,

@@ -41,7 +41,6 @@ pub mod syntax_constant;
 mod temporal;
 pub use conversion::operator_decimal_float;
 pub use literal::{LiteralEmission, LiteralSyntax, TypedLiteral, supports_typed_string};
-pub use route::{ScalarTypingRoute, scalar_typing_route};
 pub use syntax_constant::{LiteralValue, admit_syntax_constant};
 pub use temporal::{
     TemporalSyntax, at_zone_syntax, bind_extract, bind_temporal_syntax, clock_syntax,
@@ -248,6 +247,7 @@ pub enum NodeShape<'a> {
     RowField,
     MapSubscript,
     Operator(OperatorFunction),
+    InList,
     Coalesce,
     UnaryPlus,
     And,
@@ -316,10 +316,37 @@ pub enum Conversion {
     ValueDomain(Box<ValueDomainConversion>),
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CallOperandOrder {
+    #[default]
+    Source,
+    ReversedPair,
+}
+
+impl CallOperandOrder {
+    /// Apply the selected order to values or provenance indexed by the same
+    /// source operands. Reversing a second time restores source order.
+    pub fn apply<T>(self, operands: &mut [T]) {
+        if self == Self::ReversedPair {
+            let [left, right] = operands else {
+                unreachable!("comparison typing validated exactly two operands");
+            };
+            std::mem::swap(left, right);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct SelectedCall {
     binding: ResolvedFunctionBinding,
     expected_result: Option<FunctionValueType>,
+    operand_order: CallOperandOrder,
+}
+
+impl SelectedCall {
+    pub fn operand_order(&self) -> CallOperandOrder {
+        self.operand_order
+    }
 }
 
 #[derive(Debug)]
@@ -728,22 +755,80 @@ pub fn type_node(
             )?;
             type_selected_call(context, binding, None, children, work)?
         }
+        NodeShape::InList => {
+            let arguments = in_list_arguments(children, work)?;
+            work.flush()?;
+            let binding = context.catalog.select_operator(
+                OperatorFunction::InList,
+                request(&arguments, None),
+                work.control(),
+            )?;
+            check_shape(&binding, 2)?;
+            NodeTyping::Call {
+                selected: SelectedCall {
+                    binding,
+                    expected_result: None,
+                    operand_order: CallOperandOrder::Source,
+                },
+                conversions: (0..children.len()).map(|_| Conversion::Keep).collect(),
+            }
+        }
         NodeShape::Operator(operator) => {
             let unary = matches!(
                 operator,
-                OperatorFunction::Negation | OperatorFunction::TemporalNegation
+                OperatorFunction::Negation
+                    | OperatorFunction::TemporalNegation
+                    | OperatorFunction::BooleanNot
             );
-            if children.len() != if unary { 1 } else { 2 } {
+            let arity = if unary {
+                1..=1
+            } else if operator == OperatorFunction::Like {
+                2..=3
+            } else {
+                2..=2
+            };
+            if !arity.contains(&children.len()) {
                 return Err(TypingError::InvalidShape(
                     "operator has the wrong number of operands",
                 ));
             }
+            let source_operator = operator;
+            let source_children = children;
+            let (operator, order) = match source_operator {
+                OperatorFunction::GreaterThan => {
+                    (OperatorFunction::LessThan, CallOperandOrder::ReversedPair)
+                }
+                OperatorFunction::GreaterThanOrEqual => (
+                    OperatorFunction::LessThanOrEqual,
+                    CallOperandOrder::ReversedPair,
+                ),
+                _ => (source_operator, CallOperandOrder::Source),
+            };
+            let reordered;
+            let children = if order == CallOperandOrder::ReversedPair {
+                reordered = [source_children[1].clone(), source_children[0].clone()];
+                &reordered[..]
+            } else {
+                source_children
+            };
             if operator == OperatorFunction::Negation
                 && children[0].value_type.data_type() == &DataType::Null
             {
                 return Err(FunctionBindingError::AmbiguousOverload.into());
             }
-            let arguments = arguments(children, work)?;
+            let arguments = if operator == OperatorFunction::BooleanNot {
+                boolean_operand(context, &children[0], "NOT", work)?;
+                if children[0].value_type.data_type() == &DataType::Null {
+                    vec![FunctionArgument::Value {
+                        value_type: boolean(true),
+                        constant: None,
+                    }]
+                } else {
+                    arguments(children, work)?
+                }
+            } else {
+                arguments(children, work)?
+            };
             work.flush()?;
             let binding = match context.catalog.select_operator(
                 operator,
@@ -779,14 +864,19 @@ pub fn type_node(
                     }
                     return Err(TypingError::TypeMismatch(format!(
                         "operator {} does not accept {:?} and {:?}",
-                        operator.sql(),
-                        children[0].value_type.data_type(),
-                        children[1].value_type.data_type()
+                        source_operator.sql(),
+                        source_children[0].value_type.data_type(),
+                        source_children[1].value_type.data_type()
                     )));
                 }
                 result => result?,
             };
-            type_selected_call(context, binding, None, children, work)?
+            let mut typed = type_selected_call(context, binding, None, children, work)?;
+            let NodeTyping::Call { selected, .. } = &mut typed else {
+                unreachable!("selected operator emits an ordinary call");
+            };
+            selected.operand_order = order;
+            typed
         }
         NodeShape::UnaryPlus => {
             let [child] = children else {
@@ -875,6 +965,40 @@ fn arguments(
         .collect()
 }
 
+pub fn in_list_arguments(
+    children: &[ChildTyping],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<[FunctionArgument; 2], TypingError> {
+    let Some((probe, candidates)) = children
+        .split_first()
+        .filter(|(_, candidates)| !candidates.is_empty())
+    else {
+        return Err(TypingError::InvalidShape(
+            "IN requires a probe and a nonempty candidate group",
+        ));
+    };
+    let mut nullable = false;
+    let members = candidates
+        .iter()
+        .map(|candidate| {
+            work.step()?;
+            nullable |= candidate.value_type.nullable();
+            Ok(novarocks_functions::FunctionCandidate {
+                value_type: candidate.value_type.clone(),
+                constant: candidate.constant.clone(),
+            })
+        })
+        .collect::<Result<Vec<_>, TypingError>>()?;
+    let element_type = probe.value_type.with_nullable(nullable)?;
+    Ok([
+        probe.argument(),
+        FunctionArgument::CandidateGroup {
+            element_type,
+            members: members.into_boxed_slice(),
+        },
+    ])
+}
+
 fn request<'a>(
     arguments: &'a [FunctionArgument],
     expected_result_type: Option<&'a FunctionValueType>,
@@ -898,7 +1022,7 @@ fn type_catalog_call(
     let binding = context
         .catalog
         .select_scalar(name, request(&arguments, expected_result), work.control())
-        .map_err(|error| route::unavailable_string_binding(name, children, error))?;
+        .map_err(|error| route::selection_error(name, children, error))?;
     type_selected_call(context, binding, expected_result, children, work)
 }
 
@@ -952,6 +1076,7 @@ fn type_selected_call(
         selected: SelectedCall {
             binding,
             expected_result: expected_result.cloned(),
+            operand_order: CallOperandOrder::Source,
         },
         conversions,
     })
@@ -999,6 +1124,28 @@ pub fn finish_call(
     converted: &[ChildTyping],
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<ResolvedFunctionBinding, TypingError> {
+    if OperatorFunction::from_function_id(&selected.binding.function_id)
+        == Some(OperatorFunction::InList)
+    {
+        let arguments = in_list_arguments(converted, work)?;
+        let first = &selected.binding;
+        work.flush()?;
+        let exact = context.catalog.select_exact_scalar(
+            &first.function_id,
+            &first.selected.overload,
+            request(&arguments, None),
+            work.control(),
+        )?;
+        check_shape(&exact, 2)?;
+        if exact.function_id != first.function_id
+            || exact.selected.overload != first.selected.overload
+        {
+            return Err(TypingError::InvalidShape(
+                "IN binding changed its selected overload",
+            ));
+        }
+        return Ok(exact);
+    }
     check_shape(&selected.binding, converted.len())?;
     let arguments = arguments(converted, work)?;
     work.flush()?;

@@ -27,7 +27,6 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub(super) struct EffectEnvironment {
     functions: Arc<dyn SqlFunctionCatalog>,
-    allow_throw_exception: bool,
 }
 
 impl ScalarArena {
@@ -36,13 +35,9 @@ impl ScalarArena {
     pub(crate) fn bind_effect_environment(
         &mut self,
         functions: Arc<dyn SqlFunctionCatalog>,
-        allow_throw_exception: bool,
         control: &dyn PureCompileControl,
     ) -> Result<(), SqlCompileError> {
-        let environment = EffectEnvironment {
-            functions,
-            allow_throw_exception,
-        };
+        let environment = EffectEnvironment { functions };
         let query = environment.query(control);
         let mut effects = Vec::new();
         effects
@@ -70,16 +65,6 @@ impl ScalarArena {
             .map(|call| call.argument_control))
     }
 
-    pub(crate) fn comparison_casts_can_share(
-        &self,
-        left: &FunctionValueType,
-        right: &FunctionValueType,
-        control: &dyn PureCompileControl,
-    ) -> Result<bool, SqlCompileError> {
-        self.scalar_effect_query(control)
-            .comparison_casts_can_share(left, right)
-    }
-
     fn scalar_effect_query<'a>(
         &'a self,
         control: &'a dyn PureCompileControl,
@@ -88,7 +73,6 @@ impl ScalarArena {
             Some(environment) => environment.query(control),
             None => ScalarEffectQuery {
                 functions: None,
-                allow_throw_exception: true,
                 control,
             },
         }
@@ -107,6 +91,7 @@ impl ScalarArena {
         let Some(environment) = &self.effect_environment else {
             return Ok(match node {
                 ScalarNode::ColumnRef(_)
+                | ScalarNode::LocalValue(_)
                 | ScalarNode::LambdaParamRef { .. }
                 | ScalarNode::Literal(_)
                 | ScalarNode::Constant(_) => ScalarEffects::PURE,
@@ -127,7 +112,6 @@ impl EffectEnvironment {
     fn query<'a>(&'a self, control: &'a dyn PureCompileControl) -> ScalarEffectQuery<'a> {
         ScalarEffectQuery {
             functions: Some(self.functions.as_ref()),
-            allow_throw_exception: self.allow_throw_exception,
             control,
         }
     }
@@ -152,18 +136,16 @@ fn definition_effects(
         .checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
     let effects = match node {
         ScalarNode::ColumnRef(_)
+        | ScalarNode::LocalValue(_)
         | ScalarNode::LambdaParamRef { .. }
         | ScalarNode::Literal(_)
         | ScalarNode::Constant(_) => ScalarEffects::PURE,
-        ScalarNode::BinaryOp {
-            op,
-            left,
-            right,
-            decimal_overflow_policy,
-        } => query
-            .binary(*op, ty(*left), ty(*right), result, *decimal_overflow_policy)?
-            .join(child(*left))
-            .join(child(*right)),
+        ScalarNode::BooleanConnective { left, right, .. }
+        | ScalarNode::Let {
+            initializer: left,
+            body: right,
+            ..
+        } => child(*left).join(child(*right)),
         ScalarNode::Cast {
             child: operand,
             cast_mode,
@@ -190,32 +172,6 @@ fn definition_effects(
                 own_effects
             }
         }
-        ScalarNode::InList {
-            child: source,
-            list,
-            ..
-        } => query
-            .in_list(ty(*source), list.iter().copied().map(ty), result)?
-            .join(child(*source))
-            .join(join(list.iter().copied().map(child))),
-        ScalarNode::Between {
-            child: source,
-            low,
-            high,
-            negated,
-        } => query
-            .between(ty(*source), ty(*low), ty(*high), result, *negated)?
-            .join(child(*source))
-            .join(child(*low))
-            .join(child(*high)),
-        ScalarNode::Like {
-            child: source,
-            pattern,
-            negated,
-        } => query
-            .like(ty(*source), ty(*pattern), result, *negated)?
-            .join(child(*source))
-            .join(child(*pattern)),
         ScalarNode::Case {
             operand,
             when_then,
@@ -223,15 +179,7 @@ fn definition_effects(
             ..
         } => {
             let own = if let Some(operand) = operand {
-                query.simple_case(
-                    ty(*operand),
-                    when_then.iter().map(|(when, _)| ty(*when)),
-                    when_then
-                        .iter()
-                        .map(|(_, then)| ty(*then))
-                        .chain(else_expr.iter().copied().map(ty)),
-                    result,
-                )?
+                query.simple_case(ty(*operand), when_then.iter().map(|(when, _)| ty(*when)))?
             } else {
                 ScalarEffects::PURE
             };
@@ -274,9 +222,7 @@ fn definition_effects(
                 )
                 .map(child),
         ),
-        ScalarNode::UnaryOp { child: input, .. }
-        | ScalarNode::IsNull { child: input, .. }
-        | ScalarNode::IsTruthValue { child: input, .. }
+        ScalarNode::IsNull { child: input, .. }
         | ScalarNode::Nested(input)
         | ScalarNode::LambdaFunction { body: input, .. }
         | ScalarNode::Lambda { body: input, .. } => child(*input),

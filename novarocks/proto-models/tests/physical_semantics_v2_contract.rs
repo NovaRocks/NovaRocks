@@ -62,10 +62,11 @@ fn effects(scope: v2::proof_scope::Kind) -> v2::CallEffects {
             },
             v2::SemanticParameterRef {
                 id: Some(u32::MAX),
-                expected_key: v2::SemanticParameterKey::AllowThrowException as i32,
+                expected_key: v2::SemanticParameterKey::StatementStartUtc as i32,
             },
         ],
         proof_scope: Some(v2::ProofScope { kind: Some(scope) }),
+        strict_argument_ordinals: Vec::new(),
     }
 }
 
@@ -80,7 +81,10 @@ fn all_parameter_variants_preserve_raw_values_and_oneof_presence() {
             },
         ),
         Value::TimeZone("+08:00".into()),
-        Value::AllowThrowException(false),
+        Value::StatementStartUtc(v2::StatementStartUtc {
+            seconds: Some(0),
+            nanos: Some(0),
+        }),
     ];
     let parameters = v2::SemanticParameters {
         entries: values
@@ -108,7 +112,13 @@ fn all_parameter_variants_preserve_raw_values_and_oneof_presence() {
             .unwrap()
             .fields()
             .count(),
-        3
+        2
+    );
+    assert!(descriptor.reserved_ranges().any(|range| range.contains(&4)));
+    assert!(
+        descriptor
+            .reserved_names()
+            .any(|name| name == "allow_throw_exception")
     );
     for entry in &parameters.entries {
         let absent = v2::SemanticParameter {
@@ -119,7 +129,10 @@ fn all_parameter_variants_preserve_raw_values_and_oneof_presence() {
     }
     let zero = v2::SemanticParameter {
         id: 0,
-        value: Some(Value::AllowThrowException(false)),
+        value: Some(Value::StatementStartUtc(v2::StatementStartUtc {
+            seconds: Some(0),
+            nanos: Some(0),
+        })),
     };
     roundtrip(&zero);
     assert_ne!(
@@ -129,9 +142,22 @@ fn all_parameter_variants_preserve_raw_values_and_oneof_presence() {
 }
 
 #[test]
-fn all_nine_effect_fields_higher_order_channels_and_both_proof_scopes_survive() {
+fn call_effect_fields_strict_positions_and_proof_scopes_survive() {
     let value = effects(v2::proof_scope::Kind::RegionId(0));
     roundtrip(&value);
+    let strict = v2::CallEffects {
+        null_behavior: v2::NullBehavior::StrictPositions as i32,
+        argument_control: Some(v2::ArgumentControl {
+            kind: Some(v2::argument_control::Kind::Simple(
+                v2::SimpleArgumentControl::OrderedNull as i32,
+            )),
+        }),
+        strict_argument_ordinals: vec![0, u32::MAX],
+        ..value.clone()
+    };
+    roundtrip(&strict);
+    assert_ne!(strict.encode_to_vec(), value.encode_to_vec());
+
     let unconditional = effects(v2::proof_scope::Kind::Unconditional(control::Empty {}));
     roundtrip(&unconditional);
     assert_ne!(value.encode_to_vec(), unconditional.encode_to_vec());
@@ -162,6 +188,7 @@ fn all_nine_effect_fields_higher_order_channels_and_both_proof_scopes_survive() 
             (7, "observable_effects".into()),
             (8, "environment".into()),
             (9, "proof_scope".into()),
+            (10, "strict_argument_ordinals".into()),
         ]
     );
     for simple in [
@@ -769,7 +796,6 @@ fn calls_and_binary_share_one_semantic_policy_with_unchanged_numeric_wire_values
             4,
             true,
         ),
-        ("novarocks.physical_package_v2.BinaryExpression", 4, false),
     ] {
         let descriptor = pool.get_message_by_name(message).unwrap();
         let field = descriptor
@@ -788,13 +814,6 @@ fn calls_and_binary_share_one_semantic_policy_with_unchanged_numeric_wire_values
             policy.values().map(|v| v.number()).collect::<Vec<_>>(),
             [0, 1, 2]
         );
-    }
-    for value in [1, 2] {
-        let binary = novarocks_proto_models::physical_package_v2::BinaryExpression::decode(
-            &[0x20, value][..],
-        )
-        .unwrap();
-        assert_eq!(binary.decimal_overflow_policy, i32::from(value));
     }
 }
 

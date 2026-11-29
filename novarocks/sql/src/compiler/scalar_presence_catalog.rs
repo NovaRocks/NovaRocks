@@ -392,16 +392,6 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
             .resolve_value_conversion_binding(_argument, _target, control)?;
         self.admit(binding, control)
     }
-    fn resolve_like_with_escape_binding(
-        &self,
-        arguments: &[novarocks_functions::FunctionArgument],
-        control: &dyn PureCompileControl,
-    ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-        let binding = self
-            .original
-            .resolve_like_with_escape_binding(arguments, control)?;
-        self.admit(binding, control)
-    }
     fn resolve_json_canonical_key_binding(
         &self,
         argument: &novarocks_functions::FunctionArgument,
@@ -429,6 +419,20 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
             .resolve_window_binding(_name, _arguments, control)?;
         self.admit(binding, control)
     }
+    fn finish_window_binding(
+        &self,
+        original: &novarocks_functions::ResolvedFunctionBinding,
+        arguments: &[novarocks_functions::FunctionArgument],
+        control: &dyn novarocks_type_contract::PureCompileControl,
+    ) -> Result<
+        novarocks_functions::ResolvedFunctionBinding,
+        novarocks_functions::FunctionBindingError,
+    > {
+        let binding = self
+            .original
+            .finish_window_binding(original, arguments, control)?;
+        self.admit(binding, control)
+    }
     fn resolve_table_binding(
         &self,
         _name: &str,
@@ -445,6 +449,9 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
     }
     fn contains_aggregate(&self, name: &str) -> bool {
         self.original.contains_aggregate(name)
+    }
+    fn contains_window(&self, name: &str) -> bool {
+        self.original.contains_window(name)
     }
     fn resolve_distinct_aggregate(
         &self,

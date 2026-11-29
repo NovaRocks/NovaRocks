@@ -20,50 +20,20 @@ use std::sync::Arc;
 
 use crate::parser::expression_for_diagnostic;
 use arrow::datatypes::{DataType, TimeUnit};
-use novarocks_expression::typing::{NodeShape, ScalarTypingRoute, scalar_typing_route};
+use novarocks_expression::typing::NodeShape;
 use novarocks_parser::Span;
 use novarocks_parser::ast;
 use novarocks_parser::printer::print_object_name;
 
 use crate::analysis::*;
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
-use novarocks_functions::PreparedCompositeComparisonRecipe;
-use novarocks_type_contract::{
-    ArithmeticOperator, KeyRelation, arithmetic_result_value_type_with_op,
-};
+use novarocks_type_contract::{ArithmeticOperator, arithmetic_result_value_type_with_op};
 
 use super::functions::*;
 use super::helpers::{eval_const_i64, expr_display_name};
 use super::scope::AnalyzerScope;
 
 type WindowSpecAnalysis = (Vec<TypedExpr>, Vec<SortItem>, Option<WindowFrame>);
-
-fn scalar_signature_is_unknown(
-    function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
-    name: &str,
-    arg_types: &[DataType],
-    control: &dyn novarocks_type_contract::PureCompileControl,
-) -> Result<bool, AnalyzeError> {
-    match function_catalog.resolve_scalar_signature(name, arg_types, control) {
-        Err(error @ novarocks_functions::FunctionResolutionError::Control(_)) => {
-            Err(AnalyzeError::function_resolution(error))
-        }
-        Err(crate::functions::ResolveError::UnknownFunction) => Ok(true),
-        _ => Ok(false),
-    }
-}
-fn scalar_function_is_unknown(
-    function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
-    name: &str,
-    arg_types: &[DataType],
-    control: &dyn novarocks_type_contract::PureCompileControl,
-) -> Result<bool, AnalyzeError> {
-    Ok(
-        scalar_signature_is_unknown(function_catalog, name, arg_types, control)?
-            && legacy_scalar_return_type_with_catalog(function_catalog, name, arg_types, control)?
-                .is_none(),
-    )
-}
 
 pub(crate) fn unsupported_predicate_reason(node: &ast::PredicatedExpr) -> Option<&'static str> {
     match &node.predicate {
@@ -459,24 +429,12 @@ impl<'a> super::AnalyzerContext<'a> {
                 lambda.span,
             )),
 
-            // Unary NOT. `NOT NULL` is NULL, so the result admits null
-            // exactly when its operand does.
             ast::Expr::Unary(unary) if matches!(unary.operator, ast::UnaryOperator::Not) => {
                 if let ast::Expr::Exists(exists) = unary.expression.as_ref() {
                     return self.analyze_exists(exists, true);
                 }
-                let inner_typed = self.analyze_expr(&unary.expression, scope)?;
-                let nullable = inner_typed.value_type.nullable();
-                Ok(TypedExpr {
-                    kind: ExprKind::UnaryOp {
-                        op: UnOp::Not,
-                        expr: novarocks_parser::ast::AstBox::new(inner_typed),
-                    },
-                    value_type: novarocks_type_contract::FunctionValueType::new(
-                        DataType::Boolean,
-                        nullable,
-                    ),
-                })
+                let operand = self.analyze_expr(&unary.expression, scope)?;
+                self.analyze_boolean_not(operand, unary.span)
             }
 
             // Unary plus preserves the original producer and exact value type.
@@ -1013,13 +971,7 @@ impl<'a> super::AnalyzerContext<'a> {
                         if !predicate.negated {
                             return Ok(equality);
                         }
-                        Ok(TypedExpr {
-                            value_type,
-                            kind: ExprKind::UnaryOp {
-                                op: UnOp::Not,
-                                expr: novarocks_parser::ast::AstBox::new(equality),
-                            },
-                        })
+                        self.analyze_boolean_not(equality, span)
                     }
                 }
             }
@@ -1128,53 +1080,69 @@ impl<'a> super::AnalyzerContext<'a> {
             self.check_control()?;
             coerced_list.push(self.coerce_common_value(item, &common_type, span)?);
         }
-        let list_typed = coerced_list;
-        let nullable = if PreparedCompositeComparisonRecipe::is_composite(&common_type) {
-            let mut nullable = false;
-            for candidate in &list_typed {
-                nullable |= self
-                    .prepare_composite_equality(
-                        &expr_typed.value_type,
-                        &candidate.value_type,
-                        span,
-                    )?
-                    .nullable_result();
-            }
-            nullable
+        let mut operands = Vec::with_capacity(coerced_list.len() + 1);
+        operands.push(expr_typed);
+        operands.extend(coerced_list);
+        let call = self.type_scalar_call(NodeShape::InList, operands, span)?;
+        let positive = crate::common::binary_operator::typed_call(call.binding, call.args);
+        if negated {
+            self.analyze_boolean_not(positive, span)
         } else {
-            expr_typed.value_type.nullable()
-                || list_typed
-                    .iter()
-                    .any(|candidate| candidate.value_type.nullable())
-        };
-        Ok(TypedExpr {
-            kind: ExprKind::InList {
-                expr: novarocks_parser::ast::AstBox::new(expr_typed),
-                list: (list_typed).into(),
-                negated,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(
-                DataType::Boolean,
-                nullable,
-            ),
-        })
+            Ok(positive)
+        }
     }
-    fn prepare_composite_equality(
+    fn bind_simple_case_match(
         &self,
-        left: &novarocks_type_contract::FunctionValueType,
-        right: &novarocks_type_contract::FunctionValueType,
+        operand: &TypedExpr,
+        label: &TypedExpr,
         span: Span,
-    ) -> Result<PreparedCompositeComparisonRecipe, AnalyzeError> {
-        PreparedCompositeComparisonRecipe::try_new(KeyRelation::Equal, left, right, self.control)
-            .map_err(|error| match error.control_error() {
-                Some(cause) => AnalyzeError::control(cause),
-                None => match error {
-                    novarocks_functions::ComparisonPrepareError::Unsupported => {
-                        AnalyzeError::unsupported_expression(error.to_string(), span)
-                    }
-                    _ => AnalyzeError::type_mismatch(error.to_string(), span),
+    ) -> Result<(), AnalyzeError> {
+        use novarocks_functions::{
+            FunctionArgument, FunctionArgumentType, FunctionBindingRequest, FunctionResultType,
+        };
+        use novarocks_type_contract::OperatorFunction;
+
+        // The CASE controller materializes its subject and the label before
+        // matching. The selected comparison sees those original typed values.
+        let arguments = [operand, label].map(|expression| FunctionArgument::Value {
+            value_type: expression.value_type.clone(),
+            constant: None,
+        });
+        let binding = self
+            .function_catalog
+            .resolve_scalar_operator_binding(
+                OperatorFunction::Equal,
+                FunctionBindingRequest {
+                    arguments: &arguments,
+                    logical_argument_count: arguments.len(),
+                    expected_result_type: None,
                 },
-            })
+                self.control,
+            )
+            .map_err(|error| super::expression_typing::analyze_typing_error(error.into(), span))?;
+        let [
+            FunctionArgumentType::Value(left),
+            FunctionArgumentType::Value(right),
+        ] = &binding.selected.argument_types[..]
+        else {
+            return Err(AnalyzeError::internal(
+                "simple CASE equality changed its value arity",
+            ));
+        };
+        if binding.function_id != OperatorFunction::Equal.function_id()
+            || Some(binding.selected.overload.as_str())
+                != OperatorFunction::Equal.comparison_overload_text()
+            || left != &operand.value_type
+            || right != &label.value_type
+            || !matches!(&binding.selected.result_type, FunctionResultType::Scalar(result)
+                if result.data_type() == &DataType::Boolean)
+        {
+            return Err(AnalyzeError::type_mismatch(
+                "simple CASE comparison differs from its original typed operands",
+                span,
+            ));
+        }
+        Ok(())
     }
 
     fn analyze_between_predicate(
@@ -1218,24 +1186,63 @@ impl<'a> super::AnalyzerContext<'a> {
         let expr_typed = cast(expr_typed)?;
         let low_typed = cast(low_typed)?;
         let high_typed = cast(high_typed)?;
-        // A comparison against NULL is NULL, so the result admits
-        // null whenever any operand does. A filter treating null as
-        // not-matching is the filter's own semantics, not this type's.
-        let nullable = expr_typed.value_type.nullable()
-            || low_typed.value_type.nullable()
-            || high_typed.value_type.nullable();
-        Ok(TypedExpr {
-            kind: ExprKind::Between {
-                expr: novarocks_parser::ast::AstBox::new(expr_typed),
-                low: novarocks_parser::ast::AstBox::new(low_typed),
-                high: novarocks_parser::ast::AstBox::new(high_typed),
-                negated: predicate.negated,
+        let direct = matches!(
+            expr_typed.kind,
+            ExprKind::ColumnRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_)
+        );
+        let (probe, binding) = if direct {
+            (expr_typed.clone(), None)
+        } else {
+            let binding = self
+                .factory
+                .borrow_mut()
+                .create_local_binding()
+                .ok_or_else(|| AnalyzeError::internal("lexical binding identities exhausted"))?;
+            (
+                TypedExpr {
+                    kind: ExprKind::LocalValue(binding),
+                    value_type: expr_typed.value_type.clone(),
+                },
+                Some(binding),
+            )
+        };
+        let compare = novarocks_type_contract::OperatorFunction::LessThanOrEqual;
+        let left =
+            self.analyze_binary_operator(compare, low_typed, probe.clone(), predicate.min.span())?;
+        let right =
+            self.analyze_binary_operator(compare, probe, high_typed, predicate.max.span())?;
+        let value_type = novarocks_type_contract::FunctionValueType::new(
+            DataType::Boolean,
+            left.value_type.nullable() || right.value_type.nullable(),
+        );
+        let conjunction = TypedExpr {
+            kind: ExprKind::BooleanConnective {
+                left: novarocks_parser::ast::AstBox::new(left),
+                right: novarocks_parser::ast::AstBox::new(right),
+                op: if predicate.negated {
+                    crate::common::BooleanOp::ExpandedNegatedConjunction
+                } else {
+                    crate::common::BooleanOp::ExpandedConjunction
+                },
             },
-            value_type: novarocks_type_contract::FunctionValueType::new(
-                DataType::Boolean,
-                nullable,
-            ),
-        })
+            value_type: value_type.clone(),
+        };
+        let result = match binding {
+            Some(binding) => TypedExpr {
+                value_type,
+                kind: ExprKind::Let {
+                    binding,
+                    initializer: novarocks_parser::ast::AstBox::new(expr_typed),
+                    body: novarocks_parser::ast::AstBox::new(conjunction),
+                },
+            },
+            None => conjunction,
+        };
+        if predicate.negated {
+            self.analyze_boolean_not(result, span)
+        } else {
+            Ok(result)
+        }
     }
     fn analyze_like_predicate(
         &self,
@@ -1290,69 +1297,36 @@ impl<'a> super::AnalyzerContext<'a> {
             )?;
         }
         let pattern_typed = operand(&predicate.pattern)?;
+        let mut args = vec![
+            self.coerce_common_value(expr_typed, &varchar, value.span())?,
+            self.coerce_common_value(pattern_typed, &varchar, predicate.pattern.span())?,
+        ];
         if let Some(escape) = &predicate.escape {
-            let args = vec![
-                self.coerce_common_value(expr_typed, &varchar, value.span())?,
-                self.coerce_common_value(pattern_typed, &varchar, predicate.pattern.span())?,
-                self.coerce_common_value(operand(escape)?, &varchar, escape.span())?,
-            ];
-            let arguments = args
-                .iter()
-                .map(|arg| {
-                    crate::analysis::function_argument(arg, self.constant_policy, self.control)
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| {
-                    AnalyzeError::function_binding(error).at_type_mismatch(predicate.span)
-                })?;
-            let binding = self
-                .function_catalog
-                .resolve_like_with_escape_binding(&arguments, self.control)
-                .map_err(|error| {
-                    AnalyzeError::function_binding(error).at_type_mismatch(predicate.span)
-                })?;
-            let novarocks_functions::FunctionResultType::Scalar(value_type) =
-                &binding.selected.result_type
-            else {
-                return Err(AnalyzeError::internal("LIKE selected a non-scalar result"));
-            };
-            let value_type = value_type.clone();
-            let mut result = TypedExpr {
-                kind: ExprKind::FunctionCall {
-                    volatility: binding.semantics.volatility,
-                    name: novarocks_functions::native_like::ESCAPE_FUNCTION_NAME.to_owned(),
-                    binding: self
-                        .binding_finalizer()
-                        .finish(binding, "LIKE", predicate.span)?,
-                    args: args.into(),
-                    distinct: false,
-                },
-                value_type: value_type.clone(),
-            };
-            if predicate.negated {
-                result = TypedExpr {
-                    kind: ExprKind::UnaryOp {
-                        op: UnOp::Not,
-                        expr: novarocks_parser::ast::AstBox::new(result),
-                    },
-                    value_type,
-                };
-            }
-            return Ok(result);
+            args.push(self.coerce_common_value(operand(escape)?, &varchar, escape.span())?);
         }
-        let nullable = expr_typed.value_type.nullable() || pattern_typed.value_type.nullable();
-        Ok(TypedExpr {
-            kind: ExprKind::Like {
-                expr: novarocks_parser::ast::AstBox::new(expr_typed),
-                pattern: novarocks_parser::ast::AstBox::new(pattern_typed),
-                negated: predicate.negated,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(
-                DataType::Boolean,
-                nullable,
-            ),
-        })
+        let operator = novarocks_type_contract::OperatorFunction::Like;
+        let call = self.type_scalar_call(NodeShape::Operator(operator), args, predicate.span)?;
+        let positive = crate::common::binary_operator::typed_call(call.binding, call.args);
+        if predicate.negated {
+            self.analyze_boolean_not(positive, predicate.span)
+        } else {
+            Ok(positive)
+        }
     }
+
+    pub(super) fn analyze_boolean_not(
+        &self,
+        operand: TypedExpr,
+        span: Span,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        let operator = novarocks_type_contract::OperatorFunction::BooleanNot;
+        let call = self.type_scalar_call(NodeShape::Operator(operator), vec![operand], span)?;
+        Ok(crate::common::binary_operator::typed_call(
+            call.binding,
+            call.args,
+        ))
+    }
+
     /// Borrow only the old positional tuple profile; field names never grant
     /// multi-column IN or higher-order map coercion.
     pub(super) fn anonymous_row<'e>(
@@ -1439,187 +1413,124 @@ impl<'a> super::AnalyzerContext<'a> {
         right: &ast::Expr,
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
-        use novarocks_type_contract::OperatorFunction;
+        let bind = |left_operand, right_operand| {
+            let call = self.type_scalar_call_at_arguments(
+                NodeShape::Operator(operator),
+                vec![left_operand, right_operand],
+                &[left, right],
+                left.span(),
+            )?;
+            Ok(crate::common::binary_operator::typed_call(
+                call.binding,
+                call.args,
+            ))
+        };
         let op = crate::common::binary_operator::comparison_op(operator);
         let left_typed = self.analyze_expr(left, scope)?;
         let right_typed = self.analyze_expr(right, scope)?;
-        let legacy_wide = crate::common::binary_operator::requires_legacy_wide(
-            left_typed.value_type.value_type(),
-        ) || crate::common::binary_operator::requires_legacy_wide(
-            right_typed.value_type.value_type(),
-        );
-        let (left_typed, right_typed) = {
-            // BITMAP / HLL columns have no scalar identity and cannot be
-            // compared with `=`, `<`, etc. Reject before the operand type
-            // is dropped to `Boolean` so the user sees a clear error.
-            let op_sym = match op {
-                BinOp::Eq => "=",
-                BinOp::Ne => "!=",
-                BinOp::Lt => "<",
-                BinOp::Le => "<=",
-                BinOp::Gt => ">",
-                BinOp::Ge => ">=",
-                BinOp::EqForNull => "<=>",
-                _ => unreachable!(),
-            };
-            check_json_comparison_domains(
-                &left_typed.value_type,
-                &right_typed.value_type,
-                op_sym,
+        // BITMAP / HLL columns have no scalar identity and cannot be
+        // compared with `=`, `<`, etc. Reject before the operand type
+        // is dropped to `Boolean` so the user sees a clear error.
+        let op_sym = match op {
+            BinOp::Eq => "=",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::EqForNull => "<=>",
+            _ => unreachable!(),
+        };
+        check_json_comparison_domains(
+            &left_typed.value_type,
+            &right_typed.value_type,
+            op_sym,
+            left.span(),
+        )?;
+        if let Some(logical) = scope
+            .logical_type_of_expr(&left_typed)
+            .filter(is_bitmap_or_hll_type)
+        {
+            return Err(AnalyzeError::invalid_argument(
+                format!(
+                    "comparison operator `{op_sym}` is not supported for BITMAP/HLL (left operand has type {logical:?})"
+                ),
                 left.span(),
-            )?;
-            if let Some(logical) = scope
-                .logical_type_of_expr(&left_typed)
-                .filter(is_bitmap_or_hll_type)
-            {
-                return Err(AnalyzeError::invalid_argument(
-                    format!(
-                        "comparison operator `{op_sym}` is not supported for BITMAP/HLL (left operand has type {logical:?})"
-                    ),
-                    left.span(),
-                ));
-            }
-            if let Some(logical) = scope
-                .logical_type_of_expr(&right_typed)
-                .filter(is_bitmap_or_hll_type)
-            {
-                return Err(AnalyzeError::invalid_argument(
-                    format!(
-                        "comparison operator `{op_sym}` is not supported for BITMAP/HLL (right operand has type {logical:?})"
-                    ),
-                    right.span(),
-                ));
-            }
-            // Ordering operators (`<`, `<=`, `>`, `>=`) are undefined on
-            // ARRAY / MAP / STRUCT values in standalone SQL. Keep equality
-            // and null-safe equality on ARRAY available, but reject
-            // ordering predicates at analysis time so join predicates fail
-            // before reaching execution.
-            let is_ordering_op = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
-            let has_temporal = left_typed.value_type.value_type().temporal().is_some()
-                || right_typed.value_type.value_type().temporal().is_some();
-            if is_ordering_op && !has_temporal {
-                let unsupported_complex_kind = |dt: &DataType| match dt {
-                    DataType::List(_) | DataType::LargeList(_) | DataType::FixedSizeList(_, _) => {
-                        Some("ARRAY")
-                    }
-                    DataType::Map(_, _) => Some("MAP"),
-                    DataType::Struct(_) => Some("STRUCT"),
-                    _ => None,
-                };
-                if let Some(kind) = unsupported_complex_kind(left_typed.value_type.data_type())
-                    .or_else(|| unsupported_complex_kind(right_typed.value_type.data_type()))
-                {
-                    return Err(AnalyzeError::invalid_argument(
-                        format!(
-                            "comparison operator `{op_sym}` does not support binary predicate operation on {kind} values"
-                        ),
-                        left.span(),
-                    ));
+            ));
+        }
+        if let Some(logical) = scope
+            .logical_type_of_expr(&right_typed)
+            .filter(is_bitmap_or_hll_type)
+        {
+            return Err(AnalyzeError::invalid_argument(
+                format!(
+                    "comparison operator `{op_sym}` is not supported for BITMAP/HLL (right operand has type {logical:?})"
+                ),
+                right.span(),
+            ));
+        }
+        // Ordering operators (`<`, `<=`, `>`, `>=`) are undefined on
+        // ARRAY / MAP / STRUCT values in standalone SQL. Keep equality
+        // and null-safe equality on ARRAY available, but reject
+        // ordering predicates at analysis time so join predicates fail
+        // before reaching execution.
+        let is_ordering_op = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+        let has_temporal = left_typed.value_type.value_type().temporal().is_some()
+            || right_typed.value_type.value_type().temporal().is_some();
+        if is_ordering_op && !has_temporal {
+            let unsupported_complex_kind = |dt: &DataType| match dt {
+                DataType::List(_) | DataType::LargeList(_) | DataType::FixedSizeList(_, _) => {
+                    Some("ARRAY")
                 }
-            }
-            // Reject comparisons between complex types whose element /
-            // entry / field layouts are fundamentally incompatible.
-            // Cases like `array<int> = [map{...}, null]` would otherwise
-            // fall through to a runtime CAST that produces a confusing
-            // error; surface a clear analyzer-level message instead.
-            if !has_temporal
-                && let Some(reason) = incompatible_complex_compare(
-                    left_typed.value_type.data_type(),
-                    right_typed.value_type.data_type(),
-                )
+                DataType::Map(_, _) => Some("MAP"),
+                DataType::Struct(_) => Some("STRUCT"),
+                _ => None,
+            };
+            if let Some(kind) = unsupported_complex_kind(left_typed.value_type.data_type())
+                .or_else(|| unsupported_complex_kind(right_typed.value_type.data_type()))
             {
-                return Err(AnalyzeError::type_mismatch(
+                return Err(AnalyzeError::invalid_argument(
                     format!(
-                        "comparison operator `{op_sym}` does not support binary predicate operation between {reason}"
+                        "comparison operator `{op_sym}` does not support binary predicate operation on {kind} values"
                     ),
                     left.span(),
                 ));
             }
-            let ordinary_composite_equality =
-                matches!(
-                    operator,
-                    OperatorFunction::Equal
-                        | OperatorFunction::NotEqual
-                        | OperatorFunction::Identical
-                        | OperatorFunction::Distinct
-                ) && [&left_typed, &right_typed].into_iter().any(|operand| {
-                    novarocks_functions::PreparedCompositeComparisonRecipe::is_composite(
-                        &operand.value_type,
-                    )
-                });
-            if ordinary_composite_equality && !legacy_wide {
-                return self.analyze_binary_operator(
-                    operator,
-                    left_typed,
-                    right_typed,
-                    left.span(),
-                );
-            }
-
-            let integer_array_equality =
-                matches!(
-                    operator,
-                    OperatorFunction::Equal | OperatorFunction::NotEqual
-                ) && [&left_typed, &right_typed].into_iter().all(|operand| {
-                    novarocks_functions::PreparedComparisonRecipe::supports_array_equality_operand(
-                        &operand.value_type,
-                    )
-                });
-            if !legacy_wide
-                && (integer_array_equality
-                    || !crate::common::binary_operator::uses_structural_comparison(
-                        left_typed.value_type.value_type(),
-                    ) && !crate::common::binary_operator::uses_structural_comparison(
-                        right_typed.value_type.value_type(),
-                    ))
-            {
-                return self.analyze_binary_operator(
-                    operator,
-                    left_typed,
-                    right_typed,
-                    left.span(),
-                );
-            }
+        }
+        // Reject comparisons between complex types whose element /
+        // entry / field layouts are fundamentally incompatible.
+        // Cases like `array<int> = [map{...}, null]` would otherwise
+        // fall through to a runtime CAST that produces a confusing
+        // error; surface a clear analyzer-level message instead.
+        if !has_temporal
+            && let Some(reason) = incompatible_complex_compare(
+                left_typed.value_type.data_type(),
+                right_typed.value_type.data_type(),
+            )
+        {
+            return Err(AnalyzeError::type_mismatch(
+                format!(
+                    "comparison operator `{op_sym}` does not support binary predicate operation between {reason}"
+                ),
+                left.span(),
+            ));
+        }
+        use crate::common::binary_operator::contains_internal_wide_type;
+        if [&left_typed, &right_typed]
+            .into_iter()
+            .any(|operand| contains_internal_wide_type(operand.value_type.value_type()))
+        {
             let common = self.require_common_trino_type(
                 &left_typed.value_type,
                 &right_typed.value_type,
                 left.span(),
             )?;
-            (
+            return bind(
                 self.coerce_common_value(left_typed, &common, left.span())?,
                 self.coerce_common_value(right_typed, &common, right.span())?,
-            )
-        };
-        let nullable = op != BinOp::EqForNull
-            && (left_typed.value_type.nullable()
-                || right_typed.value_type.nullable()
-                || compares_element_wise_with_nulls(left_typed.value_type.data_type())
-                || compares_element_wise_with_nulls(right_typed.value_type.data_type()));
-        let equality = TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left_typed),
-                op,
-                right: novarocks_parser::ast::AstBox::new(right_typed),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(
-                DataType::Boolean,
-                nullable,
-            ),
-        };
-        if operator == OperatorFunction::Distinct {
-            let value_type = equality.value_type.clone();
-            Ok(TypedExpr {
-                kind: ExprKind::UnaryOp {
-                    op: UnOp::Not,
-                    expr: novarocks_parser::ast::AstBox::new(equality),
-                },
-                value_type,
-            })
-        } else {
-            Ok(equality)
+            );
         }
+        bind(left_typed, right_typed)
     }
 
     pub(super) fn analyze_binary_operator(
@@ -1631,10 +1542,22 @@ impl<'a> super::AnalyzerContext<'a> {
     ) -> Result<TypedExpr, AnalyzeError> {
         let call = self.type_scalar_call(NodeShape::Operator(operator), vec![left, right], span)?;
         Ok(crate::common::binary_operator::typed_call(
-            operator,
             call.binding,
             call.args,
         ))
+    }
+
+    pub(super) fn analyze_subquery_equality(
+        &self,
+        left: TypedExpr,
+        right: TypedExpr,
+        span: Span,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        let operator = crate::common::binary_operator::subquery_equality(
+            left.value_type.data_type(),
+            right.value_type.data_type(),
+        );
+        self.analyze_binary_operator(operator, left, right, span)
     }
 
     /// Analyze original logical terms in source order, then balance only the
@@ -1655,8 +1578,8 @@ impl<'a> super::AnalyzerContext<'a> {
             analyzed.push(self.analyze_expr(term, scope)?);
         }
         let (bin_op, shape) = match logical.operator {
-            ast::LogicalOperator::And => (BinOp::And, NodeShape::And),
-            ast::LogicalOperator::Or => (BinOp::Or, NodeShape::Or),
+            ast::LogicalOperator::And => (crate::common::BooleanOp::And, NodeShape::And),
+            ast::LogicalOperator::Or => (crate::common::BooleanOp::Or, NodeShape::Or),
         };
         let (result_type, mut analyzed) = self.type_value_node(shape, analyzed, logical.span)?;
         while analyzed.len() > 1 {
@@ -1666,12 +1589,10 @@ impl<'a> super::AnalyzerContext<'a> {
                 if let Some(right) = operands.next() {
                     let nullable = left.value_type.nullable() || right.value_type.nullable();
                     next_level.push(TypedExpr {
-                        kind: ExprKind::BinaryOp {
+                        kind: ExprKind::BooleanConnective {
                             left: novarocks_parser::ast::AstBox::new(left),
                             op: bin_op,
                             right: novarocks_parser::ast::AstBox::new(right),
-                            decimal_overflow_policy:
-                                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
                         },
                         value_type: novarocks_type_contract::FunctionValueType::new(
                             DataType::Boolean,
@@ -1719,21 +1640,6 @@ impl<'a> super::AnalyzerContext<'a> {
         )
     }
 
-    fn coerce_window_operand(
-        &self,
-        source: TypedExpr,
-        target: &novarocks_type_contract::FunctionValueType,
-        span: Span,
-    ) -> Result<TypedExpr, AnalyzeError> {
-        if source.value_type.data_type() == &DataType::Null
-            && matches!(&source.kind, ExprKind::Literal(LiteralValue::Null))
-        {
-            let target = super::helpers::with_nullability(target.clone(), true);
-            return self.cast_to_value_type(source, target, span);
-        }
-        self.coerce_common_value(source, target, span)
-    }
-
     fn analyze_binary_op(
         &self,
         binary: &ast::BinaryExpr,
@@ -1758,129 +1664,25 @@ impl<'a> super::AnalyzerContext<'a> {
                 binary.span,
             );
         }
-        let legacy = |value: &TypedExpr| {
-            crate::common::binary_operator::requires_legacy_wide(value.value_type.value_type())
-                || matches!(
-                    value.value_type.data_type(),
-                    DataType::Date32
-                        | DataType::Date64
-                        | DataType::Timestamp(..)
-                        | DataType::Time32(_)
-                        | DataType::Time64(_)
-                        | DataType::Duration(_)
-                        | DataType::Interval(_)
-                )
-        };
-        if !legacy(&left_typed) && !legacy(&right_typed) {
-            return self.analyze_binary_operator(
-                novarocks_expression::typing::syntax_arithmetic(*op),
-                left_typed,
-                right_typed,
+        let has_internal_largeint = [&left_typed, &right_typed].into_iter().any(|operand| {
+            operand.value_type.logical_type() == novarocks_type_contract::ValueLogicalType::LargeInt
+        });
+        let (left, right) = if has_internal_largeint {
+            self.cast_operands_to_numbers(
+                cast_boolean_operand_to_number(left_typed),
+                cast_boolean_operand_to_number(right_typed),
+                arithmetic_operator_of(op),
                 binary.left_operand_span,
-            );
-        }
-
-        // A boolean is a one-bit number once it reaches arithmetic: TRUE is 1
-        // and FALSE is 0, and `x + any_match(...)` is how a lambda counts the
-        // elements that matched. Spelling that as a cast to the width a
-        // boolean is stored at keeps the frozen numeric rules below the only
-        // place that decides a result type, instead of teaching each of them
-        // a second operand kind.
-        let (left_typed, right_typed) = self.cast_operands_to_numbers(
-            cast_boolean_operand_to_number(left_typed),
-            cast_boolean_operand_to_number(right_typed),
-            arithmetic_operator_of(op),
+            )?
+        } else {
+            (left_typed, right_typed)
+        };
+        self.analyze_binary_operator(
+            novarocks_expression::typing::syntax_arithmetic(*op),
+            left,
+            right,
             binary.left_operand_span,
-        )?;
-
-        let arithmetic_type = |operator| {
-            arithmetic_result_value_type_with_op(
-                &left_typed.value_type,
-                &right_typed.value_type,
-                operator,
-            )
-            .ok_or_else(|| {
-                AnalyzeError::type_mismatch(
-                    format!(
-                        "arithmetic operator `{operator:?}` has no frozen result rule for {:?} and {:?}",
-                        left_typed.value_type.data_type(), right_typed.value_type.data_type()
-                    ),
-                    binary.left_operand_span,
-                )
-            })
-        };
-        let (bin_op, result_type) = match op {
-            // Arithmetic operators -> inferred type
-            ast::BinaryOperator::Add => {
-                let dt = arithmetic_type(ArithmeticOperator::Add)?;
-                (BinOp::Add, dt)
-            }
-            ast::BinaryOperator::Subtract => {
-                let dt = arithmetic_type(ArithmeticOperator::Subtract)?;
-                (BinOp::Sub, dt)
-            }
-            ast::BinaryOperator::Multiply => {
-                let dt = arithmetic_type(ArithmeticOperator::Multiply)?;
-                (BinOp::Mul, dt)
-            }
-            ast::BinaryOperator::Divide => {
-                let dt = arithmetic_type(ArithmeticOperator::Divide)?;
-                (BinOp::Div, dt)
-            }
-            ast::BinaryOperator::Modulo => {
-                let dt = arithmetic_type(ArithmeticOperator::Modulo)?;
-                (BinOp::Mod, dt)
-            }
-        };
-
-        if let DataType::Decimal128(precision, scale) = &result_type.data_type()
-            && *scale > *precision as i8
-        {
-            return Err(AnalyzeError::invalid_literal(
-                format!("scale {scale} is greater than max {precision}"),
-                binary.left_operand_span,
-            ));
-        }
-
-        // Arithmetic answers with NULL where it cannot answer with a number:
-        // a product or sum that overflows its declared decimal, a division or
-        // modulo by zero. Comparison and the boolean connectives have no such
-        // gap -- they are defined for every pair of values they accept -- so
-        // only they carry their operands' nullability through.
-        //
-        // Null-safe equality is the exception among comparisons: answering
-        // about null is what it is for. `NULL <=> NULL` is true and
-        // `1 <=> NULL` is false, so it is total whatever its operands admit.
-        let nullable = match bin_op {
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => true,
-            BinOp::EqForNull => false,
-            // An ordering comparison of two complex values compares their
-            // elements, and a NULL element answers NULL. `<=>` is exempt: it
-            // is defined to answer a boolean for every pair of values.
-            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                left_typed.value_type.nullable()
-                    || right_typed.value_type.nullable()
-                    || compares_element_wise_with_nulls(left_typed.value_type.data_type())
-                    || compares_element_wise_with_nulls(right_typed.value_type.data_type())
-            }
-            _ => left_typed.value_type.nullable() || right_typed.value_type.nullable(),
-        };
-        Ok(TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left_typed),
-                op: bin_op,
-                right: novarocks_parser::ast::AstBox::new(right_typed),
-                decimal_overflow_policy: if matches!(
-                    bin_op,
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
-                ) {
-                    self.sql_semantics.sql_mode().decimal_overflow_policy()
-                } else {
-                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull
-                },
-            },
-            value_type: super::helpers::with_nullability(result_type, nullable),
-        })
+        )
     }
 
     fn analyze_temporal_operator(
@@ -2038,18 +1840,14 @@ impl<'a> super::AnalyzerContext<'a> {
 
         let mut ieee_float_equality = false;
         if let Some(value) = operand_typed.take() {
-            use crate::common::binary_operator::requires_legacy_wide;
-
-            let mut legacy_wide = requires_legacy_wide(value.value_type.value_type());
             let mut common = value.value_type.clone();
             for (label, _) in &when_then {
                 self.check_control()?;
-                legacy_wide |= requires_legacy_wide(label.value_type.value_type());
                 check_json_comparison_domains(&common, &label.value_type, "=", span)?;
                 common = self.require_common_trino_type(&common, &label.value_type, span)?;
             }
-            ieee_float_equality = !legacy_wide
-                && common.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
+            ieee_float_equality = common.logical_type()
+                == novarocks_type_contract::ValueLogicalType::Physical
                 && matches!(common.data_type(), DataType::Float32 | DataType::Float64);
 
             let cast = |input: TypedExpr| {
@@ -2066,9 +1864,7 @@ impl<'a> super::AnalyzerContext<'a> {
             for (label, result) in when_then {
                 self.check_control()?;
                 let label = cast(label)?;
-                if PreparedCompositeComparisonRecipe::is_composite(&value.value_type) {
-                    self.prepare_composite_equality(&value.value_type, &label.value_type, span)?;
-                }
+                self.bind_simple_case_match(&value, &label, span)?;
                 coerced_when_then.push((label, result));
             }
             operand_typed = Some(value);
@@ -2177,7 +1973,7 @@ impl<'a> super::AnalyzerContext<'a> {
         if scope.inside_lambda()
             && (func.window.is_some()
                 || original_name == "grouping"
-                || is_window_only_function(&original_name)
+                || self.function_catalog.contains_window(&original_name)
                 || is_aggregate_function(self.function_catalog, &original_name)
                 || analyzer_aggregate_alias(&original_name).is_some())
         {
@@ -2417,19 +2213,30 @@ impl<'a> super::AnalyzerContext<'a> {
         if effective_arg_exprs
             .iter()
             .any(|argument| matches!(argument, ast::Expr::Lambda(_)))
-            && !is_window_only_function(&name)
+            && !self.function_catalog.contains_window(&name)
             && !is_aggregate_function(self.function_catalog, &name)
         {
-            if crate::functions::builtin_disposition(&name).is_none()
-                && !self
-                    .function_catalog
-                    .recognizes_scalar_name(&name, &[], self.control)
-                    .map_err(AnalyzeError::function_resolution)?
-            {
-                return Err(AnalyzeError::unknown_function(
-                    format!("Unknown function: {name}"),
-                    func.span,
-                ));
+            let known_scalar = self
+                .function_catalog
+                .recognizes_scalar_name(&name, &[], self.control)
+                .map_err(AnalyzeError::function_resolution)?;
+            if !known_scalar {
+                if let Some(overload) =
+                    novarocks_functions::builtin::collection_lambda::unavailable_overload(&name)
+                {
+                    return Err(AnalyzeError::function_binding(
+                        novarocks_functions::FunctionBindingError::UnavailableImplementation(
+                            overload,
+                        ),
+                    )
+                    .at_type_mismatch(func.span));
+                }
+                if crate::functions::builtin_disposition(&name).is_none() {
+                    return Err(AnalyzeError::unknown_function(
+                        format!("Unknown function: {name}"),
+                        func.span,
+                    ));
+                }
             }
             let [collection, ast::Expr::Lambda(lambda)] = effective_arg_exprs else {
                 return Err(AnalyzeError::unknown_function(
@@ -2635,38 +2442,30 @@ impl<'a> super::AnalyzerContext<'a> {
 
         // Check for window function: func(...) OVER (...)
         if let Some(window_type) = func.window {
-            let window_only = is_window_only_function(&name);
+            let window_only = self.function_catalog.contains_window(&name);
             let aggregate_binding = if window_only {
                 None
             } else {
                 if !self.function_catalog.contains_aggregate(&name) {
-                    // Legacy declarations are type-inspection facts, not installed selected bindings.
-                    // A custom contribution of the same name is resolved by its own catalog identity.
-                    if scalar_signature_is_unknown(
-                        self.function_catalog,
-                        &name,
-                        &arg_types,
-                        self.control,
-                    )? && matches!(
-                        crate::functions::builtin_disposition(&name),
-                        Some(
-                            crate::functions::BuiltinDisposition::Unavailable
-                                | crate::functions::BuiltinDisposition::LoweredOnly
-                        )
-                    ) {
-                        return Err(AnalyzeError::unsupported_expression(
-                            format!(
-                                "builtin function `{name}` has no admitted selected scalar implementation"
-                            ),
-                            func.span,
-                        ));
-                    }
-                    if scalar_function_is_unknown(
-                        self.function_catalog,
-                        &name,
-                        &arg_types,
-                        self.control,
-                    )? {
+                    let known_scalar = self
+                        .function_catalog
+                        .recognizes_scalar_name(&name, &arg_types, self.control)
+                        .map_err(AnalyzeError::function_resolution)?;
+                    if !known_scalar {
+                        if matches!(
+                            crate::functions::builtin_disposition(&name),
+                            Some(
+                                crate::functions::BuiltinDisposition::Unavailable
+                                    | crate::functions::BuiltinDisposition::LoweredOnly
+                            )
+                        ) {
+                            return Err(AnalyzeError::unsupported_expression(
+                                format!(
+                                    "builtin function `{name}` has no admitted selected scalar implementation"
+                                ),
+                                func.span,
+                            ));
+                        }
                         return Err(AnalyzeError::unknown_function(
                             format!("Unknown function: {name}"),
                             func.span,
@@ -2710,22 +2509,6 @@ impl<'a> super::AnalyzerContext<'a> {
                         ));
                     }
                 }
-                if let [value, _, default] = args_typed.as_mut_slice() {
-                    let common = self.require_common_trino_type(
-                        &value.value_type,
-                        &default.value_type,
-                        func.span,
-                    )?;
-                    *value = self.coerce_window_operand(value.clone(), &common, func.span)?;
-                    *default = self.coerce_window_operand(default.clone(), &common, func.span)?;
-                }
-                if let Some(offset) = args_typed.get_mut(1) {
-                    let bigint = novarocks_type_contract::FunctionValueType::new(
-                        DataType::Int64,
-                        offset.value_type.nullable(),
-                    );
-                    *offset = self.coerce_window_operand(offset.clone(), &bigint, func.span)?;
-                }
             }
             let (partition_by, order_by, window_frame) =
                 self.analyze_window_spec(window_type, scope)?;
@@ -2754,7 +2537,8 @@ impl<'a> super::AnalyzerContext<'a> {
                     .iter()
                     .map(|target| match target {
                         novarocks_functions::FunctionArgumentType::Value(value) => Some(value),
-                        novarocks_functions::FunctionArgumentType::Lambda { .. } => None,
+                        novarocks_functions::FunctionArgumentType::Lambda { .. }
+                        | novarocks_functions::FunctionArgumentType::CandidateGroup { .. } => None,
                     }),
             )?;
             if window_only {
@@ -2799,13 +2583,10 @@ impl<'a> super::AnalyzerContext<'a> {
                 original_arguments[0].span(),
             )?;
             args_typed.insert(0, condition);
-            arg_types[0] = DataType::Boolean;
         }
 
-        let mut bound_scalar = None;
-        let mut bound_aggregate = None;
         if is_aggregate_function(self.function_catalog, &name) {
-            bound_aggregate = Some(resolve_aggregate_function_call_with_order(
+            let signature = resolve_aggregate_function_call_with_order(
                 &self.binding_finalizer(),
                 &name,
                 is_distinct,
@@ -2814,141 +2595,9 @@ impl<'a> super::AnalyzerContext<'a> {
                 self.constant_policy,
                 self.purpose,
                 AggregateCallSite::Group(func.span),
-            )?);
-        } else {
-            if matches!(name.as_str(), "variant_get" | "try_variant_get") {
-                if !(2..=3).contains(&args_typed.len()) {
-                    return Err(AnalyzeError::invalid_argument(
-                        format!("{name} expects 2 or 3 arguments, got {}", args_typed.len()),
-                        func.span,
-                    ));
-                }
-                if !matches!(
-                    args_typed[1].kind,
-                    ExprKind::Literal(LiteralValue::String(_))
-                ) {
-                    return Err(AnalyzeError::invalid_argument(
-                        format!("{name} path argument must be a string literal"),
-                        func.span,
-                    ));
-                }
-                if args_typed.len() == 3
-                    && !matches!(
-                        args_typed[2].kind,
-                        ExprKind::Literal(LiteralValue::String(_))
-                    )
-                {
-                    return Err(AnalyzeError::invalid_argument(
-                        format!("{name} type argument must be a string literal"),
-                        func.span,
-                    ));
-                }
-            }
-            validate_scalar_function_call_typed(&name, &args_typed)
-                .map_err(|message| AnalyzeError::type_mismatch(message, func.span))?;
-            let route = scalar_typing_route(&name);
-            let unknown = match route {
-                ScalarTypingRoute::Shared => !self
-                    .function_catalog
-                    .recognizes_scalar_name(&name, &arg_types, self.control)
-                    .map_err(AnalyzeError::function_resolution)?,
-                ScalarTypingRoute::Legacy => scalar_signature_is_unknown(
-                    self.function_catalog,
-                    &name,
-                    &arg_types,
-                    self.control,
-                )?,
-            };
-            // Legacy declarations are type-inspection facts, not installed selected bindings.
-            // A custom contribution of the same name is resolved by its own catalog identity.
-            if unknown && !matches!(name.as_str(), "format" | "$overlay") {
-                if matches!(
-                    crate::functions::builtin_disposition(&name),
-                    Some(
-                        crate::functions::BuiltinDisposition::Unavailable
-                            | crate::functions::BuiltinDisposition::LoweredOnly
-                    )
-                ) {
-                    return Err(AnalyzeError::unsupported_expression(
-                        format!(
-                            "builtin function `{name}` has no admitted selected scalar implementation"
-                        ),
-                        func.span,
-                    ));
-                }
-                if legacy_scalar_return_type_with_catalog(
-                    self.function_catalog,
-                    &name,
-                    &arg_types,
-                    self.control,
-                )?
-                .is_none()
-                {
-                    return Err(AnalyzeError::unknown_function(
-                        format!("Unknown function: {name}"),
-                        func.span,
-                    ));
-                }
-            }
-            let ordinals = match route {
-                ScalarTypingRoute::Shared => None,
-                ScalarTypingRoute::Legacy => self.described_arguments(&args_typed),
-            };
-            let bound = match route {
-                ScalarTypingRoute::Shared => {
-                    let shape = if func.original.is_none() && name == "coalesce" {
-                        NodeShape::Coalesce
-                    } else {
-                        NodeShape::CatalogCall {
-                            name: &name,
-                            expected_result: None,
-                        }
-                    };
-                    self.type_scalar_call_at_arguments(
-                        shape,
-                        args_typed,
-                        effective_arg_exprs,
-                        func.span,
-                    )?
-                }
-                ScalarTypingRoute::Legacy => bind_legacy_scalar_call(
-                    &self.binding_finalizer(),
-                    &name,
-                    args_typed,
-                    func.span,
-                    self.constant_policy,
-                )
-                .map_err(|error| error.at_type_mismatch(func.span))?,
-            };
-            self.observe_argument_types(
-                ordinals,
-                bound.args.iter().map(|argument| Some(&argument.value_type)),
             )?;
-            // This overload is also exposed by Trino's named array concat call.
-            if bound.binding.function_id.as_str() == "builtin.scalar/concat/v1"
-                && bound.binding.logical_argument_count > 127
-            {
-                return Err(AnalyzeError::too_many_arguments(
-                    "Too many arguments for function call concat()",
-                    func.span,
-                ));
-            }
-            arg_types = bound
-                .args
-                .iter()
-                .map(|arg| arg.value_type.data_type().clone())
-                .collect();
-            args_typed = bound.args;
-            bound_scalar = Some(bound.binding);
-        }
-
-        if is_aggregate_function(self.function_catalog, &name) {
-            // Aggregate function
-            let signature = self.with_aggregate_state_source(
-                bound_aggregate.expect("catalog-classified aggregate must be resolved"),
-                is_distinct,
-                &func_order_by,
-            )?;
+            let signature =
+                self.with_aggregate_state_source(signature, is_distinct, &func_order_by)?;
             self.observe_argument_types(
                 self.described_arguments(&args_typed),
                 signature
@@ -2957,11 +2606,12 @@ impl<'a> super::AnalyzerContext<'a> {
                     .iter()
                     .map(|target| match target {
                         novarocks_functions::FunctionArgumentType::Value(value) => Some(value),
-                        novarocks_functions::FunctionArgumentType::Lambda { .. } => None,
+                        novarocks_functions::FunctionArgumentType::Lambda { .. }
+                        | novarocks_functions::FunctionArgumentType::CandidateGroup { .. } => None,
                     }),
             )?;
             let value_type = crate::functions::aggregate_result_type(&signature).clone();
-            Ok(TypedExpr {
+            return Ok(TypedExpr {
                 kind: ExprKind::AggregateCall {
                     occurrence: crate::analysis::AggregateOccurrence::new(),
                     filter: None,
@@ -2972,87 +2622,55 @@ impl<'a> super::AnalyzerContext<'a> {
                     resolved: signature,
                 },
                 value_type,
-            })
-        } else {
-            // Scalar function
-            let mut return_type = match bound_scalar.as_ref() {
-                Some(binding) => match &binding.selected.result_type {
-                    novarocks_functions::FunctionResultType::Scalar(result) => {
-                        result.data_type().clone()
-                    }
-                    novarocks_functions::FunctionResultType::Relation(_) => {
-                        unreachable!("scalar function cannot have a relation result")
-                    }
-                },
-                None => infer_scalar_return_type_with_catalog(
-                    self.function_catalog,
-                    &name,
-                    &arg_types,
-                    self.control,
-                )?,
-            };
-            // variant_get / try_variant_get: the path argument and optional
-            // 3rd result-type argument are string literals (Spark-aligned).
-            // Surface the type argument as the expression's static type;
-            // reject non-literal arguments up front.
-            if matches!(name.as_str(), "variant_get" | "try_variant_get") {
-                if !(2..=3).contains(&args_typed.len()) {
-                    return Err(AnalyzeError::invalid_argument(
-                        format!("{name} expects 2 or 3 arguments, got {}", args_typed.len()),
-                        func.span,
-                    ));
-                }
-                match &args_typed[1].kind {
-                    ExprKind::Literal(LiteralValue::String(_)) => {}
-                    _ => {
-                        return Err(AnalyzeError::invalid_argument(
-                            format!("{name} path argument must be a string literal"),
-                            func.span,
-                        ));
-                    }
-                }
-                if args_typed.len() == 3 {
-                    match &args_typed[2].kind {
-                        ExprKind::Literal(LiteralValue::String(t)) => {
-                            return_type =
-                                novarocks_types::value::variant::variant_get_target_type(t)
-                                    .map_err(|message| {
-                                        AnalyzeError::invalid_literal_source(message, func.span)
-                                    })?;
-                        }
-                        _ => {
-                            return Err(AnalyzeError::invalid_argument(
-                                format!("{name} type argument must be a string literal"),
-                                func.span,
-                            ));
-                        }
-                    }
-                }
-            }
-            let binding = bound_scalar.expect("non-macro scalar function must be bound");
-            let bound_result = match &binding.selected.result_type {
-                novarocks_functions::FunctionResultType::Scalar(result) => result,
-                novarocks_functions::FunctionResultType::Relation(_) => {
-                    unreachable!("scalar function cannot have a relation result")
-                }
-            };
-            assert_eq!(
-                bound_result.data_type(),
-                &return_type,
-                "analyzer result type must match the exact scalar binding"
-            );
-            let value_type = bound_result.clone();
-            Ok(TypedExpr {
-                kind: ExprKind::FunctionCall {
-                    volatility: self.function_catalog.volatility(&name),
-                    name,
-                    args: (args_typed).into(),
-                    distinct: is_distinct,
-                    binding,
-                },
-                value_type,
-            })
+            });
         }
+
+        let shape = if func.original.is_none() && name == "coalesce" {
+            NodeShape::Coalesce
+        } else {
+            NodeShape::CatalogCall {
+                name: &name,
+                expected_result: None,
+            }
+        };
+        let bound = self
+            .type_scalar_call_at_arguments(shape, args_typed, effective_arg_exprs, func.span)
+            .map_err(|error| {
+                if error.kind() == AnalyzeErrorKind::UnknownFunction
+                    && matches!(
+                        crate::functions::builtin_disposition(&name),
+                        Some(
+                            crate::functions::BuiltinDisposition::Unavailable
+                                | crate::functions::BuiltinDisposition::LoweredOnly
+                        )
+                    )
+                {
+                    AnalyzeError::unsupported_expression(
+                        format!("builtin function `{name}` has no admitted selected scalar implementation"),
+                        func.span,
+                    )
+                } else {
+                    error
+                }
+            })?;
+        if bound.binding.function_id.as_str() == "builtin.scalar/concat/v1"
+            && bound.binding.logical_argument_count > 127
+        {
+            return Err(AnalyzeError::too_many_arguments(
+                "Too many arguments for function call concat()",
+                func.span,
+            ));
+        }
+        Ok(TypedExpr {
+            value_type: bound.value_type().clone(),
+            kind: ExprKind::FunctionCall {
+                volatility: bound.binding.semantics.volatility,
+                name,
+                args: bound.args.into(),
+                distinct: is_distinct,
+                binding: bound.binding,
+            },
+        })
     }
 
     fn analyze_collection_lambda(
@@ -3622,26 +3240,6 @@ impl super::AnalyzerContext<'_> {
     }
 }
 
-/// True when a value of this type can hold a NULL inside it.
-///
-/// Comparing two complex values compares their elements, so a NULL element
-/// makes the whole comparison NULL even though neither operand is NULL --
-/// `[1, NULL] = [1, 2]` answers NULL. The type is what says a NULL element is
-/// possible, so it is what the comparison's nullability has to read.
-fn compares_element_wise_with_nulls(data_type: &DataType) -> bool {
-    let field_admits_null = |field: &arrow::datatypes::FieldRef| {
-        field.is_nullable() || compares_element_wise_with_nulls(field.data_type())
-    };
-    match data_type {
-        DataType::List(field)
-        | DataType::LargeList(field)
-        | DataType::FixedSizeList(field, _)
-        | DataType::Map(field, _) => field_admits_null(field),
-        DataType::Struct(fields) => fields.iter().any(field_admits_null),
-        _ => false,
-    }
-}
-
 // Literal classification chooses a type; actual parsing remains an ordinary CAST.
 pub(super) fn cast_null_preserving_target_type(
     expr: TypedExpr,
@@ -3670,6 +3268,7 @@ pub(super) fn cast_null_preserving_target_type(
 pub(super) struct BoundScalarCall {
     pub(super) args: Vec<TypedExpr>,
     pub(super) binding: crate::binding::SqlFunctionBinding,
+    pub(super) operand_order: novarocks_expression::typing::CallOperandOrder,
 }
 
 impl BoundScalarCall {
@@ -3797,6 +3396,9 @@ pub(super) fn resolved_scalar_call_at(
             {
                 Ok(argument)
             }
+            novarocks_functions::FunctionArgumentType::CandidateGroup { .. } => Err(
+                AnalyzeError::internal("ordinary syntax selected a grouped IN argument"),
+            ),
             novarocks_functions::FunctionArgumentType::Lambda { .. } => {
                 Err(AnalyzeError::type_mismatch(
                     format!("function `{name}` selected a lambda target for a value argument"),
@@ -4130,7 +3732,11 @@ fn rebound_call_matches_observed(
                         return Ok(false);
                     }
                 }
-                (novarocks_functions::FunctionArgumentType::Lambda { .. }, _) => return Ok(false),
+                (
+                    novarocks_functions::FunctionArgumentType::Lambda { .. }
+                    | novarocks_functions::FunctionArgumentType::CandidateGroup { .. },
+                    _,
+                ) => return Ok(false),
             }
         }
         Ok(true)
@@ -4170,36 +3776,35 @@ fn bind_window_call(
 ) -> Result<(Vec<TypedExpr>, crate::binding::SqlFunctionBinding), AnalyzeError> {
     let function_catalog = finalizer.catalog;
     let control = finalizer.control;
-    let resolve = |args: &[TypedExpr]| {
-        let arguments = args
-            .iter()
+    let make_arguments = |args: &[TypedExpr]| {
+        args.iter()
             .map(|argument| crate::analysis::function_argument(argument, constant_policy, control))
             .collect::<Result<Vec<_>, _>>()
-            .map_err(AnalyzeError::function_binding)?;
-        function_catalog
-            .resolve_window_binding(name, &arguments, control)
-            .map_err(|error| {
-                if let novarocks_functions::FunctionBindingError::Control(error) = error {
-                    return AnalyzeError::control(error);
-                }
-                if matches!(
-                    error,
-                    novarocks_functions::FunctionBindingError::UnavailableImplementation(_)
-                ) {
-                    return AnalyzeError::function_binding(error).at_type_mismatch(span);
-                }
-                AnalyzeError::type_mismatch(
-                    format!(
-                        "cannot bind window function `{name}` for argument types {:?}: {error}",
-                        args.iter()
-                            .map(|argument| argument.value_type.data_type().clone())
-                            .collect::<Vec<_>>()
-                    ),
-                    span,
-                )
-            })
+            .map_err(AnalyzeError::function_binding)
     };
-    let binding = resolve(&args)?;
+    let arguments = make_arguments(&args)?;
+    let binding = function_catalog
+        .resolve_window_binding(name, &arguments, control)
+        .map_err(|error| {
+            if let novarocks_functions::FunctionBindingError::Control(error) = error {
+                return AnalyzeError::control(error);
+            }
+            if matches!(
+                error,
+                novarocks_functions::FunctionBindingError::UnavailableImplementation(_)
+            ) {
+                return AnalyzeError::function_binding(error).at_type_mismatch(span);
+            }
+            AnalyzeError::type_mismatch(
+                format!(
+                    "cannot bind window function `{name}` for argument types {:?}: {error}",
+                    args.iter()
+                        .map(|argument| argument.value_type.data_type().clone())
+                        .collect::<Vec<_>>()
+                ),
+                span,
+            )
+        })?;
     if !selected_call_shape_matches_observed(
         &binding,
         args.len(),
@@ -4211,13 +3816,39 @@ fn bind_window_call(
             span,
         ));
     }
+    let preserves_original_offset_source = matches!(
+        binding.function_id.as_str(),
+        "builtin.window/lead/v1" | "builtin.window/lag/v1"
+    );
     let args = args
         .into_iter()
         .zip(binding.selected.argument_types.iter())
         .map(|(arg, target)| match target {
+            novarocks_functions::FunctionArgumentType::Value(value)
+                if preserves_original_offset_source
+                    && arg.value_type.data_type() != value.data_type()
+                    && crate::optimizer::scalar_expr::lossless_signed_widening(
+                        &arg.value_type,
+                        value,
+                    ) =>
+            {
+                // Window declarations retain the original value, including the
+                // width at which a nested integer operation can fail.
+                super::value_conversion::cast_with_trino_mode(
+                    arg,
+                    value.clone(),
+                    novarocks_type_contract::TrinoCastMode::Implicit,
+                    span,
+                    finalizer,
+                    constant_policy,
+                )
+            }
             novarocks_functions::FunctionArgumentType::Value(value) => {
                 coerce_selected_function_argument(finalizer, arg, value, constant_policy, span)
             }
+            novarocks_functions::FunctionArgumentType::CandidateGroup { .. } => Err(
+                AnalyzeError::internal("ordinary syntax selected a grouped IN argument"),
+            ),
             novarocks_functions::FunctionArgumentType::Lambda { .. } => {
                 Err(AnalyzeError::type_mismatch(
                     format!(
@@ -4228,7 +3859,10 @@ fn bind_window_call(
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let exact = resolve(&args)?;
+    let arguments = make_arguments(&args)?;
+    let exact = function_catalog
+        .finish_window_binding(&binding, &arguments, control)
+        .map_err(|error| AnalyzeError::function_binding(error).at_type_mismatch(span))?;
     if !rebound_call_matches_observed(&binding, &exact, &args, control)? {
         return Err(AnalyzeError::type_mismatch(
             format!("window function `{name}` changed selected identity after argument coercion"),
@@ -4249,114 +3883,17 @@ pub(super) fn bind_scalar_function_call_with_catalog(
 ) -> Result<BoundScalarCall, AnalyzeError> {
     let finalizer =
         super::BindingFinalizer::ordinary(function_catalog, decimal_overflow_policy, control);
-    bind_legacy_scalar_call(
+    super::expression_typing::type_scalar_call_with_finalizer(
         &finalizer,
-        name,
+        NodeShape::CatalogCall {
+            name,
+            expected_result: None,
+        },
         args,
+        &[],
+        constant_policy,
         novarocks_parser::SYNTHETIC,
-        constant_policy,
     )
-}
-
-fn bind_legacy_scalar_call(
-    finalizer: &super::BindingFinalizer<'_>,
-    name: &str,
-    args: Vec<TypedExpr>,
-    span: Span,
-    constant_policy: novarocks_functions::ConstantValidation,
-) -> Result<BoundScalarCall, AnalyzeError> {
-    let function_catalog = finalizer.catalog;
-    let control = finalizer.control;
-    let arg_types = args
-        .iter()
-        .map(|arg| arg.value_type.data_type().clone())
-        .collect::<Vec<_>>();
-
-    match select_scalar_binding_with_catalog(
-        function_catalog,
-        name,
-        &args,
-        constant_policy,
-        control,
-    ) {
-        Ok(binding) => {
-            if !selected_call_shape_matches_observed(
-                &binding,
-                args.len(),
-                novarocks_functions::FunctionKind::Scalar,
-                control,
-            )? {
-                return Err(AnalyzeError::internal(format!(
-                    "function `{name}` selected an invalid call shape"
-                )));
-            }
-
-            let args = args
-                .into_iter()
-                .zip(binding.selected.argument_types.iter())
-                .map(|(arg, target)| match target {
-                    novarocks_functions::FunctionArgumentType::Value(_)
-                        if matches!(arg.kind, ExprKind::LambdaFunction { .. }) =>
-                    {
-                        Err(AnalyzeError::internal(format!(
-                            "function `{name}` selected a value target for a lambda argument"
-                        )))
-                    }
-                    novarocks_functions::FunctionArgumentType::Value(value) => {
-                        coerce_selected_function_argument(
-                            finalizer,
-                            arg,
-                            value,
-                            constant_policy,
-                            span,
-                        )
-                    }
-                    novarocks_functions::FunctionArgumentType::Lambda { .. }
-                        if matches!(arg.kind, ExprKind::LambdaFunction { .. }) =>
-                    {
-                        Ok(arg)
-                    }
-                    novarocks_functions::FunctionArgumentType::Lambda { .. } => {
-                        Err(AnalyzeError::internal(format!(
-                            "function `{name}` selected a lambda target for a value argument"
-                        )))
-                    }
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            validate_scalar_function_call_typed(name, &args).map_err(AnalyzeError::internal)?;
-            let exact = finish_selected_scalar_call(
-                function_catalog,
-                &binding,
-                &args,
-                constant_policy,
-                control,
-            )?;
-            if !rebound_call_matches_observed(&binding, &exact, &args, control)? {
-                return Err(AnalyzeError::internal(format!(
-                    "function `{name}` lost the exact selected argument declaration"
-                )));
-            }
-            Ok(BoundScalarCall {
-                args,
-                binding: finalizer.finish(exact, name, span)?,
-            })
-        }
-        Err(error)
-            if error.control_error().is_some()
-                || error.source_failure().is_some()
-                || matches!(
-                    error.kind(),
-                    crate::analyze_error::AnalyzeErrorKind::UnavailableImplementation
-                        | crate::analyze_error::AnalyzeErrorKind::UnknownFunction
-                        | crate::analyze_error::AnalyzeErrorKind::AmbiguousFunctionCall
-                ) =>
-        {
-            Err(error)
-        }
-        Err(error) => Err(AnalyzeError::internal(format!(
-            "cannot bind scalar function `{name}` for argument types {arg_types:?}: {error}"
-        ))),
-    }
 }
 
 #[cfg(test)]
@@ -4818,8 +4355,12 @@ mod tests {
 
     #[test]
     fn logical_terms_balance_only_typed_ir_and_keep_source_order_and_nullable_bounds() {
-        fn leaves<'a>(expression: &'a TypedExpr, op: BinOp, out: &mut Vec<&'a TypedExpr>) -> usize {
-            if let ExprKind::BinaryOp {
+        fn leaves<'a>(
+            expression: &'a TypedExpr,
+            op: crate::common::BooleanOp,
+            out: &mut Vec<&'a TypedExpr>,
+        ) -> usize {
+            if let ExprKind::BooleanConnective {
                 left,
                 right,
                 op: actual,
@@ -4832,7 +4373,10 @@ mod tests {
             out.push(expression);
             0
         }
-        for (keyword, op) in [("AND", BinOp::And), ("OR", BinOp::Or)] {
+        for (keyword, op) in [
+            ("AND", crate::common::BooleanOp::And),
+            ("OR", crate::common::BooleanOp::Or),
+        ] {
             let sql = format!(
                 "SELECT 1 = 10 {keyword} 2 = 20 {keyword} 3 = 30 {keyword} 4 = 40 {keyword} 5 = 50"
             );
@@ -4906,7 +4450,7 @@ mod tests {
             .collect();
         let mixed = ctx.analyze_expr(expression, &scope).unwrap();
         let mut terms = Vec::new();
-        leaves(&mixed, BinOp::And, &mut terms);
+        leaves(&mixed, crate::common::BooleanOp::And, &mut terms);
         assert_eq!(terms.len(), expected.len());
         for (actual, expected) in terms.iter().zip(&expected) {
             assert_eq!(actual.value_type, expected.value_type);
@@ -4925,19 +4469,14 @@ mod tests {
             novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true)
         );
         assert_eq!(inner.value_type, terms[1].value_type);
-        let ExprKind::BinaryOp {
+        let ExprKind::BooleanConnective {
             left,
             right,
-            op: BinOp::Or,
-            decimal_overflow_policy,
+            op: crate::common::BooleanOp::Or,
         } = &inner.kind
         else {
             panic!("the nested disjunction remains one source term")
         };
-        assert_eq!(
-            *decimal_overflow_policy,
-            novarocks_type_contract::DecimalOverflowPolicy::OutputNull
-        );
         assert!(matches!(
             left.kind,
             ExprKind::Literal(LiteralValue::Bool(false))
@@ -5190,10 +4729,10 @@ mod tests {
                 "{profile}: {sql}"
             );
             let boolean = &select.projection[0].expr;
-            let ExprKind::BinaryOp {
+            let ExprKind::BooleanConnective {
                 left,
                 right,
-                op: BinOp::Or,
+                op: crate::common::BooleanOp::Or,
                 ..
             } = &boolean.kind
             else {
@@ -5396,10 +4935,10 @@ mod tests {
             FunctionValueType::new(DataType::Boolean, false)
         );
         let boolean = &actual;
-        let ExprKind::BinaryOp {
+        let ExprKind::BooleanConnective {
             left,
             right,
-            op: BinOp::Or,
+            op: crate::common::BooleanOp::Or,
             ..
         } = &boolean.kind
         else {
@@ -6734,7 +6273,7 @@ mod tests {
 
     #[test]
     fn arithmetic_preserves_authored_largeint_and_nullable_null_lifts() {
-        use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
+        use novarocks_type_contract::{FunctionValueType, OperatorFunction, ValueLogicalType};
         let catalog = UnaryInputCatalog {
             key_type: DataType::FixedSizeBinary(16),
             nullable: false,
@@ -6759,8 +6298,10 @@ mod tests {
             )
             .unwrap();
             assert_eq!(expression.value_type, expected, "{sql}");
-            let ExprKind::BinaryOp { left, right, .. } = expression.kind else {
-                panic!("expected exact arithmetic");
+            let Some((OperatorFunction::Add, [left, right])) =
+                crate::common::binary_operator::typed_operands(&expression)
+            else {
+                panic!("expected exact selected arithmetic");
             };
             let operand = if matches!(left.kind, ExprKind::ColumnRef { .. }) {
                 left
@@ -6798,14 +6339,10 @@ mod tests {
         scope.add_column(None, "k", required_largeint.clone());
         let typed = context.analyze_expr(&column.expression, &scope).unwrap();
         assert_eq!(typed.value_type, expected);
-        let ExprKind::BinaryOp {
-            left,
-            op: BinOp::Add,
-            right,
-            ..
-        } = typed.kind
+        let Some((OperatorFunction::Add, [left, right])) =
+            crate::common::binary_operator::typed_operands(&typed)
         else {
-            panic!("expected exact signed addition");
+            panic!("expected exact selected addition");
         };
         assert!(matches!(left.kind, ExprKind::ColumnRef { .. }));
         assert_eq!(left.value_type, required_largeint);
@@ -6826,12 +6363,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(expression.value_type, expected);
-        let ExprKind::BinaryOp { left, right, .. } = expression.kind else {
-            panic!("expected exact arithmetic");
+        let Some((OperatorFunction::Add, [left, right])) =
+            crate::common::binary_operator::typed_operands(&expression)
+        else {
+            panic!("expected exact selected arithmetic");
         };
         assert!(matches!(right.kind, ExprKind::ColumnRef { .. }));
-        let left = left.into_inner();
-        let ExprKind::FunctionCall { binding, args, .. } = left.kind else {
+        let ExprKind::FunctionCall { binding, args, .. } = &left.kind else {
             panic!("nonliteral NULL must invoke its exact lift owner");
         };
         assert_eq!(
@@ -6860,13 +6398,36 @@ mod tests {
         {
             return vec![left, right];
         }
+        if let Some((probe, candidates)) = crate::common::binary_operator::typed_in_list(expression)
+        {
+            return std::iter::once(probe).chain(candidates).collect();
+        }
+        let (initializer, body) = match &expression.kind {
+            ExprKind::Let {
+                initializer, body, ..
+            } => (Some(initializer.as_ref()), body.as_ref()),
+            _ => (None, expression),
+        };
+        if let ExprKind::BooleanConnective {
+            left,
+            op: crate::common::BooleanOp::ExpandedConjunction,
+            right,
+            ..
+        } = &body.kind
+        {
+            let Some((BinOp::Le, [low, probe])) =
+                crate::common::binary_operator::typed_comparison(left)
+            else {
+                panic!("expected the original lower comparison");
+            };
+            let Some((BinOp::Le, [_, high])) =
+                crate::common::binary_operator::typed_comparison(right)
+            else {
+                panic!("expected the original upper comparison");
+            };
+            return vec![initializer.unwrap_or(probe), low, high];
+        }
         match &expression.kind {
-            ExprKind::InList { expr, list, .. } => {
-                std::iter::once(expr.as_ref()).chain(list.iter()).collect()
-            }
-            ExprKind::Between {
-                expr, low, high, ..
-            } => vec![expr, low, high],
             ExprKind::Case {
                 operand: Some(operand),
                 when_then,
@@ -9373,9 +8934,12 @@ mod tests {
                 let sql = format!("select {left} {op} {right} from unary_input");
                 let expr = analyze(&sql).unwrap();
                 assert_eq!(expr.value_type.data_type(), &DataType::Decimal256(55, 15));
-                let ExprKind::BinaryOp { left, right, .. } = expr.kind else {
-                    panic!("expected frozen arithmetic");
+                let Some((operator, [left, right])) =
+                    crate::common::binary_operator::typed_operands(&expr)
+                else {
+                    panic!("expected selected arithmetic");
                 };
+                assert_eq!(operator.sql(), op);
                 let (source, decimal) = if reverse {
                     (left, right)
                 } else {
@@ -9411,7 +8975,9 @@ mod tests {
                 "{sql}"
             );
             assert!(
-                error.message().contains("no frozen result rule"),
+                error.message().starts_with("operator ")
+                    && error.message().contains("does not accept")
+                    && error.message().contains("FixedSizeBinary(16)"),
                 "{sql}: {error}"
             );
         }
@@ -9674,22 +9240,7 @@ mod tests {
                 panic!("SELECT")
             };
             let output = &select.projection[0].expr;
-            let coerced = match &output.kind {
-                ExprKind::FunctionCall { binding, args, .. }
-                    if binding.function_id
-                        == novarocks_type_contract::OperatorFunction::Equal.function_id() =>
-                {
-                    &args[0]
-                }
-                ExprKind::InList { expr: left, .. } | ExprKind::Between { expr: left, .. } => {
-                    left.as_ref()
-                }
-                ExprKind::Case {
-                    operand: Some(left),
-                    ..
-                } => left.as_ref(),
-                other => panic!("actual common-type consumer: {other:?}"),
-            };
+            let coerced = comparison_operands(output)[0];
             if !matches!(output.kind, ExprKind::Case { .. }) {
                 assert!(!output.value_type.nullable(), "{sql}");
             }
@@ -9747,7 +9298,7 @@ mod tests {
         let QueryBody::Select(select) = &query.body else {
             panic!("SELECT")
         };
-        let Some((BinOp::Gt, [_, right])) =
+        let Some((BinOp::Lt, [right, _])) =
             crate::common::binary_operator::typed_comparison(&select.projection[0].expr)
         else {
             panic!("comparison")

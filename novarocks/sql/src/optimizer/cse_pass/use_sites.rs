@@ -19,12 +19,12 @@ use std::collections::{HashMap, HashSet};
 
 use arrow::datatypes::DataType;
 use novarocks_type_contract::{
-    BetweenSourceRole, CompileCheckpoints, CompilePhase, ControlShape, EvaluationDemand,
-    NativeBetweenPlan, PureCompileControl, control_argument_semantics,
+    CompileCheckpoints, CompilePhase, ControlShape, EvaluationDemand, PureCompileControl,
+    control_argument_semantics,
 };
 
-use super::{child_ids, eligible, is_complex_data_type, scalar_contains_column_ref, subtree_size};
-use crate::common::BinOp;
+use super::{child_ids, collect_cse_semantic_guard_ids, eligible, subtree_size};
+use crate::common::BooleanOp;
 use crate::compiler::SqlCompileError;
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
 
@@ -81,6 +81,7 @@ impl UseSites {
         let mut sites = Self::default();
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
         for root in roots {
+            collect_cse_semantic_guard_ids(scalars, root.expr, &mut sites.unchanged_call_arguments);
             sites.visit(scalars, root, None, &mut work)?;
         }
         work.finish()?;
@@ -92,8 +93,11 @@ impl UseSites {
             .occurrences
             .iter()
             .filter_map(|(&id, uses)| {
-                (uses.count >= 2 && uses.can_read_projected_value && eligible(scalars, id))
-                    .then_some((id, uses.first))
+                (uses.count >= 2
+                    && uses.can_read_projected_value
+                    && !self.unchanged_call_arguments.contains(&id)
+                    && eligible(scalars, id))
+                .then_some((id, uses.first))
             })
             .collect::<Vec<_>>();
         candidates.sort_by_key(|&(id, first)| (subtree_size(scalars, id), first));
@@ -109,7 +113,7 @@ impl UseSites {
         &mut self,
         scalars: &ScalarArena,
         site: UseRoot,
-        flattened_by: Option<BinOp>,
+        flattened_by: Option<BooleanOp>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), SqlCompileError> {
         work.step()?;
@@ -151,27 +155,7 @@ impl UseSites {
             return Ok(());
         }
 
-        let children = match node {
-            // The expression author reads the source once per comparison.
-            ScalarNode::Between {
-                child,
-                low,
-                high,
-                negated,
-            } => NativeBetweenPlan::new(*negated)
-                .sources()
-                .into_iter()
-                .map(|role| match role {
-                    BetweenSourceRole::Operand => *child,
-                    BetweenSourceRole::Lower => *low,
-                    BetweenSourceRole::Upper => *high,
-                })
-                .collect(),
-            _ => child_ids(scalars, id),
-        };
-        let guard_complex_in_source = matches!(node, ScalarNode::InList { child, .. }
-            if is_complex_data_type(scalars.data_type(*child))
-                && !scalar_contains_column_ref(scalars, *child));
+        let children = child_ids(scalars, id);
 
         for (ordinal, &child) in children.iter().enumerate() {
             let (demand, guard) =
@@ -182,9 +166,7 @@ impl UseSites {
                 UseRoot {
                     expr: child,
                     demand,
-                    guarded: site.guarded
-                        || guard.is_some()
-                        || (ordinal == 0 && guard_complex_in_source),
+                    guarded: site.guarded || guard.is_some(),
                 },
                 connective,
                 work,
@@ -200,10 +182,10 @@ impl UseSites {
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Option<ControlShape>, SqlCompileError> {
         Ok(Some(match scalars.node(id) {
-            ScalarNode::BinaryOp { op: BinOp::And, .. } => ControlShape::Conjunction,
-            ScalarNode::BinaryOp { op: BinOp::Or, .. } => ControlShape::Disjunction,
-            ScalarNode::InList { negated, .. } => ControlShape::Membership { negated: *negated },
-            ScalarNode::Between { negated, .. } => ControlShape::Between { negated: *negated },
+            ScalarNode::BooleanConnective {
+                op: BooleanOp::Or, ..
+            } => ControlShape::Disjunction,
+            ScalarNode::BooleanConnective { .. } => ControlShape::Conjunction,
             ScalarNode::Case {
                 operand,
                 when_then,
@@ -238,7 +220,8 @@ impl UseSites {
             // These definitions have a different consumer or a lexical
             // invocation. The physical drivers visit their actual value
             // roots separately where the operator exposes those roots.
-            ScalarNode::AggregateCall { .. }
+            ScalarNode::Let { .. }
+            | ScalarNode::AggregateCall { .. }
             | ScalarNode::WindowCall { .. }
             | ScalarNode::Lambda { .. }
             | ScalarNode::LambdaFunction { .. } => return Ok(None),
@@ -249,10 +232,10 @@ impl UseSites {
 
 /// Emission folds adjacent binary nodes with the same Boolean connective
 /// into one ordered invocation. Parentheses stop that syntactic flattening.
-pub(super) fn boolean_connective(node: &ScalarNode) -> Option<BinOp> {
+pub(super) fn boolean_connective(node: &ScalarNode) -> Option<BooleanOp> {
     match node {
-        ScalarNode::BinaryOp {
-            op: op @ (BinOp::And | BinOp::Or),
+        ScalarNode::BooleanConnective {
+            op: op @ (BooleanOp::And | BooleanOp::Or),
             ..
         } => Some(*op),
         _ => None,

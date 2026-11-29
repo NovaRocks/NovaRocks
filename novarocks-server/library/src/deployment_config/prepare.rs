@@ -125,7 +125,7 @@ impl DeclarationRegistry {
         })
     }
 
-    // Design: ADR-0281 (docs/adr/ADR-0281-role-local-trino-properties-preparation.md)
+    // Design: ADR-0282 (docs/adr/ADR-0282-role-local-trino-properties-preparation.md)
     pub fn prepare_with_env(
         &self,
         input: DeploymentInput<'_>,

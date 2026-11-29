@@ -155,20 +155,20 @@ fn rewrite_children(
     control: &dyn novarocks_type_contract::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
     let rewritten = match node {
-        ScalarNode::BinaryOp {
-            op,
-            left,
-            right,
-            decimal_overflow_policy,
-        } => ScalarNode::BinaryOp {
+        ScalarNode::LocalValue(_) => return Ok(Some(original)),
+        ScalarNode::Let {
+            binding,
+            initializer,
+            body,
+        } => ScalarNode::Let {
+            binding,
+            initializer: mapped!(rewrite(arena, initializer)),
+            body: mapped!(rewrite(arena, body)),
+        },
+        ScalarNode::BooleanConnective { op, left, right } => ScalarNode::BooleanConnective {
             op,
             left: mapped!(rewrite(arena, left)),
             right: mapped!(rewrite(arena, right)),
-            decimal_overflow_policy,
-        },
-        ScalarNode::UnaryOp { op, child } => ScalarNode::UnaryOp {
-            op,
-            child: mapped!(rewrite(arena, child)),
         },
         ScalarNode::FunctionCall {
             name,
@@ -242,41 +242,6 @@ fn rewrite_children(
             child: mapped!(rewrite(arena, child)),
             negated,
         },
-        ScalarNode::InList {
-            child,
-            list,
-            negated,
-        } => ScalarNode::InList {
-            child: mapped!(rewrite(arena, child)),
-            list: mapped!(
-                list.into_iter()
-                    .map(|item| rewrite(arena, item))
-                    .map(Result::transpose)
-                    .collect::<Option<Result<Vec<_>, crate::compiler::SqlCompileError>>>()
-                    .transpose()
-            ),
-            negated,
-        },
-        ScalarNode::Between {
-            child,
-            low,
-            high,
-            negated,
-        } => ScalarNode::Between {
-            child: mapped!(rewrite(arena, child)),
-            low: mapped!(rewrite(arena, low)),
-            high: mapped!(rewrite(arena, high)),
-            negated,
-        },
-        ScalarNode::Like {
-            child,
-            pattern,
-            negated,
-        } => ScalarNode::Like {
-            child: mapped!(rewrite(arena, child)),
-            pattern: mapped!(rewrite(arena, pattern)),
-            negated,
-        },
         ScalarNode::Case {
             ieee_float_equality,
             operand,
@@ -310,8 +275,7 @@ fn rewrite_children(
         | ScalarNode::Constant(_)
         | ScalarNode::WindowCall { .. }
         | ScalarNode::LambdaFunction { .. }
-        | ScalarNode::Lambda { .. }
-        | ScalarNode::IsTruthValue { .. } => return Ok(None),
+        | ScalarNode::Lambda { .. } => return Ok(None),
     };
     Ok(Some(arena.intern_observed(
         rewritten,
@@ -361,20 +325,17 @@ mod tests {
         }
     }
 
-    fn bin(left: TypedExpr, op: BinOp, right: TypedExpr) -> TypedExpr {
-        let data_type = match op {
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => DataType::Int64,
-            _ => DataType::Boolean,
-        };
-        TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op,
-                right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(data_type, true),
-        }
+    fn bin(
+        left: TypedExpr,
+        op: impl Into<crate::common::binary_operator::TestOperator>,
+        right: TypedExpr,
+    ) -> TypedExpr {
+        crate::common::binary_operator::test_operator(
+            op,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn names(pairs: &[(u32, &str)]) -> HashMap<ColumnId, String> {
@@ -515,15 +476,14 @@ mod tests {
     }
 
     #[test]
-    fn normalize_sorts_commutative_args() {
+    fn normalize_keeps_selected_scalar_order_and_commutes_total_booleans() {
         let a = col(1, "a");
         let b = col(2, "b");
         let nm = names(&[(1, "a"), (2, "b")]);
 
-        // a + b == b + a (commutative arg sort).
         let ab = bin(col_ref(&a), BinOp::Add, col_ref(&b));
         let ba = bin(col_ref(&b), BinOp::Add, col_ref(&a));
-        assert_eq!(
+        assert_ne!(
             normalize(&ab, &nm).expect("a+b"),
             normalize(&ba, &nm).expect("b+a")
         );
@@ -535,6 +495,18 @@ mod tests {
             normalize(&a_lt_5, &nm).expect("a<5"),
             normalize(&five_gt_a, &nm).expect("5>a")
         );
+        let b_eq_5 = bin(col_ref(&b), BinOp::Eq, int_lit(5));
+        let division = bin(int_lit(1), BinOp::Div, col_ref(&a));
+        let errorful = bin(division, BinOp::Eq, int_lit(1));
+        use crate::common::BooleanOp::{And, ExpandedConjunction, ExpandedNegatedConjunction, Or};
+        for op in [And, Or, ExpandedConjunction, ExpandedNegatedConjunction] {
+            let equivalent_when_swapped = |left: &TypedExpr| {
+                normalize(&bin(left.clone(), op, b_eq_5.clone()), &nm).unwrap()
+                    == normalize(&bin(b_eq_5.clone(), op, left.clone()), &nm).unwrap()
+            };
+            assert_eq!(equivalent_when_swapped(&a_lt_5), matches!(op, And | Or));
+            assert!(!equivalent_when_swapped(&errorful));
+        }
     }
 
     #[test]
@@ -619,14 +591,11 @@ mod tests {
         );
 
         let rewritten = rewrite_typed(&map, &query_expr, &q_names).expect("rewrite ok");
-        // Expect mv_s * 2: top is a Mul whose left is a ColumnRef to mv_s.
-        let ExprKind::BinaryOp {
-            left, op, right, ..
-        } = &rewritten.kind
+        let Some((novarocks_type_contract::OperatorFunction::Multiply, [left, right])) =
+            crate::common::binary_operator::typed_operands(&rewritten)
         else {
-            panic!("expected BinaryOp, got {:?}", rewritten.kind);
+            panic!("expected selected multiplication, got {:?}", rewritten.kind);
         };
-        assert_eq!(*op, BinOp::Mul);
         match &left.kind {
             ExprKind::ColumnRef {
                 column_id, column, ..
@@ -751,13 +720,10 @@ mod tests {
                     input.value_type.clone(),
                 );
                 let source = if positive_only {
-                    arena.intern(
-                        ScalarNode::InList {
-                            child: leaf,
-                            list: vec![leaf; 320],
-                            negated: false,
-                        },
-                        novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+                    crate::common::binary_operator::intern_test_predicate(
+                        &mut arena,
+                        novarocks_type_contract::OperatorFunction::InList,
+                        vec![leaf; 321],
                     )
                 } else {
                     leaf
@@ -825,14 +791,11 @@ mod tests {
             ScalarNode::ColumnRef(present.column_id),
             present.value_type.clone(),
         );
-        let source = arena.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::Sub,
-                left,
-                right,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+        let source = arena.test_intern_operator(
+            BinOp::Sub,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
         );
         let map = test_map(vec![(
             NormExpr::Column {
@@ -1007,7 +970,7 @@ mod tests {
     }
 
     #[test]
-    fn mv_mapping_binary_and_cast_policy_are_exact_and_commutation_is_preserved() {
+    fn mv_mapping_preserves_selected_binary_order_and_exact_cast_policy() {
         use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
         let mv_a = col(1, "a");
         let mv_b = col(2, "b");
@@ -1017,16 +980,12 @@ mod tests {
         let query_names = names(&[(9, "a"), (8, "b")]);
         for policy in [OutputNull, ReportError] {
             let binary = |a: &OutputColumn, b: &OutputColumn, policy| {
-                let mut expression = bin(col_ref(a), BinOp::Add, col_ref(b));
-                let ExprKind::BinaryOp {
-                    decimal_overflow_policy,
-                    ..
-                } = &mut expression.kind
-                else {
-                    panic!("binary");
-                };
-                *decimal_overflow_policy = policy;
-                expression
+                crate::common::binary_operator::test_operator(
+                    BinOp::Add,
+                    col_ref(a),
+                    col_ref(b),
+                    policy,
+                )
             };
             let cast = |a: &OutputColumn, policy| TypedExpr {
                 value_type: novarocks_type_contract::FunctionValueType::new(
@@ -1047,8 +1006,11 @@ mod tests {
                 output.clone(),
             )]);
             assert_rewritten_column(
-                rewrite_typed(&map, &binary(&query_b, &query_a, policy), &query_names).unwrap(),
+                rewrite_typed(&map, &binary(&query_a, &query_b, policy), &query_names).unwrap(),
                 &output,
+            );
+            assert!(
+                rewrite_typed(&map, &binary(&query_b, &query_a, policy), &query_names).is_none()
             );
             let foreign_policy = if policy == OutputNull {
                 ReportError
@@ -1058,7 +1020,7 @@ mod tests {
             assert!(
                 rewrite_typed(
                     &map,
-                    &binary(&query_b, &query_a, foreign_policy),
+                    &binary(&query_a, &query_b, foreign_policy),
                     &query_names
                 )
                 .is_none()

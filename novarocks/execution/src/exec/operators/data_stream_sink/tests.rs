@@ -2074,11 +2074,8 @@ mod conditional_compiled_selection {
     use super::*;
     use arrow::{array::Int64Array, record_batch::RecordBatch};
     use novarocks_connector_contract::PureProviderProgramCatalog;
-    use novarocks_expression_contract::{BinaryOperator, ExprKind, RootScope};
-    use novarocks_functions::{
-        ConstantValidation, EngineFunctionCatalogBuilder, FunctionKind, InstalledPureKernel,
-        PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
-    };
+    use novarocks_expression_contract::{ExprKind, RootScope};
+    use novarocks_functions::ConstantValidation;
     use novarocks_local_compiler::{
         LocalCompileOptions, compile_fragment, validate_fragment_providers,
     };
@@ -2090,9 +2087,8 @@ mod conditional_compiled_selection {
         ResultValueDomain, StagePlacementPolicy, ValueId, ValueOrigin,
     };
     use novarocks_type_contract::{
-        CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
-        FunctionValueType, PureCompileControl, SemanticParameterId, SemanticParameterKey,
-        SemanticParameterRef, SemanticParameterValue, SemanticParameters,
+        CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
+        SemanticParameters,
     };
     use std::{collections::BTreeMap, num::NonZeroUsize};
 
@@ -2159,36 +2155,22 @@ mod conditional_compiled_selection {
         let left = builder
             .unit(output)
             .unwrap()
-            .add(None, integer.clone(), ExprKind::Value(input_ids[0]))
+            .add(None, integer.clone(), ExprKind::input(input_ids[0]))
             .unwrap();
         let right = builder
             .unit(output)
             .unwrap()
-            .add(None, integer.clone(), ExprKind::Value(input_ids[1]))
+            .add(None, integer.clone(), ExprKind::input(input_ids[1]))
             .unwrap();
-        let parameter = SemanticParameterRef {
-            id: SemanticParameterId::new(0),
-            expected_key: SemanticParameterKey::AllowThrowException,
-        };
-        let key = builder
-            .unit(output)
-            .unwrap()
-            .add(
-                None,
-                integer.clone(),
-                ExprKind::Binary {
-                    op: BinaryOperator::Add,
-                    left,
-                    right,
-                    decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-                    allow_throw_exception: Some(parameter),
-                },
-            )
-            .unwrap();
+        let key = builder.operator(
+            output,
+            novarocks_type_contract::OperatorFunction::Add,
+            [left, right],
+        );
         let applies = builder
             .unit(output)
             .unwrap()
-            .add(None, boolean.clone(), ExprKind::Value(input_ids[2]))
+            .add(None, boolean.clone(), ExprKind::input(input_ids[2]))
             .unwrap();
         let mut outputs = Vec::new();
         let mut fields = Vec::new();
@@ -2219,7 +2201,7 @@ mod conditional_compiled_selection {
                 output_ids.into_boxed_slice(),
             )
             .unwrap();
-        crate::exec::operators::family_fixture::seal_no_call_units(&mut builder);
+        builder.seal_catalogue_units();
         let fragment = builder
             .finish_definition(
                 output,
@@ -2251,11 +2233,7 @@ mod conditional_compiled_selection {
                         .unwrap(),
                     cuts: FragmentCuts::default(),
                     result: Some(result),
-                    parameters: SemanticParameters::try_new([(
-                        parameter.id,
-                        SemanticParameterValue::AllowThrowException(false),
-                    )])
-                    .unwrap(),
+                    parameters: SemanticParameters::default(),
                     scans: BTreeMap::new(),
                     writes: BTreeMap::new(),
                     annotations: Box::default(),
@@ -2299,35 +2277,7 @@ mod conditional_compiled_selection {
         let providers =
             PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
                 .unwrap();
-        // The compiler requires a nonempty sealed catalogue even when all
-        // roots are intrinsic. Seal the real IF owner, never a mock evaluator.
-        let actual = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
-        let mut catalogue = EngineFunctionCatalogBuilder::new();
-        catalogue
-            .register(
-                actual
-                    .definition("if", FunctionKind::Scalar)
-                    .unwrap()
-                    .clone(),
-            )
-            .unwrap();
-        let functions = catalogue
-            .seal_pure([InstalledPureKernel {
-                function: novarocks_type_contract::FunctionId::try_new("builtin.scalar/if/v1")
-                    .unwrap(),
-                kind: FunctionKind::Scalar,
-                implementation: PureImplementationDeclaration {
-                    overload: novarocks_type_contract::FunctionOverloadId::try_new(
-                        "builtin.scalar/if/(bool,any<T>,any<T>)->any<T>;widen;legacy",
-                    )
-                    .unwrap(),
-                    implementation: PureImplementationId::try_new("builtin.scalar/if/selected-v1")
-                        .unwrap(),
-                    abi: PureKernelAbi::ControlIntrinsicV1,
-                },
-                aggregate_state_format: None,
-            }])
-            .unwrap();
+        let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
         Arc::new(
             compile_fragment(
                 validate_fragment_providers(package, &providers, &FixtureControl).unwrap(),
@@ -2371,6 +2321,11 @@ mod conditional_compiled_selection {
             applicability_instances: None,
         });
         prepare_test_operator(fixture, &mut sink);
+        let state = fixture.state().with_test_query_memory();
+        sink.compiled_control
+            .as_mut()
+            .unwrap()
+            .bind_runtime_memory(&state);
         sink
     }
 

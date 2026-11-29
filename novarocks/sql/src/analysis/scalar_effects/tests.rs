@@ -41,7 +41,7 @@ fn explicit_cast(source: TypedExpr, target: DataType) -> TypedExpr {
             cast_mode: Some(TrinoCastMode::Explicit),
             expr: AstBox::new(source),
             target,
-            decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+            decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
         },
     }
 }
@@ -49,7 +49,6 @@ fn explicit_cast(source: TypedExpr, target: DataType) -> TypedExpr {
 fn query(control: &dyn PureCompileControl) -> ScalarEffectQuery<'_> {
     ScalarEffectQuery {
         functions: Some(crate::functions::builtin_sql_function_catalog()),
-        allow_throw_exception: true,
         control,
     }
 }
@@ -67,15 +66,12 @@ fn typed_and_arena_share_actual_cast_and_comparison_effects() {
         column(2, FunctionValueType::new(DataType::Utf8, true)),
         DataType::Int64,
     );
-    let compared = TypedExpr {
-        value_type: FunctionValueType::new(DataType::Boolean, true),
-        kind: ExprKind::BinaryOp {
-            left: AstBox::new(exact.clone()),
-            op: BinOp::Eq,
-            right: AstBox::new(column(3, FunctionValueType::new(DataType::Int64, false))),
-            decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-        },
-    };
+    let compared = crate::common::binary_operator::test_operator(
+        crate::common::BinOp::Eq,
+        exact.clone(),
+        column(3, FunctionValueType::new(DataType::Int64, false)),
+        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+    );
     for (expr, row_error) in [(exact, false), (parsed, true), (compared, false)] {
         let id = crate::planner::optimizer_bridge::scalar::intern_typed(&mut arena, &expr, control)
             .unwrap();

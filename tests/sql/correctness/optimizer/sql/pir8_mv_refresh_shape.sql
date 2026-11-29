@@ -56,7 +56,7 @@ INSERT INTO pir8_mv_cut_${uuid0}.ns_${uuid0}.orders (k1, v2) VALUES ROW(4, 7);
 -- query 4
 -- @skip_result_check=true
 -- @result_contains=CONTENT APPLY
--- @result_contains=predicate: v2 > CAST(0 AS Int64)
+-- @result_contains=predicate: CAST(0 AS Int64) < v2
 -- @result_not_contains=LEFT OUTER JOIN
 -- @result_not_contains=__nova_base_row_id
 -- @result_contains=source: IcebergDeltaTable

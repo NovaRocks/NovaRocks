@@ -49,7 +49,6 @@ impl Dependency {
         match key {
             SemanticParameterKey::StatementStartUtc => Some(Self::StatementStart),
             SemanticParameterKey::TimeZone => Some(Self::TimeZone),
-            SemanticParameterKey::AllowThrowException => None,
         }
     }
 
@@ -389,7 +388,6 @@ impl<'a> BindingFinalizer<'a> {
         let static_effects = if resolved.kind == novarocks_functions::FunctionKind::Scalar {
             crate::analysis::scalar_effects::ScalarEffectQuery {
                 functions: Some(self.catalog),
-                allow_throw_exception: true,
                 control: self.control,
             }
             .selected_call(&resolved)

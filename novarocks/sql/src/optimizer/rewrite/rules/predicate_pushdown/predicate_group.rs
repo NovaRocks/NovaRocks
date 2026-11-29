@@ -18,7 +18,6 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::column_id::ColumnId;
-use crate::common::BinOp;
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
 use crate::optimizer::scalar_expr;
 
@@ -119,18 +118,11 @@ fn signed_column_literal_equality(arena: &ScalarArena, expr: ScalarId) -> Option
     use arrow::datatypes::DataType;
     use novarocks_functions::{FunctionKind, FunctionResultType};
     use novarocks_type_contract::{
-        DecimalOverflowPolicy, FunctionArgumentType, FunctionValueType, OperatorFunction,
-        ValueLogicalType,
+        FunctionArgumentType, FunctionValueType, OperatorFunction, ValueLogicalType,
     };
 
     let result = arena.value_type(expr);
     let operands = match arena.node(expr) {
-        ScalarNode::BinaryOp {
-            left,
-            op: BinOp::Eq,
-            right,
-            decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-        } => [*left, *right],
         ScalarNode::FunctionCall {
             args,
             binding,
@@ -193,39 +185,34 @@ fn signed_column_literal_equality(arena: &ScalarArena, expr: ScalarId) -> Option
 
 fn canonical_expr_key(arena: &ScalarArena, expr: ScalarId) -> String {
     match arena.node(expr) {
+        ScalarNode::Let {
+            binding,
+            initializer,
+            body,
+        } => format!(
+            "Let({}, {}, {})",
+            binding.0,
+            canonical_expr_key(arena, *initializer),
+            canonical_expr_key(arena, *body),
+        ),
+        ScalarNode::LocalValue(binding) => format!("LocalValue({})", binding.0),
         ScalarNode::Nested(inner) => canonical_expr_key(arena, *inner),
-        ScalarNode::BinaryOp {
+        ScalarNode::BooleanConnective {
             left,
-            op: BinOp::And,
+            op: crate::common::BooleanOp::And,
             right,
             ..
         } => canonical_bool_key(arena, "AND", *left, *right),
-        ScalarNode::BinaryOp {
+        ScalarNode::BooleanConnective {
             left,
-            op: BinOp::Or,
+            op: crate::common::BooleanOp::Or,
             right,
             ..
         } => canonical_bool_key(arena, "OR", *left, *right),
-        ScalarNode::BinaryOp {
-            left,
-            op,
-            right,
-            decimal_overflow_policy,
-        } => {
-            // For commutative ops (Eq, Ne) canonicalize operand order so that
-            // `a = b` and `b = a` produce the same key regardless of which
-            // direction the arena normalization swapped them.
-            let lk = canonical_expr_key(arena, *left);
-            let rk = canonical_expr_key(arena, *right);
-            let (lk, rk) = if matches!(op, BinOp::Eq | BinOp::Ne) && lk > rk {
-                (rk, lk)
-            } else {
-                (lk, rk)
-            };
-            format!("BinaryOp({op:?},{decimal_overflow_policy:?},{lk},{rk})")
-        }
-        ScalarNode::UnaryOp { op, child } => {
-            format!("UnaryOp({op:?},{})", canonical_expr_key(arena, *child))
+        ScalarNode::BooleanConnective { left, op, right } => {
+            let left = canonical_expr_key(arena, *left);
+            let right = canonical_expr_key(arena, *right);
+            format!("BooleanConnective({op:?},{left},{right})")
         }
         ScalarNode::FunctionCall {
             name,
@@ -266,35 +253,6 @@ fn canonical_expr_key(arena: &ScalarArena, expr: ScalarId) -> String {
         ScalarNode::IsNull { child, negated } => {
             format!("IsNull({},{negated})", canonical_expr_key(arena, *child))
         }
-        ScalarNode::InList {
-            child,
-            list,
-            negated,
-        } => format!(
-            "InList({},{},{negated})",
-            canonical_expr_key(arena, *child),
-            canonical_expr_list_key(arena, list)
-        ),
-        ScalarNode::Between {
-            child,
-            low,
-            high,
-            negated,
-        } => format!(
-            "Between({},{},{},{negated})",
-            canonical_expr_key(arena, *child),
-            canonical_expr_key(arena, *low),
-            canonical_expr_key(arena, *high)
-        ),
-        ScalarNode::Like {
-            child,
-            pattern,
-            negated,
-        } => format!(
-            "Like({},{},{negated})",
-            canonical_expr_key(arena, *child),
-            canonical_expr_key(arena, *pattern)
-        ),
         ScalarNode::Case {
             operand,
             when_then,
@@ -322,14 +280,6 @@ fn canonical_expr_key(arena: &ScalarArena, expr: ScalarId) -> String {
                 .unwrap_or_else(|| "None".to_string());
             format!("Case({operand_key},{when_then_key},{else_key})")
         }
-        ScalarNode::IsTruthValue {
-            child,
-            value,
-            negated,
-        } => format!(
-            "IsTruthValue({},{value},{negated})",
-            canonical_expr_key(arena, *child)
-        ),
         ScalarNode::WindowCall {
             name,
             args,
@@ -367,27 +317,30 @@ fn canonical_bool_key(
     let mut terms = Vec::new();
     collect_bool_terms(arena, left, op_name, &mut terms);
     collect_bool_terms(arena, right, op_name, &mut terms);
-    terms.sort();
+    if [left, right]
+        .into_iter()
+        .all(|expr| arena.effects(expr).can_skip_for_earlier_filter())
+    {
+        terms.sort();
+    }
     format!("{op_name}({})", terms.join(","))
 }
 
 fn collect_bool_terms(arena: &ScalarArena, expr: ScalarId, op_name: &str, out: &mut Vec<String>) {
     match (arena.node(expr), op_name) {
         (
-            ScalarNode::BinaryOp {
+            ScalarNode::BooleanConnective {
                 left,
-                op: BinOp::And,
+                op: crate::common::BooleanOp::And,
                 right,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
             "AND",
         )
         | (
-            ScalarNode::BinaryOp {
+            ScalarNode::BooleanConnective {
                 left,
-                op: BinOp::Or,
+                op: crate::common::BooleanOp::Or,
                 right,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
             "OR",
         ) => {
@@ -497,16 +450,17 @@ mod tests {
         }
     }
 
-    fn bool_expr(left: TypedExpr, op: BinOp, right: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op,
-                right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        }
+    fn bool_expr(
+        left: TypedExpr,
+        op: impl Into<crate::common::binary_operator::TestOperator>,
+        right: TypedExpr,
+    ) -> TypedExpr {
+        crate::common::binary_operator::test_operator(
+            op,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn func(
@@ -557,10 +511,10 @@ mod tests {
     fn top_level_and_is_split_but_or_stays_atomic() {
         let expr = bool_expr(
             bool_expr(col("a", 1), BinOp::Eq, int_lit(1)),
-            BinOp::And,
+            crate::common::BooleanOp::And,
             bool_expr(
                 bool_expr(col("b", 2), BinOp::Eq, int_lit(2)),
-                BinOp::Or,
+                crate::common::BooleanOp::Or,
                 bool_expr(col("b", 2), BinOp::Eq, int_lit(3)),
             ),
         );
@@ -582,7 +536,10 @@ mod tests {
         let second_expr = materialize(&arena, groups[1].expr);
         assert!(matches!(
             second_expr.kind,
-            ExprKind::BinaryOp { op: BinOp::Or, .. }
+            ExprKind::BooleanConnective {
+                op: crate::common::BooleanOp::Or,
+                ..
+            }
         ));
     }
 
@@ -591,7 +548,7 @@ mod tests {
         let expr = TypedExpr {
             kind: ExprKind::Nested(novarocks_parser::ast::AstBox::new(bool_expr(
                 bool_expr(col("a", 1), BinOp::Eq, int_lit(1)),
-                BinOp::And,
+                crate::common::BooleanOp::And,
                 bool_expr(col("b", 2), BinOp::Eq, int_lit(2)),
             ))),
             value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
@@ -660,10 +617,10 @@ mod tests {
     fn split_or_refs_flattens_nested_or() {
         let expr = bool_expr(
             bool_expr(col("a", 1), BinOp::Eq, int_lit(1)),
-            BinOp::Or,
+            crate::common::BooleanOp::Or,
             bool_expr(
                 bool_expr(col("a", 1), BinOp::Eq, int_lit(2)),
-                BinOp::Or,
+                crate::common::BooleanOp::Or,
                 bool_expr(col("a", 1), BinOp::Eq, int_lit(3)),
             ),
         );

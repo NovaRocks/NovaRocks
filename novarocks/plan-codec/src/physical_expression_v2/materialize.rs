@@ -18,12 +18,12 @@
 //! Owned projection from the original checked expression namespace.
 //! Original Fragment validation still owns graph, lexical and call semantics.
 
+use super::namespace::finish;
 use super::owner_admission::{Admission, Admit, lookup_facts, same_control};
 use super::{
     DecodedExpressions, ExpressionCodecError as Error, ExpressionNamespaceWriteFacts as Facts,
     ExpressionProjectionLimits as Limits,
 };
-use super::{namespace::finish, receiving_grammar};
 use crate::{
     btree_resources_v2::{self, BTreeResourceError},
     physical_aggregate_binding_v2::MaterializedAggregateBindings,
@@ -32,7 +32,6 @@ use crate::{
         MaterializedFunctionBindings, add, boxed, cap, copy_scalar_signature_observed, mul,
         preflight_scalar_signature_copy, preflight_scalar_signature_copy_in, reserve,
     },
-    physical_semantics_v2::{decode_decimal_policy, decode_reference},
     physical_type_v2::{DecodedTypeTable, clone_value_type_observed},
 };
 use novarocks_physical_plan as p;
@@ -376,7 +375,6 @@ fn preflight(
             K::Conjunction(v) | K::Disjunction(v) => {
                 list::<p::ExprId>(&mut model, v.expr_ids.len(), bl)?
             }
-            K::InList(v) => list::<p::ExprId>(&mut model, v.list_expr_ids.len(), bl)?,
             K::CaseExpression(v) => list::<(p::ExprId, p::ExprId)>(&mut model, v.arms.len(), bl)?,
             K::Lambda(v) => {
                 model.facts.type_reference_count = add(
@@ -391,14 +389,11 @@ fn preflight(
             K::FunctionCall(v) => list::<p::ExprId>(&mut model, v.argument_expr_ids.len(), bl)?,
 
             K::ValueId(_)
+            | K::LocalValueExprId(_)
+            | K::LetExpression(_)
             | K::Constant(_)
             | K::LambdaParameter(_)
-            | K::Unary(_)
-            | K::Binary(_)
-            | K::IsNull(_)
-            | K::Between(_)
-            | K::Like(_)
-            | K::IsTruthValue(_) => {}
+            | K::IsNull(_) => {}
         }
         check_model(&mut model, refs, bl, admission)?;
         if admission.observed() {
@@ -475,18 +470,14 @@ fn preflight(
             }
 
             K::ValueId(_)
+            | K::LocalValueExprId(_)
+            | K::LetExpression(_)
             | K::Constant(_)
             | K::LambdaParameter(_)
-            | K::Unary(_)
-            | K::Binary(_)
             | K::Conjunction(_)
             | K::Disjunction(_)
             | K::IsNull(_)
-            | K::InList(_)
-            | K::Between(_)
-            | K::Like(_)
-            | K::CaseExpression(_)
-            | K::IsTruthValue(_) => {}
+            | K::CaseExpression(_) => {}
         }
         check_model(&mut model, refs, bl, admission)?;
         w.step()?;
@@ -629,7 +620,14 @@ fn owned_kind(
                 .ok_or_else(|| shape("owned expression kind is absent")),
             w,
         )? {
-            K::ValueId(id) => novarocks_expression_contract::ExprKind::Value(p::ValueId::new(*id)),
+            K::ValueId(id) => novarocks_expression_contract::ExprKind::input(p::ValueId::new(*id)),
+            K::LocalValueExprId(id) => novarocks_expression_contract::ExprKind::Value(
+                novarocks_expression_contract::ValueAddress::Local(p::ExprId::new(*id)),
+            ),
+            K::LetExpression(v) => novarocks_expression_contract::ExprKind::Let {
+                value: expr(v.value_expr_id, "Let initializer is absent", w)?,
+                body: expr(v.body_expr_id, "Let body is absent", w)?,
+            },
             K::Constant(v) => {
                 novarocks_expression_contract::ExprKind::Constant(p::ConstantReference {
                     pool: p::ConstantPoolId::new(required(
@@ -644,24 +642,7 @@ fn owned_kind(
                 lambda: expr(v.lambda_expr_id, "lambda parameter owner is absent", w)?,
                 ordinal: v.ordinal,
             },
-            K::Unary(v) => novarocks_expression_contract::ExprKind::Unary {
-                op: completed(receiving_grammar::decode_unary(v.op), w)?,
-                expr: expr(v.expr_id, "unary operand is absent", w)?,
-            },
-            K::Binary(v) => novarocks_expression_contract::ExprKind::Binary {
-                left: expr(v.left_expr_id, "binary left operand is absent", w)?,
-                op: completed(receiving_grammar::decode_binary(v.op), w)?,
-                right: expr(v.right_expr_id, "binary right operand is absent", w)?,
-                decimal_overflow_policy: completed(
-                    decode_decimal_policy(v.decimal_overflow_policy).map_err(Error::from),
-                    w,
-                )?,
-                allow_throw_exception: v
-                    .allow_throw_exception
-                    .as_ref()
-                    .map(|r| decode_reference(r, w).map_err(Error::from))
-                    .transpose()?,
-            },
+
             K::Conjunction(v) => novarocks_expression_contract::ExprKind::Conjunction {
                 args: ids(&v.expr_ids, w)?,
             },
@@ -695,22 +676,6 @@ fn owned_kind(
                 expr: expr(v.expr_id, "null-test operand is absent", w)?,
                 negated: v.negated,
             },
-            K::InList(v) => novarocks_expression_contract::ExprKind::InList {
-                expr: expr(v.expr_id, "in-list operand is absent", w)?,
-                list: ids(&v.list_expr_ids, w)?,
-                negated: v.negated,
-            },
-            K::Between(v) => novarocks_expression_contract::ExprKind::Between {
-                expr: expr(v.expr_id, "between operand is absent", w)?,
-                low: expr(v.low_expr_id, "between low operand is absent", w)?,
-                high: expr(v.high_expr_id, "between high operand is absent", w)?,
-                negated: v.negated,
-            },
-            K::Like(v) => novarocks_expression_contract::ExprKind::Like {
-                expr: expr(v.expr_id, "like operand is absent", w)?,
-                pattern: expr(v.pattern_expr_id, "like pattern is absent", w)?,
-                negated: v.negated,
-            },
             K::CaseExpression(v) => {
                 let mut arms = reserve(v.arms.len(), w)?;
                 for arm in &v.arms {
@@ -729,11 +694,6 @@ fn owned_kind(
                     else_expr: v.else_expr_id.map(p::ExprId::new),
                 }
             }
-            K::IsTruthValue(v) => novarocks_expression_contract::ExprKind::IsTruthValue {
-                expr: expr(v.expr_id, "truth-test operand is absent", w)?,
-                value: v.value,
-                negated: v.negated,
-            },
         },
     )
 }

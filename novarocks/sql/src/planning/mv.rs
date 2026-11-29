@@ -3558,7 +3558,7 @@ fn reject_unsupported_function(function: &ast::FunctionCall) -> Result<(), Strin
         );
     }
     if is_aggregate_function(&function_name)
-        || is_window_only_function(&function_name)
+        || crate::functions::builtin_sql_function_catalog().contains_window(&function_name)
         || is_grouping_function(&function_name)
         || is_unsafe_scalar_function(&function_name)
         || function_name == "match"
@@ -3604,23 +3604,6 @@ fn is_non_deterministic_bare_identifier(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
         "current_timestamp" | "localtime" | "localtimestamp" | "current_date" | "current_time"
-    )
-}
-
-fn is_window_only_function(name: &str) -> bool {
-    // Keep in sync with sql::analyzer::functions::is_window_only_function.
-    matches!(
-        name,
-        "row_number"
-            | "rank"
-            | "dense_rank"
-            | "cume_dist"
-            | "percent_rank"
-            | "ntile"
-            | "lag"
-            | "lead"
-            | "first_value"
-            | "last_value"
     )
 }
 
@@ -6026,14 +6009,12 @@ fn validate_non_contract_aggregate_projection_expr(expr: &TypedExpr) -> Result<(
             "Iceberg IMV refresh contract does not support aggregate or window expressions outside direct aggregate outputs"
                 .to_string(),
         ),
-        ExprKind::BinaryOp { left, right, .. } => {
+        ExprKind::BooleanConnective { left, right, .. }
+        | ExprKind::Let { initializer: left, body: right, .. } => {
             validate_non_contract_aggregate_projection_expr(left)?;
             validate_non_contract_aggregate_projection_expr(right)
         }
-        ExprKind::UnaryOp { expr, .. }
-        | ExprKind::Cast { expr, .. }
-        | ExprKind::IsNull { expr, .. }
-        | ExprKind::IsTruthValue { expr, .. } => {
+        ExprKind::Cast { expr, .. } | ExprKind::IsNull { expr, .. } => {
             validate_non_contract_aggregate_projection_expr(expr)
         }
         ExprKind::Nested(expr) => validate_non_contract_aggregate_projection_expr(expr),
@@ -6059,22 +6040,6 @@ fn validate_non_contract_aggregate_projection_expr(expr: &TypedExpr) -> Result<(
         ExprKind::LambdaFunction { body, .. } => {
             validate_non_contract_aggregate_projection_expr(body)
         }
-        ExprKind::InList { expr, list, .. } => {
-            validate_non_contract_aggregate_projection_expr(expr)?;
-            list.iter()
-                .try_for_each(validate_non_contract_aggregate_projection_expr)
-        }
-        ExprKind::Between {
-            expr, low, high, ..
-        } => {
-            validate_non_contract_aggregate_projection_expr(expr)?;
-            validate_non_contract_aggregate_projection_expr(low)?;
-            validate_non_contract_aggregate_projection_expr(high)
-        }
-        ExprKind::Like { expr, pattern, .. } => {
-            validate_non_contract_aggregate_projection_expr(expr)?;
-            validate_non_contract_aggregate_projection_expr(pattern)
-        }
         ExprKind::Case {
             operand,
             when_then,
@@ -6098,7 +6063,7 @@ fn validate_non_contract_aggregate_projection_expr(expr: &TypedExpr) -> Result<(
             "Iceberg IMV refresh contract does not support subquery expressions in aggregate projections"
                 .to_string(),
         ),
-        ExprKind::ColumnRef { .. } | ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {
+        ExprKind::LocalValue(_) | ExprKind::ColumnRef { .. } | ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {
             Ok(())
         }
     }
@@ -6184,17 +6149,12 @@ fn validate_projection_filter_expr(expr: &TypedExpr) -> Result<(), String> {
             "Iceberg IMV refresh contract does not support subquery expressions in projection/filter shapes"
                 .to_string(),
         ),
-        ExprKind::BinaryOp { left, right, .. } => {
+        ExprKind::BooleanConnective { left, right, .. }
+        | ExprKind::Let { initializer: left, body: right, .. } => {
             validate_projection_filter_expr(left)?;
             validate_projection_filter_expr(right)
         }
-        ExprKind::UnaryOp { expr, .. }
-        | ExprKind::Cast { expr, .. }
-        | ExprKind::IsNull { expr, .. }
-        | ExprKind::IsTruthValue { expr, .. }
-        | ExprKind::Nested(expr)
-        | ExprKind::LambdaFunction { body: expr, .. }
-        | ExprKind::Lambda { body: expr, .. } => validate_projection_filter_expr(expr),
+        ExprKind::Cast { expr, .. } | ExprKind::IsNull { expr, .. } | ExprKind::Nested(expr) | ExprKind::LambdaFunction { body: expr, .. } | ExprKind::Lambda { body: expr, .. } => validate_projection_filter_expr(expr),
         ExprKind::FunctionCall {
             name,
             args,
@@ -6216,24 +6176,6 @@ fn validate_projection_filter_expr(expr: &TypedExpr) -> Result<(), String> {
             }
             Ok(())
         }
-        ExprKind::InList { expr, list, .. } => {
-            validate_projection_filter_expr(expr)?;
-            for item in list {
-                validate_projection_filter_expr(item)?;
-            }
-            Ok(())
-        }
-        ExprKind::Between {
-            expr, low, high, ..
-        } => {
-            validate_projection_filter_expr(expr)?;
-            validate_projection_filter_expr(low)?;
-            validate_projection_filter_expr(high)
-        }
-        ExprKind::Like { expr, pattern, .. } => {
-            validate_projection_filter_expr(expr)?;
-            validate_projection_filter_expr(pattern)
-        }
         ExprKind::Case {
             operand,
             when_then,
@@ -6252,7 +6194,7 @@ fn validate_projection_filter_expr(expr: &TypedExpr) -> Result<(), String> {
             }
             Ok(())
         }
-        ExprKind::ColumnRef { .. } | ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {
+        ExprKind::LocalValue(_) | ExprKind::ColumnRef { .. } | ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {
             Ok(())
         }
     }
@@ -6296,9 +6238,9 @@ fn count_equality_join_keys(
         return Ok(1);
     }
     match &expr.kind {
-        ExprKind::BinaryOp {
+        ExprKind::BooleanConnective {
             left,
-            op: BinOp::And,
+            op: crate::common::BooleanOp::And,
             right,
             ..
         } => Ok(

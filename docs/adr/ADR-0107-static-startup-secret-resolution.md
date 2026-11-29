@@ -6,7 +6,7 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0281
+  - id: ADR-0282
     scope: "Environment-reference grammar for the Trino Properties platform"
 date: 2026-08-25
 provenance:

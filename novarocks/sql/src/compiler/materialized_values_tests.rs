@@ -263,18 +263,18 @@ fn logical_term_paths_borrow_only_the_authored_occurrence_and_reject_wrong_edges
         &arrow::datatypes::DataType::Boolean
     );
     assert!(expression.value_type.nullable());
-    let crate::analysis::ExprKind::BinaryOp {
+    let crate::analysis::ExprKind::BooleanConnective {
         left, right, op, ..
     } = &expression.kind
     else {
         panic!("balanced root")
     };
-    assert_eq!(*op, crate::analysis::BinOp::And);
+    assert_eq!(*op, crate::common::BooleanOp::And);
     assert!(matches!(
         right.kind,
         crate::analysis::ExprKind::Literal(crate::analysis::LiteralValue::Null)
     ));
-    let crate::analysis::ExprKind::BinaryOp { right, .. } = &left.kind else {
+    let crate::analysis::ExprKind::BooleanConnective { right, .. } = &left.kind else {
         panic!("first adjacent pair")
     };
     let crate::analysis::ExprKind::Constant(retained) = &right.kind else {
@@ -506,21 +506,17 @@ fn actual_in_predicate_preserves_nonzero_constant_sources_on_both_sides() {
         select.projection[0].expr.value_type,
         FunctionValueType::new(arrow::datatypes::DataType::Boolean, false)
     );
-    let crate::analysis::ExprKind::InList {
-        expr,
-        list,
-        negated,
-    } = &select.projection[0].expr.kind
+    let Some((expr, list)) =
+        crate::common::binary_operator::typed_in_list(&select.projection[0].expr)
     else {
         panic!("original IN typed owner")
     };
-    assert!(!negated);
     assert_eq!(list.len(), 2);
     assert!(matches!(
         list[0].kind,
         crate::analysis::ExprKind::Literal(crate::analysis::LiteralValue::Int(1))
     ));
-    for original in [expr.as_ref(), &list[1]] {
+    for original in [expr, &list[1]] {
         assert_eq!(original.value_type, ty);
         let crate::analysis::ExprKind::Constant(value) = &original.kind else {
             panic!("original source constant")

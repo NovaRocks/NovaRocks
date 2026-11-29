@@ -25,7 +25,7 @@ use std::collections::HashSet;
 use arrow::datatypes::DataType;
 
 use crate::column_id::ColumnId;
-use crate::common::{BinOp, JoinKind, OutputColumn};
+use crate::common::{JoinKind, OutputColumn};
 use crate::optimizer::memo::{GroupId, MExpr, Memo};
 use crate::optimizer::operator::*;
 use crate::optimizer::rule::{NewExpr, Rule, RuleType};
@@ -62,7 +62,6 @@ struct ScalarHashJoinEqCondition {
     null_safe: bool,
     match_relation: novarocks_type_contract::JoinKeyMatch,
     origin: ScalarId,
-    bound_comparison: bool,
 }
 
 /// Orient an eq pair so that the first element references the left child's
@@ -147,84 +146,59 @@ fn place_hash_join_key(
     };
     let left = arena.value_type(eq.left);
     let right = arena.value_type(eq.right);
-    let Ok(common) = crate::compiler::selected_scalar_call::comparison_type(left, right) else {
-        return Ok(None);
-    };
-    if !hash_join_key_type_is_supported(common.data_type())
-        || !eq
+    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    Ok((left.value_type().kind() == right.value_type().kind()
+        && left.data_type() == right.data_type()
+        && left.logical_type() == right.logical_type()
+        && eq
             .match_relation
-            .supports(common.data_type(), common.logical_type(), eq.null_safe)
-        || (eq.bound_comparison
-            && (left.value_type().kind() != right.value_type().kind()
-                || left.data_type() != right.data_type()
-                || left.logical_type() != right.logical_type()))
-        || !arena.comparison_casts_can_share(left, right, control)?
-    {
-        return Ok(None);
-    }
-    Ok(Some(eq))
+            .supports(left.data_type(), left.logical_type(), eq.null_safe)
+        && hash_join_key_type_is_supported(left.data_type()))
+    .then_some(eq))
 }
 
 fn comparison_key(arena: &ScalarArena, expr: ScalarId) -> Option<ScalarHashJoinEqCondition> {
     use novarocks_type_contract::{JoinKeyMatch, OperatorFunction};
 
-    let (left, right, null_safe, bound_comparison) = if let Some((operator, [left, right])) =
-        crate::common::binary_operator::scalar_operands(arena, expr)
-    {
-        let null_safe = match operator {
-            OperatorFunction::Equal => false,
-            OperatorFunction::Identical => true,
-            _ => return None,
-        };
-        let ScalarNode::FunctionCall {
-            binding,
-            distinct: false,
-            ..
-        } = arena.node(expr)
-        else {
-            return None;
-        };
-        use novarocks_functions::FunctionResultType;
-        use novarocks_type_contract::{FunctionArgumentType, FunctionKind};
-        let (
-            [
-                FunctionArgumentType::Value(selected_left),
-                FunctionArgumentType::Value(selected_right),
-            ],
-            FunctionResultType::Scalar(result),
-        ) = (
-            binding.selected.argument_types.as_ref(),
-            &binding.selected.result_type,
-        )
-        else {
-            return None;
-        };
-        if binding.kind != FunctionKind::Scalar
-            || binding.logical_argument_count != 2
-            || Some(binding.selected.overload.as_str()) != operator.comparison_overload_text()
-            || selected_left != arena.value_type(left)
-            || selected_right != arena.value_type(right)
-            || result != arena.value_type(expr)
-        {
-            return None;
-        }
-        (left, right, null_safe, true)
-    } else {
-        let ScalarNode::BinaryOp {
-            left, op, right, ..
-        } = arena.node(expr)
-        else {
-            return None;
-        };
-        let null_safe = match op {
-            BinOp::Eq => false,
-            BinOp::EqForNull => true,
-            _ => return None,
-        };
-        (*left, *right, null_safe, false)
+    let (operator, [left, right]) = crate::common::binary_operator::scalar_operands(arena, expr)?;
+    let null_safe = match operator {
+        OperatorFunction::Equal | OperatorFunction::SubqueryFloatEqual => false,
+        OperatorFunction::Identical => true,
+        _ => return None,
     };
-    let match_relation = if bound_comparison
-        && !null_safe
+    let ScalarNode::FunctionCall {
+        binding,
+        distinct: false,
+        ..
+    } = arena.node(expr)
+    else {
+        return None;
+    };
+    use novarocks_functions::FunctionResultType;
+    use novarocks_type_contract::{FunctionArgumentType, FunctionKind};
+    let (
+        [
+            FunctionArgumentType::Value(selected_left),
+            FunctionArgumentType::Value(selected_right),
+        ],
+        FunctionResultType::Scalar(result),
+    ) = (
+        binding.selected.argument_types.as_ref(),
+        &binding.selected.result_type,
+    )
+    else {
+        return None;
+    };
+    if binding.kind != FunctionKind::Scalar
+        || binding.logical_argument_count != 2
+        || Some(binding.selected.overload.as_str()) != operator.comparison_overload_text()
+        || selected_left != arena.value_type(left)
+        || selected_right != arena.value_type(right)
+        || result != arena.value_type(expr)
+    {
+        return None;
+    };
+    let match_relation = if operator == OperatorFunction::Equal
         && matches!(arena.data_type(left), DataType::Float32 | DataType::Float64)
     {
         JoinKeyMatch::IeeeFloat
@@ -237,7 +211,6 @@ fn comparison_key(arena: &ScalarArena, expr: ScalarId) -> Option<ScalarHashJoinE
         null_safe,
         match_relation,
         origin: expr,
-        bound_comparison,
     })
 }
 
@@ -262,9 +235,9 @@ fn collect_conjuncts(
         ScalarNode::Nested(inner) => {
             collect_conjuncts(arena, *inner, eq_pairs, others);
         }
-        ScalarNode::BinaryOp {
+        ScalarNode::BooleanConnective {
             left,
-            op: BinOp::And,
+            op: crate::common::BooleanOp::And,
             right,
             ..
         } => {
@@ -523,9 +496,9 @@ fn null_aware_hash_condition(
         }
         match arena.node(prefix) {
             ScalarNode::Nested(inner) => prefix = *inner,
-            ScalarNode::BinaryOp {
+            ScalarNode::BooleanConnective {
                 left,
-                op: BinOp::And,
+                op: crate::common::BooleanOp::And,
                 ..
             } => prefix = *left,
             _ => return Ok(None),
@@ -614,7 +587,9 @@ fn ordinary_hash_condition(
     let effects = arena.effects(condition);
     // Hash changes physical pair traversal. Stateful work or invocation Data
     // needs a separate pair-domain proof, even if the equality is total.
-    if !effects.expression.permits_boolean_reordering() || !effects.permits_filter_row_elimination {
+    if !effects.expression.permits_same_row_kernel_replay()
+        || !effects.permits_filter_row_elimination
+    {
         return Ok(None);
     }
 
@@ -1818,18 +1793,12 @@ mod eq_pair_tests {
         left: TypedExpr,
         right: TypedExpr,
     ) -> ScalarHashJoinEqCondition {
-        let expression = TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(
-                DataType::Boolean,
-                left.value_type.nullable() || right.value_type.nullable(),
-            ),
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op: BinOp::Eq,
-                right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-        };
+        let expression = crate::common::binary_operator::test_operator(
+            crate::common::BinOp::Eq,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         let origin = intern_typed(
             arena,
             &expression,

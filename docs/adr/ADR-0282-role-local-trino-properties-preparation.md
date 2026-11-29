@@ -1,5 +1,5 @@
 ---
-id: ADR-0281
+id: ADR-0282
 title: "Trino Properties are prepared by role before deployment"
 domain: [configuration]
 status: active

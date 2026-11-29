@@ -19,9 +19,8 @@ use super::{TextColumn, TextContext, TextError, register_constant};
 use crate::testkit::claim_author::{legacy_scalar_function, physical_call_request};
 use crate::typing::{
     CarrierConversion, ChildForm, ChildTyping, Conversion, LiteralEmission, LiteralSyntax,
-    LiteralValue, NodeShape, NodeTyping, ScalarTypingRoute, TypedLiteral, TypingContext,
-    TypingError, finish_call, scalar_typing_route, syntax_arithmetic, syntax_comparison,
-    syntax_distinct_from, type_node,
+    LiteralValue, NodeShape, NodeTyping, TypedLiteral, TypingContext, TypingError, finish_call,
+    syntax_arithmetic, syntax_comparison, syntax_distinct_from, type_node,
 };
 use arrow::datatypes::DataType;
 use novarocks_constant_contract::ConstantPools;
@@ -216,6 +215,15 @@ impl<'a> TextTyping<'a> {
                     self.type_call(NodeShape::Operator(operator), vec![child], span, work)?;
                 node.typing.form = form;
                 Ok(node)
+            }
+            ast::Expr::Unary(unary) if unary.operator == ast::UnaryOperator::Not => {
+                let child = self.lower(&unary.expression, work, next)?;
+                self.type_call(
+                    NodeShape::Operator(novarocks_type_contract::OperatorFunction::BooleanNot),
+                    vec![child],
+                    span,
+                    work,
+                )
             }
             ast::Expr::Unary(unary) if unary.operator == ast::UnaryOperator::Plus => {
                 let child = self.lower(&unary.expression, work, next)?;
@@ -518,6 +526,19 @@ impl<'a> TextTyping<'a> {
             .iter()
             .any(|arg| matches!(arg, ast::Expr::Lambda(_)))
         {
+            if self
+                .functions
+                .definition(&name, FunctionKind::Scalar)
+                .is_none()
+                && let Some(overload) =
+                    novarocks_functions::builtin::collection_lambda::unavailable_overload(&name)
+            {
+                return Err(typing_error(
+                    novarocks_functions::FunctionBindingError::UnavailableImplementation(overload)
+                        .into(),
+                    span,
+                ));
+            }
             let [collection, ast::Expr::Lambda(lambda)] = arguments.as_slice() else {
                 return Err(typing_error(
                     novarocks_functions::FunctionBindingError::NoMatchingOverload.into(),
@@ -525,9 +546,6 @@ impl<'a> TextTyping<'a> {
                 ));
             };
             return self.lower_collection_lambda(&name, collection, lambda, span, work, depth);
-        }
-        if scalar_typing_route(&name) == ScalarTypingRoute::Legacy {
-            return Err(legacy(name, span));
         }
         let children = arguments
             .into_iter()
@@ -745,7 +763,7 @@ impl<'a> TextTyping<'a> {
     fn type_call(
         &self,
         shape: NodeShape<'_>,
-        children: Vec<TextNode>,
+        mut children: Vec<TextNode>,
         span: Span,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<TextNode, TextError> {
@@ -756,6 +774,7 @@ impl<'a> TextTyping<'a> {
         else {
             unreachable!("call typing returned an incompatible node");
         };
+        selected.operand_order().apply(&mut children);
         let children = apply_conversions(conversions, children);
         let facts = children
             .iter()
@@ -980,7 +999,7 @@ impl TextNode {
         let lambda_scope = lambda_frames.last().copied();
         let mut ty = self.typing.value_type.clone();
         let kind = match &self.kind {
-            TextKind::Input(value) => ExprKind::Value(*value),
+            TextKind::Input(value) => ExprKind::input(*value),
             TextKind::LambdaParameter { parent, ordinal } => ExprKind::LambdaParameter {
                 lambda: *lambda_frames
                     .iter()
@@ -1318,29 +1337,18 @@ mod tests {
     use super::*;
     use crate::testkit::{HarnessControl, constant_policy};
     use novarocks_type_contract::{
-        CompilePhase, DecimalOverflowPolicy, SemanticParameterId, SemanticParameterKey,
-        SemanticParameterRef, SemanticParameterValue, SemanticParameters, TemporalPrecision,
-        TemporalType,
+        CompilePhase, DecimalOverflowPolicy, SemanticParameters, TemporalPrecision, TemporalType,
     };
 
     #[test]
     fn temporal_text_literals_emit_a_typed_constant_before_call_authorship() {
         let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
-        let allow_throw_exception = SemanticParameterRef {
-            id: SemanticParameterId::new(0),
-            expected_key: SemanticParameterKey::AllowThrowException,
-        };
-        let parameters = SemanticParameters::try_new([(
-            allow_throw_exception.id,
-            SemanticParameterValue::AllowThrowException(true),
-        )])
-        .unwrap();
+        let parameters = SemanticParameters::default();
         let context = TextContext {
             functions: &functions,
             constant_policy: constant_policy(),
             decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
             parameters: &parameters,
-            allow_throw_exception,
         };
         let precision = TemporalPrecision::WHOLE_SECONDS;
         for (source, expected) in [

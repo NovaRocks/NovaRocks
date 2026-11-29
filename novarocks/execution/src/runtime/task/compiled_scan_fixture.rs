@@ -38,7 +38,7 @@ use bytes::Bytes;
 use futures::Stream;
 use futures::future::BoxFuture;
 use novarocks_connector_contract::*;
-use novarocks_expression_contract::{BinaryOperator, ExprKind, RootOrdinal, RootScope};
+use novarocks_expression_contract::{ExprKind, RootOrdinal, RootScope};
 use novarocks_local_compiler::{
     LocalCompileOptions, compile_fragment, validate_fragment_providers,
 };
@@ -46,8 +46,7 @@ use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::*;
 use novarocks_spi::connector::read_stack::ConnectorPollBudget;
 use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
-    PureCompileControl,
+    CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
 };
 
 use crate::exec::chunk::Chunk;
@@ -71,10 +70,6 @@ impl PureCompileControl for FixtureControl {
 
 fn int64() -> ValueType {
     ValueType::new(DataType::Int64, false)
-}
-
-fn boolean() -> ValueType {
-    ValueType::new(DataType::Boolean, false)
 }
 
 fn binding() -> ConnectorReadBinding {
@@ -365,28 +360,18 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
         let column = builder
             .unit(SCAN)
             .unwrap()
-            .add(None, int64(), ExprKind::Value(provider[0]))
+            .add(None, int64(), ExprKind::input(provider[0]))
             .unwrap();
         let literal = builder.constant(
             SCAN,
             int64(),
             crate::exec::operators::family_fixture::constant_sources::i64(7),
         );
-        let predicate = builder
-            .unit(SCAN)
-            .unwrap()
-            .add(
-                None,
-                boolean(),
-                ExprKind::Binary {
-                    left: column,
-                    op: BinaryOperator::Gt,
-                    right: literal,
-                    decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    allow_throw_exception: None,
-                },
-            )
-            .unwrap();
+        let predicate = builder.operator(
+            SCAN,
+            novarocks_type_contract::OperatorFunction::GreaterThan,
+            [column, literal],
+        );
         residuals.push(
             builder
                 .unit(SCAN)
@@ -452,7 +437,7 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
         let expr = builder
             .unit(PROJECT)
             .unwrap()
-            .add(None, int64(), ExprKind::Value(input))
+            .add(None, int64(), ExprKind::input(input))
             .unwrap();
         let expr = builder
             .unit(PROJECT)
@@ -479,7 +464,7 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
             projected.clone().into_boxed_slice(),
         )
         .unwrap();
-    crate::exec::operators::family_fixture::seal_no_call_units(&mut builder);
+    builder.seal_catalogue_units();
     if residual {
         let unit = builder
             .construction_node(SCAN)
@@ -487,11 +472,15 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
             .expressions
             .as_ref()
             .unwrap();
-        assert!(
-            unit.control_flow()
-                .regions()
-                .values()
-                .all(|region| region.guard.is_none())
+        let guards = unit
+            .control_flow()
+            .regions()
+            .values()
+            .filter_map(|region| region.guard.map(|guard| guard.kind))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            guards,
+            [novarocks_type_contract::GuardKind::OrderedNullAfterArgument { ordinal: 0 }]
         );
     }
     let fragment = builder
@@ -561,7 +550,7 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
     .unwrap();
     let package = Arc::new(packages.remove(&FRAGMENT).unwrap());
     let validated = validate_fragment_providers(package, &providers(), &FixtureControl).unwrap();
-    let functions = novarocks_functions::testkit::rng_subset();
+    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
     Arc::new(
         compile_fragment(validated, &functions, options(dop), &FixtureControl)
             .unwrap_or_else(|error| panic!("the scan fixture compiles: {error}")),

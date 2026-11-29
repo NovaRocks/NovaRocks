@@ -569,7 +569,7 @@ fn complete_plan_preserves_repeated_result_occurrences_and_exact_cuts() {
         .define(
             result_node,
             ty(DataType::Int64, false),
-            ExprKind::Value(destination_value),
+            ExprKind::input(destination_value),
         )
         .unwrap();
     let result_root_0 = destination_builder.root_definition(
@@ -1748,83 +1748,6 @@ fn exchange_partitioning_maps_source_and_destination_value_domains() {
 }
 
 #[test]
-fn integer_division_keeps_its_resolved_signed_result() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    let mut builder = FragmentBuilder::new(FragmentId::new(23));
-    let node = builder.reserve_node_id().unwrap();
-    let left = builder
-        .define(
-            node,
-            (ty(DataType::Int64, false)).clone(),
-            fixture_constants.i64(6, &(ty(DataType::Int64, false))),
-        )
-        .unwrap();
-    let right = builder
-        .define(
-            node,
-            (ty(DataType::Int64, false)).clone(),
-            fixture_constants.i64(2, &(ty(DataType::Int64, false))),
-        )
-        .unwrap();
-    let divide = builder
-        .define(
-            node,
-            ty(DataType::Int64, false),
-            ExprKind::Binary {
-                allow_throw_exception: Some(novarocks_type_contract::SemanticParameterRef {
-                    id: novarocks_type_contract::SemanticParameterId::new(0),
-                    expected_key:
-                        novarocks_type_contract::SemanticParameterKey::AllowThrowException,
-                }),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-                left,
-                op: BinaryOperator::Divide,
-                right,
-            },
-        )
-        .unwrap();
-    let output = builder
-        .add_value(
-            ty(DataType::Int64, false),
-            ValueOrigin::NodeOutput {
-                node,
-                output_ordinal: 0,
-            },
-        )
-        .unwrap();
-    let value_field_root_0 = builder.root_definition(
-        node,
-        divide,
-        novarocks_type_contract::EvaluationDemand::Value,
-        crate::RootScope::AllPorts,
-    );
-    builder
-        .insert_node_unchecked(PhysicalNode {
-            expressions: None,
-            id: node,
-            inputs: Box::default(),
-            required_inputs: Box::default(),
-            output_properties: singleton(),
-            output: OutputPort {
-                node,
-                columns: Box::from([output]),
-            },
-            kind: NodeKind::Values {
-                rows: Box::from([Box::from([value_field_root_0])]),
-            },
-        })
-        .unwrap();
-    builder
-        .finish_fixture_definition(
-            node,
-            FragmentSink::Noop,
-            dop(),
-            crate::StagePlacementPolicy::Singleton,
-        )
-        .unwrap();
-}
-
-#[test]
 fn left_outer_join_cannot_publish_the_original_build_value() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
     let mut builder = FragmentBuilder::new(FragmentId::new(24));
@@ -1973,7 +1896,7 @@ fn project_drops_ordering_when_its_key_is_not_projected() {
         .unwrap();
     let sort = builder.reserve_node_id().unwrap();
     let sort_key = builder
-        .define(sort, ty(DataType::Int64, false), ExprKind::Value(a))
+        .define(sort, ty(DataType::Int64, false), ExprKind::input(a))
         .unwrap();
     let sort_key = builder.root_definition(
         sort,
@@ -2017,7 +1940,7 @@ fn project_drops_ordering_when_its_key_is_not_projected() {
         .unwrap();
     let project = builder.reserve_node_id().unwrap();
     let project_b = builder
-        .define(project, ty(DataType::Int64, false), ExprKind::Value(b))
+        .define(project, ty(DataType::Int64, false), ExprKind::input(b))
         .unwrap();
     let project_b = builder.root_definition(
         project,
