@@ -748,6 +748,114 @@ mod tests {
 #[cfg(test)]
 mod dictionary_layout_tests {
     use super::*;
+
+    #[test]
+    fn ordinary_execution_layout_preserves_semantics_and_nested_shape() {
+        use crate::{
+            CharacterKind, CharacterType, TypedValueBinding, ValueField, ValueKind,
+            ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
+        };
+
+        use std::sync::Arc;
+        let storage = ValueTypeStorageLifetime::pure();
+        let leaf = |kind, nullable| ValueTypeRef::try_new(kind, nullable, storage.clone()).unwrap();
+        let character = leaf(
+            ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Char, 6).unwrap()),
+            false,
+        );
+        let values = leaf(ValueKind::List(leaf(ValueKind::Binary, true)), true);
+        let map = leaf(
+            ValueKind::Map {
+                key: character,
+                value: values,
+            },
+            false,
+        );
+        let semantics = leaf(
+            ValueKind::Struct(Box::new([
+                ValueField::new("by_name", map, storage.clone()),
+                ValueField::new(
+                    "fixed",
+                    leaf(ValueKind::Scalar(DataType::FixedSizeBinary(4)), false),
+                    storage.clone(),
+                ),
+                ValueField::new(
+                    "id",
+                    leaf(ValueKind::Nominal(ValueLogicalType::Uuid), true),
+                    storage.clone(),
+                ),
+                ValueField::new(
+                    "json",
+                    leaf(ValueKind::Nominal(ValueLogicalType::Json), true),
+                    storage.clone(),
+                ),
+                ValueField::new(
+                    "variant",
+                    leaf(ValueKind::Nominal(ValueLogicalType::Variant), true),
+                    storage.clone(),
+                ),
+            ])),
+            true,
+        );
+        let shape = |key, item| {
+            let list = DataType::LargeList(Arc::new(Field::new("item", item, true)));
+            let entries = DataType::Struct(
+                vec![
+                    Field::new("key", key, false),
+                    Field::new("value", list, true),
+                ]
+                .into(),
+            );
+            DataType::Struct(
+                vec![
+                    Field::new(
+                        "by_name",
+                        DataType::Map(Arc::new(Field::new("entries", entries, false)), true),
+                        false,
+                    ),
+                    Field::new("fixed", DataType::FixedSizeBinary(4), false),
+                    Field::new("id", DataType::FixedSizeBinary(16), true),
+                    Field::new("json", DataType::LargeBinary, true),
+                    Field::new("variant", DataType::LargeBinary, true),
+                ]
+                .into(),
+            )
+        };
+        let offsets = shape(DataType::Utf8, DataType::Binary);
+        let original = TypedValueBinding::try_new(
+            semantics.clone(),
+            ValueLayout::try_new(&offsets, storage.clone()).unwrap(),
+        )
+        .unwrap();
+        let ordinary = original
+            .with_ordinary_execution_layout(storage.clone())
+            .unwrap();
+        assert_eq!(
+            ordinary.data_type(),
+            &shape(DataType::Utf8View, DataType::BinaryView)
+        );
+        assert!(ordinary.value_type().shares_storage(&semantics));
+        assert_eq!(original.data_type(), &offsets);
+        crate::validate_value_layout_observed::<crate::ExecutionValueTypeError>(
+            ordinary.value_type(),
+            ordinary.data_type(),
+            |_| Ok(()),
+        )
+        .unwrap();
+
+        let refusal = original.with_ordinary_execution_layout_with_construction(
+            storage,
+            Some(&mut |_| Err("allocation refused")),
+        );
+        assert!(matches!(
+            refusal,
+            Err(crate::ValueConstructionFailure::Observer(
+                "allocation refused"
+            ))
+        ));
+        assert_eq!(original.data_type(), &offsets);
+    }
+
     #[test]
     fn frozen_view_dictionary_matches_canonical_offsets_only() {
         for (layout, value) in [

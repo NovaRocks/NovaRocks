@@ -76,7 +76,8 @@ impl Node {
         observe(HydrateEvent::InspectType(source.data_type())).map_err(ValueFailure::Caller)?;
         let layout = ByteLayout::from_data_type(binding.data_type());
         let dictionary = matches!(source.data_type(), DataType::Dictionary(..));
-        let fixed_binary_source_width = match proof.map(|proof| proof.leaf_projection()) {
+        let leaf_projection = proof.map(|proof| proof.leaf_projection());
+        let fixed_binary_source_width = match leaf_projection {
             Some(WriteInputLeafProjection::FixedBytesToBinary { source_width }) => {
                 if source.data_type() != &DataType::FixedSizeBinary(source_width)
                     || layout != Some(ByteLayout::Binary)
@@ -89,12 +90,19 @@ impl Node {
         };
         let keep = dictionary && keep_encoded(&path[..depth], source.data_type());
         let project_byte_layout = options.projection.projects_byte_layouts() && !dictionary;
-        let source_layout = if project_byte_layout {
+        let source_layout = if let Some(proof) =
+            proof.filter(|_| leaf_projection == Some(WriteInputLeafProjection::OrdinaryBytes))
+        {
+            ByteLayout::from_data_type(proof.source().data_type())
+        } else if project_byte_layout {
             ByteLayout::from_data_type(source.data_type())
         } else {
             layout
         };
-        let byte_projection = fixed_binary_source_width.is_some()
+        let byte_projection = matches!(
+            leaf_projection,
+            Some(WriteInputLeafProjection::OrdinaryBytes)
+        ) || fixed_binary_source_width.is_some()
             || project_byte_layout && layout.is_some() && layout != source_layout;
         let required_inactive_nulls = !binding.value_type().nullable() && source.null_count() != 0;
         let convert = dictionary && !keep

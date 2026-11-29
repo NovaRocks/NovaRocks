@@ -42,6 +42,7 @@ pub struct WriteInputDeclaration {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WriteInputLeafProjection {
     Exact,
+    OrdinaryBytes,
     FixedBytesToBinary { source_width: i32 },
 }
 
@@ -58,11 +59,12 @@ pub struct CheckedWriteInputProjection<'a> {
 }
 
 impl<'a> CheckedWriteInputProjection<'a> {
-    /// None storage means the original NULL-only relation. With storage, T/W
-    /// must differ only at plain physical Fixed -> Binary leaves, with every
-    /// logical and physical NULL declaration unchanged. V/W may additionally
-    /// differ in NULL promises; Fixed(m) is allowed only where this T occurrence
-    /// is itself plain physical Fixed. Width m is never compared to storage n.
+    /// V/W may differ in NULL promises and ordinary offset/view layouts.
+    /// With storage, T/W may differ in ordinary offset/view layouts or at a
+    /// plain Fixed-to-Binary leaf while preserving all NULL declarations.
+    /// V may supply Fixed(m) only where T is plain physical Fixed. Width m is
+    /// checked against the supplied array, and storage width n belongs to the
+    /// Provider to check against the actual selected bytes.
     /// Only the original observer error can fail; a rejected relation is None.
     pub fn try_new_observed<E>(
         source: BorrowedTypedValueBinding<'a>,
@@ -72,15 +74,13 @@ impl<'a> CheckedWriteInputProjection<'a> {
     ) -> Result<Option<Self>, E> {
         match storage {
             None => {
-                if !source
-                    .same_physical_binding_ignoring_nullability_observed(input, &mut observe)?
-                {
+                if !related(source, input, true, false, &mut observe)? {
                     return Ok(None);
                 }
             }
             Some(storage) => {
-                if !related(storage, input, false, &mut observe)?
-                    || !related(source, input, true, &mut observe)?
+                if !related(storage, input, false, true, &mut observe)?
+                    || !related(source, input, true, true, &mut observe)?
                     || !licensed_occurrences(source, input, storage, &mut observe)?
                 {
                     return Ok(None);
@@ -124,15 +124,31 @@ impl<'a> CheckedWriteInputProjection<'a> {
                     source_width: *source_width,
                 }
             }
+            (source, target) if projects_ordinary_byte_layout(source, target) => {
+                WriteInputLeafProjection::OrdinaryBytes
+            }
             _ => WriteInputLeafProjection::Exact,
         }
     }
+}
+
+// Only ordinary byte domains admit both of these layouts under the same
+// semantic declaration. Explicit wide-offset bindings keep their own layout.
+pub(crate) fn projects_ordinary_byte_layout(source: &DataType, target: &DataType) -> bool {
+    matches!(
+        (source, target),
+        (DataType::Utf8, DataType::Utf8View)
+            | (DataType::Utf8View, DataType::Utf8)
+            | (DataType::Binary, DataType::BinaryView)
+            | (DataType::BinaryView, DataType::Binary)
+    )
 }
 
 fn related<E>(
     source: BorrowedTypedValueBinding<'_>,
     input: BorrowedTypedValueBinding<'_>,
     ignore_nullability: bool,
+    allow_fixed_bytes: bool,
     observe: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<bool, E> {
     if !typed_value::compatible_write_projection(
@@ -143,7 +159,7 @@ fn related<E>(
         } else {
             Nullability::Exact
         },
-        true,
+        allow_fixed_bytes,
         observe,
     )? {
         return Ok(false);
@@ -152,6 +168,7 @@ fn related<E>(
         source.data_type(),
         input.data_type(),
         ignore_nullability,
+        allow_fixed_bytes,
         observe,
     )
 }

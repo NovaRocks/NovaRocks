@@ -140,7 +140,7 @@ pub fn arrow_data_types_exact_with_profile_and_nullability_observed<
 
         nullability,
         ignore_field_nullability: false,
-        allow_fixed_bytes: false,
+        write_projection: WriteLayoutProjection::None,
     }
     .ty(expected, actual, crate::ArrowTypeDepth::ROOT)
 }
@@ -161,7 +161,7 @@ pub fn arrow_fields_exact_with_nullability_observed<E>(
 
         nullability,
         ignore_field_nullability: false,
-        allow_fixed_bytes: false,
+        write_projection: WriteLayoutProjection::None,
     }
     .field(expected, actual, crate::ArrowTypeDepth::ROOT)
 }
@@ -208,7 +208,7 @@ fn compare_types_with_profile<E: From<crate::ValueTypeError>>(
 
         nullability: crate::CarrierNullabilityPolicy::Exact,
         ignore_field_nullability: false,
-        allow_fixed_bytes: false,
+        write_projection: WriteLayoutProjection::None,
     }
     .ty(left, right, crate::ArrowTypeDepth::ROOT)
 }
@@ -313,7 +313,7 @@ pub fn arrow_fields_exact_observed<E>(
 
         nullability: crate::CarrierNullabilityPolicy::Exact,
         ignore_field_nullability: false,
-        allow_fixed_bytes: false,
+        write_projection: WriteLayoutProjection::None,
     }
     .field(left, right, crate::ArrowTypeDepth::ROOT)
 }
@@ -357,7 +357,7 @@ fn compare_types_weighted<E>(
 
         nullability: crate::CarrierNullabilityPolicy::Exact,
         ignore_field_nullability,
-        allow_fixed_bytes: false,
+        write_projection: WriteLayoutProjection::None,
     }
     .ty(left, right, crate::ArrowTypeDepth::ROOT)
 }
@@ -390,13 +390,14 @@ pub(crate) fn arrow_validated_data_types_ignoring_nullability_observed<E>(
     )
 }
 
-/// The exact original layout walk with the write author's narrow plain-byte
-/// exception. Licensing each changed occurrence against storage belongs to the
-/// checked three-binding proof; this private helper alone is no authorization.
+/// The exact layout walk with the write author's narrow byte projections.
+/// The checked binding proof separately validates the complete semantic trees
+/// and licenses every changed Fixed occurrence against signed storage.
 pub(crate) fn arrow_validated_write_projection_observed<E>(
     left: &DataType,
     right: &DataType,
     ignore_field_nullability: bool,
+    allow_fixed_bytes: bool,
     mut observe: impl FnMut() -> Result<(), E>,
 ) -> Result<bool, E> {
     let mut weighted = |_: TypeComparisonStep| observe();
@@ -407,7 +408,11 @@ pub(crate) fn arrow_validated_write_projection_observed<E>(
 
         nullability: crate::CarrierNullabilityPolicy::Exact,
         ignore_field_nullability,
-        allow_fixed_bytes: true,
+        write_projection: if allow_fixed_bytes {
+            WriteLayoutProjection::OrdinaryAndFixedBytes
+        } else {
+            WriteLayoutProjection::OrdinaryBytes
+        },
     }
     .ty(left, right, crate::ArrowTypeDepth::ROOT)
 }
@@ -418,6 +423,13 @@ enum FieldMode {
     Compatibility,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteLayoutProjection {
+    None,
+    OrdinaryBytes,
+    OrdinaryAndFixedBytes,
+}
+
 struct Walk<'a, F, B> {
     observe: &'a mut F,
     validate: &'a mut B,
@@ -425,7 +437,7 @@ struct Walk<'a, F, B> {
 
     nullability: crate::CarrierNullabilityPolicy,
     ignore_field_nullability: bool,
-    allow_fixed_bytes: bool,
+    write_projection: WriteLayoutProjection,
 }
 impl<
     E,
@@ -504,7 +516,16 @@ impl<
         // changes depth coordinates, never this inherited node policy.
         (self.validate)(depth, left, right)?;
         match (left, right) {
-            (DataType::FixedSizeBinary(_), DataType::Binary) if self.allow_fixed_bytes => Ok(true),
+            (DataType::FixedSizeBinary(_), DataType::Binary)
+                if self.write_projection == WriteLayoutProjection::OrdinaryAndFixedBytes =>
+            {
+                Ok(true)
+            }
+            _ if self.write_projection != WriteLayoutProjection::None
+                && crate::write_input_projection::projects_ordinary_byte_layout(left, right) =>
+            {
+                Ok(true)
+            }
             (DataType::List(left), DataType::List(right))
             | (DataType::ListView(left), DataType::ListView(right))
             | (DataType::LargeList(left), DataType::LargeList(right))
@@ -840,7 +861,7 @@ mod tests {
 
                 nullability: crate::CarrierNullabilityPolicy::Exact,
                 ignore_field_nullability: false,
-                allow_fixed_bytes: false,
+                write_projection: WriteLayoutProjection::None,
             }
             .metadata(&empty, &empty),
             Ok(true)

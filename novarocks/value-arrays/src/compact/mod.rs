@@ -48,7 +48,9 @@ struct Reference {
     base: usize,
     start: usize,
     end: usize,
+    leaf: usize,
     row: usize,
+    region: usize,
 }
 #[derive(Clone, Copy)]
 struct Group {
@@ -271,7 +273,9 @@ impl CompactPlan {
                     base: buffer.data_ptr().as_ptr() as usize,
                     start,
                     end: start.checked_add(len).ok_or_else(|| extent(None))?,
+                    leaf: 0,
                     row,
+                    region: index,
                 });
             } else {
                 uses.push(RegionUse {
@@ -287,47 +291,16 @@ impl CompactPlan {
             }
         }
         let reference_sort_scratch = sort(&mut references, growth, work)?;
-        let mut groups: Vec<Group> = Vec::new();
-        reserve(&mut groups, references.len(), growth)?;
-        for (index, reference) in references.iter().enumerate() {
-            work(1).map_err(ValueFailure::Caller)?;
-            if let Some(group) = groups
-                .last_mut()
-                .filter(|g| g.base == reference.base && reference.start <= g.end)
-            {
-                group.end = group.end.max(reference.end);
-                group.past = index + 1;
-            } else {
-                groups.push(Group {
-                    base: reference.base,
-                    start: reference.start,
-                    end: reference.end,
-                    first: index,
-                    past: index + 1,
-                });
-            }
-        }
+        let groups = merge_reference_ranges(&references, growth, work)?;
         let mut copied_bytes = 0u128;
         for (index, group) in groups.iter().enumerate() {
             copied_bytes += (group.end - group.start) as u128;
             for reference in &references[group.first..group.past] {
                 work(1).map_err(ValueFailure::Caller)?;
-                let (original_index, _, _) =
-                    arrow_raw::view_external_location(source.as_ref(), reference.row)?
-                        .ok_or(ValueError::Invariant(ValueViolation::Structure))?;
-                let original = &buffers[original_index];
-                let window_start = original.ptr_offset().max(group.start);
-                let window_end = (original.ptr_offset() + original.len()).min(group.end);
-                let offset = window_start - group.start;
-                let len = window_end - window_start;
-                let relative = reference.start - window_start;
+                let (key, relative) =
+                    copied_region(index, group, &buffers[reference.region], reference);
                 uses.push(RegionUse {
-                    key: RegionKey {
-                        copied: true,
-                        source: index,
-                        offset,
-                        len,
-                    },
+                    key,
                     row: reference.row,
                 });
                 rows[reference.row].offset = relative;
@@ -429,31 +402,12 @@ impl CompactPlan {
             array_layout::<Buffer>(self.groups.len())?,
         )?;
         for group in &self.groups {
-            let len = group.end - group.start;
-            let mut bytes = Vec::new();
-            allocate(&mut bytes, len, array_layout::<u8>(len)?)?;
-            let mut cursor = group.start;
-            for reference in &self.references[group.first..group.past] {
-                work(1).map_err(ValueFailure::Caller)?;
-                if reference.end <= cursor {
-                    continue;
-                }
-                if reference.start > cursor {
-                    return Err(ValueError::Invariant(ValueViolation::Bounds).into());
-                }
-                let span = arrow_raw::byte_span(self.source.as_ref(), reference.row)?
-                    .ok_or(ValueError::Invariant(ValueViolation::Bounds))?;
-                let selected = &span.bytes()[cursor - reference.start..];
-                for chunk in selected.chunks(COPY_TURN) {
-                    work(chunk.len()).map_err(ValueFailure::Caller)?;
-                    bytes.extend_from_slice(chunk);
-                }
-                cursor = reference.end;
-            }
-            if cursor != group.end {
-                return Err(ValueError::Invariant(ValueViolation::Bounds).into());
-            }
-            copied.push(Buffer::from_vec(bytes));
+            copied.push(copy_reference_range(
+                group,
+                &self.references[group.first..group.past],
+                |reference| arrow_raw::byte_span(self.source.as_ref(), reference.row),
+                work,
+            )?);
         }
         let (_, original) = arrow_raw::view_parts(self.source.as_ref())?;
         let mut regions = Vec::new();
@@ -506,6 +460,88 @@ impl CompactPlan {
         })
     }
 }
+
+fn merge_reference_ranges<E>(
+    references: &[Reference],
+    growth: &mut Growth<'_, E>,
+    work: &mut Work<'_, E>,
+) -> Result<Vec<Group>, ValueFailure<E>> {
+    let mut groups: Vec<Group> = Vec::new();
+    reserve(&mut groups, references.len(), growth)?;
+    for (index, reference) in references.iter().enumerate() {
+        work(1).map_err(ValueFailure::Caller)?;
+        if let Some(group) = groups
+            .last_mut()
+            .filter(|g| g.base == reference.base && reference.start <= g.end)
+        {
+            group.end = group.end.max(reference.end);
+            group.past = index + 1;
+        } else {
+            groups.push(Group {
+                base: reference.base,
+                start: reference.start,
+                end: reference.end,
+                first: index,
+                past: index + 1,
+            });
+        }
+    }
+    Ok(groups)
+}
+
+fn copied_region(
+    group_index: usize,
+    group: &Group,
+    original: &Buffer,
+    reference: &Reference,
+) -> (RegionKey, usize) {
+    let window_start = original.ptr_offset().max(group.start);
+    let window_end = (original.ptr_offset() + original.len()).min(group.end);
+    (
+        RegionKey {
+            copied: true,
+            source: group_index,
+            offset: window_start - group.start,
+            len: window_end - window_start,
+        },
+        reference.start - window_start,
+    )
+}
+
+fn copy_reference_range<'a, E>(
+    group: &Group,
+    references: &[Reference],
+    mut read: impl FnMut(&Reference) -> Result<Option<arrow_raw::ByteSpan<'a>>, ValueError>,
+    work: &mut Work<'_, E>,
+) -> Result<Buffer, ValueFailure<E>> {
+    let len = group.end - group.start;
+    let mut bytes = Vec::new();
+    allocate(&mut bytes, len, array_layout::<u8>(len)?)?;
+    let mut cursor = group.start;
+    for reference in references {
+        work(1).map_err(ValueFailure::Caller)?;
+        if reference.end <= cursor {
+            continue;
+        }
+        if reference.start > cursor {
+            return Err(ValueError::Invariant(ValueViolation::Bounds).into());
+        }
+        let span = read(reference)?.ok_or(ValueError::Invariant(ValueViolation::Bounds))?;
+        let selected = &span.bytes()[cursor - reference.start..];
+        for chunk in selected.chunks(COPY_TURN) {
+            work(chunk.len()).map_err(ValueFailure::Caller)?;
+            bytes.extend_from_slice(chunk);
+        }
+        cursor = reference.end;
+    }
+    if cursor != group.end {
+        return Err(ValueError::Invariant(ValueViolation::Bounds).into());
+    }
+    Ok(Buffer::from_vec(bytes))
+}
+
+mod joint;
+pub use joint::{CompactViewLeaves, RetainedViewGeometry, ViewBackingRetention};
 
 #[cfg(test)]
 mod tests;

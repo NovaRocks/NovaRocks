@@ -679,7 +679,7 @@ fn write_projection_keeps_nominal_names_offsets_and_map_order_exact() {
 }
 
 #[test]
-fn write_projection_exact_mode_reuses_only_the_original_null_relation() {
+fn write_projection_keeps_nominal_identity_and_decimal_scale_exact() {
     let original = list(ValueLogicalType::Json, false, false);
     let nullable = list(ValueLogicalType::Json, true, true);
     assert!(checked_write_projection(&nullable, &original, None).is_some());
@@ -748,13 +748,14 @@ fn write_projection_observer_refusal_has_no_tail_and_needs_no_error_conversion()
 }
 
 #[test]
-fn write_projection_never_unwraps_other_byte_layouts_or_union_identity() {
+fn write_projection_preserves_the_fixed_licence_and_other_explicit_layouts() {
     let input = FunctionValueType::new(DataType::Binary, false);
     let storage = FunctionValueType::new(DataType::FixedSizeBinary(4), false);
-    for carrier in [DataType::LargeBinary, DataType::BinaryView] {
-        let source = FunctionValueType::new(carrier, false);
-        assert!(checked_write_projection(&source, &input, Some(&storage)).is_none());
-    }
+    let large = FunctionValueType::new(DataType::LargeBinary, false);
+    assert!(checked_write_projection(&large, &input, Some(&storage)).is_none());
+    let view = FunctionValueType::new(DataType::BinaryView, false);
+    assert!(checked_write_projection(&view, &input, Some(&storage)).is_some());
+    assert!(checked_write_projection(&storage, &view, Some(&storage)).is_none());
     let union = |id, ty| {
         FunctionValueType::new(
             DataType::Union(

@@ -752,3 +752,44 @@ fn licensed_fixed_assignment_does_not_invent_encoded_fixed_decoding() {
         Err(ValueFailure::Value(ValueError::Invariant(_)))
     ));
 }
+
+#[test]
+fn licensed_view_assignment_keeps_dictionary_nulls_and_borrows_live_long_values() {
+    let long = "Björk Harbour and Brighton Marina";
+    let dictionary_values = StringArray::from(vec![Some("unreferenced"), Some(long), None]);
+    let expected_ptr = dictionary_values.value(1).as_ptr();
+    let source: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![Some(1), None, Some(2), Some(1)]),
+            Arc::new(dictionary_values),
+        )
+        .unwrap(),
+    );
+    let original = binding(DataType::Utf8, true);
+    let input = binding(DataType::Utf8View, true);
+    let storage = binding(DataType::Utf8, true);
+    let plan = assignment_plan(&source, &original, &input, &storage).unwrap();
+    let output = execute(&plan);
+    let output = output.as_any().downcast_ref::<StringViewArray>().unwrap();
+    assert_eq!(
+        output.iter().collect::<Vec<_>>(),
+        vec![Some(long), None, None, Some(long)]
+    );
+    assert_eq!(output.value(0).as_ptr(), expected_ptr);
+    assert_eq!(output.value(3).as_ptr(), expected_ptr);
+    output.to_data().validate_full().unwrap();
+}
+
+#[test]
+fn licensed_view_assignment_does_not_license_fixed_to_binary_view() {
+    let fixed = binding(DataType::FixedSizeBinary(4), false);
+    let input = binding(DataType::BinaryView, false);
+    let proof = novarocks_type_contract::CheckedWriteInputProjection::try_new_observed(
+        fixed.borrowed(),
+        input.borrowed(),
+        Some(fixed.borrowed()),
+        || Ok::<_, Infallible>(()),
+    )
+    .unwrap();
+    assert!(proof.is_none());
+}
