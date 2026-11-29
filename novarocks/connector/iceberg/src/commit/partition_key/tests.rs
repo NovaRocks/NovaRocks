@@ -420,7 +420,7 @@ fn partition_view_sources_match_offsets_and_keep_original_payload() {
     ];
     let token = [
         Some(b"0123456789abcdef".as_slice()),
-        Some(b"0123456789ghijkl".as_slice()),
+        Some(b"0123456789abcdef".as_slice()),
         None,
         Some(b"76543210abcdxyz".as_slice()),
     ];
