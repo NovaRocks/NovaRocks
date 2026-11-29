@@ -55,6 +55,8 @@ struct FullPartition {
     transformed: Vec<bool>,
 }
 
+type ProjectedFields = (Vec<FieldRef>, Vec<ArrayRef>);
+
 enum ProjectionError {
     Failure(ConnectorError),
     Full,
@@ -222,8 +224,8 @@ impl PartitionValues {
         fields: &[FieldRef],
         arrays: &[ArrayRef],
         inactive: &dyn Fn(usize) -> bool,
-    ) -> Result<Option<(Vec<FieldRef>, Vec<ArrayRef>)>, ProjectionError> {
-        let mut projected: Option<(Vec<FieldRef>, Vec<ArrayRef>)> = None;
+    ) -> Result<Option<ProjectedFields>, ProjectionError> {
+        let mut projected: Option<ProjectedFields> = None;
         for (index, (field, array)) in fields.iter().zip(arrays).enumerate() {
             let changed = self.project_field(field, array, inactive)?;
             if let Some((field, array)) = changed {

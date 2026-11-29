@@ -204,7 +204,7 @@ fn ordinary_provider_byte_views_preserve_exact_field_and_layout_identity() {
         ),
     ] {
         for nullable in [false, true] {
-            let field = field(primitive.clone(), nullable);
+            let field = field(primitive, nullable);
             validate_physical_column(&field, "group_key", &offsets, nullable).unwrap();
             validate_physical_column(&field, "group_key", &view, nullable).unwrap();
             assert!(validate_physical_column(&field, "group_key", &other, nullable).is_err());

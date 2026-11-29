@@ -1631,7 +1631,7 @@ pub(in crate::query_execution) mod tests {
             let rows = [vec![literal]];
             let input = super::resolve_equality_delete_input(&metadata, &["key".into()], &rows)
                 .expect("original provider field and complete equality domain");
-            assert_eq!(input.columns.as_slice(), &[field.clone()]);
+            assert_eq!(input.columns.as_slice(), std::slice::from_ref(&field));
             assert_eq!(
                 input.fields[0].field(),
                 &field.with_data_type(expected.clone())

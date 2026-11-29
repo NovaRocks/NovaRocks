@@ -126,7 +126,7 @@ impl Scenario for RepresentationRecoveryPolicy {
         )?;
         let deadline = context.deadline();
         let mut session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
-        let pending = session.submit(&repeated_view_bytes_sql())?;
+        let pending = session.submit(repeated_view_bytes_sql())?;
         let result = run_original_pending(&mut session, pending, deadline)?;
         assert_text_rows(&result, &["2048"])?;
         context.action("verified the original repeated-text array cardinality");
