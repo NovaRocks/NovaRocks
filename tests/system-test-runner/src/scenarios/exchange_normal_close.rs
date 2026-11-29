@@ -1304,25 +1304,6 @@ mod observation_authorization_tests {
             assert_eq!(fields.field_facts[0].field_id, record.source_field_id);
             assert!(record.value_type_id.is_some());
             assert!(record.source_field_id.is_some());
-            let mut reader = arrow_ipc::reader::StreamReader::try_new(
-                std::io::Cursor::new(&record.arrow_ipc[..]),
-                None,
-            )
-            .unwrap();
-            let batch = reader.next().unwrap().unwrap();
-            assert_eq!(batch.num_columns(), 1);
-            assert_eq!(
-                batch.schema().field(0),
-                &Field::new("v", DataType::Int64, false)
-            );
-            let values = batch
-                .column(0)
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .unwrap();
-            assert_eq!(values.null_count(), 0);
-            assert_eq!(values.values().as_ref(), &ROWS);
-            assert!(reader.next().is_none());
             let pools = package.constants().entries();
             assert_eq!(pools.len(), 1);
             let pool = &pools[&ConstantPoolId::new(record.id)];
@@ -1331,6 +1312,9 @@ mod observation_authorization_tests {
                 pool.field_ref().as_ref(),
                 &Field::new("v", DataType::Int64, false)
             );
+            let values = pool.array().as_any().downcast_ref::<Int64Array>().unwrap();
+            assert_eq!(values.null_count(), 0);
+            assert_eq!(values.values().as_ref(), &ROWS);
             let NodeKind::Values { rows } = &node.kind else {
                 panic!("the exact producer must remain an actual VALUES source");
             };
