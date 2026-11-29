@@ -503,6 +503,7 @@ pub(super) fn evaluate<'a>(
                             json_staging
                                 .as_mut()
                                 .expect("selected JSON structure CAST has staging custody"),
+                            allocator.expect("selected JSON structure CAST has its original host"),
                             &mut work,
                         )
                     } else {
