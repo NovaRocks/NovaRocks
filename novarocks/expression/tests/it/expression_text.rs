@@ -19,9 +19,9 @@
 
 use arrow::{
     array::{
-        Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, Decimal256Array,
-        Float32Array, Float64Array, Int8Array, Int16Array, Int32Array, Int64Array, StringArray,
-        TimestampMicrosecondArray,
+        Array, ArrayRef, BinaryViewArray, BooleanArray, Date32Array, Decimal128Array,
+        Decimal256Array, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array, Int64Array,
+        StringArray, StringViewArray, TimestampMicrosecondArray,
     },
     datatypes::{DataType, Schema, i256},
     record_batch::RecordBatch,
@@ -447,10 +447,10 @@ fn literal_types_and_cast_parameters_follow_the_checked_unit() {
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let cases: &[(&str, ArrayRef)] = &[
-        ("'hello'", Arc::new(StringArray::from(vec!["hello"]))),
+        ("'hello'", Arc::new(StringViewArray::from(vec!["hello"]))),
         (
             "X'036AFF'",
-            Arc::new(BinaryArray::from(vec![&[3_u8, 106, 255][..]])),
+            Arc::new(BinaryViewArray::from(vec![&[3_u8, 106, 255][..]])),
         ),
         ("DATE '1970-01-03'", Arc::new(Date32Array::from(vec![2]))),
         (
@@ -697,7 +697,7 @@ fn uuid_literals_and_explicit_casts_keep_the_exact_nominal_bytes() {
     let text = constant(&format!("CAST({literal} AS VARCHAR)"), &context);
     assert_eq!(
         text.batch.values.to_data(),
-        StringArray::from(vec!["f24f9b64-81fa-49d1-b74e-8c09a6e31c56"]).to_data()
+        StringViewArray::from(vec!["f24f9b64-81fa-49d1-b74e-8c09a6e31c56"]).to_data()
     );
     for sql in [
         format!("CAST(CAST({literal} AS VARBINARY) AS UUID)"),
@@ -976,11 +976,12 @@ fn typeof_describes_exact_types_and_demands_the_selected_argument_rows() {
         let result = constant(sql, &context);
         assert_eq!(
             result.batch.result_type,
-            FunctionValueType::new(DataType::Utf8, false)
+            FunctionValueType::new(DataType::Utf8View, false),
+            "{sql}"
         );
         assert_eq!(
             result.batch.values.to_data(),
-            StringArray::from(vec![expected]).to_data(),
+            StringViewArray::from(vec![expected]).to_data(),
             "{sql}"
         );
     }
@@ -999,7 +1000,7 @@ fn typeof_describes_exact_types_and_demands_the_selected_argument_rows() {
     assert_eq!(error.reason(), DataFailureReason::DivisionByZero);
     assert_eq!(
         result.batch.values.to_data(),
-        StringArray::from(vec![Some("integer"), None, Some("integer")]).to_data()
+        StringViewArray::from(vec![Some("integer"), None, Some("integer")]).to_data()
     );
 }
 
@@ -1027,11 +1028,11 @@ fn trino_json_literal_validation_precedes_try_conversion() {
     assert!(converted.batch.errors.is_empty());
     assert_eq!(
         converted.batch.result_type,
-        FunctionValueType::new(DataType::Utf8, true)
+        FunctionValueType::new(DataType::Utf8View, true)
     );
     assert_eq!(
         converted.batch.values.to_data(),
-        StringArray::from(vec!["1.0E2"]).to_data()
+        StringViewArray::from(vec!["1.0E2"]).to_data()
     );
 }
 
@@ -1648,7 +1649,7 @@ fn strict_and_accepting_positions_preserve_the_actual_first_error() {
         .batch
         .values
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<StringViewArray>()
         .unwrap();
     assert_eq!(
         values.iter().collect::<Vec<_>>(),

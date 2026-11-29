@@ -40,7 +40,7 @@ fn assert_text(sql: &str, expected: &str, context: &TextContext<'_>) {
         .batch
         .values
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<StringViewArray>()
         .unwrap();
     assert_eq!(strings.value(0), expected, "{sql}");
 }

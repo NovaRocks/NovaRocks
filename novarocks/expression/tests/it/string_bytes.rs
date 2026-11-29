@@ -17,7 +17,7 @@
 //! Selected expression execution for the installed byte, URI and regexp functions.
 
 use arrow::{
-    array::{Array, ArrayRef, BinaryArray, Int64Array, StringArray},
+    array::{Array, ArrayRef, BinaryArray, Int64Array, StringArray, StringViewArray},
     datatypes::{DataType, Schema},
     record_batch::{RecordBatch, RecordBatchOptions},
 };
@@ -148,6 +148,16 @@ fn strings(out: &SelectedValues<'_>) -> Vec<Option<String>> {
         .collect()
 }
 
+fn view_strings(out: &SelectedValues<'_>) -> Vec<Option<String>> {
+    out.values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap()
+        .iter()
+        .map(|value| value.map(str::to_owned))
+        .collect()
+}
+
 #[test]
 fn base64_uses_the_original_binary_carrier_through_selected_calls() {
     let columns = [TextColumn {
@@ -206,7 +216,8 @@ fn base64_uses_the_original_binary_carrier_through_selected_calls() {
         Err(TextError::Typing { .. })
     ));
 
-    let (literal, _) = text_program("to_base64(X'FF00')", &[]).unwrap();
+    let (literal, ty) = text_program("to_base64(X'FF00')", &[]).unwrap();
+    assert_eq!(ty.data_type(), &DataType::Utf8View);
     let unit = RecordBatch::try_new_with_options(
         Arc::new(Schema::empty()),
         vec![],
@@ -220,7 +231,7 @@ fn base64_uses_the_original_binary_carrier_through_selected_calls() {
         &HarnessControl,
     )
     .unwrap();
-    assert_eq!(strings(&actual), [Some("/wA=".into())]);
+    assert_eq!(view_strings(&actual), [Some("/wA=".into())]);
 }
 
 #[test]
@@ -243,34 +254,39 @@ fn url_extraction_keeps_declared_width_and_compares_raw_parameter_keys() {
     ]));
     let selection = Selection::try_sparse(5, &[0, 2, 3, 4]).unwrap();
     let allocation = Arc::new(CountingAllocator::new(usize::MAX));
-    for (sql, columns, arrays, expected) in [
+    for (sql, columns, arrays, expected_carrier, expected) in [
         (
             "url_extract_host(uri)",
             vec![source.clone()],
             vec![uri.clone()],
+            DataType::Utf8,
             [Some(""), Some("ExAmPle.test"), None, None],
         ),
         (
             "url_extract_path(uri)",
             vec![source.clone()],
             vec![uri.clone()],
+            DataType::Utf8,
             [Some("/a"), Some("/a/../b"), None, None],
         ),
         (
             "url_extract_parameter(uri,key)",
             vec![source.clone(), key],
             vec![uri.clone(), keys],
+            DataType::Utf8,
             [Some("second&name"), None, None, None],
         ),
         (
             "url_extract_parameter(uri,'%71')",
             vec![source],
             vec![uri],
+            DataType::Utf8View,
             [Some("first name"), None, None, None],
         ),
     ] {
         let (program, ty) = text_program(sql, &columns).unwrap();
         assert_eq!(ty.value_type().kind(), &varchar_kind(128), "{sql}");
+        assert_eq!(ty.data_type(), &expected_carrier, "{sql}");
         let actual = evaluate(
             &mut instance(&program, &allocation),
             &batch(&columns, arrays),
@@ -279,8 +295,13 @@ fn url_extraction_keeps_declared_width_and_compares_raw_parameter_keys() {
         )
         .unwrap();
         assert_eq!(actual.selection(), selection);
+        let decoded = if expected_carrier == DataType::Utf8View {
+            view_strings(&actual)
+        } else {
+            strings(&actual)
+        };
         assert_eq!(
-            strings(&actual),
+            decoded,
             expected.map(|value| value.map(str::to_owned)),
             "{sql}"
         );
