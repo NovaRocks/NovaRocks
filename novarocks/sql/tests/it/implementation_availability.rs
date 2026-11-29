@@ -538,7 +538,7 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
 
     let fields = [
         Field::new("k", DataType::Int64, false),
-        Field::new("v", DataType::Utf8, true),
+        Field::new("v", DataType::Utf8View, true),
         Field::new("b", DataType::Boolean, true),
         Field::new("x", DataType::Float64, true),
     ];

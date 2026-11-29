@@ -76,7 +76,7 @@ mod substring {
                     assert_eq!(
                         bound.data_type().clone(),
                         if index == 0 {
-                            DataType::Utf8
+                            DataType::Utf8View
                         } else {
                             DataType::Int64
                         }
@@ -84,6 +84,7 @@ mod substring {
                     assert_eq!(&unit.definition(*child).unwrap().ty, bound);
                 }
                 assert_eq!(node.ty, function.result_type);
+                assert_eq!(node.ty.data_type(), &DataType::Utf8View);
                 assert_eq!(
                     node.ty.value_type().kind(),
                     &ValueKind::BoundedCharacter(
