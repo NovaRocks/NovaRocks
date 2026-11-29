@@ -191,7 +191,8 @@ fn check_partition_row_extent(rows: usize) -> ExecutionResult<()> {
 use crate::exec::chunk::Chunk;
 use crate::exec::fragment::sink::{DataStreamPartitionType, DataStreamSinkFactoryInput};
 use crate::exec::operators::compiled_expression::{
-    RuntimeKernelControl, evaluate_all, evaluate_selected, instances as compiled_instances,
+    RuntimeKernelControl, evaluate_all, evaluate_projected_chunk_all,
+    evaluate_projected_chunk_rows, evaluate_selected, instances as compiled_instances,
     root_value_type,
 };
 use crate::runtime::endpoint::TaskDestination;
@@ -206,7 +207,7 @@ use crate::runtime::task::io::{
 use crate::task_execution::domain::ExchangeEdgeId;
 use arrow::array::{Array, ArrayRef, BooleanArray};
 use arrow::datatypes::DataType;
-use novarocks_expression::CompiledExpressionInstance;
+use novarocks_expression::{CompiledExpressionInstance, InputColumnProjection};
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
 use novarocks_types::SlotId;
 use novarocks_types::{UniqueId, format_uuid};
@@ -277,7 +278,8 @@ fn is_low_cardinality_exchange_dictionary(data_type: &DataType) -> bool {
         data_type,
         DataType::Dictionary(key_type, value_type)
             if key_type.as_ref() == &DataType::Int32
-                && matches!(value_type.as_ref(), DataType::Utf8 | DataType::LargeUtf8)
+                && novarocks_type_contract::dictionary_value_layout(value_type.as_ref()).as_ref()
+                    == Some(value_type.as_ref())
     )
 }
 
@@ -1494,6 +1496,7 @@ impl CompiledPartitionKeys {
 /// evaluated again while keys and routes consume the selected row mapping.
 struct CompiledPartitionState {
     keys: CompiledPartitionKeys,
+    input_schema: Option<crate::exec::chunk::ChunkSchemaRef>,
     instances: Option<Vec<CompiledExpressionInstance>>,
     applicability_instances: Option<Vec<CompiledExpressionInstance>>,
 }
@@ -1520,6 +1523,106 @@ fn request_partition_vector<T>(
         )
     })?)?;
     Ok(())
+}
+
+/// Borrow only the input channels demanded by a partition root when the
+/// payload carries an encoded descendant. The wire writer still receives the
+/// original Chunk, including dictionaries outside the key projection.
+struct PartitionExpressionInput<'a> {
+    source: &'a Chunk,
+    factory: &'a dyn crate::exec::pipeline::operator::InputConstructionFactory,
+    owner: &'a dyn crate::exec::pipeline::operator::InputConstructionOwner,
+    control: &'a RuntimeKernelControl,
+    projection_schema: Option<&'a crate::exec::chunk::ChunkSchemaRef>,
+}
+
+impl PartitionExpressionInput<'_> {
+    fn evaluate(
+        &self,
+        instance: &mut CompiledExpressionInstance,
+        site: ProgramRootRef,
+        rows: Option<&[usize]>,
+        conversions: &mut novarocks_value_arrays::decode::ValueConversionContext,
+    ) -> ExecutionResult<ArrayRef> {
+        let Some(declared) = self.projection_schema else {
+            return match rows {
+                Some(rows) => evaluate_selected(
+                    instance,
+                    site,
+                    self.source.record_batch(),
+                    rows,
+                    self.control,
+                ),
+                None => evaluate_all(instance, site, self.source.record_batch(), self.control),
+            };
+        };
+
+        let count = instance.required_input_columns().count();
+        request_partition_vector::<usize>(self.owner, count)?;
+        let mut ordinals = Vec::with_capacity(count);
+        for ordinal in instance.required_input_columns() {
+            self.factory.observe_input_work(1)?;
+            ordinals.push(ordinal);
+        }
+        ordinals.sort_unstable();
+        ordinals.dedup();
+        let compact = if ordinals.is_empty() {
+            let schema = empty_projection_schema(declared, self.factory)?;
+            project_empty_chunk(self.source.len(), &schema, self.factory)?
+        } else {
+            request_partition_vector::<SlotId>(self.owner, ordinals.len())?;
+            let mut slots = Vec::with_capacity(ordinals.len());
+            for &ordinal in &ordinals {
+                self.factory.observe_input_work(1)?;
+                slots.push(*declared.slot_ids().get(ordinal).ok_or_else(|| {
+                    stream_contract("compiled partition key references an absent input channel")
+                })?);
+            }
+            project_chunk_by_slot_ids_with_creation(self.source, &slots, self.factory)?
+        };
+        let compact = crate::exec::pipeline::operator::hydrate_for_downstream_with_factory(
+            &compact,
+            &PartitionExpressionEncoding,
+            Some(self.factory),
+            conversions,
+        )?;
+        self.owner.request(
+            novarocks_type_contract::owned_resources::layout::arc_layout(
+                std::alloc::Layout::new::<InputColumnProjection>(),
+            )
+            .map_err(crate::exec::pipeline::operator::ConstructionFailure::from)?,
+        )?;
+        let projection = Arc::new(InputColumnProjection::from_owned(
+            ordinals,
+            self.owner.storage_lifetime(),
+        ));
+        match rows {
+            Some(rows) => evaluate_projected_chunk_rows(
+                instance,
+                site,
+                &compact,
+                declared,
+                &projection,
+                rows,
+                self.control,
+            ),
+            None => evaluate_projected_chunk_all(
+                instance,
+                site,
+                &compact,
+                declared,
+                &projection,
+                self.control,
+            ),
+        }
+    }
+}
+
+struct PartitionExpressionEncoding;
+impl InputEncodingPolicy for PartitionExpressionEncoding {
+    fn retains_encoded_column(&self, _slot_id: SlotId, carrier: &DataType) -> bool {
+        is_low_cardinality_exchange_dictionary(carrier)
+    }
 }
 
 /// The SQL action decision has already become one Boolean value per row.
@@ -1907,6 +2010,7 @@ impl OperatorFactory for DataStreamSinkFactory {
             compiled_partition: self.compiled_partition.clone().map(|keys| {
                 CompiledPartitionState {
                     keys,
+                    input_schema: None,
                     instances: None,
                     applicability_instances: None,
                 }
@@ -2125,6 +2229,9 @@ impl OperatorLifecycle for DataStreamSinkOperator {
             .as_ref()
             .ok_or_else(|| stream_contract("exchange sender has no frozen output declaration"))?;
         let schema = factory.create_compiled_chunk_schema(output)?;
+        if let Some(partition) = &mut self.compiled_partition {
+            partition.input_schema = Some(Arc::clone(&schema));
+        }
         if self.multicast_branch
             && self.input.output_columns.is_empty()
             && !schema.slots().is_empty()
@@ -2572,7 +2679,7 @@ impl DataStreamSinkOperator {
     /// original payload position without reading a target key.
     fn compiled_partition_keys(
         &mut self,
-        ctx: &DriverStep<'_>,
+        ctx: &mut DriverStep<'_>,
         chunk: &Chunk,
     ) -> ExecutionResult<Option<CompiledPartitionBatch>> {
         let Some(state) = self.compiled_partition.as_mut() else {
@@ -2583,11 +2690,31 @@ impl DataStreamSinkOperator {
             .compiled_control
             .as_ref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
-        let owner = self
+        let factory = self
             .construction_factory
             .as_deref()
-            .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?
-            .begin_input_construction(chunk)?;
+            .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
+        let owner = factory.begin_input_construction(chunk)?;
+        let has_nested_dictionary = chunk.chunk_schema().is_typed()
+            && crate::exec::chunk::dictionary_hydration_required_observed::<ExecutionFailure, _, _>(
+                chunk,
+                |_, _, path, _| path.is_empty(),
+                |_, path, _| Ok(factory.observe_input_work(1 + path.len())?),
+            )?;
+        let projection_schema = if has_nested_dictionary {
+            Some(state.input_schema.as_ref().ok_or_else(|| {
+                stream_contract("compiled partition key input declaration is absent")
+            })?)
+        } else {
+            None
+        };
+        let input = PartitionExpressionInput {
+            source: chunk,
+            factory,
+            owner: owner.as_ref(),
+            control,
+            projection_schema,
+        };
         let selected_rows = if let Some(applies) = state.keys.applies {
             compiled_instances(
                 &mut state.applicability_instances,
@@ -2602,7 +2729,7 @@ impl DataStreamSinkOperator {
                 .ok_or_else(|| {
                     stream_contract("conditional exchange applicability instance is absent")
                 })?;
-            let array = evaluate_all(instance, applies, chunk.record_batch(), control)?;
+            let array = input.evaluate(instance, applies, None, ctx.value_conversions())?;
             let mask = array
                 .as_any()
                 .downcast_ref::<BooleanArray>()
@@ -2639,12 +2766,12 @@ impl DataStreamSinkOperator {
                 .ok_or_else(|| stream_contract("compiled partition key instances are absent"))?;
             for (instance, site) in instances.iter_mut().zip(&state.keys.sites) {
                 let ty = root_value_type(&state.keys.program, *site)?;
-                let array = match &selected_rows {
-                    Some(rows) => {
-                        evaluate_selected(instance, *site, chunk.record_batch(), rows, control)?
-                    }
-                    None => evaluate_all(instance, *site, chunk.record_batch(), control)?,
-                };
+                let array = input.evaluate(
+                    instance,
+                    *site,
+                    selected_rows.as_deref(),
+                    ctx.value_conversions(),
+                )?;
                 // Preserve the ordinary path's exact historical refusal.
                 // New routes use the signed logical type rather than guessing
                 // VARIANT from a plain binary carrier.
@@ -3392,7 +3519,9 @@ impl InputEncodingPolicy for DataStreamSinkOperator {
             // Transform hydration must not inspect excluded dictionary rows.
             return true;
         }
-        value.path.is_empty() && self.retains_encoded_column(value.slot, value.carrier)
+        // The online writer flattens each admitted nested occurrence only
+        // after partitioning and selecting the actual outgoing row window.
+        self.retains_encoded_column(value.slot, value.carrier)
     }
     fn retains_encoded_column(&self, _slot_id: SlotId, data_type: &DataType) -> bool {
         is_low_cardinality_exchange_dictionary(data_type)

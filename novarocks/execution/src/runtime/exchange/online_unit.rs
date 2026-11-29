@@ -28,8 +28,12 @@ use novarocks_arrow_batch_codec::{
 };
 use novarocks_type_contract::{
     CompileControlError, FunctionValueType, ValueSchemaCreation, ValueTypeStorageLifetime,
+    dictionary_value_layout,
 };
 use std::alloc::Layout;
+
+#[path = "online_window.rs"]
+mod window;
 
 pub(crate) struct ExchangeRecipe {
     pub(super) value: BatchRecipe,
@@ -440,7 +444,7 @@ pub(crate) fn prepare_recipe(
     let mut fields = Vec::with_capacity(count);
     for (index, value_type) in indices.iter().zip(&values) {
         let field = &arrow_schema.fields()[*index];
-        let representation = if matches!(field.data_type(), DataType::Utf8 | DataType::LargeUtf8) {
+        let representation = if dictionary_value_layout(field.data_type()).is_some() {
             RepresentationPolicy::CanonicalOrInt32Utf8Dictionary
         } else {
             RepresentationPolicy::Exact
@@ -500,7 +504,15 @@ pub(crate) fn encode(
             ));
         }
     }
-    novarocks_arrow_batch_codec::encode_unit(&recipe.value, chunk.record_batch(), &mut observer)
+    let projected = window::project_unit_window(
+        &recipe.value,
+        chunk.record_batch(),
+        retained.as_ref(),
+        temporary.as_ref(),
+        control,
+    )?;
+    let batch = projected.as_ref().unwrap_or_else(|| chunk.record_batch());
+    novarocks_arrow_batch_codec::encode_unit(&recipe.value, batch, &mut observer)
         .map_err(|error| codec_error(error, failure::ArrowOperation::Encode))
 }
 

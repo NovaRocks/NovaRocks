@@ -1607,6 +1607,144 @@ fn encoded_multirow_over_the_unit_bound_is_split_in_order_without_consuming_a_se
     assert!(fixture.transport().frames().is_empty());
 }
 
+fn nested_dictionary_sender_chunk(rows: usize, values_per_row: usize) -> Chunk {
+    use arrow::array::ListArray;
+    use arrow::buffer::OffsetBuffer;
+    use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+
+    let keys = Int32Array::from_iter_values(
+        (0..rows).flat_map(|row| std::iter::repeat_n((row % 2) as i32, values_per_row)),
+    );
+    let dictionary: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            keys,
+            Arc::new(StringArray::from(vec!["Brighton Marina", "Björk Harbour"])),
+        )
+        .unwrap(),
+    );
+    let list: ArrayRef = Arc::new(ListArray::new(
+        Arc::new(Field::new_list_field(dictionary.data_type().clone(), true)),
+        OffsetBuffer::new(
+            (0..=rows)
+                .map(|row| (row * values_per_row) as i32)
+                .collect::<Vec<_>>()
+                .into(),
+        ),
+        dictionary,
+        None,
+    ));
+    let layout = DataType::List(Arc::new(Field::new_list_field(DataType::Utf8View, true)));
+    let binding = FunctionValueType::new(layout, false);
+    let pure = ValueTypeStorageLifetime::pure();
+    let slot = ChunkSlotSchema::try_new_typed(
+        SlotId::new(1),
+        Arc::new(Field::new("places", list.data_type().clone(), false)),
+        binding.typed_binding().clone(),
+        None,
+        pure.clone(),
+    )
+    .unwrap();
+    let schema = Arc::new(ChunkSchema::try_new_typed(vec![slot], pure).unwrap());
+    Chunk::try_new_typed_with_columns_observed::<ExecutionFailure, _>(
+        schema,
+        vec![list],
+        rows,
+        |_| Ok(()),
+    )
+    .unwrap()
+}
+
+fn prepared_nested_destination(fixture: &Fixture, chunk: &Chunk) -> DataStreamSinkOperator {
+    let mut sink = make_test_operator(fixture);
+    sink.frozen_output = Some(frozen_test_output(chunk.chunk_schema()));
+    gate_destinations(&mut sink, vec![make_test_destination(fixture)]);
+    prepare_test_operator(fixture, &mut sink);
+    open_edges(&sink, &[edge_id(1)]);
+    sink
+}
+
+fn queue_selected_window(sink: &mut DataStreamSinkOperator, chunk: Chunk) {
+    sink.ensure_pending_buffers_initialized();
+    sink.pending_bytes_per_dest[0] = chunk.record_batch().get_array_memory_size();
+    sink.pending_per_dest[0].push_back(chunk);
+}
+
+#[test]
+fn real_sender_requeues_nested_dictionary_expansion_using_encoded_window_geometry() {
+    use arrow::array::{ListArray, StringViewArray};
+    use novarocks_failure_contract::{FailureClass, FailureProjection};
+
+    let one_row = nested_dictionary_sender_chunk(1, 96);
+    let schema =
+        ChunkSchema::from_compiled_layout(&frozen_test_output(one_row.chunk_schema())).unwrap();
+    let minimum = {
+        let fixture = Fixture::new();
+        let mut sink = prepared_nested_destination(&fixture, &one_row);
+        queue_selected_window(&mut sink, one_row.clone());
+        sink.flush_pending(true).unwrap();
+        let frames = fixture.transport().frames();
+        assert_eq!(frames.len(), 1);
+        frames[0].receiver.payload.len()
+    };
+    // The full row window starts with 4-byte dictionary keys. Its serialized
+    // child allocates 16 bytes per selected element for view descriptors.
+    let selected = nested_dictionary_sender_chunk(6, 96);
+    let fixture = Fixture::new();
+    let mut sink = prepared_nested_destination(&fixture, &selected);
+    sink.max_unit_payload_bytes = minimum + 256;
+    queue_selected_window(&mut sink, selected);
+    sink.flush_pending(true).unwrap();
+    let frames = fixture.transport().frames();
+    assert!(frames.len() > 1);
+    let mut labels = Vec::new();
+    for (index, frame) in frames.iter().enumerate() {
+        assert_eq!(frame.receiver.item.sequence().get(), (index + 1) as u64);
+        assert_eq!(frame.receiver.payload[36], 0);
+        assert!(frame.receiver.payload.len() <= sink.max_unit_payload_bytes);
+        let factory = sink.construction_factory.as_ref().unwrap();
+        let decoded = crate::runtime::exchange::online_unit::decode(
+            sink.recipe.as_deref().unwrap(),
+            &frame.receiver.payload,
+            &schema,
+            factory.as_ref(),
+        )
+        .unwrap();
+        let batch = decoded[0].record_batch();
+        let lists = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .unwrap();
+        for row in 0..lists.len() {
+            let values = lists.value(row);
+            let values = values.as_any().downcast_ref::<StringViewArray>().unwrap();
+            assert_eq!(values.len(), 96);
+            let label = values.value(0);
+            assert!(values.iter().all(|value| value == Some(label)));
+            labels.push(label.to_owned());
+        }
+    }
+    assert_eq!(
+        labels,
+        [
+            "Brighton Marina",
+            "Björk Harbour",
+            "Brighton Marina",
+            "Björk Harbour",
+            "Brighton Marina",
+            "Björk Harbour"
+        ]
+    );
+
+    let fixture = Fixture::new();
+    let mut sink = prepared_nested_destination(&fixture, &one_row);
+    sink.max_unit_payload_bytes = minimum - 1;
+    queue_selected_window(&mut sink, one_row);
+    let error = sink.flush_pending(true).unwrap_err();
+    assert_eq!(error.failure_fact().class(), FailureClass::Resource);
+    assert!(fixture.transport().frames().is_empty());
+}
+
 #[test]
 fn split_oversized_chunks_slices_large_chunk_into_pieces_with_row_count_preserved() {
     // 10_000 int64 rows ≈ 80 KiB in-memory. Slice at a 8 KiB target. The
@@ -2072,7 +2210,7 @@ mod typed_sender_header_tests {
 // write router or Task binding constructor.
 mod conditional_compiled_selection {
     use super::*;
-    use arrow::{array::Int64Array, record_batch::RecordBatch};
+    use arrow::array::Int64Array;
     use novarocks_connector_contract::PureProviderProgramCatalog;
     use novarocks_expression_contract::{ExprKind, RootScope};
     use novarocks_functions::ConstantValidation;
@@ -2118,6 +2256,13 @@ mod conditional_compiled_selection {
         let output = NodeId::new(30);
         let integer = FunctionValueType::new(DataType::Int64, true);
         let boolean = FunctionValueType::new(DataType::Boolean, true);
+        let payload = FunctionValueType::new(
+            DataType::List(Arc::new(arrow::datatypes::Field::new_list_field(
+                DataType::Utf8View,
+                true,
+            ))),
+            true,
+        );
         let mut builder =
             crate::exec::operators::family_fixture::constant_sources::FragmentBuilder::new(
                 fragment_id,
@@ -2127,7 +2272,7 @@ mod conditional_compiled_selection {
             .add_values(source, Box::from([Box::default()]), Box::default())
             .unwrap();
         let mut inputs = Vec::new();
-        for ty in [&integer, &integer, &boolean] {
+        for ty in [&integer, &integer, &boolean, &payload] {
             let expr = builder.constant(
                 input,
                 ty.clone(),
@@ -2298,34 +2443,65 @@ mod conditional_compiled_selection {
         let rows = applies.len();
         assert_eq!(left.len(), rows);
         let layout = program.graph().nodes()[1].output_layout();
-        let batch = RecordBatch::try_new(
-            Arc::clone(layout.schema()),
+        let payload = arrow::array::new_null_array(layout.schema().field(3).data_type(), rows);
+        input_with_payload(program, applies, left, payload)
+    }
+
+    fn input_with_payload(
+        program: &LocalProgram,
+        applies: Vec<Option<bool>>,
+        left: Vec<i64>,
+        payload: ArrayRef,
+    ) -> Chunk {
+        let rows = applies.len();
+        let layout = program.graph().nodes()[1].output_layout();
+        let declared = ChunkSchema::from_compiled_layout(layout).unwrap();
+        let mut slots = declared.slots().to_vec();
+        let payload_slot = &slots[3];
+        slots[3] = ChunkSlotSchema::try_new_typed(
+            payload_slot.slot_id(),
+            Arc::new(arrow::datatypes::Field::new(
+                payload_slot.name(),
+                payload.data_type().clone(),
+                payload_slot.field().is_nullable(),
+            )),
+            payload_slot.typed_binding().clone(),
+            payload_slot.unique_id(),
+            payload_slot.storage_lifetime(),
+        )
+        .unwrap();
+        let schema =
+            Arc::new(ChunkSchema::try_new_typed(slots, declared.storage_lifetime()).unwrap());
+        Chunk::try_new_typed_with_columns_observed::<ExecutionFailure, _>(
+            schema,
             vec![
                 Arc::new(Int64Array::from(left)),
                 Arc::new(Int64Array::from(vec![1; rows])),
                 Arc::new(BooleanArray::from(applies)),
+                payload,
             ],
+            rows,
+            |_| Ok(()),
         )
-        .unwrap();
-        Chunk::try_new_with_chunk_schema(batch, ChunkSchema::from_compiled_layout(layout).unwrap())
-            .unwrap()
+        .unwrap()
     }
 
     fn sink(fixture: &Fixture, program: Arc<LocalProgram>) -> DataStreamSinkOperator {
         let mut sink = make_test_operator(fixture);
+        sink.frozen_output = Some(program.graph().nodes()[1].output_layout().clone());
         let key = root(&program, 0);
         let applies = root(&program, 1);
         sink.compiled_partition = Some(CompiledPartitionState {
             keys: CompiledPartitionKeys::conditional(program, vec![key], applies),
+            input_schema: None,
             instances: None,
             applicability_instances: None,
         });
         prepare_test_operator(fixture, &mut sink);
         let state = fixture.state().with_test_query_memory();
-        sink.compiled_control
-            .as_mut()
-            .unwrap()
-            .bind_runtime_memory(&state);
+        let control = sink.compiled_control.as_mut().unwrap();
+        control.bind_runtime_memory(&state);
+        control.bind_mem_tracker(MemTracker::new_root("compiled partition key fixture"));
         sink
     }
 
@@ -2337,8 +2513,8 @@ mod conditional_compiled_selection {
         let mut work =
             crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
-        let ctx = DriverStep::new(&control, &mut work, &mut conversions);
-        sink.compiled_partition_keys(&ctx, chunk)
+        let mut ctx = DriverStep::new(&control, &mut work, &mut conversions);
+        sink.compiled_partition_keys(&mut ctx, chunk)
             .map(|batch| batch.expect("compiled partition"))
     }
 
@@ -2384,6 +2560,32 @@ mod conditional_compiled_selection {
         let compiled = full_sink.compiled_partition.as_ref().unwrap();
         assert_eq!(compiled.applicability_instances.as_ref().unwrap().len(), 1);
         assert_eq!(compiled.instances.as_ref().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn compiled_partition_roots_leave_unreferenced_nested_payload_encoded_until_send() {
+        let fixture = Fixture::new();
+        let program = program();
+        let payload = nested_dictionary_sender_chunk(3, 16);
+        let chunk = input_with_payload(
+            &program,
+            vec![Some(false), Some(true), None],
+            vec![i64::MAX, 6, i64::MAX],
+            Arc::clone(&payload.columns()[0]),
+        );
+        let source = Arc::clone(&chunk.columns()[3]);
+        let mut sink = sink(&fixture, program);
+        let batch = evaluate(&mut sink, &chunk).unwrap();
+        assert_eq!(batch.selected_rows.as_deref(), Some([1].as_slice()));
+        let keys = batch.arrays[0]
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert_eq!(&keys.values()[..], &[7]);
+        assert!(Arc::ptr_eq(&chunk.columns()[3], &source));
+        assert!(crate::exec::chunk::contains_dictionary(
+            chunk.columns()[3].data_type()
+        ));
     }
 
     #[test]

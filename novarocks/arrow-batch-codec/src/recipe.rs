@@ -20,7 +20,7 @@ use std::{alloc::Layout, sync::Arc};
 
 use arrow::datatypes::{DataType, Field, FieldRef, Schema, SchemaRef, UnionFields};
 use novarocks_type_contract::{
-    CarrierNullabilityPolicy, FunctionValueType, ValueTypeVisit,
+    CarrierNullabilityPolicy, FunctionValueType, ValueTypeVisit, dictionary_value_layout,
     owned_resources::layout::arc_layout,
 };
 use sha2::{Digest, Sha256};
@@ -169,10 +169,7 @@ impl BatchRecipe {
                 },
             )?;
             if input.representation == RepresentationPolicy::CanonicalOrInt32Utf8Dictionary
-                && !matches!(
-                    input.field.data_type(),
-                    DataType::Utf8 | DataType::LargeUtf8
-                )
+                && dictionary_value_layout(input.field.data_type()).is_none()
             {
                 return Err(CodecError::Invalid(
                     "dictionary representation policy requires a canonical UTF8 root",
@@ -600,7 +597,9 @@ impl BatchRecipe {
             let tag = if actual == field.data_type() {
                 0
             } else if *policy == RepresentationPolicy::CanonicalOrInt32Utf8Dictionary
-                && matches!(actual,DataType::Dictionary(key,value) if key.as_ref()==&DataType::Int32 && value.as_ref()==field.data_type())
+                && matches!(actual, DataType::Dictionary(key, value)
+                    if key.as_ref() == &DataType::Int32
+                        && dictionary_value_layout(field.data_type()).as_ref() == Some(value.as_ref()))
             {
                 1
             } else {
@@ -643,10 +642,10 @@ impl BatchRecipe {
             if *tag == 1 {
                 observe_box::<DataType, O>(observer)?;
                 observe_box::<DataType, O>(observer)?;
-                let physical = DataType::Dictionary(
-                    Box::new(DataType::Int32),
-                    Box::new(field.data_type().clone()),
-                );
+                let values = dictionary_value_layout(field.data_type()).ok_or(
+                    CodecError::Invalid("dictionary representation has no canonical value layout"),
+                )?;
+                let physical = DataType::Dictionary(Box::new(DataType::Int32), Box::new(values));
                 fields.push(finish_field(
                     field,
                     None,
