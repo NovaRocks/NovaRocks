@@ -1031,3 +1031,66 @@ fn selected_input_begin_and_normal_finish_callbacks_keep_original_seven_typed_ca
         }
     }
 }
+
+#[test]
+fn unnest_view_children_keep_bounded_pages_and_null_padding_for_selected_parents() {
+    use arrow_array::StringViewArray;
+
+    let values = Arc::new(StringViewArray::from(vec![
+        Some("unselected"),
+        Some("long selected view"),
+        None,
+        Some("tail"),
+        Some("masked"),
+    ]));
+    let source: ArrayRef = Arc::new(ListArray::new(
+        Arc::new(Field::new("view-item", DataType::Utf8View, true)),
+        OffsetBuffer::new(vec![0, 1, 4, 5].into()),
+        values.clone(),
+        Some(NullBuffer::from(vec![true, true, false])),
+    ));
+    let shorter: ArrayRef = Arc::new(ListArray::new(
+        Arc::new(Field::new("integer", DataType::Int32, true)),
+        OffsetBuffer::new(vec![0, 1, 2, 2].into()),
+        Arc::new(Int32Array::from(vec![1, 7])),
+        None,
+    ));
+    let fixture = Fixture::new(&[ty(&source, true), ty(&shorter, true)]);
+    let kernel = fixture.kernel();
+    let args = [
+        EvaluatedArgument::Column(&source),
+        EvaluatedArgument::Column(&shorter),
+    ];
+    let selection = Selection::try_sparse(3, &[1, 2]).unwrap();
+    let control = RuntimeControl::default();
+    let mut cursor =
+        TableEvaluationCursor::begin(kernel.clone(), input(&kernel, selection, &args), &control)
+            .unwrap();
+    let first = page(cursor.next(capacity(2, 1), &control).unwrap());
+    let child = first.columns[0]
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(
+        child.iter().collect::<Vec<_>>(),
+        [Some("long selected view"), None]
+    );
+    assert_eq!(child.value(0).as_ptr(), values.value(1).as_ptr());
+    assert_eq!(ints(&first.columns[1]), [Some(7), None]);
+    assert_eq!(first.parent_ordinals.as_ref(), &[0, 0]);
+    assert!(first.completed_parents.is_empty());
+
+    let second = page(cursor.next(capacity(2, 1), &control).unwrap());
+    let child = second.columns[0]
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(child.iter().collect::<Vec<_>>(), [Some("tail")]);
+    assert_eq!(ints(&second.columns[1]), [None]);
+    assert_eq!(second.completed_parents.as_ref(), &[0]);
+    let third = page(cursor.next(capacity(2, 1), &control).unwrap());
+    assert_eq!(third.columns[0].data_type(), &DataType::Utf8View);
+    assert!(third.columns[0].is_empty());
+    assert_eq!(third.completed_parents.as_ref(), &[1]);
+    assert!(third.eof);
+}

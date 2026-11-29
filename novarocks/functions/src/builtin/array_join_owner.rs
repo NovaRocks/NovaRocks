@@ -374,3 +374,181 @@ impl ArrayJoinOwner {
         result
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builtin::array_invocation_test_support::{Control, Host};
+    use crate::{
+        EvaluatedArgument, FunctionArgument, FunctionValueType, ScalarEvaluationInstance,
+        ScopedExpressionEffects, Selection, specialize_scalar,
+    };
+    use arrow_array::{Array, ArrayRef, Int64Array, ListArray, StringViewArray};
+    use arrow_buffer::{NullBuffer, OffsetBuffer};
+    use arrow_schema::{DataType, Field};
+    use novarocks_type_contract::{
+        DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId, ExpressionEffectContext,
+        ExpressionUseId, SemanticParameters,
+    };
+
+    fn prepared(types: &[FunctionValueType]) -> Arc<dyn PreparedScalarKernel> {
+        let (_, signatures) = super::super::registry::builtin_scalar_declarations()
+            .into_iter()
+            .find(|(name, _)| name == "array_join")
+            .unwrap();
+        let (declaration, resolver) = super::super::catalogue::scalar_definition_parts(
+            "array_join",
+            &signatures,
+            FunctionKind::Scalar,
+        )
+        .unwrap();
+        let owner = ArrayJoinOwner::new("array_join", declaration, resolver).unwrap();
+        let arguments = types
+            .iter()
+            .cloned()
+            .map(|value_type| FunctionArgument::Value {
+                value_type,
+                constant: None,
+            })
+            .collect::<Vec<_>>();
+        let request = FunctionBindingRequest {
+            arguments: &arguments,
+            logical_argument_count: arguments.len(),
+            expected_result_type: None,
+        };
+        let compile = crate::binding_test_control();
+        let selected = Arc::new(owner.resolve(request, compile).unwrap());
+        let context = ExpressionEffectContext {
+            use_id: ExpressionUseId::new(41),
+            region: EvaluationRegionId::new(7),
+            demand: EvaluationDemand::Value,
+        };
+        let uses = (42..42 + types.len() as u32)
+            .map(|id| Some(ExpressionUseId::new(id)))
+            .collect::<Vec<_>>();
+        let parameters = SemanticParameters::try_new([]).unwrap();
+        specialize_scalar(
+            &owner,
+            CallEffectInput {
+                context: context.into(),
+                argument_uses: crate::CallArgumentUses::SelectedChannels(&uses),
+                function_id: owner.declaration.function_id(),
+                kind: FunctionKind::Scalar,
+                selected: &selected,
+                request,
+                environment: &[],
+                parameters: &parameters,
+                decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+                proof_scope: CallProofScope::Unconditional,
+            },
+            selected.clone(),
+            ScopedExpressionEffects::pure_value(context),
+            compile,
+        )
+        .unwrap()
+        .into_prepared()
+    }
+
+    #[test]
+    fn array_join_view_list_keeps_empty_values_strict_nulls_and_selected_order() {
+        let child: ArrayRef = Arc::new(StringViewArray::from(vec![
+            Some("long selected value"),
+            None,
+            Some(""),
+            Some("masked child"),
+            Some("unselected"),
+        ]));
+        let list: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new("original-item", DataType::Utf8View, true)),
+            OffsetBuffer::new(vec![0, 3, 4, 4, 5, 5].into()),
+            child,
+            Some(NullBuffer::from(vec![true, false, true, true, true])),
+        ));
+        let separator: ArrayRef = Arc::new(StringViewArray::from(vec![Some("::"); 5]));
+        let fallback: ArrayRef = Arc::new(StringViewArray::from(vec![
+            Some("missing"),
+            Some("missing"),
+            Some("missing"),
+            Some("missing"),
+            None,
+        ]));
+        let view = FunctionValueType::new(DataType::Utf8View, true);
+        let types = [
+            FunctionValueType::new(list.data_type().clone(), true),
+            view.clone(),
+            view,
+        ];
+        let prepared = prepared(&types);
+        assert_eq!(
+            prepared.contract().result_type().data_type(),
+            &DataType::Utf8View
+        );
+        let host = Host::with_limit(1 << 20);
+        let mut instance =
+            ScalarEvaluationInstance::instantiate_with_allocator(prepared, Some(host.clone()))
+                .unwrap();
+        let args = [
+            EvaluatedArgument::Column(&list),
+            EvaluatedArgument::Column(&separator),
+            EvaluatedArgument::Column(&fallback),
+        ];
+        let result = instance
+            .evaluate(
+                Selection::try_sparse(5, &[0, 1, 2, 4]).unwrap(),
+                &args,
+                &Control::default(),
+            )
+            .unwrap();
+        let values = result
+            .values()
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        assert_eq!(
+            values.iter().collect::<Vec<_>>(),
+            [Some("long selected value::missing::"), None, Some(""), None],
+        );
+        assert!(result.errors().is_empty());
+        drop(result);
+        drop(instance);
+        host.released();
+    }
+
+    #[test]
+    fn array_join_uses_its_original_element_cast_with_view_output() {
+        let child: ArrayRef = Arc::new(Int64Array::from(vec![Some(123), None, Some(-456)]));
+        let list: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new("item", DataType::Int64, true)),
+            OffsetBuffer::new(vec![0, 3].into()),
+            child,
+            None,
+        ));
+        let separator: ArrayRef = Arc::new(StringViewArray::from(vec![Some("|")]));
+        let types = [
+            FunctionValueType::new(list.data_type().clone(), true),
+            FunctionValueType::new(DataType::Utf8View, true),
+        ];
+        let prepared = prepared(&types);
+        let host = Host::with_limit(1 << 20);
+        let mut instance =
+            ScalarEvaluationInstance::instantiate_with_allocator(prepared, Some(host.clone()))
+                .unwrap();
+        let args = [
+            EvaluatedArgument::Column(&list),
+            EvaluatedArgument::Column(&separator),
+        ];
+        let result = instance
+            .evaluate(Selection::all(1), &args, &Control::default())
+            .unwrap();
+        let values = result
+            .values()
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        assert_eq!(values.value(0), "123|-456");
+        assert!(result.errors().is_empty());
+        drop(result);
+        drop(instance);
+        host.released();
+    }
+}

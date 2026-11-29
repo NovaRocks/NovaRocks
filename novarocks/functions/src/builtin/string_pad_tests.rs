@@ -25,6 +25,7 @@ use crate::{
     PureFunctionMetadataOwner, PureScalarImplementation, ScalarEvaluationInstance,
     ScopedExpressionEffects, Selection, specialize_frozen_scalar, specialize_scalar,
 };
+use arrow_array::Array;
 use novarocks_type_contract::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionInstanceState,
@@ -970,6 +971,48 @@ fn string_pad_every_runtime_callback_preserves_all_seven_causes_and_failure_latc
             }
         }
     }
+}
+
+#[test]
+fn string_pad_emits_selected_utf8_views_and_preserves_scalar_character_counts() {
+    use arrow_array::StringViewArray;
+
+    let source: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("do not select"),
+        Some("Björk"),
+        None,
+    ]));
+    let pads: ArrayRef = Arc::new(StringViewArray::from(vec![Some("界"); 3]));
+    let lengths = integers(vec![Some(-1), Some(9), Some(4)]);
+    let selected = [1, 2];
+    let selection = Selection::try_sparse(3, &selected).unwrap();
+    let types = [
+        FunctionValueType::new(DataType::Utf8View, true),
+        FunctionValueType::new(DataType::Int64, true),
+        FunctionValueType::new(DataType::Utf8View, true),
+    ];
+    let prepared =
+        prepared_for_test_with_policy("rpad", &types, DecimalOverflowPolicy::OutputNull).unwrap();
+    let mut instance = ScalarEvaluationInstance::instantiate(prepared).unwrap();
+    let arguments = [
+        EvaluatedArgument::Column(&source),
+        EvaluatedArgument::Column(&lengths),
+        EvaluatedArgument::Column(&pads),
+    ];
+    let result = instance
+        .evaluate(selection, &arguments, &Control::default())
+        .unwrap();
+    assert!(result.errors().is_empty());
+    let result = result
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(
+        result.iter().collect::<Vec<_>>(),
+        [Some("Björk界界界界"), None]
+    );
+    assert!(!result.data_buffers().is_empty());
 }
 
 #[test]

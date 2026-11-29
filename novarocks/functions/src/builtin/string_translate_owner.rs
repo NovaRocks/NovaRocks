@@ -263,13 +263,22 @@ impl PreparedScalarKernel for PreparedStringTranslate {
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        self.create_instance_with_allocator(None)
+    }
+
+    fn create_instance_with_allocator(
+        &self,
+        host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
         Ok(Box::new(StringTranslateInstance {
             operation: self.operation,
+            host,
         }))
     }
 }
 
 struct StringTranslateInstance {
+    host: Option<Arc<dyn crate::AggregateStateAllocator>>,
     operation: StringTranslateOp,
 }
 impl ScalarKernelInstance for StringTranslateInstance {
@@ -278,7 +287,12 @@ impl ScalarKernelInstance for StringTranslateInstance {
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        super::string_translate::evaluate_string_translate(self.operation, input, control)
+        super::string_translate::evaluate_string_translate(
+            self.operation,
+            input,
+            self.host.as_ref(),
+            control,
+        )
     }
 
     fn retained_bytes(&self) -> usize {

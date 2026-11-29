@@ -369,6 +369,7 @@ impl ConversionRecipe {
     pub(super) fn evaluate<'a>(
         &self,
         input: ScalarCallInput<'_, 'a>,
+        host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
         control.checkpoint(0)?;
@@ -485,6 +486,7 @@ impl ConversionRecipe {
                         source.nullable(),
                         &mut errors,
                         &mut work,
+                        host,
                     )?,
                     Operation::TemporalWriteAssignment => {
                         let compact = compact(*argument, selection, &mut work)?;

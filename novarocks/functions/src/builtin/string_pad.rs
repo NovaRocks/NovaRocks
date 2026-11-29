@@ -26,7 +26,7 @@ use crate::{
     kernel_input::EvaluationCheckpoints,
     string_repeat_pad_core::{self, CyclicCharacters, PadProjection, SourceCharacters},
 };
-use arrow_array::{Array, ArrayRef, BinaryArray, Int64Array, StringArray};
+use arrow_array::{ArrayRef, BinaryArray, Int64Array, StringArray};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
 use novarocks_type_contract::{FunctionIntrinsicRowError, ValueKind, ValueLogicalType};

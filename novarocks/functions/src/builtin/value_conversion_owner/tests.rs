@@ -1168,3 +1168,105 @@ fn conversion_recipe_refuses_a_real_foreign_canonical_kernel_without_a_later_cal
         "the actual private recipe error must not flush a late callback"
     );
 }
+
+#[test]
+fn temporal_cast_reads_and_renders_views_under_the_original_overload_and_try_policy() {
+    use arrow_array::{StringViewArray, TimestampMicrosecondArray};
+    use novarocks_type_contract::{
+        TemporalPrecision, TemporalType, ValueKind, ValueLayout, ValueTypeRef,
+        ValueTypeStorageLifetime,
+    };
+
+    let temporal = TemporalType::Timestamp(TemporalPrecision::MICROSECONDS);
+    let storage = ValueTypeStorageLifetime::pure();
+    let timestamp = FunctionValueType::try_from_value(
+        ValueTypeRef::try_new(ValueKind::Temporal(temporal), true, storage.clone()).unwrap(),
+        ValueLayout::try_new(&temporal.carrier(), storage).unwrap(),
+    )
+    .unwrap();
+    let text_view = FunctionValueType::new(DataType::Utf8View, true);
+    let prepare = |source: &FunctionValueType, target: &FunctionValueType, safe| {
+        let control = crate::binding_test_control();
+        let owner = owner();
+        let args = arguments(source);
+        let overload = FunctionOverloadId::try_new(
+            value_conversion::temporal_cast_overload(source, target, safe).unwrap(),
+        )
+        .unwrap();
+        let selected = Arc::new(
+            owner
+                .select_at_overload_observed(&overload, request(&args, target), control)
+                .unwrap(),
+        );
+        let uses = [Some(ExpressionUseId::new(42))];
+        let parameters = SemanticParameters::try_new([]).unwrap();
+        specialize_scalar(
+            &owner,
+            input(
+                &owner,
+                &selected,
+                &args,
+                target,
+                &parameters,
+                &uses,
+                DecimalOverflowPolicy::ReportError,
+            ),
+            Arc::clone(&selected),
+            ScopedExpressionEffects::pure_value(context()),
+            control,
+        )
+        .unwrap()
+    };
+
+    let rendered = "1970-01-02 00:00:01.123456";
+    let text: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("inactive invalid timestamp"),
+        Some(rendered),
+        Some("selected invalid timestamp"),
+        None,
+    ]));
+    let arguments = [crate::EvaluatedArgument::Column(&text)];
+    let selection = Selection::try_sparse(4, &[1, 2, 3]).unwrap();
+    for (safe, errors) in [(false, &[1][..]), (true, &[][..])] {
+        let mut kernel =
+            ScalarEvaluationInstance::instantiate(prepare(&text_view, &timestamp, safe)).unwrap();
+        let actual = kernel
+            .evaluate(selection, &arguments, &EvaluationControl)
+            .unwrap();
+        let values = actual
+            .values()
+            .as_any()
+            .downcast_ref::<TimestampMicrosecondArray>()
+            .unwrap();
+        assert_eq!(
+            values.iter().collect::<Vec<_>>(),
+            [Some(86_401_123_456), None, None]
+        );
+        assert_eq!(
+            actual
+                .errors()
+                .iter()
+                .map(|error| error.selected_ordinal())
+                .collect::<Vec<_>>(),
+            errors
+        );
+    }
+
+    let values: ArrayRef = Arc::new(TimestampMicrosecondArray::from(vec![
+        Some(86_401_123_456),
+        None,
+    ]));
+    let arguments = [crate::EvaluatedArgument::Column(&values)];
+    let mut kernel =
+        ScalarEvaluationInstance::instantiate(prepare(&timestamp, &text_view, false)).unwrap();
+    let result = kernel
+        .evaluate(Selection::all(2), &arguments, &EvaluationControl)
+        .unwrap();
+    let views = result
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(views.iter().collect::<Vec<_>>(), [Some(rendered), None]);
+    assert!(result.errors().is_empty());
+}

@@ -265,13 +265,22 @@ impl PreparedScalarKernel for PreparedStringInitcap {
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        self.create_instance_with_allocator(None)
+    }
+
+    fn create_instance_with_allocator(
+        &self,
+        host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
         Ok(Box::new(StringInitcapInstance {
             operation: self.operation,
+            host,
         }))
     }
 }
 
 struct StringInitcapInstance {
+    host: Option<Arc<dyn crate::AggregateStateAllocator>>,
     operation: StringInitcapOp,
 }
 impl ScalarKernelInstance for StringInitcapInstance {
@@ -280,7 +289,12 @@ impl ScalarKernelInstance for StringInitcapInstance {
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        super::string_initcap::evaluate_string_initcap(self.operation, input, control)
+        super::string_initcap::evaluate_string_initcap(
+            self.operation,
+            input,
+            self.host.as_ref(),
+            control,
+        )
     }
 
     fn retained_bytes(&self) -> usize {

@@ -419,7 +419,14 @@ pub(crate) fn varchar_row_temporary_extent(
     let variable = source
         .as_any()
         .downcast_ref::<StringArray>()
-        .map_or(0, |text| text.value_length(row) as usize);
+        .map(|text| text.value_length(row) as usize)
+        .or_else(|| {
+            source
+                .as_any()
+                .downcast_ref::<arrow_array::StringViewArray>()
+                .map(|text| text.value(row).len())
+        })
+        .unwrap_or(0);
     variable
         .checked_add(FIXED_FORMATTING_SCRATCH)
         .ok_or(KernelFailure::ResourceExhausted)

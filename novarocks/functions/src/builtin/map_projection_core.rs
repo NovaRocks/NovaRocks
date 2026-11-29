@@ -18,8 +18,8 @@
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Decimal256Array,
     FixedSizeBinaryArray, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
-    Int64Array, MapArray, StringArray, TimestampMicrosecondArray, TimestampMillisecondArray,
-    TimestampNanosecondArray, TimestampSecondArray,
+    Int64Array, MapArray, StringArray, StringViewArray, TimestampMicrosecondArray,
+    TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray,
 };
 
 use arrow_buffer::OffsetBuffer;
@@ -369,6 +369,10 @@ fn compare_keys_ordered(
         }
         DataType::Utf8 => {
             let arr = keys.as_any().downcast_ref::<StringArray>().unwrap();
+            Ok(arr.value(left).cmp(arr.value(right)))
+        }
+        DataType::Utf8View => {
+            let arr = keys.as_any().downcast_ref::<StringViewArray>().unwrap();
             Ok(arr.value(left).cmp(arr.value(right)))
         }
         DataType::Date32 => {

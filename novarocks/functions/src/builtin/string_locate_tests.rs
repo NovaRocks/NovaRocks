@@ -1108,3 +1108,48 @@ fn string_locate_actual_success_keeps_refine_prepare_tails_sources_and_prepared_
         }
     }
 }
+
+#[test]
+fn strpos_view_uses_unicode_positions_and_selected_error_ordinals() {
+    use arrow_array::StringViewArray;
+
+    let ty = FunctionValueType::new(DataType::Utf8View, true);
+    let types = [
+        ty.clone(),
+        ty,
+        FunctionValueType::new(DataType::Int64, true),
+    ];
+    let prepared =
+        prepared_for_test_with_policy("strpos", &types, DecimalOverflowPolicy::OutputNull).unwrap();
+    let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
+    let haystack: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("inactive"),
+        Some("x😀y😀"),
+        Some("abc"),
+        None,
+    ]));
+    let needle: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("a"),
+        Some("😀"),
+        Some("b"),
+        Some("x"),
+    ]));
+    let occurrence = integers(vec![Some(0), Some(-1), Some(0), Some(0)]);
+    let arguments = [
+        EvaluatedArgument::Column(&haystack),
+        EvaluatedArgument::Column(&needle),
+        EvaluatedArgument::Column(&occurrence),
+    ];
+    let selection = Selection::try_sparse(4, &[1, 2, 3]).unwrap();
+    let result = kernel
+        .evaluate(selection, &arguments, &Control::default())
+        .unwrap();
+    let values = result
+        .values()
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap();
+    assert_eq!(values.iter().collect::<Vec<_>>(), [Some(4), None, None]);
+    assert_eq!(result.errors().len(), 1);
+    assert_eq!(result.errors()[0].selected_ordinal(), 1);
+}
