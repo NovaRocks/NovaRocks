@@ -508,7 +508,7 @@ fn rewrite_preparation_retains_complete_input_declarations() {
             &DataType::Int8
         );
 
-        use crate::commit::write_preparation::{
+        use crate::commit::{
             freeze_rewrite_write_input_request, freeze_write_input_request,
             validate_session_write_input_request,
         };

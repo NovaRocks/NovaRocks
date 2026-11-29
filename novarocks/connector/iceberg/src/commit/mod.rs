@@ -81,6 +81,11 @@ pub mod write_control;
 pub mod write_fence;
 pub mod write_io;
 mod write_preparation;
+#[cfg(test)]
+pub(crate) use write_preparation::{
+    freeze_rewrite_write_input_request, freeze_write_input_request,
+    validate_session_write_input_request,
+};
 pub(crate) mod write_shared;
 pub mod write_stack;
 
