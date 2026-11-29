@@ -125,25 +125,10 @@ impl MvTargetBinding {
             if fact.is_some_and(|fact| fact.role() == ConnectorTableColumnRole::RowLineageSystem) {
                 continue;
             }
-            if let Some(input) = fact.and_then(|fact| fact.write_input()) {
-                fields.push(input.clone());
-                continue;
-            }
-            let declaration =
-                crate::connector::connector_write_column(&self.metadata, ordinal, None)?;
-            let value_type = declaration
-                .declared_value_type()
-                .map_err(|error| error.to_string())?;
-            let field = source.fields().get(fields.len()).ok_or_else(|| {
-                "MV target write field order differs from its complete declarations".to_string()
-            })?;
-            fields.push(
-                novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
-                    field.as_ref().clone(),
-                    value_type,
-                )
-                .map_err(|error| error.to_string())?,
-            );
+            fields.push(crate::connector::connector_write_input(
+                &self.metadata,
+                ordinal,
+            )?);
         }
         Ok(fields.into())
     }
