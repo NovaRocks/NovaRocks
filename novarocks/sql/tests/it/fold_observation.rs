@@ -247,7 +247,7 @@ fn sql_fold_dependency_cast_intrinsic_retains_exact_source_result_policy() {
         .find_map(|receipt| match &receipt.root().kind {
             ExprKind::Cast {
                 expr,
-                target: DataType::Utf8,
+                target: DataType::Utf8View,
                 ..
             } => Some((receipt, *expr)),
             _ => None,
@@ -255,7 +255,7 @@ fn sql_fold_dependency_cast_intrinsic_retains_exact_source_result_policy() {
         .expect("cast invocation was omitted");
     assert!(receipt.unit.requests().is_empty());
     assert_eq!(receipt.constant(input).try_i64().unwrap(), Some(12));
-    assert_eq!(receipt.root().ty.data_type(), &DataType::Utf8);
+    assert_eq!(receipt.root().ty.data_type(), &DataType::Utf8View);
     assert_eq!(text(receipt.result.as_ref().unwrap()), "12");
     assert_eq!(receipt.policy, sql_fixture_constant_policy());
 }
