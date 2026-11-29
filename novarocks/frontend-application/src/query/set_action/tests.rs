@@ -535,6 +535,12 @@ async fn trino_set_time_zone_uses_original_scoped_constants_and_effects() {
     use novarocks_type_contract::TimeZoneKey;
 
     for (source, expected_zone, expected_error) in [
+        ("SET TIME ZONE 'UTC'", Some("UTC"), None),
+        (
+            "SET TIME ZONE 'America/Los_Angeles'",
+            Some("America/Los_Angeles"),
+            None,
+        ),
         ("SET TIME ZONE 'GMT+0'", Some("UTC"), None),
         ("SET TIME ZONE '+' || '14:00'", Some("+14:00"), None),
         (

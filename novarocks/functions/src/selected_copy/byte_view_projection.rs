@@ -15,14 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Layout projection for the selected bottom values of a checked UTF-8 dictionary.
+//! Borrowed layout projection and independently owned UTF-8 view publication.
 
 use crate::{
     AggregateStateAllocator, EvaluationCheckpoints, KernelEvaluationControl, KernelFailure,
     SourceBackingOwner, kernel_control::invalid, opaque_memory::OpaqueRetainedCharge,
     retain_source_backing,
 };
-use arrow_array::{ArrayRef, BinaryViewArray, StringViewArray};
+use arrow_array::{Array, ArrayRef, BinaryViewArray, StringViewArray};
 use arrow_schema::DataType;
 use novarocks_value_arrays::{
     ByteLayout, ValueFailure,
@@ -201,6 +201,36 @@ pub fn selected_utf8_offsets_as_view(
             .append_array_value(values.as_ref(), row, &mut growth, &mut work)
             .map_err(byte_view_write_failure)?;
     }
+    let result = charge.finish(output, &mut control_work);
+    control_work.finish_result(result)
+}
+
+/// Copy a proved one-row Utf8View result into independent backing. The
+/// descriptor and any long payload are authored under the result host, so
+/// neither the source wrapper nor its variadic buffers escape with the result.
+pub fn copy_single_utf8_view_in(
+    source: ArrayRef,
+    host: &Arc<dyn AggregateStateAllocator>,
+    control: &dyn KernelEvaluationControl,
+) -> Result<ArrayRef, KernelFailure> {
+    let mut control_work = EvaluationCheckpoints::new(control);
+    control_work.flush()?;
+    let value = source
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .filter(|value| value.len() == 1)
+        .ok_or_else(|| invalid("owned UTF-8 view copy requires exactly one Utf8View row"))?;
+    let charge = ByteViewOutputCharge::new(Some(host))?;
+    let mut growth = |layout| charge.grow(layout);
+    let mut work = |units| observe_byte_view_work(&mut control_work, units);
+    let mut output = ValueBuilder::new(ByteLayout::Utf8View);
+    if value.is_null(0) {
+        output.append_null(&mut growth, &mut work)
+    } else {
+        output.append_str(value.value(0), &mut growth, &mut work)
+    }
+    .map_err(byte_view_write_failure)?;
+    drop(source);
     let result = charge.finish(output, &mut control_work);
     control_work.finish_result(result)
 }
