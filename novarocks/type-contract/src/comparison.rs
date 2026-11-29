@@ -293,7 +293,7 @@ impl JoinKeyMatch {
 pub enum OrderedComparisonAlgorithm {
     /// NovaRocks scalar comparison. LARGEINT and Decimal128 compare as signed
     /// integers, physical Date32 and Timestamp use their Arrow epoch values,
-    /// and Utf8 compares by unsigned UTF-8 bytes. Ordered runtime filters
+    /// and text compares by unsigned UTF-8 bytes. Ordered runtime filters
     /// consume nominal temporal relation keys. The key supplies NULL placement.
     NativeScalarOrderV1,
 }
@@ -342,6 +342,7 @@ impl OrderedComparisonAlgorithm {
                         | DataType::Int32
                         | DataType::Int64
                         | DataType::Utf8
+                        | DataType::Utf8View
                         | DataType::Date32
                         | DataType::Timestamp(_, _)
                         | DataType::Decimal128(_, _)
@@ -413,6 +414,9 @@ mod tests {
         assert!(algorithm.supports_order_key(&DataType::Int64));
         assert!(algorithm.supports_order_key(&DataType::Boolean));
         assert!(algorithm.supports_order_key(&DataType::Utf8));
+        assert!(algorithm.supports_order_key(&DataType::Utf8View));
+        assert!(!algorithm.supports_order_key(&DataType::LargeUtf8));
+        assert!(!algorithm.supports_order_key(&DataType::BinaryView));
         assert!(algorithm.supports_order_key(&DataType::Decimal128(18, 4)));
         assert!(
             algorithm.supports_order_key(&DataType::FixedSizeBinary(crate::LARGEINT_BYTE_WIDTH))
