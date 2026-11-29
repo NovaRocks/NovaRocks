@@ -82,7 +82,7 @@ fn variant_typeof_keeps_exact_json_and_variant_domains_for_fresh_and_frozen_bind
                 binding.selected.argument_types.as_ref(),
                 &[FunctionArgumentType::Value(ty)]
             );
-            assert_eq!(output(&binding), &physical(DataType::Utf8));
+            assert_eq!(output(&binding), &physical(DataType::Utf8View));
         }
     }
 }
