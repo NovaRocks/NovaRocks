@@ -310,6 +310,14 @@ impl RowQueryPolicy for LegacyRowQueryPolicy {
     }
 }
 
+fn row_carrier_matches(expected: &DataType, actual: &DataType) -> bool {
+    expected == actual
+        || (matches!(expected, DataType::Utf8 | DataType::Utf8View)
+            && matches!(actual, DataType::Dictionary(key, value)
+            if key.as_ref() == &DataType::Int32
+                && novarocks_type_contract::dictionary_value_layout(expected).as_ref() == Some(value.as_ref())))
+}
+
 fn evaluate_rows_with<P: RowQueryPolicy>(
     policy: &mut P,
     binding_id: RuntimeFilterBindingId,
@@ -318,6 +326,12 @@ fn evaluate_rows_with<P: RowQueryPolicy>(
     input: &ArrayRef,
 ) -> Result<RuntimeFilterRowOutcome, P::Error> {
     let expected = artifact.data_type();
+    if !row_carrier_matches(expected, input.data_type()) {
+        return Err(violation(
+            "runtime-filter row input type differs from the immutable artifact type",
+        )
+        .into());
+    }
     if expected == &DataType::Utf8View
         || (expected == &DataType::Utf8 && matches!(input.data_type(), DataType::Dictionary(..)))
     {
@@ -336,12 +350,6 @@ fn evaluate_rows_with<P: RowQueryPolicy>(
             binding_id,
             evaluation,
         });
-    }
-    if input.data_type() != expected {
-        return Err(violation(
-            "runtime-filter row input type differs from the immutable artifact type",
-        )
-        .into());
     }
 
     let data = input.to_data();

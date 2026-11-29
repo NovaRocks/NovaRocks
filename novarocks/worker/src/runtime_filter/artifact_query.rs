@@ -693,9 +693,7 @@ mod tests {
 
     #[test]
     fn ordered_text_artifact_probes_exact_view_and_dictionary_rows() {
-        use arrow::array::{
-            Array, ArrayRef, DictionaryArray, Int32Array, StringArray, StringViewArray,
-        };
+        use arrow::array::{ArrayRef, DictionaryArray, Int32Array, StringArray, StringViewArray};
         use arrow::datatypes::Int32Type;
         use novarocks_execution::runtime_filter::{
             RuntimeFilterBindingId, RuntimeFilterRowEvaluation, evaluator::evaluate_rows,

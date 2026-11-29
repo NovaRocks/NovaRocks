@@ -41,8 +41,6 @@ use arrow::array::{
     TimestampNanosecondArray, TimestampSecondArray,
 };
 use arrow::datatypes::{DataType, TimeUnit};
-#[cfg(test)]
-use arrow::{array::DictionaryArray, datatypes::Int32Type};
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
 use novarocks_value_arrays::{ByteLayout, access::ByteSource};
 

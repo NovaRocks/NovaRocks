@@ -207,8 +207,8 @@ fn non_null_bounds_may_match(
     let (Some(min), Some(max)) = (artifact_scalar(min), artifact_scalar(max)) else {
         return BoundsMatch::Unknown;
     };
-    if artifact_arrow_type(&min) != Some(artifact.data_type())
-        || artifact_arrow_type(&max) != Some(artifact.data_type())
+    if !artifact_scalar_matches(&min, artifact.data_type())
+        || !artifact_scalar_matches(&max, artifact.data_type())
     {
         return BoundsMatch::Unknown;
     }
@@ -257,6 +257,11 @@ fn artifact_scalar(value: &ConnectorValue) -> Option<ConnectorScalarValue> {
         | ConnectorValue::Uuid(_)
         | ConnectorValue::Fixed(_) => None,
     }
+}
+
+fn artifact_scalar_matches(value: &ConnectorScalarValue, expected: &DataType) -> bool {
+    artifact_arrow_type(value) == Some(expected)
+        || (expected == &DataType::Utf8View && matches!(value, ConnectorScalarValue::Utf8(_)))
 }
 
 fn artifact_arrow_type(value: &ConnectorScalarValue) -> Option<&'static DataType> {
@@ -332,6 +337,18 @@ mod tests {
             value_count: Some(10),
             bounds_are_exact: true,
         }
+    }
+
+    #[test]
+    fn connector_text_bounds_match_the_installed_utf8_view_domain() {
+        let text = ConnectorScalarValue::Utf8("Brighton Marina".into());
+        assert!(artifact_scalar_matches(&text, &DataType::Utf8View));
+        assert!(artifact_scalar_matches(&text, &DataType::Utf8));
+        assert!(!artifact_scalar_matches(&text, &DataType::BinaryView));
+        assert!(!artifact_scalar_matches(
+            &ConnectorScalarValue::Int64(9),
+            &DataType::Utf8View
+        ));
     }
 
     #[test]
