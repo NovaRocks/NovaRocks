@@ -19,7 +19,7 @@ use super::*;
 use crate::{ConstantPolicy, ConstantPool};
 use arrow_array::{
     Array, ArrayRef, DictionaryArray, Int8Array, Int32Array, Int64Array, LargeListArray, ListArray,
-    MapArray, RunArray, StringArray, StructArray,
+    MapArray, NullArray, RunArray, StringArray, StringViewArray, StructArray,
     types::{Int8Type, Int32Type, Int64Type},
 };
 use arrow_buffer::{Buffer, NullBuffer, OffsetBuffer};
@@ -907,6 +907,151 @@ fn utf8_list_reads_reuse_caller_meter_and_never_read_null_payloads() {
                     for index in 0..view.len() {
                         view.item(index, PHASE, control)?;
                     }
+                }
+                Ok(())
+            },
+            false,
+        );
+    }
+}
+
+#[test]
+fn utf8_view_list_borrows_selected_text_and_preserves_null_and_empty_rows() {
+    let text = "selected external UTF-8 collection payload 雪";
+    let original = StringViewArray::from(vec![
+        Some("before child slice"),
+        Some("prefix"),
+        Some(text),
+        Some("雪"),
+        None,
+    ]);
+    let item = Arc::new(Field::new("item", DataType::Utf8View, true));
+    let list = ListArray::try_new(
+        item,
+        OffsetBuffer::new(vec![0_i32, 1, 4, 4, 4].into()),
+        Arc::new(original.slice(1, 4)),
+        Some(NullBuffer::from(vec![true, true, false, true])),
+    )
+    .unwrap();
+    let pool = pool(Arc::new(list.slice(1, 3)));
+    let control = Control::default();
+    let selected = pool.value(0).unwrap();
+    let list = selected
+        .utf8_list_observed(PHASE, &control)
+        .unwrap()
+        .unwrap();
+    assert!(std::ptr::eq(list.source(), &selected));
+    assert!(std::ptr::eq(list.child, &pool.0.data.child_data()[0]));
+    assert_eq!(list.len(), 3);
+    let actual = list.item(0, PHASE, &control).unwrap().unwrap();
+    assert_eq!(actual, text);
+    assert_eq!(actual.as_ptr(), original.value(2).as_ptr());
+    assert_eq!(list.item(1, PHASE, &control).unwrap(), Some("雪"));
+    assert_eq!(list.item(2, PHASE, &control).unwrap(), None);
+    assert!(
+        pool.value(1)
+            .unwrap()
+            .utf8_list_observed(PHASE, &control)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        pool.value(2)
+            .unwrap()
+            .utf8_list_observed(PHASE, &control)
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+    assert_prefix(
+        |control| {
+            let list = selected.utf8_list_observed(PHASE, control)?.unwrap();
+            for index in 0..list.len() {
+                list.item(index, PHASE, control)?;
+            }
+            Ok(())
+        },
+        false,
+    );
+}
+
+#[test]
+fn utf8_view_map_borrows_values_and_preserves_the_separate_unknown_mode() {
+    fn read<'a>(
+        value: &'a ConstantValue,
+        control: &Control,
+        unknown: bool,
+    ) -> Result<Option<SelectedUtf8Map<'a>>, ConstantError> {
+        if unknown {
+            value.utf8_map_with_unknown_values_observed(PHASE, control)
+        } else {
+            value.utf8_map_observed(PHASE, control)
+        }
+    }
+
+    let key = "selected-duplicated-property-key";
+    let text = "selected external property value 雪";
+    let keys = Arc::new(StringViewArray::from(vec!["prefix", key, key]));
+    let text_values = Arc::new(StringViewArray::from(vec![
+        Some("unused"),
+        Some(text),
+        None,
+    ]));
+    let control = Control::default();
+    for (values, unknown) in [
+        (text_values.clone() as ArrayRef, false),
+        (Arc::new(NullArray::new(3)) as ArrayRef, true),
+    ] {
+        let fields = vec![
+            Arc::new(Field::new("key", DataType::Utf8View, false)),
+            Arc::new(Field::new("value", values.data_type().clone(), true)),
+        ]
+        .into();
+        let entries = StructArray::new(fields, vec![keys.clone(), values], None);
+        let entries_field = Arc::new(Field::new("entries", entries.data_type().clone(), false));
+        let map = MapArray::try_new(
+            entries_field,
+            OffsetBuffer::new(vec![0_i32, 1, 3, 3, 3].into()),
+            entries,
+            Some(NullBuffer::from(vec![true, true, false, true])),
+            false,
+        )
+        .unwrap();
+        let pool = pool(Arc::new(map));
+        let selected = pool.value(1).unwrap();
+        let map = read(&selected, &control, unknown).unwrap().unwrap();
+        assert!(std::ptr::eq(map.source(), &selected));
+        assert_eq!(map.len(), 2);
+        let (actual_key, actual_text) = map.item(0, PHASE, &control).unwrap();
+        assert_eq!(actual_key, Some(key));
+        assert_eq!(actual_key.unwrap().as_ptr(), keys.value(1).as_ptr());
+        assert_eq!(actual_text, (!unknown).then_some(text));
+        if let Some(actual_text) = actual_text {
+            assert_eq!(actual_text.as_ptr(), text_values.value(1).as_ptr());
+        }
+        assert_eq!(map.item(1, PHASE, &control).unwrap(), (Some(key), None));
+        assert!(
+            read(&pool.value(2).unwrap(), &control, unknown)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            read(&pool.value(3).unwrap(), &control, unknown)
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+        let wrong_mode = if unknown {
+            selected.utf8_map_observed(PHASE, &control)
+        } else {
+            selected.utf8_map_with_unknown_values_observed(PHASE, &control)
+        };
+        assert!(matches!(wrong_mode, Err(ConstantError::Invalid(_))));
+        assert_prefix(
+            |control| {
+                let map = read(&selected, control, unknown)?.unwrap();
+                for index in 0..map.len() {
+                    map.item(index, PHASE, control)?;
                 }
                 Ok(())
             },
