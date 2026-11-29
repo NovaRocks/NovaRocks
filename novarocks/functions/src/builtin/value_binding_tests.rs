@@ -437,6 +437,90 @@ fn largeint_anchor_has_exact_domain_and_numeric_results_are_owner_declared() {
 }
 
 #[test]
+fn legacy_json_text_bindings_keep_their_original_overloads_and_unavailable_implementations() {
+    let catalog = builtin_engine_function_catalog();
+    let control = crate::binding_test_control();
+    for (name, arity) in [
+        ("get_json_bool", 2),
+        ("get_variant_bool", 2),
+        ("get_json_int", 2),
+        ("get_variant_int", 2),
+        ("get_json_double", 2),
+        ("get_variant_double", 2),
+        ("get_json_string", 2),
+        ("get_variant_string", 2),
+        ("get_json_object", 2),
+        ("json_query", 2),
+        ("json_exists", 2),
+        ("json_length", 2),
+        ("json_keys", 1),
+    ] {
+        let offsets = [
+            value(physical(DataType::Utf8)),
+            value(physical(DataType::Utf8)),
+        ];
+        let views = [
+            value(physical(DataType::Utf8View)),
+            value(physical(DataType::Utf8View)),
+        ];
+        let original = resolve(name, FunctionKind::Scalar, &offsets[..arity]);
+        let canonical = resolve(name, FunctionKind::Scalar, &views[..arity]);
+        assert_eq!(canonical.function_id, original.function_id, "{name}");
+        assert_eq!(
+            canonical.selected.overload, original.selected.overload,
+            "{name}"
+        );
+        assert_eq!(
+            &canonical.selected.argument_types[0],
+            &FunctionArgumentType::Value(physical(DataType::Utf8View)),
+            "{name}"
+        );
+        for selected in [&original, &canonical] {
+            assert!(
+                matches!(
+                    catalog.pure_overload_declaration_observed(
+                        &selected.function_id,
+                        selected.kind,
+                        &selected.selected.overload,
+                        control,
+                    ),
+                    Err(crate::FunctionSpecializationFailure::MissingPureImplementation(overload))
+                        if overload == selected.selected.overload
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    let args = [
+        value(physical(DataType::Utf8View)),
+        value(physical(DataType::Utf8View)),
+    ];
+    assert!(matches!(
+        catalog.resolve_bound_user(
+            "json_extract",
+            FunctionKind::Scalar,
+            request(&args),
+            control
+        ),
+        Err(FunctionBindingError::UnknownFunction)
+    ));
+    let invalid_document = [
+        value(physical(DataType::BinaryView)),
+        value(physical(DataType::Utf8View)),
+    ];
+    assert!(matches!(
+        catalog.resolve_bound_user(
+            "json_query",
+            FunctionKind::Scalar,
+            request(&invalid_document),
+            control,
+        ),
+        Err(FunctionBindingError::NoMatchingOverload)
+    ));
+}
+
+#[test]
 fn json_producer_domains_follow_exact_registered_owners() {
     let catalog = builtin_engine_function_catalog();
     for (name, arguments) in [

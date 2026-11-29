@@ -1517,7 +1517,10 @@ impl BuiltinScalarResolver {
             let admitted = document.data_type() == &DataType::Null
                 || match document.logical_type() {
                     ValueLogicalType::Physical => {
-                        matches!(document.data_type(), DataType::Utf8 | DataType::LargeUtf8)
+                        matches!(
+                            document.data_type(),
+                            DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8
+                        )
                     }
                     ValueLogicalType::Json | ValueLogicalType::Variant => true,
                     _ => false,
