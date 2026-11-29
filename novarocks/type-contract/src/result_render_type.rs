@@ -169,8 +169,9 @@ fn render_carrier_matches(
         | (R::LargeInt | R::Uuid, D::FixedSizeBinary(16))
         | (R::Float32, D::Float32)
         | (R::Float64, D::Float64)
-        | (R::String | R::BoundedCharacter(_), D::Utf8 | D::LargeUtf8)
-        | (R::Binary | R::Opaque(_), D::Binary)
+        | (R::String | R::BoundedCharacter(_), D::Utf8 | D::LargeUtf8 | D::Utf8View)
+        | (R::Binary, D::Binary | D::BinaryView)
+        | (R::Opaque(_), D::Binary)
         | (R::Json | R::Variant, D::LargeBinary)
         | (R::Date, D::Date32) => true,
         (
@@ -211,5 +212,41 @@ fn render_carrier_matches(
                     .all(|(r, f)| r.name == *f.name() && field_matches(&r.field, f))
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arrow_schema::{DataType as D, Field};
+    use novarocks_result_contract::OpaqueRenderType;
+    use std::sync::Arc;
+
+    #[test]
+    fn render_occurrences_accept_ordinary_views_and_keep_opaque_storage_exact() {
+        let field = |native_type| RenderField {
+            native_type,
+            nullable: true,
+        };
+        assert!(render_field_matches_declaration(
+            &field(NativeRenderType::String),
+            &FunctionValueType::new(D::Utf8View, true),
+        ));
+        assert!(render_field_matches_declaration(
+            &field(NativeRenderType::Binary),
+            &FunctionValueType::new(D::BinaryView, true),
+        ));
+        assert!(render_field_matches_declaration(
+            &field(NativeRenderType::List(Box::new(field(
+                NativeRenderType::String
+            )))),
+            &FunctionValueType::new(
+                D::List(Arc::new(Field::new("item", D::Utf8View, true))),
+                true
+            ),
+        ));
+        let opaque = field(NativeRenderType::Opaque(OpaqueRenderType::Bitmap));
+        assert!(render_field_matches_storage(&opaque, &D::Binary, true));
+        assert!(!render_field_matches_storage(&opaque, &D::BinaryView, true));
     }
 }
