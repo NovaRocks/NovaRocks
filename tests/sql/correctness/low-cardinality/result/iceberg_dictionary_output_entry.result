@@ -17,7 +17,7 @@ NULL	1
 payload	label
 AAECAwQFBgcICQoLDA==	Brighton Marina
 /wA=	Brighton Marina
-	Björk Harbour
+""	Björk Harbour
 NULL	NULL
 
 -- query 6
@@ -25,7 +25,7 @@ NULL	NULL
 payload	label
 AAECAwQFBgcICQoLDA==	Brighton Marina
 /wA=	Brighton Marina
-	Björk Harbour
+""	Björk Harbour
 NULL	NULL
 
 -- query 9
