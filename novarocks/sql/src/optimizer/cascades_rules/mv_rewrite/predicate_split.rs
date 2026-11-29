@@ -124,7 +124,7 @@ fn varchar_bound(
         work.step()?;
         let ty = arena.value_type(expr);
         let kind = ty.value_type().kind();
-        if ty.data_type() != &DataType::Utf8
+        if !matches!(ty.data_type(), DataType::Utf8 | DataType::Utf8View)
             || !matches!(kind, ValueKind::String)
                 && !matches!(kind, ValueKind::BoundedCharacter(c) if c.kind() == CharacterKind::Varchar)
         {
@@ -140,11 +140,11 @@ fn varchar_bound(
                     .utf8_observed(CompilePhase::LowerProgram, work.control())?
                     .map(|text| LiteralValue::String(text.to_owned())));
             }
-            ScalarNode::Cast {
-                child,
-                target: DataType::Utf8,
-                ..
-            } if matches!(kind, ValueKind::String) => {
+            ScalarNode::Cast { child, target, .. }
+                if matches!(kind, ValueKind::String)
+                    && target == ty.data_type()
+                    && arena.data_type(*child) == target =>
+            {
                 expr = *child;
             }
             // CHAR, narrowing VARCHAR and other value-changing casts are
@@ -739,14 +739,20 @@ mod tests {
 
     #[test]
     fn varchar_ranges_match_folded_constants_and_declaration_only_casts() {
+        for layout in [DataType::Utf8, DataType::Utf8View] {
+            check_varchar_ranges(layout);
+        }
+    }
+
+    fn check_varchar_ranges(layout: DataType) {
         use novarocks_type_contract::{
             CharacterType, FunctionValueType, TrinoCastMode, ValueLayout, ValueTypeRef,
             ValueTypeStorageLifetime,
         };
 
-        let unbounded = FunctionValueType::new(DataType::Utf8, false);
+        let unbounded = FunctionValueType::new(layout.clone(), false);
         let mut column = a();
-        column.value_type = FunctionValueType::new(DataType::Utf8, true);
+        column.value_type = FunctionValueType::new(layout.clone(), true);
         let storage = ValueTypeStorageLifetime::pure();
         let bounded = FunctionValueType::try_from_value(
             ValueTypeRef::try_new(
@@ -757,7 +763,7 @@ mod tests {
                 storage.clone(),
             )
             .unwrap(),
-            ValueLayout::try_new(&DataType::Utf8, storage).unwrap(),
+            ValueLayout::try_new(&layout, storage).unwrap(),
         )
         .unwrap();
         let cast = |text: &str| TypedExpr {
@@ -767,7 +773,7 @@ mod tests {
                     kind: ExprKind::Literal(LiteralValue::String(text.into())),
                     value_type: bounded.clone(),
                 }),
-                target: DataType::Utf8,
+                target: layout.clone(),
                 decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
             value_type: unbounded.clone(),
