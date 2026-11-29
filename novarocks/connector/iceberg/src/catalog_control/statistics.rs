@@ -766,10 +766,9 @@ impl IcebergMetadata {
                     })?;
                 let execution =
                     crate::metadata::with_pure_schema_creation(&request.context, |creation| {
-                        crate::schema_mapping::catalog_value::table(
+                        crate::schema_mapping::catalog_value::statistics_read_projection(
                             physical_table.metadata(),
                             &schema,
-                            &[],
                             creation,
                         )
                         .map_err(crate::metadata::metadata_creation_error)
@@ -1586,10 +1585,9 @@ mod tests {
         .unwrap()
         .metadata;
         crate::metadata::with_pure_schema_creation(&context(), |creation| {
-            crate::schema_mapping::catalog_value::table(
+            crate::schema_mapping::catalog_value::statistics_read_projection(
                 &metadata,
                 metadata.current_schema(),
-                &[],
                 creation,
             )
             .map_err(crate::metadata::metadata_creation_error)
@@ -1745,6 +1743,86 @@ mod tests {
     }
 
     #[test]
+    fn statistics_projects_the_exact_frozen_iceberg_scan_layout() {
+        use crate::iceberg::spec::NestedField;
+        use crate::typed_read::{
+            IcebergColumnHandle, IcebergRuntimeRelation, IcebergTableHandle,
+            IcebergTableHandleParams,
+        };
+        use novarocks_spi::connector::read_stack::{
+            ConnectorReadSchemaCreation, SchemaTableName, TupleDomain,
+        };
+
+        let schema = crate::iceberg::spec::Schema::builder()
+            .with_fields(vec![
+                Arc::new(NestedField::required(
+                    1,
+                    "k1",
+                    Type::Primitive(PrimitiveType::Int),
+                )),
+                Arc::new(NestedField::optional(
+                    2,
+                    "payload",
+                    Type::Primitive(PrimitiveType::String),
+                )),
+                Arc::new(NestedField::optional(
+                    3,
+                    "bytes",
+                    Type::Primitive(PrimitiveType::Binary),
+                )),
+            ])
+            .build()
+            .unwrap();
+        let execution = execution_fixture(&schema, Default::default());
+        let requirements =
+            collection_requirements(&schema, &execution, &StatisticsColumnSelection::Default)
+                .unwrap();
+        let table = IcebergTableHandle::try_new(IcebergTableHandleParams {
+            schema_table_name: SchemaTableName::try_new("db", "probe").unwrap(),
+            snapshot_id: Some(41),
+            read_domain: Some(crate::delete_semantics::test_read_domain(&schema, &[], 41)),
+            table_schema_json: serde_json::to_string(&schema).unwrap(),
+            spec_id: None,
+            partition_spec_jsons: BTreeMap::new(),
+            format_version: 2,
+            unenforced_predicate: TupleDomain::all(),
+            enforced_predicate: TupleDomain::all(),
+            limit: None,
+            projected_columns: BTreeSet::new(),
+            name_mapping_json: None,
+            table_location: "memory://statistics_fixture/probe".to_string(),
+            storage_properties: BTreeMap::new(),
+            pinned_data_files: None,
+        })
+        .unwrap();
+        let columns = [1, 2, 3].map(|id| IcebergColumnHandle::base_column_of(&schema, id).unwrap());
+        let mut request = |_| Ok(());
+        let mut work = |_| Ok(());
+        let mut creation = ConnectorReadSchemaCreation::new(
+            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            &mut request,
+            &mut work,
+        );
+        let published = crate::typed_read::codec::public_read_schema(
+            &IcebergRuntimeRelation::Table(table),
+            &columns.each_ref(),
+            &mut creation,
+        )
+        .unwrap();
+        let frozen = published.execution_schema().unwrap();
+        assert_eq!(requirements.len(), 3);
+        for (ordinal, expected) in [DataType::Int32, DataType::Utf8View, DataType::BinaryView]
+            .into_iter()
+            .enumerate()
+        {
+            let input = requirements[ordinal].input();
+            assert_eq!(input.ordinal(), ordinal);
+            assert_eq!(input.data_type(), &expected);
+            assert_eq!(input.value_type(), frozen.binding(ordinal).unwrap());
+        }
+    }
+
+    #[test]
     fn uuid_collection_input_is_explicitly_fixed_size_binary() {
         let schema = crate::iceberg::spec::Schema::builder()
             .with_schema_id(1)
@@ -1774,7 +1852,7 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_fixed16_collection_input_has_no_inferred_uuid_or_largeint_domain() {
+    fn ordinary_fixed16_collection_reads_plain_binary_view() {
         let schema = crate::iceberg::spec::Schema::builder()
             .with_schema_id(1)
             .with_fields(vec![Arc::new(crate::iceberg::spec::NestedField::required(
@@ -1792,7 +1870,7 @@ mod tests {
         .expect("fixed requirement");
         assert_eq!(requirements.len(), 1);
         let input = requirements[0].input().value_type();
-        assert_eq!(input.data_type(), &DataType::FixedSizeBinary(16));
+        assert_eq!(input.data_type(), &DataType::BinaryView);
         assert_eq!(
             input.logical_type(),
             novarocks_type_contract::ValueLogicalType::Physical
@@ -1891,8 +1969,8 @@ mod tests {
                 DataType::Binary,
                 DataType::Binary,
                 DataType::FixedSizeBinary(16),
-                DataType::Binary,
-                DataType::FixedSizeBinary(16)
+                DataType::BinaryView,
+                DataType::BinaryView
             ]
         );
         assert_eq!(

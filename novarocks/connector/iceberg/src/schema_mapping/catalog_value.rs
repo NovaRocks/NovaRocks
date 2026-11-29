@@ -51,6 +51,16 @@ pub(crate) fn table(
     )
 }
 
+pub(crate) fn statistics_read_projection(
+    metadata: &TableMetadata,
+    declaration: &Schema,
+    creation: &mut ConnectorReadSchemaCreation<'_>,
+) -> Result<ConnectorReadExecutionSchema, Failure> {
+    creation.work(1)?;
+    let document = super::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
+    table_read_projection(&document, declaration, &[], None, creation)
+}
+
 /// Reuse the same validated document for catalog schema and planning facts.
 pub(crate) fn table_with_document(
     document: &super::nominal_declaration::TableNominalDocument,

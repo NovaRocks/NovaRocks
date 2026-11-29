@@ -852,6 +852,14 @@ mod tests {
                     "iceberg/theta-stat/int/v1",
                 ),
                 (
+                    FunctionValueType::new(DataType::Utf8View, nullable),
+                    "iceberg/theta-stat/string/v1",
+                ),
+                (
+                    FunctionValueType::new(DataType::BinaryView, nullable),
+                    "iceberg/theta-stat/binary/v1",
+                ),
+                (
                     FunctionValueType::new(DataType::FixedSizeBinary(4), nullable),
                     "iceberg/theta-stat/fixed/v1",
                 ),
@@ -1563,6 +1571,77 @@ mod tests {
             Arc::ptr_eq(&family, registration.family()),
             "declaration and selections keep the original family owner"
         );
+    }
+
+    #[test]
+    fn ordinary_byte_views_keep_theta_identity_and_persisted_binary_state() {
+        use arrow_array::{BinaryViewArray, StringViewArray};
+
+        let strings = [
+            Some("短"),
+            None,
+            Some("non-ASCII and longer than twelve bytes 🧪"),
+            Some(""),
+            Some("短"),
+        ];
+        let bytes = [
+            Some(b"\xff\x00".as_slice()),
+            None,
+            Some(b"a non-inline raw byte span \xfe".as_slice()),
+            Some(b"".as_slice()),
+            Some(b"\xff\x00".as_slice()),
+        ];
+        let cases: [(ArrayRef, ArrayRef); 2] = [
+            (
+                Arc::new(StringArray::from(strings.to_vec())),
+                Arc::new(StringViewArray::from(strings.to_vec())),
+            ),
+            (
+                Arc::new(BinaryArray::from(bytes.to_vec())),
+                Arc::new(BinaryViewArray::from_iter(bytes)),
+            ),
+        ];
+        let family = IcebergThetaAggregateFamily::try_new().unwrap();
+        let kernel = IcebergThetaKernel;
+        for (offsets, view) in cases {
+            let original = family
+                .resolve_signature(std::slice::from_ref(offsets.data_type()))
+                .unwrap();
+            let selected = family
+                .resolve_signature(std::slice::from_ref(view.data_type()))
+                .unwrap();
+            assert_eq!(selected.overload, original.overload);
+            assert_eq!(selected.argument_types, [view.data_type().clone()]);
+            assert_eq!(selected.intermediate_type, DataType::Binary);
+            assert_eq!(selected.output_type, DataType::Binary);
+
+            let expected = run_update(offsets);
+            let batch = AggregateInputBatch::try_new(Some(&view), view.len()).unwrap();
+            let mut state = kernel.create_state().unwrap();
+            let prepared = kernel.prepare_update(&batch).unwrap();
+            for row in 0..view.len() {
+                kernel.update_row(&mut state, &prepared, row).unwrap();
+            }
+            let intermediate = kernel.build_intermediate(std::iter::once(&state)).unwrap();
+            let compact = intermediate.as_any().downcast_ref::<BinaryArray>().unwrap();
+            assert_eq!(compact.value(0), expected);
+            assert_eq!(estimate_compact_theta(compact.value(0)).unwrap(), 2.0);
+            assert_eq!(run_update(view), expected);
+            assert_eq!(union_compact_theta([compact.value(0)]).unwrap(), expected);
+        }
+
+        let state = run_update(Arc::new(StringArray::from(vec!["existing compact"])));
+        let view: ArrayRef = Arc::new(BinaryViewArray::from_iter([Some(state.as_slice())]));
+        let batch = AggregateInputBatch::try_new(Some(&view), 1).unwrap();
+        assert!(matches!(
+            kernel.prepare_merge(&batch),
+            Err(IcebergThetaError::ArrayTypeMismatch(_))
+        ));
+        let dictionary = DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
+        assert!(matches!(
+            family.resolve_signature(&[dictionary]),
+            Err(FunctionResolutionError::NoMatchingSignature { .. })
+        ));
     }
 
     #[test]
