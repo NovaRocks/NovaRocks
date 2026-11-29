@@ -98,7 +98,7 @@ fn like_actual_source_original_ordered_definitions_exact_recipe_and_negation() {
             let novarocks_type_contract::FunctionArgumentType::Value(value) = argument else {
                 panic!("LIKE has value arguments")
             };
-            assert_eq!(value.data_type(), &DataType::Utf8);
+            assert_eq!(value.data_type(), &DataType::Utf8View);
         }
         assert!(definition.value_type().unwrap().nullable());
     }

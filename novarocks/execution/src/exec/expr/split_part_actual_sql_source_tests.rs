@@ -61,7 +61,7 @@ fn check() {
                 assert_eq!(value_type, bound);
                 assert_eq!(bound.logical_type(), ValueLogicalType::Physical);
                 if let Some(width) = widths.get_mut(index) {
-                    assert_eq!(bound.data_type(), &DataType::Utf8);
+                    assert_eq!(bound.data_type(), &DataType::Utf8View);
                     let ValueKind::BoundedCharacter(character) = bound.value_type().kind() else {
                         panic!("SPLIT_PART text arguments retain their VARCHAR declarations");
                     };
