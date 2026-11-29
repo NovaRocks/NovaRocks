@@ -408,3 +408,60 @@ fn joint_compaction_merges_overlaps_and_trims_unused_rows_and_buffer_tables() {
     let output_nulls = copied[0].nulls().unwrap().buffer();
     assert_ne!(output_nulls.data_ptr(), original_nulls.data_ptr());
 }
+
+#[test]
+fn joint_compaction_packs_disjoint_ranges_without_copying_gaps() {
+    const ROWS: usize = 256;
+    const WIDTH: usize = 24;
+    let mut source = Vec::new();
+    let mut selected = Vec::new();
+    for row in 0..ROWS {
+        selected.push((0, source.len(), WIDTH));
+        source.extend([b'a' + (row % 26) as u8; WIDTH]);
+        source.extend([b'!'; WIDTH]);
+    }
+    let original = Buffer::from_vec(source);
+    let inputs = [
+        view(&selected[..ROWS / 2], vec![original.clone()], None),
+        view(&selected[ROWS / 2..], vec![original.clone()], None),
+    ];
+    let plan = CompactViewLeaves::plan_observed(
+        &inputs,
+        standard_fixture_owner,
+        &mut |_| Ok::<_, Infallible>(()),
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(plan.geometry().referenced_bytes, (ROWS * WIDTH) as u128);
+    let output = plan
+        .execute_observed(
+            ViewBackingRetention::CopyReferenced,
+            &mut |_| Ok::<_, Infallible>(()),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+    let body = arrow_raw::view_parts(output[0].as_ref()).unwrap().1[0].clone();
+    assert_ne!(body.data_ptr(), original.data_ptr());
+    assert_eq!(body.capacity(), ROWS * WIDTH);
+    assert!(!body.as_slice().contains(&b'!'));
+    for (input, compacted) in inputs.iter().zip(&output) {
+        let buffers = arrow_raw::view_parts(compacted.as_ref()).unwrap().1;
+        assert_eq!(buffers, std::slice::from_ref(&body));
+        assert_eq!(buffers[0].data_ptr(), body.data_ptr());
+        assert_eq!(values(input), values(compacted));
+        compacted.to_data().validate_full().unwrap();
+    }
+    let final_geometry = CompactViewLeaves::plan_observed(
+        &output,
+        standard_fixture_owner,
+        &mut |_| Ok::<_, Infallible>(()),
+        &mut |_| Ok(()),
+    )
+    .unwrap()
+    .geometry();
+    assert_eq!(
+        final_geometry.backing_capacity,
+        Some((ROWS * WIDTH) as u128)
+    );
+    assert_eq!(final_geometry.referenced_bytes, (ROWS * WIDTH) as u128);
+}

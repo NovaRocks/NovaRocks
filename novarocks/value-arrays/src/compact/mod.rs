@@ -511,12 +511,23 @@ fn copied_region(
 fn copy_reference_range<'a, E>(
     group: &Group,
     references: &[Reference],
-    mut read: impl FnMut(&Reference) -> Result<Option<arrow_raw::ByteSpan<'a>>, ValueError>,
+    read: impl FnMut(&Reference) -> Result<Option<arrow_raw::ByteSpan<'a>>, ValueError>,
     work: &mut Work<'_, E>,
 ) -> Result<Buffer, ValueFailure<E>> {
     let len = group.end - group.start;
     let mut bytes = Vec::new();
     allocate(&mut bytes, len, array_layout::<u8>(len)?)?;
+    append_reference_range(group, references, read, &mut bytes, work)?;
+    Ok(Buffer::from_vec(bytes))
+}
+
+fn append_reference_range<'a, E>(
+    group: &Group,
+    references: &[Reference],
+    mut read: impl FnMut(&Reference) -> Result<Option<arrow_raw::ByteSpan<'a>>, ValueError>,
+    output: &mut Vec<u8>,
+    work: &mut Work<'_, E>,
+) -> Result<(), ValueFailure<E>> {
     let mut cursor = group.start;
     for reference in references {
         work(1).map_err(ValueFailure::Caller)?;
@@ -530,14 +541,14 @@ fn copy_reference_range<'a, E>(
         let selected = &span.bytes()[cursor - reference.start..];
         for chunk in selected.chunks(COPY_TURN) {
             work(chunk.len()).map_err(ValueFailure::Caller)?;
-            bytes.extend_from_slice(chunk);
+            output.extend_from_slice(chunk);
         }
         cursor = reference.end;
     }
     if cursor != group.end {
         return Err(ValueError::Invariant(ValueViolation::Bounds).into());
     }
-    Ok(Buffer::from_vec(bytes))
+    Ok(())
 }
 
 mod joint;

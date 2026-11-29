@@ -18,8 +18,9 @@
 //! Storage shared across view leaves within a single retained row set.
 
 use super::{
-    Group, Reference, RegionKey, Row, array_layout, arrow_raw, copied_region, copy_reference_range,
-    extent, merge_reference_ranges, reserve, sort, validate_address, validate_region_count,
+    Group, Reference, RegionKey, Row, append_reference_range, array_layout, arrow_raw,
+    copied_region, extent, merge_reference_ranges, reserve, sort, validate_address,
+    validate_region_count,
 };
 use crate::{
     ByteLayout, ValueError, ValueFailure, ValueViolation,
@@ -207,50 +208,31 @@ impl CompactViewLeaves {
     ) -> Result<Vec<ArrayRef>, ValueFailure<E>> {
         let mut uses = Vec::new();
         reserve(&mut uses, self.references.len(), growth)?;
-        let mut copies = Vec::new();
-        if retention == ViewBackingRetention::CopyReferenced {
-            reserve(&mut copies, self.groups.len(), growth)?;
-        }
-        for (group_index, group) in self.groups.iter().enumerate() {
-            let references = &self.references[group.first..group.past];
-            if retention == ViewBackingRetention::CopyReferenced {
-                let layout = array_layout::<u8>(group.end - group.start)?;
-                growth(layout).map_err(ValueFailure::Caller)?;
-                copies.push(copy_reference_range(
-                    group,
-                    references,
-                    |reference| {
-                        arrow_raw::byte_span(self.sources[reference.leaf].as_ref(), reference.row)
-                    },
-                    work,
-                )?);
+        let copies = match retention {
+            ViewBackingRetention::CopyReferenced => {
+                self.copy_referenced(&mut uses, growth, work)?
             }
-            for reference in references {
-                work(1).map_err(ValueFailure::Caller)?;
-                let (_, buffers) = arrow_raw::view_parts(self.sources[reference.leaf].as_ref())?;
-                let original = &buffers[reference.region];
-                let (key, offset) = match retention {
-                    ViewBackingRetention::CopyReferenced => {
-                        copied_region(group_index, group, original, reference)
-                    }
-                    ViewBackingRetention::BorrowUsed => (
-                        RegionKey {
+            ViewBackingRetention::BorrowUsed => {
+                for reference in &self.references {
+                    work(1).map_err(ValueFailure::Caller)?;
+                    let (_, buffers) =
+                        arrow_raw::view_parts(self.sources[reference.leaf].as_ref())?;
+                    let original = &buffers[reference.region];
+                    uses.push(Use {
+                        leaf: reference.leaf,
+                        key: RegionKey {
                             copied: false,
                             source: reference.region,
                             offset: 0,
                             len: original.len(),
                         },
-                        reference.start - original.ptr_offset(),
-                    ),
-                };
-                uses.push(Use {
-                    leaf: reference.leaf,
-                    key,
-                    row: reference.row,
-                    offset,
-                });
+                        row: reference.row,
+                        offset: reference.start - original.ptr_offset(),
+                    });
+                }
+                Vec::new()
             }
-        }
+        };
         sort(&mut uses, growth, work)?;
         let mut output = Vec::new();
         reserve(&mut output, self.sources.len(), growth)?;
@@ -262,6 +244,84 @@ impl CompactViewLeaves {
             output.push(compact_leaf(source, leaf_uses, &copies, growth, work)?);
         }
         Ok(output)
+    }
+
+    fn copy_referenced<E>(
+        &self,
+        uses: &mut Vec<Use>,
+        growth: &mut Growth<'_, E>,
+        work: &mut Work<'_, E>,
+    ) -> Result<Vec<Buffer>, ValueFailure<E>> {
+        // Pack disjoint ranges without copying gaps. A compact page may
+        // otherwise expose one Arrow buffer header per selected row to
+        // downstream gather, custody, and exchange. Use a separate block
+        // when rebasing the next range would exceed the signed view offset.
+        const MAX_PACKED_BYTES: usize = i32::MAX as usize;
+        let mut copies = Vec::new();
+        let mut remaining = self.groups.as_slice();
+        while let Some((first, following)) = remaining.split_first() {
+            let mut bytes = first.end - first.start;
+            let mut group_count = 1;
+            for group in following {
+                work(1).map_err(ValueFailure::Caller)?;
+                let size = group.end - group.start;
+                if bytes > MAX_PACKED_BYTES || size > MAX_PACKED_BYTES - bytes {
+                    break;
+                }
+                bytes += size;
+                group_count += 1;
+            }
+            let (groups, rest) = remaining.split_at(group_count);
+            remaining = rest;
+            let copy_index = copies.len();
+            if copy_index == copies.capacity() {
+                let capacity = copy_index.saturating_mul(2).max(1);
+                reserve(&mut copies, capacity, growth)?;
+            }
+            let mut output = Vec::new();
+            reserve(&mut output, bytes, growth)?;
+            for group in groups {
+                let references = &self.references[group.first..group.past];
+                let start_in_block = output.len();
+                append_reference_range(
+                    group,
+                    references,
+                    |reference| {
+                        arrow_raw::byte_span(self.sources[reference.leaf].as_ref(), reference.row)
+                    },
+                    &mut output,
+                    work,
+                )?;
+                for reference in references {
+                    work(1).map_err(ValueFailure::Caller)?;
+                    let (key, offset) = if bytes <= MAX_PACKED_BYTES {
+                        (
+                            RegionKey {
+                                copied: true,
+                                source: copy_index,
+                                offset: 0,
+                                len: bytes,
+                            },
+                            start_in_block + (reference.start - group.start),
+                        )
+                    } else {
+                        // One original group can span more than the offset
+                        // limit while every value's original window fits.
+                        let (_, buffers) =
+                            arrow_raw::view_parts(self.sources[reference.leaf].as_ref())?;
+                        copied_region(copy_index, group, &buffers[reference.region], reference)
+                    };
+                    uses.push(Use {
+                        leaf: reference.leaf,
+                        key,
+                        row: reference.row,
+                        offset,
+                    });
+                }
+            }
+            copies.push(Buffer::from_vec(output));
+        }
+        Ok(copies)
     }
 }
 
