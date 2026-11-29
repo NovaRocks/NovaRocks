@@ -61,6 +61,7 @@ use novarocks_local_program::{
 use super::compiled_expression::{
     RuntimeKernelControl, evaluate_chunk_all, instances, root_value_type,
 };
+use super::retained_views::{Retention, contains_views};
 use super::sort::creation::{CreatedSortColumns, SortCreation};
 use crate::exec::chunk::{Chunk, ChunkBatchProjection, ChunkSchemaRef};
 use crate::exec::pipeline::operator::{ConstructionFailure, InputEncodingPolicy, Operator};
@@ -344,10 +345,35 @@ impl CompiledSortProcessor {
                 )?);
             }
         }
-        // Keep only source type/array responsibility, never the old runs,
-        // temporary sort keys, factory, or runtime controller.
-        let mut type_storage = key_types.storage_lifetime();
-        let mut key_storage = if keep_keys {
+        let mode = if self.retention.is_some() && keep_keys {
+            Retention::Growing
+        } else {
+            Retention::Complete
+        };
+        let (batch, compacted) = creation.compact_selected(
+            batch,
+            &mut kept_keys,
+            mode,
+            &source,
+            owner.as_ref(),
+            &self.control,
+        )?;
+        // The retained value graph owns the selected views and their body.
+        // Keep any old stock only on the original aliasing path.
+        let mut type_storage = if compacted && keep_keys {
+            // Concat's data type comes from the first key carrier. Keep
+            // that original finite type stock, without adding a per-prune link.
+            self.runs[0].keys.storage_lifetime()
+        } else {
+            key_types.storage_lifetime()
+        };
+        let mut key_storage = if compacted {
+            key_owner
+                .storage_lifetime()
+                .retaining_observed::<ConstructionFailure>(&owner.storage_lifetime(), |layout| {
+                    key_owner.request(layout)
+                })?
+        } else if keep_keys {
             key_owner
                 .storage_lifetime()
                 .retaining_observed::<ConstructionFailure>(
@@ -359,13 +385,15 @@ impl CompiledSortProcessor {
         };
         // Dictionary/View take can reuse the concat result's private owners.
         // This is its finite result scope, not concat/preflight scratch.
-        let mut payload_storage = owner
-            .storage_lifetime()
-            .retaining_observed::<ConstructionFailure>(&payload.storage_lifetime(), |layout| {
-                owner.request(layout)
-            })?;
+        let mut payload_storage = owner.storage_lifetime();
+        if !compacted {
+            payload_storage = payload_storage.retaining_observed::<ConstructionFailure>(
+                &payload.storage_lifetime(),
+                |layout| owner.request(layout),
+            )?;
+        }
         for run in &self.runs {
-            if keep_keys {
+            if keep_keys && !compacted {
                 type_storage = type_storage.retaining_observed::<ConstructionFailure>(
                     &run.keys.storage_lifetime(),
                     |layout| key_types.request(layout),
@@ -375,10 +403,12 @@ impl CompiledSortProcessor {
                     |layout| key_owner.request(layout),
                 )?;
             }
-            payload_storage = payload_storage.retaining_observed::<ConstructionFailure>(
-                &run.batch.array_type_storage_lifetime(),
-                |layout| owner.request(layout),
-            )?;
+            if !compacted {
+                payload_storage = payload_storage.retaining_observed::<ConstructionFailure>(
+                    &run.batch.array_type_storage_lifetime(),
+                    |layout| owner.request(layout),
+                )?;
+            }
         }
         let batch = creation
             .publish_with_storage(batch, &source, payload_storage, owner.as_ref())?
@@ -450,7 +480,7 @@ impl CompiledSortProcessor {
                 selected.push(u64::try_from(row).expect("supported row ordinal fits u64"));
             }
         }
-        if selected.len() == source.len() {
+        if keep_keys && selected.len() == source.len() {
             return Ok(Some(sorted));
         }
         creation.buffer_adoption(temporary.as_ref())?;
@@ -468,7 +498,27 @@ impl CompiledSortProcessor {
                 keys.push(creation.take_array(key, &indices, &source, key_owner.as_ref())?);
             }
         }
-        let key_storage = if keep_keys {
+        let mode = if keep_keys {
+            Retention::Growing
+        } else {
+            Retention::Complete
+        };
+        let (batch, compacted) = creation.compact_selected(
+            batch,
+            &mut keys,
+            mode,
+            &source,
+            payload.as_ref(),
+            &self.control,
+        )?;
+        let key_storage = if compacted && keep_keys {
+            key_owner
+                .storage_lifetime()
+                .retaining_observed::<ConstructionFailure>(
+                    &payload.storage_lifetime(),
+                    |layout| key_owner.request(layout),
+                )?
+        } else if keep_keys {
             key_owner
                 .storage_lifetime()
                 .retaining_observed::<ConstructionFailure>(
@@ -478,12 +528,13 @@ impl CompiledSortProcessor {
         } else {
             key_owner.storage_lifetime()
         };
-        let storage = payload
-            .storage_lifetime()
-            .retaining_observed::<ConstructionFailure>(
+        let mut storage = payload.storage_lifetime();
+        if !compacted {
+            storage = storage.retaining_observed::<ConstructionFailure>(
                 &source.array_type_storage_lifetime(),
                 |layout| payload.request(layout),
             )?;
+        }
         let batch = creation
             .publish_with_storage(batch, &source, storage, payload.as_ref())?
             .into_batch_projection();
@@ -533,7 +584,16 @@ impl CompiledSortProcessor {
             return Ok(None);
         }
         let source = sorted.batch.into_chunk();
-        Ok(Some(self.creation()?.slice(&source, self.offset, len)?))
+        let creation = self.creation()?;
+        if self.offset == 0 && len == rows {
+            return Ok(Some(source));
+        }
+        Ok(Some(creation.retain_chunk_range(
+            &source,
+            self.offset,
+            len,
+            &self.control,
+        )?))
     }
 }
 
@@ -618,12 +678,7 @@ impl TransformKernel for CompiledSortProcessor {
         let owner = creation.begin(&chunk)?;
         let types = creation.begin(&chunk)?;
         let mut type_storage = creation.source_type_storage(&chunk, types.as_ref())?;
-        let array_storage = owner
-            .storage_lifetime()
-            .retaining_observed::<ConstructionFailure>(
-                &chunk.array_type_storage_lifetime(),
-                |layout| owner.request(layout),
-            )?;
+
         let instances = self.instances.as_mut().expect("instances were created");
         let mut keys = creation.vector::<ArrayRef>(self.sites.len(), owner.as_ref())?;
         for ((instance, site), options) in instances.iter_mut().zip(&self.sites).zip(&self.options)
@@ -645,18 +700,66 @@ impl TransformKernel for CompiledSortProcessor {
                 types.as_ref(),
             )?);
         }
-        let keys = CreatedSortColumns::new(keys, type_storage, array_storage);
         // Every arriving row's keys are evaluated, even when no row can be
         // kept, so a key's row error never depends on the limit.
         if self.retention.is_some_and(|retention| retention.keep == 0) {
             return Ok(StepResult::new(None, NextStep::NeedInput, rows));
         }
-        self.buffered_rows = self.buffered_rows.saturating_add(chunk.len());
+        let (batch, keys) = if chunk
+            .columns()
+            .iter()
+            .chain(&keys)
+            .any(|array| contains_views(array.data_type()))
+        {
+            let scratch = creation.begin(&chunk)?;
+            let kept = creation.begin(&chunk)?;
+            let indices = creation.range_indices(0, chunk.len(), scratch.as_ref())?;
+            let batch =
+                creation.take_batch(chunk.record_batch(), &indices, &chunk, kept.as_ref())?;
+            let mut selected_keys = creation.vector(keys.len(), kept.as_ref())?;
+            for key in &keys {
+                selected_keys.push(creation.take_array(key, &indices, &chunk, kept.as_ref())?);
+            }
+            let mode = if self.retention.is_some() {
+                Retention::Growing
+            } else {
+                Retention::Complete
+            };
+            let (batch, _) = creation.compact_selected(
+                batch,
+                &mut selected_keys,
+                mode,
+                &chunk,
+                kept.as_ref(),
+                &self.control,
+            )?;
+            let storage = kept.storage_lifetime();
+            let batch =
+                creation.publish_with_storage(batch, &chunk, storage.clone(), kept.as_ref())?;
+            (
+                batch,
+                CreatedSortColumns::new(selected_keys, type_storage, storage),
+            )
+        } else {
+            let storage = owner
+                .storage_lifetime()
+                .retaining_observed::<ConstructionFailure>(
+                    &chunk.array_type_storage_lifetime(),
+                    |layout| owner.request(layout),
+                )?;
+            (chunk, CreatedSortColumns::new(keys, type_storage, storage))
+        };
+        let previous_rows = self.buffered_rows;
+        self.buffered_rows = previous_rows.saturating_add(batch.len());
         self.runs.push(SortedRun {
-            batch: chunk.into_batch_projection(),
+            batch: batch.into_batch_projection(),
             keys,
         });
-        self.prune()?;
+        if let Err(error) = self.prune() {
+            self.runs.pop();
+            self.buffered_rows = previous_rows;
+            return Err(error);
+        }
         Ok(StepResult::new(None, NextStep::NeedInput, rows))
     }
     fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {

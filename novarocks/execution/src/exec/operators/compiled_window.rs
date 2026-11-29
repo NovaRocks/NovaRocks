@@ -51,6 +51,7 @@ use crate::exec::fragment::error::{
 use crate::exec::pipeline::operator::OperatorLifecycle;
 use std::{num::NonZeroU32, sync::Arc};
 
+use super::retained_views::{Retention, contains_views};
 use arrow::array::{Array, ArrayRef};
 use arrow::compute::concat;
 use arrow::row::OwnedRow;
@@ -639,6 +640,25 @@ impl CompiledWindowProcessor {
     }
 
     fn consume_invocation(&mut self, chunk: Chunk) -> ExecutionResult<()> {
+        let chunk = if chunk
+            .columns()
+            .iter()
+            .any(|array| contains_views(array.data_type()))
+        {
+            let factory = self
+                .construction
+                .as_ref()
+                .ok_or(ConstructionFailure::MissingOwner)?;
+            let schema = chunk.chunk_schema_ref();
+            SortCreation::new(factory.as_ref(), &schema).retain_chunk_range(
+                &chunk,
+                0,
+                chunk.len(),
+                &self.control,
+            )?
+        } else {
+            chunk
+        };
         if self.invocation_input.is_none() {
             let host = self.control.allocator().ok_or_else(|| {
                 KernelFailure::InvalidProgram(novarocks_functions::KernelDiagnostic::new(
@@ -678,9 +698,39 @@ impl CompiledWindowProcessor {
         if input.is_empty() {
             return Ok(());
         }
-        // This is the ONE original input-gather author; source backing and its
-        // existing Chunk accounting lease survive through final splitting.
-        let mut ordered = super::analytic_shared::concat_original_analytic_input(input)?;
+        let mut ordered = if input.len() > 1
+            && input.iter().any(|chunk| {
+                chunk
+                    .columns()
+                    .iter()
+                    .any(|array| contains_views(array.data_type()))
+            }) {
+            let source = &input[0];
+            let factory = self
+                .construction
+                .as_ref()
+                .ok_or(ConstructionFailure::MissingOwner)?;
+            let schema = source.chunk_schema_ref();
+            let creation = SortCreation::new(factory.as_ref(), &schema);
+            let retained = creation.begin(source)?;
+            let batch = creation.concat(input, retained.as_ref())?;
+            let (batch, _) = creation.compact_selected(
+                batch,
+                &mut [],
+                Retention::Complete,
+                source,
+                retained.as_ref(),
+                &self.control,
+            )?;
+            creation.publish_with_storage(
+                batch,
+                source,
+                retained.storage_lifetime(),
+                retained.as_ref(),
+            )?
+        } else {
+            super::analytic_shared::concat_original_analytic_input(input)?
+        };
         let rows = ordered.len();
         if rows == 0 {
             return Ok(());
@@ -1170,13 +1220,8 @@ impl CompiledWindowProcessor {
             )?);
         }
         let keys = self.partition_keys + self.order_keys;
-        let key_factory = self
-            .construction
-            .as_ref()
-            .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
         let input_schema = chunk.chunk_schema_ref();
-        let key_creation =
-            super::sort::creation::SortCreation::new(key_factory.as_ref(), &input_schema);
+        let key_creation = SortCreation::new(factory.as_ref(), &input_schema);
         let key_arrays = key_creation.begin(chunk)?;
         let key_types = key_creation.begin(chunk)?;
         let mut key_type_storage = key_creation.source_type_storage(chunk, key_types.as_ref())?;
@@ -1250,22 +1295,78 @@ impl CompiledWindowProcessor {
         let mut cursor = 0;
         for &start in starts.iter().chain(std::iter::once(&rows)) {
             if start > cursor {
-                self.open.push(Piece {
-                    _key_storage: key_storage.clone(),
-                    batch: slice_body(chunk, cursor, start - cursor, factory.as_ref())?,
-                    order: slice_observed(
-                        &values[self.partition_keys..keys],
-                        cursor,
-                        start - cursor,
-                        key_arrays.as_ref(),
-                    )?,
-                    arguments: slice_observed(
-                        &values[keys..],
-                        cursor,
-                        start - cursor,
-                        key_arrays.as_ref(),
-                    )?,
-                });
+                let len = start - cursor;
+                let values = &values[self.partition_keys..];
+                let piece = if chunk
+                    .columns()
+                    .iter()
+                    .chain(values)
+                    .any(|array| contains_views(array.data_type()))
+                {
+                    let scratch = key_creation.begin(chunk)?;
+                    let owner = key_creation.begin(chunk)?;
+                    let indices = key_creation.range_indices(cursor, len, scratch.as_ref())?;
+                    let batch = key_creation.take_batch(
+                        chunk.record_batch(),
+                        &indices,
+                        chunk,
+                        owner.as_ref(),
+                    )?;
+                    let mut columns = key_creation.vector(values.len(), owner.as_ref())?;
+                    for value in values {
+                        columns.push(key_creation.take_array(
+                            value,
+                            &indices,
+                            chunk,
+                            owner.as_ref(),
+                        )?);
+                    }
+                    let (batch, _) = key_creation.compact_selected(
+                        batch,
+                        &mut columns,
+                        Retention::Complete,
+                        chunk,
+                        owner.as_ref(),
+                        &self.control,
+                    )?;
+                    let storage = owner
+                        .storage_lifetime()
+                        .retaining_observed::<ConstructionFailure>(&key_type_storage, |layout| {
+                            owner.request(layout)
+                        })?;
+                    let mut arguments =
+                        key_creation.vector(columns.len() - self.order_keys, owner.as_ref())?;
+                    arguments.extend(columns.drain(self.order_keys..));
+                    Piece {
+                        batch: key_creation.publish_with_storage(
+                            batch,
+                            chunk,
+                            storage.clone(),
+                            owner.as_ref(),
+                        )?,
+                        order: columns,
+                        arguments,
+                        _key_storage: storage,
+                    }
+                } else {
+                    Piece {
+                        _key_storage: key_storage.clone(),
+                        batch: slice_body(chunk, cursor, len, factory.as_ref())?,
+                        order: slice_observed(
+                            &values[..self.order_keys],
+                            cursor,
+                            len,
+                            key_arrays.as_ref(),
+                        )?,
+                        arguments: slice_observed(
+                            &values[self.order_keys..],
+                            cursor,
+                            len,
+                            key_arrays.as_ref(),
+                        )?,
+                    }
+                };
+                self.open.push(piece);
                 cursor = start;
             }
             if start < rows && !self.open.is_empty() {
@@ -1287,7 +1388,7 @@ impl CompiledWindowProcessor {
     }
 
     fn collect_partition(&mut self) -> ExecutionResult<PartitionSource> {
-        let pieces = std::mem::take(&mut self.open);
+        let pieces = &self.open;
         let factory = self
             .construction
             .as_ref()
@@ -1350,7 +1451,7 @@ impl CompiledWindowProcessor {
             arguments,
             peers,
             retained,
-            pieces,
+            pieces: std::mem::take(&mut self.open),
         })
     }
 
@@ -1559,11 +1660,23 @@ impl CompiledWindowProcessor {
                 let creation = SortCreation::new(factory.as_ref(), self.prepared_output()?);
                 let retained = factory.begin_input_construction(&closed[0])?;
                 let batch = creation.concat(&closed, retained.as_ref())?;
-                let storage = Chunk::source_set_storage_lifetime_observed::<ConstructionFailure>(
-                    &closed,
-                    retained.storage_lifetime(),
-                    |layout| retained.request(layout),
+                let (batch, compacted) = creation.compact_selected(
+                    batch,
+                    &mut [],
+                    Retention::Complete,
+                    &closed[0],
+                    retained.as_ref(),
+                    &self.control,
                 )?;
+                let storage = if compacted {
+                    retained.storage_lifetime()
+                } else {
+                    Chunk::source_set_storage_lifetime_observed::<ConstructionFailure>(
+                        &closed,
+                        retained.storage_lifetime(),
+                        |layout| retained.request(layout),
+                    )?
+                };
                 creation.publish_with_storage(batch, &closed[0], storage, retained.as_ref())?
             }
         };
@@ -2024,12 +2137,23 @@ impl TransformKernel for CompiledWindowProcessor {
                 .construction
                 .as_ref()
                 .ok_or(ConstructionFailure::MissingOwner)?;
-            slice_body(
-                &cursor.output,
-                cursor.offset,
-                cursor.lengths[cursor.index],
-                factory.as_ref(),
-            )
+            let len = cursor.lengths[cursor.index];
+            if cursor
+                .output
+                .columns()
+                .iter()
+                .any(|array| contains_views(array.data_type()))
+            {
+                let schema = cursor.output.chunk_schema_ref();
+                SortCreation::new(factory.as_ref(), &schema).retain_chunk_range(
+                    &cursor.output,
+                    cursor.offset,
+                    len,
+                    &self.control,
+                )
+            } else {
+                slice_body(&cursor.output, cursor.offset, len, factory.as_ref())
+            }
         })();
         if let Err(error) = &result {
             ctx.report_failure(error.clone());

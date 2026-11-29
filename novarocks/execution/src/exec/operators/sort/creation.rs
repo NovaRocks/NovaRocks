@@ -20,7 +20,7 @@ use crate::exec::pipeline::operator::{
     ConstructionFailure, InputConstructionFactory, InputConstructionOwner,
 };
 use crate::runtime::task::ExecutionResult;
-use arrow::record_batch::RecordBatch;
+use arrow::record_batch::{RecordBatch, RecordBatchOptions};
 
 enum ComparisonFailure {
     Creator(ConstructionFailure),
@@ -429,6 +429,112 @@ impl<'a> SortCreation<'a> {
         Ok(())
     }
 
+    /// Selected payload and computed keys form one retention domain. A body
+    /// allocation shared by their views is copied once across that domain.
+    pub(crate) fn compact_selected(
+        &self,
+        batch: RecordBatch,
+        keys: &mut [arrow::array::ArrayRef],
+        mode: super::super::retained_views::Retention,
+        source: &Chunk,
+        owner: &dyn InputConstructionOwner,
+        control: &super::super::compiled_expression::RuntimeKernelControl,
+    ) -> ExecutionResult<(RecordBatch, bool)> {
+        use super::super::retained_views::{compact_selected_views, contains_views};
+        use novarocks_value_arrays::storage::OwnerFacts;
+        if !batch
+            .columns()
+            .iter()
+            .chain(keys.iter())
+            .any(|array| contains_views(array.data_type()))
+        {
+            return Ok((batch, false));
+        }
+        let temporary = self.begin(source)?;
+        let count = batch.num_columns().checked_add(keys.len()).ok_or_else(|| {
+            ConstructionFailure::from(
+                novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+            )
+        })?;
+        let mut combined = self.vector(count, temporary.as_ref())?;
+        combined.extend(batch.columns().iter().chain(keys.iter()).cloned());
+        compact_selected_views(
+            &mut combined,
+            mode,
+            |_| OwnerFacts::default(),
+            owner,
+            temporary.as_ref(),
+            control,
+        )?;
+        let host = control
+            .allocator()
+            .ok_or(ConstructionFailure::MissingOwner)?;
+        let backing = novarocks_functions::SourceBackingOwner::try_from_owned(
+            owner.storage_lifetime(),
+            host,
+            control,
+        )?;
+        for column in &mut combined {
+            if contains_views(column.data_type()) {
+                *column =
+                    novarocks_functions::retain_source_backing(column.clone(), &backing, control)?;
+            }
+        }
+        let (schema, mut columns, rows) = batch.into_parts();
+        for (target, value) in columns.iter_mut().chain(keys).zip(combined) {
+            *target = value;
+        }
+        let options = RecordBatchOptions::new().with_row_count(Some(rows));
+        let batch = RecordBatch::try_new_with_options(schema, columns, &options)
+            .map_err(|source| failure::arrow(Operation::Batch, source))?;
+        Ok((batch, true))
+    }
+
+    pub(crate) fn retain_chunk_range(
+        &self,
+        source: &Chunk,
+        offset: usize,
+        len: usize,
+        control: &super::super::compiled_expression::RuntimeKernelControl,
+    ) -> ExecutionResult<Chunk> {
+        use super::super::retained_views::{Retention, contains_views};
+        if !source
+            .columns()
+            .iter()
+            .any(|array| contains_views(array.data_type()))
+        {
+            return self.slice(source, offset, len);
+        }
+        let scratch = self.begin(source)?;
+        let kept = self.begin(source)?;
+        let indices = self.range_indices(offset, len, scratch.as_ref())?;
+        let batch = self.take_batch(source.record_batch(), &indices, source, kept.as_ref())?;
+        let (batch, _) = self.compact_selected(
+            batch,
+            &mut [],
+            Retention::Complete,
+            source,
+            kept.as_ref(),
+            control,
+        )?;
+        self.publish_with_storage(batch, source, kept.storage_lifetime(), kept.as_ref())
+    }
+
+    pub(crate) fn range_indices(
+        &self,
+        start: usize,
+        len: usize,
+        owner: &dyn InputConstructionOwner,
+    ) -> ExecutionResult<arrow::array::UInt64Array> {
+        let mut indices = self.vector(len, owner)?;
+        for row in start..start + len {
+            self.observe_work(1)?;
+            indices.push(row as u64);
+        }
+        self.buffer_adoption(owner)?;
+        Ok(arrow::array::UInt64Array::from(indices))
+    }
+
     pub(crate) fn take_batch(
         &self,
         batch: &RecordBatch,
@@ -482,7 +588,8 @@ impl<'a> SortCreation<'a> {
                     .map_err(|source| failure::arrow(Operation::Take, source))?,
             );
         }
-        RecordBatch::try_new(batch.schema(), columns)
+        let options = RecordBatchOptions::new().with_row_count(Some(indices.len()));
+        RecordBatch::try_new_with_options(batch.schema(), columns, &options)
             .map_err(|source| failure::arrow(Operation::Batch, source))
     }
 

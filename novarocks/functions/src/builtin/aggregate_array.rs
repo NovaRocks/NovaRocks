@@ -341,6 +341,7 @@ pub(super) fn supported<E>(
         | DataType::Float32
         | DataType::Float64
         | DataType::Utf8
+        | DataType::Utf8View
         | DataType::Date32
         | DataType::Timestamp(..)
         | DataType::Decimal128(..) => true,

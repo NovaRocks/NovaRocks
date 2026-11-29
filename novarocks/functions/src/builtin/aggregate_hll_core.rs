@@ -489,8 +489,10 @@ pub enum HllHashCarrier {
     Timestamp(TimeUnit),
     Decimal128,
     Utf8,
+    Utf8View,
     LargeUtf8,
     Binary,
+    BinaryView,
     LargeBinary,
     FixedSizeBinary,
     Unsupported,
@@ -506,8 +508,10 @@ pub fn hll_hash_carrier(data_type: &DataType) -> HllHashCarrier {
         DataType::Float64 => HllHashCarrier::Float64,
         DataType::Date32 => HllHashCarrier::Date32,
         DataType::Utf8 => HllHashCarrier::Utf8,
+        DataType::Utf8View => HllHashCarrier::Utf8View,
         DataType::LargeUtf8 => HllHashCarrier::LargeUtf8,
         DataType::Binary => HllHashCarrier::Binary,
+        DataType::BinaryView => HllHashCarrier::BinaryView,
         DataType::LargeBinary => HllHashCarrier::LargeBinary,
         DataType::Timestamp(unit, _) => HllHashCarrier::Timestamp(*unit),
         DataType::Decimal128(_, _) => HllHashCarrier::Decimal128,
@@ -634,6 +638,13 @@ pub fn hash_array_value_for_hll_with_failure<E>(
                 .ok_or_else(|| input_failure(HllInputFailure::Downcast("StringArray")))?;
             Ok(Some(hash(arr.value(row).as_bytes())?))
         }
+        HllHashCarrier::Utf8View => {
+            let arr = array
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .ok_or_else(|| input_failure(HllInputFailure::Downcast("StringViewArray")))?;
+            Ok(Some(hash(arr.value(row).as_bytes())?))
+        }
         HllHashCarrier::LargeUtf8 => {
             let arr = array
                 .as_any()
@@ -646,6 +657,13 @@ pub fn hash_array_value_for_hll_with_failure<E>(
                 .as_any()
                 .downcast_ref::<BinaryArray>()
                 .ok_or_else(|| input_failure(HllInputFailure::Downcast("BinaryArray")))?;
+            Ok(Some(hash(arr.value(row))?))
+        }
+        HllHashCarrier::BinaryView => {
+            let arr = array
+                .as_any()
+                .downcast_ref::<BinaryViewArray>()
+                .ok_or_else(|| input_failure(HllInputFailure::Downcast("BinaryViewArray")))?;
             Ok(Some(hash(arr.value(row))?))
         }
         HllHashCarrier::FixedSizeBinary => {

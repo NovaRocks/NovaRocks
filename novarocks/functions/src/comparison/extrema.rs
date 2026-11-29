@@ -203,10 +203,14 @@ fn rule<'a>(declaration: &'a ValueTypeRef, carrier: &'a DataType) -> Option<Rule
             Rule::Row(fields, layout)
         }
         (ValueKind::Temporal(temporal), _) => Rule::Flat(FlatLeaf::Temporal(*temporal)),
-        (ValueKind::BoundedCharacter(character), DataType::Utf8)
+        (ValueKind::BoundedCharacter(character), DataType::Utf8 | DataType::Utf8View)
             if character.kind() == CharacterKind::Char =>
         {
-            Rule::Flat(FlatLeaf::Char)
+            Rule::Flat(if carrier == &DataType::Utf8View {
+                FlatLeaf::CharView
+            } else {
+                FlatLeaf::Char
+            })
         }
         (ValueKind::Nominal(ValueLogicalType::LargeInt), DataType::FixedSizeBinary(16)) => {
             Rule::Flat(FlatLeaf::LargeInt)

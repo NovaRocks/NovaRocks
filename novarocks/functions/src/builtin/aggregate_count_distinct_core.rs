@@ -448,25 +448,16 @@ pub fn encode_row<'array, R: CountScalarReader, B: CountBuffer<'array>>(
             |v: i64| v.to_ne_bytes(),
             "failed to downcast to TimestampNanosecondArray"
         ),
-        DataType::Utf8 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .ok_or_else(|| source_failure::contract("failed to downcast to StringArray"))?;
-            if arr.is_null(row) {
-                return Ok(None);
-            }
-            out.raw_borrowed(arr.value(row).as_bytes(), work).map(Some)
-        }
-        DataType::Binary => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<BinaryArray>()
-                .ok_or_else(|| source_failure::contract("failed to downcast to BinaryArray"))?;
-            if arr.is_null(row) {
-                return Ok(None);
-            }
-            out.raw_borrowed(arr.value(row), work).map(Some)
+        DataType::Utf8 | DataType::Utf8View | DataType::Binary | DataType::BinaryView => {
+            use novarocks_value_arrays::{ByteLayout, access::ByteSource};
+            let layout = ByteLayout::from_data_type(array.data_type()).expect("exact byte layout");
+            let source = ByteSource::parse(array, layout, None)
+                .map_err(crate::KernelFailure::from_domain)?;
+            source
+                .value(row)
+                .map_err(crate::KernelFailure::from_domain)?
+                .map(|bytes| out.raw_borrowed(bytes, work))
+                .transpose()
         }
         DataType::List(_) | DataType::Struct(_) => {
             if array.is_null(row) {
@@ -654,7 +645,9 @@ pub fn validate_source_type(ty: &DataType) -> Result<(), crate::KernelFailure> {
         | DataType::Float64
         | DataType::Boolean
         | DataType::Utf8
+        | DataType::Utf8View
         | DataType::Binary
+        | DataType::BinaryView
         | DataType::Date32
         | DataType::Timestamp(..)
         | DataType::Decimal128(..)
@@ -689,7 +682,9 @@ pub fn validate_source_array(array: &ArrayRef) -> Result<(), crate::KernelFailur
         DataType::Float64 => carrier!(Float64Array, "failed to downcast to Float64Array"),
         DataType::Boolean => carrier!(BooleanArray, "failed to downcast to BooleanArray"),
         DataType::Utf8 => carrier!(StringArray, "failed to downcast to StringArray"),
+        DataType::Utf8View => carrier!(StringViewArray, "failed to downcast to StringViewArray"),
         DataType::Binary => carrier!(BinaryArray, "failed to downcast to BinaryArray"),
+        DataType::BinaryView => carrier!(BinaryViewArray, "failed to downcast to BinaryViewArray"),
         DataType::Date32 => carrier!(Date32Array, "failed to downcast to Date32Array"),
         DataType::Decimal128(..) => {
             carrier!(Decimal128Array, "failed to downcast to Decimal128Array")

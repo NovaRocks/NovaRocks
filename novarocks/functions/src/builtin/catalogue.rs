@@ -517,18 +517,22 @@ impl BuiltinAggregateResolver {
             return Err(FunctionBindingError::NoMatchingOverload);
         }
         if name == "listagg" {
+            let text = match arguments.data_type(0) {
+                Some(ty @ (DataType::Utf8 | DataType::Utf8View)) => ty,
+                _ => return Err(FunctionBindingError::NoMatchingOverload),
+            };
             for (arg, expected) in request.arguments.iter().zip([
-                DataType::Utf8,
-                DataType::Utf8,
-                DataType::Boolean,
-                DataType::Utf8,
-                DataType::Boolean,
+                text,
+                text,
+                &DataType::Boolean,
+                text,
+                &DataType::Boolean,
             ]) {
                 work.step()?;
                 let FunctionArgument::Value { value_type, .. } = arg else {
                     return Err(FunctionBindingError::NoMatchingOverload);
                 };
-                if value_type.data_type() != &expected
+                if value_type.data_type() != expected
                     || value_type.logical_type() != ValueLogicalType::Physical
                 {
                     return Err(FunctionBindingError::NoMatchingOverload);

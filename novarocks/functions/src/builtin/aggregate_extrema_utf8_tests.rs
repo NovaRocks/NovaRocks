@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use arrow_array::{BinaryArray, BinaryViewArray, StringArray, StringViewArray};
 use arrow_schema::DataType;
 use novarocks_type_contract::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
@@ -164,10 +165,13 @@ impl Fixture {
                 &CompileControl::default(),
             )
             .unwrap();
-        let state_input_type = match &bound.selected.result_type {
-            FunctionResultType::Scalar(ty) => ty.clone(),
-            _ => panic!("actual scalar extrema state source"),
-        };
+        let state_input_type = bound
+            .selected
+            .aggregate
+            .as_ref()
+            .unwrap()
+            .intermediate_type
+            .clone();
         Self {
             catalog,
             id: bound.function_id,
@@ -582,6 +586,73 @@ fn utf8_extrema_partitioned_partial_intermediate_final_matches_independent_oracl
             .unwrap();
             assert_eq!(strings(&out), vec![Some(expected)]);
         }
+    }
+}
+
+#[test]
+fn view_extrema_merges_original_offset_state_and_emits_exact_view() {
+    let control = RuntimeControl::default();
+    let text_winner = "z long original state";
+    let text_loser = "a distinct long string";
+    let octets = &b"\xff long original state"[..];
+    let values: [(ArrayRef, ArrayRef, ArrayRef, &DataType, &DataType); 2] = [
+        (
+            Arc::new(StringViewArray::from(vec![
+                None,
+                Some(text_loser),
+                Some(""),
+            ])),
+            Arc::new(StringArray::from(vec![None, Some(text_winner), Some("")])),
+            Arc::new(StringViewArray::from(vec![Some(text_winner)])),
+            &DataType::Utf8View,
+            &DataType::Utf8,
+        ),
+        (
+            Arc::new(BinaryViewArray::from(vec![
+                None,
+                Some(&b"\x02 smaller"[..]),
+                Some(&b""[..]),
+            ])),
+            Arc::new(BinaryArray::from(vec![None, Some(octets), Some(&b""[..])])),
+            Arc::new(BinaryViewArray::from(vec![Some(octets)])),
+            &DataType::BinaryView,
+            &DataType::Binary,
+        ),
+    ];
+    for (source, original_state, expected, view, offsets) in values {
+        let fixture = Fixture::new(
+            "max",
+            FunctionValueType::new(view.clone(), true),
+            DecimalOverflowPolicy::ReportError,
+        );
+        let partial = fixture.kernel(AggregateKernelPhase::Partial);
+        let source_state = apply(
+            &partial,
+            &[EvaluatedArgument::Column(&source)],
+            Selection::all(source.len()),
+        );
+        let output = partial
+            .build_intermediate([&source_state].into_iter(), &control)
+            .unwrap();
+        assert_eq!(output.data_type(), offsets);
+        let final_kernel = fixture.kernel(AggregateKernelPhase::Final);
+        let input = SelectedAggregateMergeInput::try_new(
+            &final_kernel.contract,
+            Selection::all(original_state.len()),
+            EvaluatedArgument::Column(&original_state),
+            &control,
+        )
+        .unwrap();
+        let mut merge = AggregateMergeInvocation::try_new(&final_kernel, input, &control).unwrap();
+        let mut final_state = source_state;
+        while merge.next_selected_ordinal().is_some() {
+            merge.merge_next(&mut final_state, &control).unwrap();
+        }
+        let result = final_kernel
+            .build_final([&final_state].into_iter(), &control)
+            .unwrap();
+        assert_eq!(result.data_type(), view);
+        assert_eq!(result.to_data(), expected.to_data());
     }
 }
 

@@ -2385,7 +2385,8 @@ impl<'a> super::AnalyzerContext<'a> {
         }
 
         if name == "listagg" && args_typed.len() == 5 {
-            if args_typed[0].value_type.data_type() != &DataType::Utf8
+            let text = args_typed[0].value_type.data_type().clone();
+            if !matches!(text, DataType::Utf8 | DataType::Utf8View)
                 || args_typed[0].value_type.logical_type()
                     != novarocks_type_contract::ValueLogicalType::Physical
             {
@@ -2395,9 +2396,9 @@ impl<'a> super::AnalyzerContext<'a> {
                 ));
             }
             for (index, expected) in [
-                (1, DataType::Utf8),
+                (1, text.clone()),
                 (2, DataType::Boolean),
-                (3, DataType::Utf8),
+                (3, text),
                 (4, DataType::Boolean),
             ] {
                 if args_typed[index].value_type.data_type() == &DataType::Null {
