@@ -72,12 +72,12 @@ fn oversized_actual_empty_port_domain_is_refused_before_controller_allocation() 
 
 #[test]
 fn original_rand_instance_visits_every_demanded_occurrence_of_a_repeated_mapped_value() {
-    use super::super::{Value, Work, evaluate_scalar, mapped, scalar_invocation};
+    use super::super::{ObservedControl, Value, Work, evaluate_scalar, mapped, scalar_invocation};
     use crate::testkit::rng_fixture::{BoundMode, rng_unit};
     use arrow::{array::Int64Array, datatypes::DataType};
     use novarocks_functions::PreparedPureKernel;
     use std::collections::BTreeMap;
-    use std::sync::Arc;
+    use std::sync::{Arc, atomic::AtomicBool};
 
     let unit = rng_unit(BoundMode::Input, false, false);
     let use_id = unit.root(RootOrdinal::new(0)).unwrap().use_id;
@@ -104,8 +104,13 @@ fn original_rand_instance_visits_every_demanded_occurrence_of_a_repeated_mapped_
     }
     let children = [Value::Mapped(repeated)];
     let mut host = PassThroughCallHost;
+    let observed = ObservedControl {
+        original: &RuntimeControl,
+        refused: AtomicBool::new(false),
+        operation_aborted: AtomicBool::new(false),
+    };
     let mut work = Work {
-        control: &RuntimeControl,
+        control: &observed,
         pending: 0,
         scalar_host: Some(&mut host),
     };
