@@ -517,14 +517,26 @@ fn evaluate_selection(
     activation: novarocks_functions::ScalarInvocationActivation,
     control: &RuntimeKernelControl,
 ) -> ExecutionResult<ArrayRef> {
+    let batch = novarocks_expression::EvaluationBatch::new(input);
+    evaluate_batch_selection(instance, site, &batch, selection, activation, control)
+}
+
+fn evaluate_batch_selection(
+    instance: &mut CompiledExpressionInstance,
+    site: ProgramRootRef,
+    batch: &novarocks_expression::EvaluationBatch<'_>,
+    selection: Selection<'_>,
+    activation: novarocks_functions::ScalarInvocationActivation,
+    control: &RuntimeKernelControl,
+) -> ExecutionResult<ArrayRef> {
     // Required callers supply their actual row-demand policy. Direct Frame
     // callers may activate an empty invocation (e.g. the original IF else).
     let mut journal = crate::runtime::scalar_memory::RuntimeScalarMemoryJournal::default();
     let mut scope =
         crate::runtime::scalar_memory::RuntimeScalarMemoryScope::new(control, &mut journal);
     let result = instance
-        .evaluate(
-            input,
+        .evaluate_on_batch(
+            batch,
             ScalarInvocationScope::new(selection, selection),
             activation,
             control,
@@ -1114,8 +1126,25 @@ impl TransformKernel for CompiledProjectProcessor {
         )?;
         let instances = self.instances.as_mut().expect("instances were created");
         let mut columns = project_reserve(self.sites.len(), owner.as_ref())?;
+        let batch = novarocks_expression::EvaluationBatch::new(chunk_evaluation_input(
+            &chunk,
+            &self.control,
+        ));
+        let selection = Selection::all(chunk.len());
+        let activation = if selection.is_empty() {
+            novarocks_functions::ScalarInvocationActivation::ValidateOnly
+        } else {
+            novarocks_functions::ScalarInvocationActivation::Activated
+        };
         for (instance, site) in instances.iter_mut().zip(&self.sites) {
-            columns.push(evaluate_chunk_all(instance, *site, &chunk, &self.control)?);
+            columns.push(evaluate_batch_selection(
+                instance,
+                *site,
+                &batch,
+                selection,
+                activation,
+                &self.control,
+            )?);
         }
         let projected = materialize_project_output_owned(
             columns,

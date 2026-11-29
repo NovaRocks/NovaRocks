@@ -244,7 +244,8 @@ impl CompiledFilterConjunctionInstance {
         control: &dyn KernelEvaluationControl,
         host: &mut dyn ScalarCallHost<Refusal = R>,
     ) -> Result<ArrayRef, ExprEvaluationFailure<R>> {
-        let input = FrameInput::new(input);
+        let batch = EvaluationBatch::new(input);
+        let input = FrameInput::shared(&batch);
         if self.failed {
             return Err(KernelFailure::InstanceFailed.into());
         }

@@ -556,6 +556,24 @@ impl CompiledExpressionInstance {
             host,
         )
     }
+    /// Evaluate another root against this synchronous batch's checked port.
+    pub fn evaluate_on_batch<'a, R>(
+        &mut self,
+        batch: &EvaluationBatch<'_>,
+        invocation: ScalarInvocationScope<'a>,
+        activation: novarocks_functions::ScalarInvocationActivation,
+        control: &dyn KernelEvaluationControl,
+        host: &mut dyn ScalarCallHost<Refusal = R>,
+    ) -> Result<SelectedValues<'a>, ExprEvaluationFailure<R>> {
+        self.evaluate_input_controlled(
+            FrameInput::shared(batch),
+            invocation.actual_domain(),
+            invocation.demand(),
+            activation,
+            control,
+            host,
+        )
+    }
     #[cfg(test)]
     pub(crate) fn observe_slot_source(&mut self, observer: Arc<input_source::SlotSourceObserver>) {
         self.slot_source_observer = Some(observer);
@@ -640,20 +658,32 @@ impl CompiledExpressionInstance {
             }
             return self.evaluate_root::<R>(input, actual_domain, selection, activation, work);
         }
-        work.flush()?;
-        let schema = input.schema();
         let frozen = layout.schema();
-        // The original exact Field author checks all names, metadata, encoding
-        // attributes and parameters; only physical NULL flags may widen. Active
-        // logical requiredness is checked below against the frozen channel FVT.
-        let same_metadata = schema.metadata() == frozen.metadata();
-        work.flush()?;
-        if !same_metadata || schema.fields().len() != frozen.fields().len() {
-            return Err(invalid("actual input fields differ from the frozen root port").into());
-        }
-        for (actual, expected) in schema.fields().iter().zip(frozen.fields()) {
-            if !self::input::match_input_field_observed(expected, actual, || work.step())? {
+        let shared = input.shared_structure();
+        let checked = match shared {
+            Some(batch) => batch.has_structure(frozen, || work.step())?,
+            None => false,
+        };
+        if !checked {
+            work.flush()?;
+            let schema = input.schema();
+            // The original exact Field author checks all names, metadata, encoding
+            // attributes and parameters; only physical NULL flags may widen. Active
+            // logical requiredness is checked below against the frozen channel FVT.
+            let same_metadata = schema.metadata() == frozen.metadata();
+            work.flush()?;
+            if !same_metadata || schema.fields().len() != frozen.fields().len() {
                 return Err(invalid("actual input fields differ from the frozen root port").into());
+            }
+            for (actual, expected) in schema.fields().iter().zip(frozen.fields()) {
+                if !self::input::match_input_field_observed(expected, actual, || work.step())? {
+                    return Err(
+                        invalid("actual input fields differ from the frozen root port").into(),
+                    );
+                }
+            }
+            if let Some(batch) = shared {
+                batch.record_structure(frozen);
             }
         }
         if input.is_projected() {
@@ -1164,7 +1194,10 @@ mod input;
 
 pub use failure::{ExprEvaluationFailure, RequiredExpressionRowError, ScalarCallFailure};
 pub use host::{ScalarCallHost, ScalarCallPhase, ScalarCallRequestFacts};
-pub use input::{EvaluationInput, InputColumnProjection, InputSourceStorage, InputStorageFailure};
+pub use input::{
+    EvaluationBatch, EvaluationInput, InputColumnProjection, InputSourceStorage,
+    InputStorageFailure,
+};
 
 mod boolean_region;
 mod constant_projection;

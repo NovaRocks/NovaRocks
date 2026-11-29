@@ -391,7 +391,15 @@ fn project_and_writer_entries_observe_original_slot_before_complete_custody_capt
             )
             .unwrap()
         };
-        assert!(*seen.lock().unwrap() > 0);
+        let observations = *seen.lock().unwrap();
+        if writer {
+            assert!(observations > 0);
+        } else {
+            assert_eq!(
+                observations, 1,
+                "both Project roots share one actual batch input"
+            );
+        }
         assert_eq!(output.len(), 3);
         // The full Project emits RAND before its identity Slot; the writer
         // fixture projects only that Slot.

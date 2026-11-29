@@ -151,3 +151,47 @@ fn original_rand_instance_visits_every_demanded_occurrence_of_a_repeated_mapped_
     );
     assert_eq!(instances.len(), 1);
 }
+
+#[test]
+fn two_compiled_roots_share_structure_and_keep_separate_actual_demand() {
+    use super::super::EvaluationBatch;
+    use crate::testkit::rng_fixture::{BoundMode, rng_unit};
+    use arrow::array::{BooleanArray, Int64Array};
+    use std::sync::Arc;
+
+    let unit = rng_unit(BoundMode::Input, true, false);
+    let input = RecordBatch::try_new(
+        unit.scopes()[0].schema().clone(),
+        vec![
+            Arc::new(Int64Array::from(vec![999; 3])),
+            Arc::new(Int64Array::from(vec![Some(1), Some(0), None])),
+            Arc::new(BooleanArray::from(vec![true; 3])),
+        ],
+    )
+    .unwrap();
+    let batch = EvaluationBatch::new(EvaluationInput::Batch {
+        batch: &input,
+        source: None,
+    });
+    for (root, rows, errors) in [(0, &[0, 2][..], 0), (1, &[1][..], 1)] {
+        let mut instance = CompiledExpressionInstance::try_new(
+            unit.clone(),
+            RootOrdinal::new(root),
+            &RuntimeControl,
+        )
+        .unwrap();
+        let selection = Selection::try_sparse(3, rows).unwrap();
+        let result = instance
+            .evaluate_on_batch(
+                &batch,
+                ScalarInvocationScope::new(selection, selection),
+                ScalarInvocationActivation::Activated,
+                &RuntimeControl,
+                &mut PassThroughCallHost,
+            )
+            .unwrap();
+        assert_eq!(result.errors().len(), errors);
+        assert_eq!(result.values().len(), rows.len());
+        assert_eq!(batch.structure_inspections(), 1);
+    }
+}
