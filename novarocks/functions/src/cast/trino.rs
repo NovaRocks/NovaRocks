@@ -130,7 +130,7 @@ impl UuidConversion {
         from_text: Option<TextKind>,
         to_text: Option<TextKind>,
     ) -> Option<Self> {
-        use DataType::{Binary, FixedSizeBinary};
+        use DataType::{Binary, BinaryView, FixedSizeBinary};
         use ValueKind::Nominal;
         match (
             source.value_type().kind(),
@@ -144,12 +144,18 @@ impl UuidConversion {
                 DataType::Utf8 | DataType::Utf8View,
                 FixedSizeBinary(16),
             ) if matches!(from_text, Some(TextKind::Varchar(_))) => Some(Self::ParseText),
-            (ValueKind::Binary, Nominal(ValueLogicalType::Uuid), Binary, FixedSizeBinary(16)) => {
-                Some(Self::FromBinary)
-            }
-            (Nominal(ValueLogicalType::Uuid), ValueKind::Binary, FixedSizeBinary(16), Binary) => {
-                Some(Self::ToBinary)
-            }
+            (
+                ValueKind::Binary,
+                Nominal(ValueLogicalType::Uuid),
+                Binary | BinaryView,
+                FixedSizeBinary(16),
+            ) => Some(Self::FromBinary),
+            (
+                Nominal(ValueLogicalType::Uuid),
+                ValueKind::Binary,
+                FixedSizeBinary(16),
+                Binary | BinaryView,
+            ) => Some(Self::ToBinary),
             (
                 Nominal(ValueLogicalType::Uuid),
                 _,
@@ -170,14 +176,19 @@ impl UuidConversion {
                 .map(CastRowResult::UuidBytes)
                 .ok_or(ConversionFailure::Invalid),
             Self::FromBinary => {
-                let binary = array
-                    .as_any()
-                    .downcast_ref::<arrow_array::BinaryArray>()
-                    .ok_or_else(|| internal("UUID byte source differs from its frozen carrier"))?;
-                let bytes = binary
-                    .value(row)
-                    .try_into()
-                    .map_err(|_| ConversionFailure::Invalid)?;
+                let binary = match array.data_type() {
+                    DataType::Binary => array
+                        .as_any()
+                        .downcast_ref::<arrow_array::BinaryArray>()
+                        .map(|bytes| bytes.value(row)),
+                    DataType::BinaryView => array
+                        .as_any()
+                        .downcast_ref::<arrow_array::BinaryViewArray>()
+                        .map(|bytes| bytes.value(row)),
+                    _ => None,
+                }
+                .ok_or_else(|| internal("UUID byte source differs from its frozen carrier"))?;
+                let bytes = binary.try_into().map_err(|_| ConversionFailure::Invalid)?;
                 Ok(CastRowResult::UuidBytes(bytes))
             }
             Self::ToBinary | Self::ToText(_) => {
@@ -460,14 +471,18 @@ fn prepare_value(
     } else if matches!(to, Binary)
         && let Some(text) = from_text
     {
-        if result.data_type() != &DataType::Binary {
-            return Err(CastPrepareError::Unsupported);
-        }
         // VARCHAR shares its UTF-8 bytes. CHAR restores the declared fill
         // before projecting the same binary bytes.
-        CastBody::SelectedArray(match text {
-            TextKind::Varchar(_) => f3_array::Body::ArrowScalar,
-            TextKind::Char(len) => f3_array::Body::TrinoCharBinary(len),
+        CastBody::SelectedArray(match (text, source.data_type(), result.data_type()) {
+            (TextKind::Varchar(_), _, DataType::Binary) => f3_array::Body::ArrowScalar,
+            (TextKind::Char(len), _, DataType::Binary) => f3_array::Body::TrinoCharBinary(len),
+            (TextKind::Varchar(_), Utf8 | DataType::Utf8View, DataType::BinaryView) => {
+                f3_array::Body::ByteToView
+            }
+            (TextKind::Char(len), Utf8 | DataType::Utf8View, DataType::BinaryView) => {
+                f3_array::Body::TrinoCharBinary(len)
+            }
+            _ => return Err(CastPrepareError::Unsupported),
         })
     } else if let Some(numeric) = to_number.filter(|_| from_text.is_some()) {
         if matches!(from_text, Some(TextKind::Char(_))) && matches!(numeric, Numeric::Decimal(..)) {
@@ -853,6 +868,9 @@ pub(super) fn evaluate_scalar(
                 DataType::Utf8View => is_text_array(array),
                 DataType::Binary if matches!(body, Scalar::Uuid(_)) => {
                     array.as_any().is::<arrow_array::BinaryArray>()
+                }
+                DataType::BinaryView if matches!(body, Scalar::Uuid(_)) => {
+                    array.as_any().is::<arrow_array::BinaryViewArray>()
                 }
                 ty => Source::from_type(ty).is_some_and(|source| source.validate(array)),
             },

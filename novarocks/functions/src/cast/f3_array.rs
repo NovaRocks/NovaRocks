@@ -318,28 +318,35 @@ fn reserve<T>(
     work.borrow_mut().flush()?;
     Ok(out)
 }
+fn char_binary_padding(
+    value: &str,
+    length: u32,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<usize, KernelFailure> {
+    let mut codepoints = 0;
+    for _ in value.chars() {
+        work.step()?;
+        codepoints += 1;
+    }
+    usize::try_from(length)
+        .ok()
+        .and_then(|length| length.checked_sub(codepoints))
+        .ok_or_else(|| invalid("CHAR value exceeds its authored width"))
+}
+
 fn char_to_binary(
     selected: &ArrayRef,
     length: u32,
     work: &RefCell<EvaluationCheckpoints<'_>>,
 ) -> Result<ArrayRef, KernelFailure> {
-    let text = selected
-        .as_any()
-        .downcast_ref::<arrow_array::StringArray>()
-        .ok_or_else(|| invalid("CHAR binary cast lost its checked UTF-8 carrier"))?;
-    if text.is_null(0) {
+    if !matches!(selected.data_type(), DataType::Utf8 | DataType::Utf8View) {
+        return Err(invalid("CHAR binary cast lost its checked UTF-8 carrier"));
+    }
+    if selected.is_null(0) {
         return Ok(new_null_array(&DataType::Binary, 1));
     }
-    let value = text.value(0);
-    let mut codepoints = 0;
-    for _ in value.chars() {
-        work.borrow_mut().step()?;
-        codepoints += 1;
-    }
-    let padding = usize::try_from(length)
-        .ok()
-        .and_then(|length| length.checked_sub(codepoints))
-        .ok_or_else(|| invalid("CHAR value exceeds its authored width"))?;
+    let value = trino::read_text(selected.as_ref(), 0)?;
+    let padding = char_binary_padding(value, length, &mut work.borrow_mut())?;
     let byte_count = value
         .len()
         .checked_add(padding)
@@ -416,14 +423,51 @@ pub(super) fn evaluate<'a>(
                 "selected CAST source has a foreign concrete carrier",
             ));
         }
-        if body == Body::ByteToView {
+        let char_width = match (body, recipe.result.data_type()) {
+            (Body::TrinoCharBinary(length), DataType::BinaryView) => Some(length),
+            _ => None,
+        };
+        if body == Body::ByteToView || char_width.is_some() {
             use crate::selected_copy::{
                 ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work,
             };
-            use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
+            use arrow_array::{BinaryArray, StringArray, StringViewArray};
+            use novarocks_value_arrays::{
+                ByteLayout,
+                build::{ValueBuilder, check_value_extent},
+            };
             let layout = ByteLayout::from_data_type(recipe.result.data_type())
                 .filter(|layout| layout.is_view())
                 .ok_or_else(|| internal("CAST layout projection requires an exact view"))?;
+            let input = argument.array().as_ref();
+            let binary;
+            let binary_view;
+            let values: &dyn Array = match (body, layout, input.data_type()) {
+                // The selected VARCHAR author shares UTF-8 bytes. Retag only
+                // the checked carrier wrapper; value and validity backing
+                // remain with the actual input.
+                (Body::ByteToView, ByteLayout::BinaryView, DataType::Utf8) => {
+                    let text = input
+                        .as_any()
+                        .downcast_ref::<StringArray>()
+                        .ok_or_else(|| {
+                            invalid("VARCHAR binary cast lost its checked UTF-8 carrier")
+                        })?;
+                    binary = BinaryArray::from(text.clone());
+                    &binary
+                }
+                (Body::ByteToView, ByteLayout::BinaryView, DataType::Utf8View) => {
+                    let text = input
+                        .as_any()
+                        .downcast_ref::<StringViewArray>()
+                        .ok_or_else(|| {
+                            invalid("VARCHAR binary cast lost its checked UTF-8 carrier")
+                        })?;
+                    binary_view = text.clone().to_binary_view();
+                    &binary_view
+                }
+                _ => input,
+            };
             let charge = ByteViewOutputCharge::new(allocator)?;
             let mut growth = |layout| charge.grow(layout);
             let mut output = ValueBuilder::new(layout);
@@ -431,26 +475,61 @@ pub(super) fn evaluate<'a>(
             for (ordinal, logical_row) in selection.iter().enumerate() {
                 let mut work = work.borrow_mut();
                 work.step()?;
-                let mut observe = |units| observe_byte_view_work(&mut work, units);
                 if journal
                     .peek()
                     .is_some_and(|e| e.selected_ordinal() == ordinal)
                 {
                     journal.next();
                     output
-                        .append_null(&mut growth, &mut observe)
+                        .append_null(&mut growth, &mut |units| {
+                            observe_byte_view_work(&mut work, units)
+                        })
+                        .map_err(byte_view_write_failure)?;
+                    continue;
+                }
+                let row = argument.value_row(ordinal, logical_row);
+                if row >= values.len() {
+                    return Err(invalid("selected CAST address exceeds its input"));
+                }
+                if !recipe.source.nullable() && values.is_null(row) {
+                    return Err(invalid("non-null selected CAST source contains NULL"));
+                }
+                if let Some(length) = char_width {
+                    if values.is_null(row) {
+                        output
+                            .append_null(&mut growth, &mut |units| {
+                                observe_byte_view_work(&mut work, units)
+                            })
+                            .map_err(byte_view_write_failure)?;
+                        continue;
+                    }
+                    let text = trino::read_text(values, row)?;
+                    let padding = char_binary_padding(text, length, &mut work)?;
+                    let bytes = text
+                        .len()
+                        .checked_add(padding)
+                        .ok_or(KernelFailure::ResourceExhausted)?;
+                    check_value_extent(layout, 0, bytes as u64, output.len())
+                        .map_err(byte_view_write_failure)?;
+                    let mut row = output.begin_row();
+                    let mut observe = |units| observe_byte_view_work(&mut work, units);
+                    row.write_bytes(text.as_bytes(), &mut growth, &mut observe)
+                        .map_err(byte_view_write_failure)?;
+                    let spaces = [b' '; 256];
+                    let mut remaining = padding;
+                    while remaining > 0 {
+                        let count = remaining.min(spaces.len());
+                        row.write_bytes(&spaces[..count], &mut growth, &mut observe)
+                            .map_err(byte_view_write_failure)?;
+                        remaining -= count;
+                    }
+                    row.commit(&mut growth, &mut observe)
                         .map_err(byte_view_write_failure)?;
                 } else {
-                    let row = argument.value_row(ordinal, logical_row);
-                    let values = argument.array().as_ref();
-                    if row >= values.len() {
-                        return Err(invalid("selected CAST address exceeds its input"));
-                    }
-                    if !recipe.source.nullable() && values.is_null(row) {
-                        return Err(invalid("non-null selected CAST source contains NULL"));
-                    }
                     output
-                        .append_array_value(values, row, &mut growth, &mut observe)
+                        .append_array_value(values, row, &mut growth, &mut |units| {
+                            observe_byte_view_work(&mut work, units)
+                        })
                         .map_err(byte_view_write_failure)?;
                 }
             }

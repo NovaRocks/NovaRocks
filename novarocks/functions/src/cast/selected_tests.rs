@@ -564,3 +564,269 @@ fn explicit_cast_to_ordinary_view_uses_the_original_selected_text_backing() {
         [Some("9223372036854775807"), None],
     );
 }
+
+mod view_cast_regressions {
+    use super::*;
+    use arrow_array::{BinaryViewArray, StringViewArray};
+    use novarocks_type_contract::{
+        CharacterKind, CharacterType, ValueKind, ValueLayout, ValueTypeRef,
+        ValueTypeStorageLifetime,
+    };
+
+    fn prepare_explicit(
+        source: &FunctionValueType,
+        target: &FunctionValueType,
+    ) -> PreparedCastRecipe {
+        PreparedCastRecipe::try_new_trino(
+            source,
+            target,
+            TrinoCastMode::Explicit,
+            crate::binding_test_control(),
+        )
+        .unwrap()
+    }
+
+    fn bounded_character(
+        kind: CharacterKind,
+        length: u32,
+        carrier: &DataType,
+    ) -> FunctionValueType {
+        let storage = ValueTypeStorageLifetime::pure();
+        let semantics = ValueTypeRef::try_new(
+            ValueKind::BoundedCharacter(CharacterType::new(kind, length).unwrap()),
+            true,
+            storage.clone(),
+        )
+        .unwrap();
+        let layout = ValueLayout::try_new(carrier, storage).unwrap();
+        FunctionValueType::try_from_value(semantics, layout).unwrap()
+    }
+
+    #[test]
+    fn varchar_cast_shares_selected_utf8_as_binary_view() {
+        let text = "a selected 字节 payload";
+        for source in [
+            Arc::new(StringArray::from(vec![
+                Some("unselected"),
+                None,
+                Some(text),
+            ])) as ArrayRef,
+            Arc::new(StringViewArray::from(vec![
+                Some("unselected"),
+                None,
+                Some(text),
+            ])) as ArrayRef,
+        ] {
+            let ty = ty(source.data_type().clone());
+            let recipe = prepare_explicit(&ty, &FunctionValueType::new(DataType::BinaryView, true));
+            assert!(!recipe.static_own_effects().may_raise_row_error);
+            let selection = Selection::try_sparse(3, &[1, 2]).unwrap();
+            let result = recipe
+                .evaluate_selected(
+                    EvaluatedArgument::Column(&source),
+                    selection,
+                    &[],
+                    &Control::default(),
+                )
+                .unwrap();
+            assert!(result.errors().is_empty());
+            let data = result
+                .values()
+                .as_any()
+                .downcast_ref::<BinaryViewArray>()
+                .unwrap();
+            assert_eq!(
+                data.iter().collect::<Vec<_>>(),
+                [None, Some(text.as_bytes())]
+            );
+            let original = match source.data_type() {
+                DataType::Utf8 => source
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .unwrap()
+                    .value(2),
+                DataType::Utf8View => source
+                    .as_any()
+                    .downcast_ref::<StringViewArray>()
+                    .unwrap()
+                    .value(2),
+                _ => unreachable!(),
+            };
+            assert_eq!(data.value(1).as_ptr(), original.as_ptr());
+        }
+    }
+
+    #[test]
+    fn bounded_varchar_literal_can_cast_to_binary_view() {
+        let input: ArrayRef = Arc::new(StringViewArray::from(vec!["s"]));
+        let source = bounded_character(CharacterKind::Varchar, 1, input.data_type());
+        let target = FunctionValueType::new(DataType::BinaryView, true);
+        let result = prepare_explicit(&source, &target)
+            .evaluate_selected(
+                EvaluatedArgument::Column(&input),
+                Selection::all(1),
+                &[],
+                &Control::default(),
+            )
+            .unwrap();
+        assert!(result.errors().is_empty());
+        assert_eq!(
+            result
+                .values()
+                .as_any()
+                .downcast_ref::<BinaryViewArray>()
+                .unwrap()
+                .value(0),
+            b"s"
+        );
+    }
+
+    #[test]
+    fn large_utf8_preserves_its_existing_binary_target_capability() {
+        let source = ty(DataType::LargeUtf8);
+        let binary = FunctionValueType::new(DataType::Binary, true);
+        prepare_explicit(&source, &binary);
+        let binary_view = FunctionValueType::new(DataType::BinaryView, true);
+        assert_eq!(
+            PreparedCastRecipe::try_new_trino(
+                &source,
+                &binary_view,
+                TrinoCastMode::Explicit,
+                crate::binding_test_control(),
+            ),
+            Err(CastPrepareError::Unsupported)
+        );
+    }
+
+    #[test]
+    fn char_to_binary_view_preserves_codepoint_padding_and_nulls() {
+        for source in [
+            Arc::new(StringArray::from(vec![Some("ignored"), Some("é中"), None])) as ArrayRef,
+            Arc::new(StringViewArray::from(vec![
+                Some("ignored"),
+                Some("é中"),
+                None,
+            ])) as ArrayRef,
+        ] {
+            let typed_source = bounded_character(CharacterKind::Char, 16, source.data_type());
+            let selection = Selection::try_sparse(3, &[1, 2]).unwrap();
+            for carrier in [DataType::Binary, DataType::BinaryView] {
+                let target = FunctionValueType::new(carrier.clone(), true);
+                let recipe = prepare_explicit(&typed_source, &target);
+                assert!(!recipe.static_own_effects().may_raise_row_error);
+                let result = recipe
+                    .evaluate_selected(
+                        EvaluatedArgument::Column(&source),
+                        selection,
+                        &[],
+                        &Control::default(),
+                    )
+                    .unwrap();
+                assert_eq!(result.values().data_type(), &carrier);
+                assert!(result.errors().is_empty());
+                let bytes = if let Some(data) =
+                    result.values().as_any().downcast_ref::<BinaryViewArray>()
+                {
+                    data.iter().collect::<Vec<_>>()
+                } else {
+                    result
+                        .values()
+                        .as_any()
+                        .downcast_ref::<BinaryArray>()
+                        .unwrap()
+                        .iter()
+                        .collect()
+                };
+                assert_eq!(bytes, [Some("é中              ".as_bytes()), None]);
+            }
+        }
+    }
+
+    #[test]
+    fn nominal_uuid_cast_round_trips_binary_view_and_keeps_wrong_width_as_row_data() {
+        let bytes = *b"0123456789ABCDEF";
+        let uuid = FunctionValueType::try_with_logical_type(
+            DataType::FixedSizeBinary(16),
+            true,
+            ValueLogicalType::Uuid,
+        )
+        .unwrap();
+        let binary = FunctionValueType::new(DataType::BinaryView, true);
+        let rows: ArrayRef = Arc::new(BinaryViewArray::from_iter([
+            Some(b"ignored invalid value".as_slice()),
+            None,
+            Some(b"x".as_slice()),
+            Some(bytes.as_slice()),
+        ]));
+        let selection = Selection::try_sparse(4, &[1, 2, 3]).unwrap();
+        let recipe = prepare_explicit(&binary, &uuid);
+        assert!(recipe.static_own_effects().may_raise_row_error);
+        let result = recipe
+            .evaluate_selected(
+                EvaluatedArgument::Column(&rows),
+                selection,
+                &[],
+                &Control::default(),
+            )
+            .unwrap();
+        let values = result
+            .values()
+            .as_any()
+            .downcast_ref::<FixedSizeBinaryArray>()
+            .unwrap();
+        assert_eq!(
+            values.iter().collect::<Vec<_>>(),
+            [None, None, Some(bytes.as_slice())]
+        );
+        let [error] = result.errors() else {
+            panic!("only the selected 1-byte value must fail");
+        };
+        assert_eq!(error.selected_ordinal(), 1);
+        assert_eq!(
+            error.reason(),
+            crate::DataFailureReason::Domain(
+                novarocks_function_contract::kernel_failure::INVALID_CAST_ARGUMENT
+            )
+        );
+
+        let reverse = prepare_explicit(&uuid, &binary);
+        assert!(!reverse.static_own_effects().may_raise_row_error);
+        let output = reverse
+            .evaluate_selected(
+                EvaluatedArgument::Column(result.values()),
+                Selection::all(3),
+                &[],
+                &Control::default(),
+            )
+            .unwrap();
+        let views = output
+            .values()
+            .as_any()
+            .downcast_ref::<BinaryViewArray>()
+            .unwrap();
+        assert_eq!(
+            views.iter().collect::<Vec<_>>(),
+            [None, None, Some(bytes.as_slice())]
+        );
+        assert!(output.errors().is_empty());
+
+        assert_eq!(
+            PreparedCastRecipe::try_new_trino(
+                &binary,
+                &uuid,
+                TrinoCastMode::Implicit,
+                crate::binding_test_control(),
+            ),
+            Err(CastPrepareError::Illegal)
+        );
+        assert_eq!(
+            PreparedCastRecipe::try_new_trino(
+                &binary,
+                &FunctionValueType::new(DataType::FixedSizeBinary(16), true),
+                TrinoCastMode::Explicit,
+                crate::binding_test_control(),
+            ),
+            Err(CastPrepareError::Illegal)
+        );
+    }
+}

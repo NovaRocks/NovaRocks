@@ -122,6 +122,14 @@ pub(super) fn evaluate<'a>(
                 ValueBuilder::new(ByteLayout::Utf8View),
                 ByteViewOutputCharge::new(allocator)?,
             ),
+            DataType::BinaryView
+                if matches!(recipe.body, CastBody::Trino(super::trino::Scalar::Uuid(_))) =>
+            {
+                Output::View(
+                    ValueBuilder::new(ByteLayout::BinaryView),
+                    ByteViewOutputCharge::new(allocator)?,
+                )
+            }
             DataType::FixedSizeBinary(16) | DataType::Binary
                 if matches!(recipe.body, CastBody::Trino(super::trino::Scalar::Uuid(_))) =>
             {
@@ -226,6 +234,11 @@ pub(super) fn evaluate<'a>(
                     row.commit(&mut grow, &mut observe)
                         .map_err(byte_view_write_failure)?;
                 }
+                (Output::View(builder, charge), R::UuidBytes(bytes)) => builder
+                    .append_bytes(&bytes, &mut |layout| charge.grow(layout), &mut |units| {
+                        observe_byte_view_work(&mut work, units)
+                    })
+                    .map_err(byte_view_write_failure)?,
                 (Output::View(builder, charge), R::Null) => builder
                     .append_null(&mut |layout| charge.grow(layout), &mut |units| {
                         observe_byte_view_work(&mut work, units)
