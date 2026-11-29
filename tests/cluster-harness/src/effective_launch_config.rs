@@ -82,6 +82,7 @@ pub(crate) struct EffectiveLaunchConfigInput<'a> {
     pub frontend_config: &'a str,
     pub backend_configs: &'a [String],
     pub frontend_environment: &'a BTreeMap<String, String>,
+    pub frontend_runtime_log_dir: Option<&'a Path>,
     pub backend_environments: &'a [BTreeMap<String, String>],
     pub native_proxy_config: &'a CrossProcessNativeFaultProxyConfig,
     pub native_root_reply_fault: Option<&'a CrossProcessRootReplyFaultConfig>,
@@ -314,6 +315,9 @@ fn normalize_role_config(
                 &input.runtime_dir.join("frontend-state.sqlite"),
                 "$RUNTIME/frontend-state.sqlite",
             )?;
+            if let Some(directory) = input.frontend_runtime_log_dir {
+                replace_exact_path(root, &["sys_log_dir"], directory, "$RUNTIME/fe-server-log")?;
+            }
         }
         Some(index) => {
             replace_exact_integer(
@@ -694,7 +698,7 @@ mod tests {
         };
         let advertised_port = proxy_limit.map(|_| ports.4 + 1);
         let advertised_control_port = proxy_limit.map(|_| ports.5 + 1);
-        let frontend = config(TestRoleConfig {
+        let mut frontend = config(TestRoleConfig {
             role: "fe",
             http: ports.0,
             grpc: ports.1,
@@ -708,6 +712,16 @@ mod tests {
             advertised_port: None,
             advertised_control_port: None,
         });
+        let frontend_runtime_log_dir =
+            (profile == LaunchProfile::Performance).then(|| root.join("fe-server-log"));
+        if let Some(directory) = &frontend_runtime_log_dir {
+            let mut config: Value = frontend.parse().unwrap();
+            config.as_table_mut().unwrap().insert(
+                "sys_log_dir".into(),
+                Value::String(directory.to_string_lossy().into_owned()),
+            );
+            frontend = toml::to_string(&config).unwrap();
+        }
         let backend = config(TestRoleConfig {
             role: "be",
             http: ports.3,
@@ -744,6 +758,7 @@ mod tests {
             frontend_config: &frontend,
             backend_configs: &[backend],
             frontend_environment: &environments,
+            frontend_runtime_log_dir: frontend_runtime_log_dir.as_deref(),
             backend_environments: &[environments.clone()],
             native_proxy_config: &native_proxy_config,
             native_root_reply_fault: None,
@@ -781,6 +796,7 @@ mod tests {
         let artifact = String::from_utf8(first.artifact_bytes().to_vec()).unwrap();
         assert!(artifact.contains("$ROLE_CONTROL_GRPC"));
         assert!(artifact.contains("$FE_TRINO"));
+        assert!(artifact.contains("$RUNTIME/fe-server-log"));
         assert!(!artifact.contains("1106"));
         assert!(!artifact.contains("secret-canary"));
         assert!(!artifact.contains(first_root.to_string_lossy().as_ref()));
@@ -892,14 +908,16 @@ mod tests {
 
     #[test]
     fn unknown_performance_environment_fails_closed() {
-        let mut environment = BTreeMap::new();
-        environment.insert("RUST_LOG".to_string(), "trace".to_string());
-        let error = environment_contract(LaunchProfile::Performance, &environment).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("no typed allowlist classification")
-        );
+        for name in ["RUST_LOG", "NOVAROCKS_LOG_DIR", "NOVAROCKS_LOG_BASENAME"] {
+            let environment = BTreeMap::from([(name.to_string(), "caller-value".to_string())]);
+            let error = environment_contract(LaunchProfile::Performance, &environment).unwrap_err();
+            assert!(error.to_string().contains(name));
+            assert!(
+                error
+                    .to_string()
+                    .contains("no typed allowlist classification")
+            );
+        }
     }
 
     #[test]
@@ -1007,6 +1025,7 @@ mod tests {
             frontend_config: &frontend,
             backend_configs: std::slice::from_ref(&backend),
             frontend_environment: &environment,
+            frontend_runtime_log_dir: None,
             backend_environments: std::slice::from_ref(&environment),
             native_proxy_config: &proxy,
             native_root_reply_fault: None,
@@ -1133,6 +1152,7 @@ mod tests {
             frontend_config: &frontend,
             backend_configs: &backend_configs,
             frontend_environment: &environments,
+            frontend_runtime_log_dir: None,
             backend_environments: std::slice::from_ref(&environments),
             native_proxy_config: &proxy,
             native_root_reply_fault: None,

@@ -3821,6 +3821,7 @@ struct MvStartupGrace {
     deployment: String,
     evidence_file: PathBuf,
     frontend_info_log: PathBuf,
+    performance_log_dir: Option<PathBuf>,
     launch_nonce: String,
     prior_incarnations: BTreeSet<String>,
     automatic: bool,
@@ -3858,29 +3859,43 @@ impl MvStartupGrace {
     fn new(
         deployment: String,
         runtime_dir: &Path,
+        launch_profile: LaunchProfile,
         environment: &mut BTreeMap<String, String>,
     ) -> Result<Self> {
         let runtime_dir = runtime_dir
             .canonicalize()
             .context("resolve FE runtime directory")?;
-        let log_dir = PathBuf::from(
-            environment
-                .entry("NOVAROCKS_LOG_DIR".into())
-                .or_insert_with(|| {
-                    runtime_dir
-                        .join("fe-server-log")
-                        .to_string_lossy()
-                        .into_owned()
-                })
-                .as_str(),
-        );
-        let basename = environment
-            .entry("NOVAROCKS_LOG_BASENAME".into())
-            .or_insert_with(|| "novarocks".into());
+        let default_log_dir = runtime_dir.join("fe-server-log");
+        let (log_dir, basename, performance_log_dir) = match launch_profile {
+            LaunchProfile::Performance => {
+                // Keep the clean child environment closed. The FE config
+                // supplies the harness-owned directory and the server uses
+                // its ordinary basename after inherited variables are cleared.
+                (
+                    default_log_dir.clone(),
+                    "novarocks".into(),
+                    Some(default_log_dir),
+                )
+            }
+            LaunchProfile::FaultScenario => {
+                let log_dir = PathBuf::from(
+                    environment
+                        .entry("NOVAROCKS_LOG_DIR".into())
+                        .or_insert_with(|| default_log_dir.to_string_lossy().into_owned())
+                        .as_str(),
+                );
+                let basename = environment
+                    .entry("NOVAROCKS_LOG_BASENAME".into())
+                    .or_insert_with(|| "novarocks".into())
+                    .clone();
+                (log_dir, basename, None)
+            }
+        };
         Ok(Self {
             deployment,
             evidence_file: runtime_dir.join("mv-startup-isolation.toml"),
             frontend_info_log: log_dir.join(format!("{basename}.INFO")),
+            performance_log_dir,
             launch_nonce: next_fragment_failure_token(0),
             prior_incarnations: BTreeSet::new(),
             automatic: true,
@@ -3892,6 +3907,12 @@ impl MvStartupGrace {
         let root = config
             .as_table_mut()
             .context("rendered FE config is not a table")?;
+        if let Some(log_dir) = &self.performance_log_dir {
+            root.insert(
+                "sys_log_dir".into(),
+                Value::String(log_dir.to_string_lossy().into_owned()),
+            );
+        }
         let mv_management = table_mut(root, "mv_management");
         let isolation = table_mut(mv_management, "startup_isolation");
         isolation.insert(
@@ -4351,6 +4372,7 @@ impl CrossProcessCluster {
         let mv_startup_grace = MvStartupGrace::new(
             native_trust_fixture.fixture.deployment_id.clone(),
             runtime_dir.path(),
+            launch_profile,
             &mut fe_environment,
         )?;
         fe_environment.insert(
@@ -4499,6 +4521,7 @@ impl CrossProcessCluster {
                     frontend_config: &rendered_fe_config,
                     backend_configs: &rendered_be_configs,
                     frontend_environment: &fe_environment,
+                    frontend_runtime_log_dir: mv_startup_grace.performance_log_dir.as_deref(),
                     backend_environments: &be_environments,
                     native_proxy_config: &native_proxy_config,
                     native_root_reply_fault: root_reply_fault_config.as_ref(),
@@ -7262,12 +7285,38 @@ fn table_mut<'a>(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn performance_mv_startup_logs_use_the_rendered_config_and_no_child_environment() {
+        let runtime = tempfile::tempdir().unwrap();
+        let mut environment = std::collections::BTreeMap::new();
+        let grace = super::MvStartupGrace::new(
+            "test-deployment".into(),
+            runtime.path(),
+            super::LaunchProfile::Performance,
+            &mut environment,
+        )
+        .unwrap();
+        assert!(environment.is_empty());
+        let directory = runtime.path().canonicalize().unwrap().join("fe-server-log");
+        assert_eq!(grace.frontend_info_log, directory.join("novarocks.INFO"));
+        let rendered: toml::Value = grace
+            .configure_launch("sys_log_dir = 'original'", false)
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(rendered["sys_log_dir"].as_str(), directory.to_str());
+    }
+
+    #[test]
     fn mv_startup_isolation_names_the_new_launch_and_all_observed_old_launches() {
         let runtime = tempfile::tempdir().unwrap();
         let mut environment = std::collections::BTreeMap::new();
-        let mut grace =
-            super::MvStartupGrace::new("test-deployment".into(), runtime.path(), &mut environment)
-                .unwrap();
+        let mut grace = super::MvStartupGrace::new(
+            "test-deployment".into(),
+            runtime.path(),
+            super::LaunchProfile::FaultScenario,
+            &mut environment,
+        )
+        .unwrap();
         let previous_nonce = grace.launch_nonce.clone();
         let config_path = runtime.path().join("fe.toml");
         std::fs::write(&config_path, grace.configure_launch("", false).unwrap()).unwrap();
