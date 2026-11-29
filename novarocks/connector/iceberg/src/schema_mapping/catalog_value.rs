@@ -19,7 +19,7 @@
 //! as the read author. Format annotations contribute no execution semantics.
 use crate::iceberg::spec::{Schema, TableMetadata, Type};
 use crate::typed_read::IcebergMetadataColumn;
-use crate::typed_read::runtime::{IcebergReadLayout, IcebergReadProjection};
+use crate::typed_read::runtime::IcebergReadProjection;
 use arrow::datatypes::{Field, Schema as ArrowSchema};
 use novarocks_connector_contract::{
     ConnectorError, ConnectorErrorKind, ConnectorReadExecutionSchema, PureProviderCompileError,
@@ -114,7 +114,7 @@ fn table_from_document(
                 !field.required,
                 nominals,
                 integer,
-                IcebergReadProjection::Sql(IcebergReadLayout::Offsets),
+                IcebergReadProjection::Sql,
                 creation,
             )?
         } else {

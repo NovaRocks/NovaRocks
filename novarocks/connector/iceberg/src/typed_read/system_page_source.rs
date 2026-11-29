@@ -33,10 +33,10 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, ArrayRef, BinaryBuilder, BooleanArray, Date32Array, Decimal128Array,
+    Array, ArrayRef, BinaryViewBuilder, BooleanArray, Date32Array, Decimal128Array,
     FixedSizeBinaryBuilder, Float32Array, Float64Array, Int32Array, Int32Builder, Int64Array,
-    Int64Builder, ListBuilder, MapBuilder, MapFieldNames, StringArray, StringBuilder, StructArray,
-    Time64MicrosecondArray, TimestampMicrosecondArray, TimestampNanosecondArray,
+    Int64Builder, ListBuilder, MapBuilder, MapFieldNames, StringViewArray, StringViewBuilder,
+    StructArray, Time64MicrosecondArray, TimestampMicrosecondArray, TimestampNanosecondArray,
 };
 #[cfg(test)]
 use arrow::datatypes::Fields;
@@ -141,13 +141,13 @@ fn iceberg_primitive_to_arrow(primitive: &PrimitiveType) -> Result<DataType, Con
         PrimitiveType::TimestamptzNs => {
             DataType::Timestamp(TimeUnit::Nanosecond, Some(UTC_TIME_ZONE.into()))
         }
-        PrimitiveType::String => DataType::Utf8,
+        PrimitiveType::String => DataType::Utf8View,
         PrimitiveType::Uuid => DataType::FixedSizeBinary(16),
         PrimitiveType::Fixed(width) => DataType::FixedSizeBinary(
             i32::try_from(*width)
                 .map_err(|_| invalid(format!("iceberg fixed width {width} is out of range")))?,
         ),
-        PrimitiveType::Binary => DataType::Binary,
+        PrimitiveType::Binary => DataType::BinaryView,
     })
 }
 
@@ -261,9 +261,9 @@ fn metadata_relation_type_observed<E: From<ConnectorError>>(
         DataType::Timestamp(TimeUnit::Microsecond, Some(_)) => Some(PrimitiveType::Timestamptz),
         DataType::Timestamp(TimeUnit::Nanosecond, None) => Some(PrimitiveType::TimestampNs),
         DataType::Timestamp(TimeUnit::Nanosecond, Some(_)) => Some(PrimitiveType::TimestamptzNs),
-        DataType::Utf8 => Some(PrimitiveType::String),
+        DataType::Utf8View => Some(PrimitiveType::String),
         // JSON uses the private Binary mirror plus its explicit SQL domain.
-        DataType::Binary | DataType::LargeBinary => Some(PrimitiveType::Binary),
+        DataType::BinaryView | DataType::LargeBinary => Some(PrimitiveType::Binary),
         // The system declaration exposes ordinary Iceberg Fixed as Binary.
         DataType::FixedSizeBinary(16) => Some(PrimitiveType::Uuid),
         DataType::FixedSizeBinary(width) => Some(PrimitiveType::Fixed(
@@ -939,8 +939,8 @@ fn string_to_string_map_array<'a>(
 ) -> Result<ArrayRef, ConnectorError> {
     let mut builder = MapBuilder::new(
         Some(map_field_names()),
-        StringBuilder::new(),
-        StringBuilder::new(),
+        StringViewBuilder::new(),
+        StringViewBuilder::new(),
     );
     for entries in rows {
         match entries {
@@ -1040,7 +1040,7 @@ fn primitive_array(
                 None => Arc::new(array),
             }
         }
-        DataType::Utf8 => {
+        DataType::Utf8View => {
             let mut collected: Vec<Option<String>> = Vec::with_capacity(values.len());
             for value in values {
                 match value {
@@ -1049,10 +1049,10 @@ fn primitive_array(
                     Some(other) => return Err(mismatch(other)),
                 }
             }
-            Arc::new(StringArray::from(collected))
+            Arc::new(StringViewArray::from(collected))
         }
-        DataType::Binary => {
-            let mut builder = BinaryBuilder::new();
+        DataType::BinaryView => {
+            let mut builder = BinaryViewBuilder::new();
             for value in values {
                 match value {
                     None => builder.append_null(),
@@ -1170,12 +1170,12 @@ fn snapshots_columns(
                     .iter()
                     .map(|snapshot| snapshot.parent_snapshot_id()),
             )),
-            "operation" => Arc::new(StringArray::from_iter_values(
+            "operation" => Arc::new(StringViewArray::from_iter_values(
                 snapshots
                     .iter()
                     .map(|snapshot| snapshot.summary().operation.as_str()),
             )),
-            "manifest_list" => Arc::new(StringArray::from_iter_values(
+            "manifest_list" => Arc::new(StringViewArray::from_iter_values(
                 snapshots.iter().map(|snapshot| snapshot.manifest_list()),
             )),
             "summary" => {
@@ -1297,8 +1297,8 @@ fn refs_columns(
     for field in schema.fields() {
         let array: ArrayRef =
             match field.name().as_str() {
-                "name" => Arc::new(StringArray::from_iter_values(names.iter())),
-                "type" => Arc::new(StringArray::from_iter_values(refs().map(|reference| {
+                "name" => Arc::new(StringViewArray::from_iter_values(names.iter())),
+                "type" => Arc::new(StringViewArray::from_iter_values(refs().map(|reference| {
                     match reference.retention {
                         SnapshotRetention::Branch { .. } => "BRANCH",
                         SnapshotRetention::Tag { .. } => "TAG",
@@ -1412,7 +1412,7 @@ fn manifests_columns(
                     .map(|manifest| manifest.content().code())
                     .collect::<Vec<_>>(),
             )),
-            "path" => Arc::new(StringArray::from(
+            "path" => Arc::new(StringViewArray::from(
                 manifests
                     .iter()
                     .map(TrinoManifestFile::path)
@@ -1561,8 +1561,8 @@ fn partition_summaries_array(
     let children: Vec<ArrayRef> = vec![
         Arc::new(BooleanArray::from(contains_null)),
         Arc::new(BooleanArray::from(contains_nan)),
-        Arc::new(StringArray::from(lower_bound)),
-        Arc::new(StringArray::from(upper_bound)),
+        Arc::new(StringViewArray::from(lower_bound)),
+        Arc::new(StringViewArray::from(upper_bound)),
     ];
     let values = StructArray::try_new(fields.clone(), children, None)
         .map_err(|error| internal(format!("build iceberg partition summary struct: {error}")))?;
@@ -2436,8 +2436,10 @@ fn system_value(
         )
     };
     match (layout, value.kind(), declaration) {
-        (DataType::Utf8, ValueKind::String, Type::Primitive(PrimitiveType::String))
-        | (DataType::Binary, ValueKind::Binary, Type::Primitive(PrimitiveType::Binary)) => Ok(()),
+        (DataType::Utf8View, ValueKind::String, Type::Primitive(PrimitiveType::String))
+        | (DataType::BinaryView, ValueKind::Binary, Type::Primitive(PrimitiveType::Binary)) => {
+            Ok(())
+        }
         (layout, ValueKind::Temporal(value), Type::Primitive(primitive))
             if crate::temporal::declaration(primitive) == Some(*value)
                 && layout == &value.carrier() =>

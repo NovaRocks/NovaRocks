@@ -174,7 +174,9 @@ pub fn supports_result_content_key(data_type: &arrow_schema::DataType) -> bool {
 /// constants and the explicit ordered aggregate Single contract.
 /// Revision 51 freezes positioned argument demand, lexical Let and ordered
 /// candidate groups, and reserves the six retired expression kinds.
-pub const PLAN_CONTRACT_REVISION: u32 = 51;
+/// Revision 52 publishes ordinary strings and binary values as views in the
+/// native plan, with exact public scan layouts and matching Root contracts.
+pub const PLAN_CONTRACT_REVISION: u32 = 52;
 
 #[cfg(test)]
 mod tests;

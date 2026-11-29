@@ -1789,6 +1789,22 @@ mod original_stage_tests {
         current_catalog: &str,
         current_database: &str,
     ) -> (Arc<IcebergMvCreatePlan>, Arc<MvCreateProjectionSeed>) {
+        plan_from_statement_with_id_carrier(
+            context,
+            statement,
+            current_catalog,
+            current_database,
+            arrow::datatypes::DataType::Int64,
+        )
+    }
+
+    fn plan_from_statement_with_id_carrier(
+        context: &ConnectorRequestContext,
+        statement: &crate::mv::domain::application::MvCreateStatement,
+        current_catalog: &str,
+        current_database: &str,
+        carrier: arrow::datatypes::DataType,
+    ) -> (Arc<IcebergMvCreatePlan>, Arc<MvCreateProjectionSeed>) {
         use crate::mv::domain::iceberg_refresh::{
             finish_mv_create_preparation, prepare_mv_create_properties, prepare_mv_create_shape,
         };
@@ -1797,6 +1813,11 @@ mod original_stage_tests {
         };
         use novarocks_sql::planning::catalog::{
             ConnectorReadTableFacts, materialize_connector_read_table,
+        };
+        let source_type = match carrier {
+            arrow::datatypes::DataType::Utf8 | arrow::datatypes::DataType::Utf8View => "string",
+            arrow::datatypes::DataType::Int64 => "long",
+            _ => panic!("unexpected test source carrier"),
         };
         let query = crate::mv::domain::analysis::canonicalize_iceberg_mv_select_query(
             &statement.select_query,
@@ -1822,17 +1843,14 @@ mod original_stage_tests {
             columns: vec![
                 novarocks_types::schema::ColumnDef::from_value_type(
                     "id".into(),
-                    novarocks_type_contract::FunctionValueType::new(
-                        arrow::datatypes::DataType::Int64,
-                        true,
-                    ),
+                    novarocks_type_contract::FunctionValueType::new(carrier.clone(), true),
                     None,
                 )
                 .unwrap(),
             ],
             iceberg_row_lineage_metadata_columns: Vec::new(),
             schema: Arc::new(arrow::datatypes::Schema::new(vec![
-                arrow::datatypes::Field::new("id", arrow::datatypes::DataType::Int64, true),
+                arrow::datatypes::Field::new("id", carrier, true),
             ])),
             binding: bindings.allocate().unwrap(),
             selector: ConnectorReadSelector::Current,
@@ -1894,7 +1912,9 @@ mod original_stage_tests {
                     MvObservedSourceField::try_new(
                         Bytes::from_static(b"id-1"),
                         "id".into(),
-                        novarocks_mv_application::persistence::test_support::fixture_type("long"),
+                        novarocks_mv_application::persistence::test_support::fixture_type(
+                            source_type,
+                        ),
                         true,
                     )
                     .unwrap(),
@@ -1923,7 +1943,9 @@ mod original_stage_tests {
                 required: false,
                 kind: SourceNodeKind::Scalar,
             }],
-            leaf_type: novarocks_mv_application::persistence::test_support::fixture_type("long"),
+            leaf_type: novarocks_mv_application::persistence::test_support::fixture_type(
+                source_type,
+            ),
             whole_subtree: false,
         }];
         let source_fields = vec![
@@ -1934,7 +1956,7 @@ mod original_stage_tests {
                     field_ordinal: 0,
                     field_name: "id".into(),
                     provider_field_id: Bytes::from_static(b"id-1"),
-                    source_type: novarocks_mv_application::persistence::test_support::fixture_type("long"),
+                    source_type: novarocks_mv_application::persistence::test_support::fixture_type(source_type),
                     nullable: true,
                 }],
             },
@@ -2046,6 +2068,159 @@ mod original_stage_tests {
         assert!(!application_properties.contains_key("format-version"));
     }
 
+    fn fixture_document_target(
+        plan: &IcebergMvCreatePlan,
+    ) -> ConnectorPreparedCreateDocumentTarget {
+        let instance_id = ConnectorInstanceId::parse("iceberg").unwrap();
+        ConnectorPreparedCreateDocumentTarget::try_new(
+            ConnectorProviderBindingKey {
+                instance_id: instance_id.clone(),
+                incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
+            },
+            CatalogHandle::new(instance_id.clone(), CatalogVersion::from_bytes([2; 32])),
+            ConnectorStagedCreateOperationId::new(),
+            ConnectorTableIdentity {
+                instance_id,
+                namespace: plan.target.namespace.clone().into(),
+                table: plan.target.table.clone().into(),
+            },
+            ConnectorTableObjectId::try_new(Bytes::from_static(b"created-object")).unwrap(),
+            Bytes::from_static(b"created-schema"),
+            Bytes::from_static(b"created-partitions"),
+            plan.columns
+                .iter()
+                .enumerate()
+                .map(|(ordinal, column)| {
+                    let signature = match column.data_type {
+                        novarocks_types::schema::SqlType::String => "string",
+                        novarocks_types::schema::SqlType::BigInt => "long",
+                        novarocks_types::schema::SqlType::Binary => "binary",
+                        ref other => panic!("unexpected CREATE fixture type: {other:?}"),
+                    };
+                    ConnectorPreparedCreateFieldBinding::try_new(
+                        ordinal.try_into().unwrap(),
+                        Bytes::from(format!("created-field-{ordinal}")),
+                        column.name.clone(),
+                        novarocks_mv_application::persistence::test_support::fixture_type(
+                            signature,
+                        ),
+                        column.nullable,
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap(),
+            Vec::new(),
+            Bytes::from_static(b"prepared-document-facts"),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn ordinary_view_layout_preserves_create_document_links_and_bytes() {
+        use crate::mv::domain::application::{MvCreateStatement, MvCreateStorage};
+        use arrow::datatypes::DataType;
+        use novarocks_mv_application::persistence::codec::{
+            encode_binding, encode_definition, encode_interpretation,
+        };
+        let instance_id = ConnectorInstanceId::parse("iceberg").unwrap();
+        let sql = "SELECT id, count(*) AS n FROM iceberg.db.orders GROUP BY id";
+        let statement = MvCreateStatement {
+            if_not_exists: false,
+            refresh: Default::default(),
+            select_sql: sql.into(),
+            select_query: novarocks_parser::parser::parse_query(sql).unwrap(),
+            storage: MvCreateStorage {
+                target: crate::mv::domain::refresh::target::IcebergMvTarget {
+                    catalog: "iceberg".into(),
+                    namespace: "db".into(),
+                    table: "new_mv".into(),
+                },
+                binding: ConnectorProviderBindingKey {
+                    instance_id,
+                    incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
+                },
+                properties: Arc::from([]),
+            },
+            primary_key: None,
+        };
+        let stop = ConnectorStopOwner::new();
+        let context = ConnectorRequestContext::try_new(
+            Instant::now() + Duration::from_secs(5),
+            stop.view(),
+            4096,
+            64 * 1024,
+        )
+        .unwrap();
+        let (mut offsets, offset_seed) = plan_from_statement_with_id_carrier(
+            &context,
+            &statement,
+            "iceberg",
+            "db",
+            DataType::Utf8,
+        );
+        let (mut views, view_seed) = plan_from_statement_with_id_carrier(
+            &context,
+            &statement,
+            "iceberg",
+            "db",
+            DataType::Utf8View,
+        );
+        let offsets = Arc::get_mut(&mut offsets).expect("test owns its prepared plan");
+        let views = Arc::get_mut(&mut views).expect("test owns its prepared plan");
+        offsets.created_at_ms = 938;
+        views.created_at_ms = 938;
+
+        assert_eq!(
+            offsets.create_persistence_facts.outputs()[0].data_type(),
+            &DataType::Utf8
+        );
+        assert_eq!(
+            views.create_persistence_facts.outputs()[0].data_type(),
+            &DataType::Utf8View
+        );
+        assert_eq!(offsets.property, views.property);
+        let target = fixture_document_target(offsets);
+        let build = crate::mv::domain::iceberg_refresh::build_create_documents_for_prepared_target;
+        let old = build(offsets, &offset_seed, &target).unwrap();
+        let new = build(views, &view_seed, &target).unwrap();
+        assert_eq!(
+            encode_definition(&old.definition).unwrap().as_bytes(),
+            encode_definition(&new.definition).unwrap().as_bytes()
+        );
+        assert_eq!(
+            encode_interpretation(&old.interpretation)
+                .unwrap()
+                .as_bytes(),
+            encode_interpretation(&new.interpretation)
+                .unwrap()
+                .as_bytes()
+        );
+        assert_eq!(
+            encode_binding(&offsets.binding_document)
+                .unwrap()
+                .as_bytes(),
+            encode_binding(&views.binding_document).unwrap().as_bytes()
+        );
+        assert_eq!(
+            novarocks_mv_application::persistence::storage_mapping::storage_mapping_requests(
+                &offsets.create_persistence_facts,
+                &old.interpretation
+            )
+            .unwrap()
+            .iter()
+            .map(|request| request.field_id.clone())
+            .collect::<Vec<_>>(),
+            novarocks_mv_application::persistence::storage_mapping::storage_mapping_requests(
+                &views.create_persistence_facts,
+                &new.interpretation
+            )
+            .unwrap()
+            .iter()
+            .map(|request| request.field_id.clone())
+            .collect::<Vec<_>>(),
+        );
+    }
+
     #[test]
     fn create_definition_retains_source_and_session_resolution_through_persistence() {
         use novarocks_mv_application::persistence::codec::{
@@ -2097,48 +2272,7 @@ mod original_stage_tests {
         );
         assert_eq!(plan.target.namespace, "published");
         assert_eq!(plan.base_refs[0].namespace, "session_db");
-        let instance_id = ConnectorInstanceId::parse("iceberg").unwrap();
-        let target = ConnectorPreparedCreateDocumentTarget::try_new(
-            ConnectorProviderBindingKey {
-                instance_id: instance_id.clone(),
-                incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
-            },
-            CatalogHandle::new(instance_id.clone(), CatalogVersion::from_bytes([2; 32])),
-            ConnectorStagedCreateOperationId::new(),
-            ConnectorTableIdentity {
-                instance_id,
-                namespace: plan.target.namespace.clone().into(),
-                table: plan.target.table.clone().into(),
-            },
-            ConnectorTableObjectId::try_new(Bytes::from_static(b"created-object")).unwrap(),
-            Bytes::from_static(b"created-schema"),
-            Bytes::from_static(b"created-partitions"),
-            plan.columns
-                .iter()
-                .enumerate()
-                .map(|(ordinal, column)| {
-                    let signature = match column.data_type {
-                        novarocks_types::schema::SqlType::String => "string",
-                        novarocks_types::schema::SqlType::BigInt => "long",
-                        novarocks_types::schema::SqlType::Binary => "binary",
-                        ref other => panic!("unexpected CREATE fixture type: {other:?}"),
-                    };
-                    ConnectorPreparedCreateFieldBinding::try_new(
-                        ordinal.try_into().unwrap(),
-                        Bytes::from(format!("created-field-{ordinal}")),
-                        column.name.clone(),
-                        novarocks_mv_application::persistence::test_support::fixture_type(
-                            signature,
-                        ),
-                        column.nullable,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-            Vec::new(),
-            Bytes::from_static(b"prepared-document-facts"),
-        )
-        .unwrap();
+        let target = fixture_document_target(&plan);
         // Exercise the exact author called by CreatePublicationInput::run. No
         // stage, publication, repository write, or native execution is claimed.
         let documents =

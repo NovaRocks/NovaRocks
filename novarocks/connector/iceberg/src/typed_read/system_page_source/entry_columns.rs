@@ -23,10 +23,10 @@ use novarocks_functions::json_value::{self, Input, JsonWork, Scalar};
 use super::bounds::{self, BoundText};
 use super::entry_view::EntryView;
 use super::{
-    Arc, ArrayRef, BTreeMap, BinaryBuilder, ConnectorError, DataContentType, DataFile, DataType,
-    Datum, Field, Int32Array, Int32Builder, Int64Array, Int64Builder, ListBuilder, Literal,
-    ManifestStatus, MapBuilder, PartitionSpec, PrimitiveLiteral, Schema, StringArray,
-    StringBuilder, TrinoManifestFile, content_code, corrupt, file_format_name, internal,
+    Arc, ArrayRef, BTreeMap, BinaryViewBuilder, ConnectorError, DataContentType, DataFile,
+    DataType, Datum, Field, Int32Array, Int32Builder, Int64Array, Int64Builder, ListBuilder,
+    Literal, ManifestStatus, MapBuilder, PartitionSpec, PrimitiveLiteral, Schema, StringViewArray,
+    StringViewBuilder, TrinoManifestFile, content_code, corrupt, file_format_name, internal,
     map_field_names, partition_values, primitive_array,
 };
 use crate::partition_row::UnifiedPartitionRow;
@@ -95,10 +95,10 @@ impl EntryColumns<'_> {
             "content" => Arc::new(Int32Array::from_iter_values(
                 files().map(|file| content_code(file.content_type())),
             )),
-            "file_path" => Arc::new(StringArray::from_iter_values(
+            "file_path" => Arc::new(StringViewArray::from_iter_values(
                 files().map(DataFile::file_path),
             )),
-            "file_format" => Arc::new(StringArray::from_iter_values(
+            "file_format" => Arc::new(StringViewArray::from_iter_values(
                 files().map(|file| file_format_name(file.file_format())),
             )),
             "spec_id" => Arc::new(Int32Array::from_value(
@@ -135,7 +135,7 @@ impl EntryColumns<'_> {
                 }
             }
             "key_metadata" => {
-                let mut builder = BinaryBuilder::new();
+                let mut builder = BinaryViewBuilder::new();
                 for file in files() {
                     builder.append_option(file.key_metadata());
                 }
@@ -174,7 +174,7 @@ impl EntryColumns<'_> {
                     file.sort_order_id()
                 }
             }))),
-            "referenced_data_file" => Arc::new(StringArray::from_iter(
+            "referenced_data_file" => Arc::new(StringViewArray::from_iter(
                 files().map(DataFile::referenced_data_file),
             )),
             "pos" => {
@@ -187,10 +187,9 @@ impl EntryColumns<'_> {
                     .collect::<Result<Vec<_>, _>>()?;
                 Arc::new(Int64Array::from(values))
             }
-            "manifest_location" => Arc::new(StringArray::from_iter_values(std::iter::repeat_n(
-                self.manifest.path(),
-                rows.len(),
-            ))),
+            "manifest_location" => Arc::new(StringViewArray::from_iter_values(
+                std::iter::repeat_n(self.manifest.path(), rows.len()),
+            )),
             "first_row_id" => Arc::new(Int64Array::from_iter(
                 rows.iter().map(|row| row.first_row_id),
             )),
@@ -340,7 +339,7 @@ fn text_bounds(
     let mut builder = MapBuilder::new(
         Some(map_field_names()),
         Int32Builder::new(),
-        StringBuilder::new(),
+        StringViewBuilder::new(),
     );
     for row in rows {
         let file = row.entry.data_file();

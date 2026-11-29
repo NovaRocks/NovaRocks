@@ -395,7 +395,7 @@ pub(crate) fn required(inputs: &[PreparedSqlInputs]) -> bool {
                 || !step.meta.query_lifecycle_faults.is_empty()
                 || step.meta.query_lifecycle_structured_assertion.is_some()
                 || step.meta.native_observation_attempts.is_some()
-                || statement_controls::iceberg_read_representation(&step.meta).is_some()
+                || step.meta.iceberg_dictionary_output.is_some()
                 || step.meta.task_update_replay_barrier == Some(true)
                 || step.meta.imv_stateless_rebuild.is_some()
                 || step.meta.imv_accelerator_wipe_restart.is_some()
@@ -641,8 +641,8 @@ pub(crate) fn build(
                     meta.native_observation_attempts.is_none() || !observations.is_empty(),
                     "native_observation_attempts requires a selected Native observation marker"
                 );
-                let iceberg_read = statement_controls::iceberg_read_representation(meta);
-                let needs_nomination = iceberg_read.is_some()
+                let iceberg_dictionary = meta.iceberg_dictionary_output;
+                let needs_nomination = iceberg_dictionary.is_some()
                     || !faults.is_empty()
                     || !observations.is_empty()
                     || meta.query_lifecycle_structured_assertion.is_some();
@@ -697,14 +697,13 @@ pub(crate) fn build(
                         add(refs.get_mut(&be_key).unwrap(), "native", apply);
                     }
                     for submission in &submissions {
-                        if let Some((scan_layout, dictionary_output)) = iceberg_read {
+                        if let Some(dictionary_output) = iceberg_dictionary {
                             add(
                                 refs.get_mut(&fe_key).unwrap(),
                                 "iceberg-observation",
                                 json!({
-                                    "action": "read-representation",
+                                    "action": "read-dictionary",
                                     "statement_run_token": submission.run_token,
-                                    "scan_layout": scan_layout,
                                     "dictionary_output": dictionary_output,
                                 }),
                             );
@@ -979,13 +978,12 @@ mod tests {
     }
 
     #[test]
-    fn iceberg_representation_grants_follow_every_planned_submission() {
+    fn iceberg_dictionary_grants_follow_every_planned_submission() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let input = inputs(vec![step(
             1,
             "SELECT 1; SELECT 2",
             QueryMeta {
-                iceberg_scan_layout: Some(IcebergScanLayout::View),
                 iceberg_dictionary_output: Some(true),
                 ..Default::default()
             },
@@ -1012,12 +1010,11 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(grants.len(), selected.submissions.len());
         for (grant, submission) in grants.iter().zip(&selected.submissions) {
-            assert_eq!(grant.parameters["action"], "read-representation");
+            assert_eq!(grant.parameters["action"], "read-dictionary");
             assert_eq!(
                 grant.parameters["statement_run_token"].as_str(),
                 Some(submission.run_token.as_str())
             );
-            assert_eq!(grant.parameters["scan_layout"], "view");
             assert_eq!(grant.parameters["dictionary_output"], true);
         }
     }

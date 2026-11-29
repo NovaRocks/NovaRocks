@@ -296,9 +296,6 @@ fn prepare_value(
         (DataType::Utf8, DataType::Utf8View) | (DataType::Binary, DataType::BinaryView) => {
             Some(f3_array::Body::ByteToView)
         }
-        (DataType::Utf8View, DataType::Utf8) | (DataType::BinaryView, DataType::Binary) => {
-            Some(f3_array::Body::ByteViewProjection)
-        }
         _ => None,
     };
     if let Some(body) = byte_relayout
@@ -309,12 +306,6 @@ fn prepare_value(
             .map_err(CastPrepareError::Kernel)?
     {
         recipe.body = CastBody::SelectedArray(body);
-        return Ok(recipe);
-    }
-    if mode == TrinoCastMode::Implicit
-        && novarocks_type_contract::byte_view_to_offsets_projection(source, result)
-    {
-        recipe.body = CastBody::SelectedArray(f3_array::Body::ByteViewProjection);
         return Ok(recipe);
     }
     if matches!(from, Kind(Null)) {

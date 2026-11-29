@@ -202,7 +202,7 @@ pub(super) fn string_literal(
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     arena.intern_observed(
         ScalarNode::Literal(HashableLiteral(LiteralValue::String(value.into()))),
-        novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+        novarocks_type_contract::FunctionValueType::new(DataType::Utf8View, false),
         control,
     )
 }

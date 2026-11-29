@@ -67,7 +67,7 @@ pub(super) fn validate_program_columns(
     relation: &IcebergRuntimeRelation,
     columns: &[IcebergColumnHandle],
     public: &ConnectorReadPublicFacts,
-    read_layout: crate::typed_read::runtime::IcebergReadLayout,
+
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), Failure> {
     work.flush()?;
@@ -178,7 +178,6 @@ pub(super) fn validate_program_columns(
                         public,
                         declaration,
                         input_work,
-                        read_layout,
                         work,
                     )
                 },
@@ -207,10 +206,10 @@ pub(super) fn validate_program_columns(
 pub(crate) fn public_read_schema(
     relation: &IcebergRuntimeRelation,
     columns: &[&IcebergColumnHandle],
-    layout: crate::typed_read::runtime::IcebergReadLayout,
+
     creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<ConnectorReadPublicSchema, PureProviderCompileError<ConnectorError>> {
-    typed_source::publish(relation, columns, layout, creation)
+    typed_source::publish(relation, columns, creation)
 }
 
 /// The public schema of a frozen read of `columns` from a metadata relation.
@@ -604,7 +603,7 @@ fn compare_public(
     public: &ConnectorReadPublicFacts,
     declaration: Option<&NestedField>,
     input_work: usize,
-    read_layout: crate::typed_read::runtime::IcebergReadLayout,
+
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), Failure> {
     let execution = public
@@ -662,7 +661,9 @@ fn compare_public(
         nominals.get(&value_id).map(|domain| domain.logical_type()),
         column.scalar_integer_domain(),
         nominals,
-        relation.read_projection(read_layout),
+        relation
+            .read_projection()
+            .for_column(column.base_field_id()),
         work,
     )?;
     if let Some(declaration) = declaration {
@@ -932,13 +933,7 @@ mod tests {
         control: &Control,
     ) -> Result<(), Failure> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
-        validate_program_columns(
-            relation,
-            columns,
-            public,
-            crate::typed_read::runtime::IcebergReadLayout::Offsets,
-            &mut work,
-        )
+        validate_program_columns(relation, columns, public, &mut work)
     }
     fn rejected(
         relation: &IcebergRuntimeRelation,
@@ -1238,13 +1233,23 @@ mod tests {
         let (execution, source) = public_read_schema(
             &relation,
             &columns.iter().collect::<Vec<_>>(),
-            crate::typed_read::runtime::IcebergReadLayout::Offsets,
             &mut creation,
         )
         .unwrap()
         .into_typed_parts()
         .unwrap();
-        assert_eq!(execution.binding(2).unwrap().data_type(), &DataType::Binary);
+        assert_eq!(
+            execution.binding(2).unwrap().data_type(),
+            &DataType::BinaryView
+        );
+        assert_eq!(
+            execution.binding(3).unwrap().data_type(),
+            &DataType::BinaryView
+        );
+        assert_eq!(
+            execution.binding(4).unwrap().data_type(),
+            &DataType::Utf8View
+        );
         assert_eq!(
             source.shape().schema().field(2).data_type(),
             &DataType::FixedSizeBinary(16)
@@ -1335,7 +1340,6 @@ mod tests {
         use crate::iceberg::spec::StructType;
         use crate::schema_mapping::nominal_declaration::NominalSourceDomain;
         use crate::typed_read::IcebergPinnedDataFileSet;
-        use crate::typed_read::runtime::IcebergReadLayout;
         use novarocks_type_contract::ValueKind;
         let schema = schema(vec![NestedField::optional(
             1,
@@ -1380,17 +1384,15 @@ mod tests {
             &mut observe,
         );
         let mut publish = |relation: &IcebergRuntimeRelation, column: &IcebergColumnHandle| {
-            public_read_schema(
-                relation,
-                &[column],
-                IcebergReadLayout::Offsets,
-                &mut creation,
-            )
+            public_read_schema(relation, &[column], &mut creation)
         };
         let sql = IcebergRuntimeRelation::Table(table);
         for relation in [&sql, &query] {
             let projected = publish(relation, &raw).unwrap();
-            assert_eq!(projected.schema().field(0).data_type(), &DataType::Binary);
+            assert_eq!(
+                projected.schema().field(0).data_type(),
+                &DataType::BinaryView
+            );
             for selected in [&legacy, &pair] {
                 let error = publish(relation, selected).unwrap_err();
                 let PureProviderCompileError::Provider(error) = error else {

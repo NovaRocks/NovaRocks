@@ -638,3 +638,43 @@ fn selected_calendar_patterns_and_zone_names_keep_their_original_view_types() {
     assert!(zoned.batch.values.is_valid(0));
     assert!(zoned.batch.values.is_null(2));
 }
+
+#[test]
+fn date_format_defaults_an_untyped_null_pattern_to_view_and_keeps_explicit_offsets() {
+    let functions = fixture();
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    let empty = constant(
+        "date_format(TIMESTAMP '1970-01-02 00:00:00', NULL)",
+        &context,
+    );
+    assert_eq!(empty.batch.result_type.data_type(), &DataType::Utf8View);
+    assert_eq!(empty.batch.values.data_type(), &DataType::Utf8View);
+    assert!(empty.batch.values.is_null(0));
+
+    let columns = [column("p", 0, DataType::Utf8, true)];
+    let input = batch(
+        &columns,
+        vec![Arc::new(StringArray::from(vec![Some("%Y-%m-%d"), None]))],
+    );
+    let original = evaluate(
+        &compile(
+            "date_format(TIMESTAMP '1970-01-02 00:00:00', p)",
+            &columns,
+            &context,
+        ),
+        &input,
+    );
+    assert!(original.batch.errors.is_empty());
+    assert_eq!(original.batch.result_type.data_type(), &DataType::Utf8);
+    let values = original
+        .batch
+        .values
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert_eq!(
+        values.iter().collect::<Vec<_>>(),
+        [Some("1970-01-02"), None]
+    );
+}

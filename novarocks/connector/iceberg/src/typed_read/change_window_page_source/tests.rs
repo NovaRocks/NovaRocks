@@ -365,7 +365,6 @@ impl Fixture {
         columns: &'a [IcebergColumnHandle],
     ) -> IcebergChangeWindowPageSourceRequest<'a> {
         IcebergChangeWindowPageSourceRequest {
-            output_layout: super::super::runtime::IcebergReadLayout::Offsets,
             handle,
             split,
             columns,
@@ -493,9 +492,12 @@ fn added_rows_emit_every_row_that_survives_at_the_upper_endpoint_with_a_plus_one
 }
 
 #[test]
-fn the_change_sign_can_shorten_the_complete_output_prefix() {
-    // Two strings plus the three offsets use the full construction target.
-    let region_bytes = (1024 * 1024 - 3 * size_of::<i32>()) / 2;
+fn the_change_sign_keeps_long_borrowed_views_in_the_complete_output_prefix() {
+    use arrow::array::StringViewArray;
+
+    // The two source strings alone fill the old construction target. The
+    // borrowed bodies leave room for both view descriptors and change signs.
+    let region_bytes = 512 * 1024;
     let regions = ["x".repeat(region_bytes), "y".repeat(region_bytes)];
     let fixture = Fixture::with_regions(&[0, 1], |id| regions[id as usize].clone());
     let schema = iceberg_schema();
@@ -520,14 +522,17 @@ fn the_change_sign_can_shorten_the_complete_output_prefix() {
             &[region, change_op_column_handle().expect("change op")],
         )
         .expect("signed page source");
-    for expected in &regions {
-        let page = signed.next_page().expect("page").expect("one row");
-        let (rows, columns) = page.into_columns().expect("materialize page");
-        assert_eq!(rows, 1);
-        let regions = columns[0].as_any().downcast_ref::<StringArray>().unwrap();
-        let signs = columns[1].as_any().downcast_ref::<Int32Array>().unwrap();
-        assert_eq!(regions.value(0), expected);
-        assert_eq!(signs.value(0), 1);
+    let page = signed.next_page().expect("page").expect("two rows");
+    let (rows, columns) = page.into_columns().expect("materialize page");
+    assert_eq!(rows, 2);
+    let actual = columns[0]
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    let signs = columns[1].as_any().downcast_ref::<Int32Array>().unwrap();
+    for (row, expected) in regions.iter().enumerate() {
+        assert_eq!(actual.value(row), expected);
+        assert_eq!(signs.value(row), 1);
     }
     assert!(signed.next_page().expect("end of stream").is_none());
     signed.close().expect("close signed source");

@@ -49,12 +49,12 @@ pub(crate) fn materialized_view_states_registration()
     use novarocks_query_application::system_tables::{SystemTableRegistration, SystemTableScope};
     use novarocks_sql::system_table::SystemTableColumn;
     use novarocks_type_contract::FunctionValueType;
-    let text_list = DataType::List(Arc::new(Field::new("item", DataType::Utf8, false)));
+    let text_list = DataType::List(Arc::new(Field::new("item", DataType::Utf8View, false)));
     let columns = [
-        ("catalog_name", DataType::Utf8, false),
-        ("schema_name", DataType::Utf8, false),
-        ("name", DataType::Utf8, false),
-        ("refresh_policy", DataType::Utf8, false),
+        ("catalog_name", DataType::Utf8View, false),
+        ("schema_name", DataType::Utf8View, false),
+        ("name", DataType::Utf8View, false),
+        ("refresh_policy", DataType::Utf8View, false),
         ("refresh_interval_ms", DataType::Int64, true),
         ("refresh_paused", DataType::Boolean, false),
         (
@@ -63,8 +63,8 @@ pub(crate) fn materialized_view_states_registration()
             true,
         ),
         ("last_refresh_rows", DataType::Int64, true),
-        ("manageability", DataType::Utf8, false),
-        ("manageability_reason", DataType::Utf8, true),
+        ("manageability", DataType::Utf8View, false),
+        ("manageability_reason", DataType::Utf8View, true),
         ("base_tables", text_list.clone(), false),
         ("upstream_materialized_views", text_list, true),
     ]

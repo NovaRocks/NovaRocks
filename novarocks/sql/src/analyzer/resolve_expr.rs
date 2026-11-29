@@ -1259,11 +1259,14 @@ impl<'a> super::AnalyzerContext<'a> {
             if is_strict_null_value_type(&expr.value_type) {
                 self.cast_to_value_type(
                     expr,
-                    FunctionValueType::new(DataType::Utf8, true),
+                    FunctionValueType::new(DataType::Utf8View, true),
                     syntax.span(),
                 )
             } else if expr.value_type.logical_type() == ValueLogicalType::Physical
-                && expr.value_type.data_type() == &DataType::Utf8
+                && matches!(
+                    expr.value_type.data_type(),
+                    DataType::Utf8 | DataType::Utf8View
+                )
             {
                 Ok(expr)
             } else {
@@ -1274,7 +1277,7 @@ impl<'a> super::AnalyzerContext<'a> {
             }
         };
         let mut expr_typed = operand(value)?;
-        let varchar = FunctionValueType::new(DataType::Utf8, false);
+        let varchar = FunctionValueType::new(DataType::Utf8View, false);
         if let ValueKind::BoundedCharacter(character) = expr_typed.value_type.value_type().kind()
             && character.kind() == CharacterKind::Char
         {

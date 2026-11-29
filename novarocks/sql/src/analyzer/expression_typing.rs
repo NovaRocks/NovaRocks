@@ -339,7 +339,7 @@ impl AnalyzerContext<'_> {
             // This declaration can guide scope selection without projecting a
             // caller value. An adopted attempt is refused before it escapes.
             let value_type = FunctionValueType::new(
-                arrow::datatypes::DataType::Utf8,
+                arrow::datatypes::DataType::Utf8View,
                 !matches!(expression, ast::Expr::CurrentUser(_)),
             );
             let name = "<caller session>";
@@ -365,7 +365,7 @@ impl AnalyzerContext<'_> {
             _ => unreachable!("session expression dispatched by the original syntax"),
         };
         self.with_typing(span, |context, work| {
-            let value_type = FunctionValueType::new(arrow::datatypes::DataType::Utf8, nullable);
+            let value_type = FunctionValueType::new(arrow::datatypes::DataType::Utf8View, nullable);
             let literal =
                 value.map_or(LiteralValue::Null, |text| LiteralValue::String(text.into()));
             work.flush()?;
@@ -445,8 +445,12 @@ impl AnalyzerContext<'_> {
             ast::LiteralKind::Interval(value) => LiteralSyntax::Interval(value),
         };
         self.with_typing(literal.span, |context, work| {
-            let NodeTyping::Literal(emission) =
-                typing::type_node(context, NodeShape::Literal(syntax), &[], work)?
+            let NodeTyping::Literal(emission) = typing::type_node(
+                context,
+                NodeShape::OrdinaryExecutionLiteral(syntax),
+                &[],
+                work,
+            )?
             else {
                 return Err(TypingError::InvalidShape("expected a typed literal").into());
             };

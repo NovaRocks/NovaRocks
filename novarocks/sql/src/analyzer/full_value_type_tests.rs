@@ -1324,7 +1324,7 @@ fn variant_get_text_admission_preserves_parse_json_and_original_union_common_typ
         let expected_carrier = if expected_source == ValueLogicalType::Json {
             DataType::LargeBinary
         } else {
-            DataType::Utf8
+            DataType::Utf8View
         };
         assert_eq!(args[0].value_type.data_type(), &expected_carrier);
         assert_eq!(args[0].value_type.logical_type(), expected_source);

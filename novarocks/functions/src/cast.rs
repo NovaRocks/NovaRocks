@@ -1372,7 +1372,6 @@ impl PreparedCastRecipe {
             CastBody::SelectedArray(f3_array::Body::ArrowScalar) => self.trino_mode.is_none(),
             CastBody::SelectedArray(
                 f3_array::Body::Structure
-                | f3_array::Body::ByteViewProjection
                 | f3_array::Body::ByteToView
                 | f3_array::Body::TrinoCharBinary(_),
             ) => false,

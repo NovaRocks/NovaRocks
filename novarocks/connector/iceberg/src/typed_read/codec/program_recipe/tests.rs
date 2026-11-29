@@ -1130,12 +1130,7 @@ fn fixture_public_read_schema(
 > {
     let columns: Vec<_> = columns.iter().collect();
     fixture_creation(|creation| {
-        crate::typed_read::codec::public_read_schema(
-            relation,
-            &columns,
-            crate::typed_read::runtime::IcebergReadLayout::Offsets,
-            creation,
-        )
+        crate::typed_read::codec::public_read_schema(relation, &columns, creation)
     })
     .map_err(|cause| match cause {
         novarocks_connector_contract::PureProviderCompileError::Provider(cause) => cause,

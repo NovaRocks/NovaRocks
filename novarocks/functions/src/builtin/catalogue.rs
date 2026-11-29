@@ -2840,14 +2840,17 @@ fn bind_dynamic_scalar_result_with_creation<H>(
         }
         "variant_get" | "try_variant_get" => {
             // The original runner has two input modes: nominal Variant bytes,
-            // or Utf8 JSON text parsed and validated by json_to_variant. Text
+            // or JSON text parsed and validated by json_to_variant. Text
             // keeps its actual Physical/Json domain; it never signs Variant.
             let document = value(0)?;
             let admitted = match document.logical_type() {
                 ValueLogicalType::Variant => document.data_type() == &DataType::LargeBinary,
                 ValueLogicalType::Json => document.data_type() == &DataType::LargeBinary,
                 ValueLogicalType::Physical => {
-                    matches!(document.data_type(), DataType::Utf8 | DataType::Null)
+                    matches!(
+                        document.data_type(),
+                        DataType::Utf8 | DataType::Utf8View | DataType::Null
+                    )
                 }
                 _ => false,
             };

@@ -216,7 +216,6 @@ fn staged_small_file() -> (
     );
     let mut prepared = IcebergPreparedPageSource {
         sizing: crate::file_reader::default_parquet_reader_sizing(),
-        output_layout: IcebergReadLayout::Offsets,
         table,
         split,
         columns: vec![IcebergColumnHandle::base_column_of(&schema, 1).unwrap()],

@@ -621,21 +621,34 @@ pub(crate) struct Bindings {
     entries: Vec<(&'static str, FunctionValueType)>,
     character_widths: Vec<(&'static str, Option<u32>)>,
     ordinary_views: bool,
+    ordinary_offsets: bool,
 }
 
 impl Bindings {
     pub(super) fn observe_ordinary_view(&mut self, value: &FunctionValueType) {
-        let is_byte_view = |ty: &DataType| matches!(ty, DataType::Utf8View | DataType::BinaryView);
-        self.ordinary_views |= match value.data_type() {
-            DataType::List(item) => is_byte_view(item.data_type()),
-            DataType::Map(entries, _) => match entries.data_type() {
-                DataType::Struct(fields) => {
-                    fields.iter().any(|field| is_byte_view(field.data_type()))
-                }
-                _ => false,
+        // Explicit input binding keeps a real retained declaration. A type
+        // variable keeps its complete signature separately from this hint.
+        let data_type = value.data_type();
+        match (value.value_type().kind(), data_type) {
+            (
+                ValueKind::String | ValueKind::BoundedCharacter(_),
+                DataType::Utf8 | DataType::LargeUtf8,
+            )
+            | (ValueKind::Binary, DataType::Binary | DataType::LargeBinary) => {
+                self.ordinary_offsets = true;
+            }
+            (_, DataType::Utf8View | DataType::BinaryView) => self.ordinary_views = true,
+            (_, DataType::List(item)) => match item.data_type() {
+                DataType::Utf8View | DataType::BinaryView => self.ordinary_views = true,
+                DataType::Utf8 | DataType::Binary => self.ordinary_offsets = true,
+                _ => {}
             },
-            ty => is_byte_view(ty),
-        };
+            _ => {}
+        }
+    }
+
+    pub(super) fn default_ordinary_views(&mut self) {
+        self.ordinary_views |= !self.ordinary_offsets;
     }
 
     pub(super) fn ordinary_string_layout(&self) -> DataType {

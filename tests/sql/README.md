@@ -218,10 +218,10 @@ cluster-harness 继续拥有 FE/BE 的应用生命周期、原生 1FE+NBE 拓扑
 
 ### Iceberg 扫描载体观察
 
-SQL 步骤可独立使用 `-- @iceberg_scan_layout=offsets` 或 `view`，以及
-`-- @iceberg_dictionary_output=true` 或 `false`。默认是 offsets，顶层字典保持默认关闭。
-runner 为该步骤的每个计划提交 token 请求原生 FE 语句授权。选择从原语句冻结到同一份
-Iceberg 执行声明与载荷，作用于普通数据和 change-window 扫描。
+普通 Iceberg 数据和 change-window 扫描以 view 发布字符串和变长二进制。
+SQL 测试步骤可使用 `-- @iceberg_dictionary_output=true` 或 `false` 控制顶层字符串字典，
+默认关闭。runner 为该步骤的每个计划提交 token 请求原生 FE 语句授权，将独立的
+字典选择冻结到同一份 Iceberg 执行声明与载荷。
 
 `-- @be_log_contains=NOVAROCKS_CONNECTOR_PARQUET_FIRST_BATCH` 可断言
 `max_read_rows`、`max_read_bytes`、`reader_batch_rows`、`decoded_rows`。

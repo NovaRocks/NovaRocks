@@ -945,6 +945,76 @@ impl OperatorLifecycle for CompiledProjectProcessor {
         &self.name
     }
 }
+impl CompiledProjectProcessor {
+    fn prepare_root_view_output(&self, original: Chunk) -> ExecutionResult<Chunk> {
+        use super::retained_views::{Retention, compact_selected_views, contains_views};
+        use crate::exec::chunk::{
+            RootArrayStorageError, RootArrayStorageLimits, borrowed_root_chunk_storage,
+            selected_window::SelectedWindow,
+        };
+        use novarocks_execution_contract::native_result_support::NativeResultSupportGeometry;
+        use novarocks_result_contract::RootProfileV1;
+        use novarocks_value_arrays::storage::OwnerFacts;
+
+        let schema = original.chunk_schema();
+        if !schema
+            .slots()
+            .iter()
+            .any(|slot| contains_views(slot.data_type()))
+        {
+            return Ok(original);
+        }
+        // Use the original Root input geometry at the producer. The sink
+        // subsequently admits the actual publication under its own grant.
+        let limits = RootArrayStorageLimits {
+            bytes: NativeResultSupportGeometry::V1.root_original_input_backing_capacity_bytes
+                as usize,
+            nodes: 2 * RootProfileV1::SCHEMA_TYPE_NODES,
+            depth: RootProfileV1::MAX_DEPTH,
+        };
+        if borrowed_root_chunk_storage(&original, limits)
+            != Err(RootArrayStorageError::CapacityExceeded)
+        {
+            return Ok(original);
+        }
+        let owner = self.control.construction_owner(schema)?;
+        let scratch = self.control.construction_owner(schema)?;
+        let mut columns =
+            super::project_processor::project_reserve(schema.slots().len(), owner.as_ref())?;
+        for (column, (source, slot)) in original.columns().iter().zip(schema.slots()).enumerate() {
+            let selected =
+                if source.data_type() == slot.data_type() && contains_views(slot.data_type()) {
+                    // The joint compactor already projects nested selected paths.
+                    source.clone()
+                } else {
+                    SelectedWindow {
+                        retained: owner.as_ref(),
+                        scratch: scratch.as_ref(),
+                        control: &self.control,
+                        column,
+                        copy_view_backing: false,
+                    }
+                    .project_column(source, slot.data_type())?
+                };
+            columns.push(selected);
+        }
+        compact_selected_views(
+            &mut columns,
+            Retention::Growing,
+            |_| OwnerFacts::default(),
+            owner.as_ref(),
+            scratch.as_ref(),
+            &self.control,
+        )?;
+        Chunk::try_new_typed_with_columns_owned_observed(
+            original.chunk_schema_ref(),
+            columns,
+            original.len(),
+            owner.storage_lifetime(),
+            |step| owner.observe(0, &[], step).map_err(ExecutionFailure::from),
+        )
+    }
+}
 impl InputEncodingPolicy for CompiledProjectProcessor {
     fn retains_encoded_path(
         &self,
@@ -1026,6 +1096,14 @@ impl TransformKernel for CompiledProjectProcessor {
                 storage,
                 owner.as_ref(),
             )?;
+            let projected = if matches!(
+                self.preparation_site,
+                crate::runtime::preparation_metadata::CompiledSchemaSite::FinalResult
+            ) {
+                self.prepare_root_view_output(projected)?
+            } else {
+                projected
+            };
             return Ok(StepResult::new(Some(projected), NextStep::NeedInput, rows));
         }
         instances(

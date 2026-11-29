@@ -866,6 +866,7 @@ fn variant_get_json_text_and_nominal_inputs_keep_complete_fresh_and_frozen_domai
     for name in ["variant_get", "try_variant_get"] {
         for source in [
             physical(DataType::Utf8),
+            physical(DataType::Utf8View),
             json(),
             logical(DataType::LargeBinary, ValueLogicalType::Variant),
         ] {

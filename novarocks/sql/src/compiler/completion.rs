@@ -1749,7 +1749,7 @@ impl ProviderReadColumnFact {
         }
     }
 
-    /// Preserve a provider's exact byte-view declaration beside the SQL type.
+    /// Retain a provider mismatch for the exact completion-boundary check.
     pub fn with_execution_type(mut self, execution_type: &ValueType) -> Self {
         if execution_type != &self.engine_type {
             self.execution_type = Some(execution_type.clone());
@@ -3487,15 +3487,7 @@ fn validate_provider_contract(
             .any(|(actual, requested)| {
                 actual.request_ordinal != requested.ordinal
                     || actual.engine_type != requested.engine_type
-                    || actual
-                        .execution_type
-                        .as_ref()
-                        .is_some_and(|execution_type| {
-                            !novarocks_type_contract::byte_view_to_offsets_projection(
-                                execution_type,
-                                &requested.engine_type,
-                            )
-                        })
+                    || actual.execution_type() != &requested.engine_type
             })
     {
         return Err(CompletionProtocolError::ProviderProjectionMismatch { id: need.id });

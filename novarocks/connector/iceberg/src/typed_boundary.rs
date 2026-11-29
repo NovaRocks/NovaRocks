@@ -220,27 +220,24 @@ pub struct IcebergTypedBoundary {
 }
 
 impl IcebergTypedBoundary {
-    fn read_representation(
+    fn preserve_top_level_dictionary(
         &self,
         relation: &crate::typed_read::IcebergRuntimeRelation,
-    ) -> (crate::typed_read::runtime::IcebergReadLayout, bool) {
+    ) -> bool {
         #[cfg(novarocks_dev_controls)]
-        if crate::typed_read::runtime::IcebergReadLayout::applies_to(relation)
+        if relation.permits_dictionary_output()
             && let Some(context) = self.request_context.as_ref()
             && let Some(slot) = self
                 .runtime
                 .resources()
                 .planning_binding()
                 .test_observation()
-            && let Some(selection) = slot.read_representation(context)
+            && let Some(selection) = slot.dictionary_output(context)
         {
             return selection;
         }
         let _ = relation;
-        (
-            crate::typed_read::runtime::IcebergReadLayout::Offsets,
-            false,
-        )
+        false
     }
 
     fn check_request_active(&self) -> Result<(), ConnectorError> {
@@ -1591,8 +1588,7 @@ impl ProviderReadRuntime for IcebergTypedBoundary {
         self.check_request_active()?;
         let mut execution =
             Self::Execution::from_catalog_session(self.runtime.parquet_read_defaults(), session)?;
-        (execution.layout, execution.preserve_top_level_dictionary) =
-            self.read_representation(table);
+        execution.preserve_top_level_dictionary = self.preserve_top_level_dictionary(table);
         self.check_request_active()?;
         Ok(Some(execution))
     }
@@ -2528,12 +2524,7 @@ impl novarocks_spi::connector::read_stack::adapter::ProviderReadMetadata for Ice
                     creation,
                 )
             }
-            relation => public_read_schema(
-                relation,
-                columns,
-                self.read_representation(relation).0,
-                creation,
-            ),
+            relation => public_read_schema(relation, columns, creation),
         }
     }
 
@@ -5423,12 +5414,7 @@ mod public_read_schema_tests {
     > {
         let columns: Vec<_> = columns.iter().collect();
         with_creation(|creation| {
-            crate::typed_read::codec::public_read_schema(
-                relation,
-                &columns,
-                crate::typed_read::runtime::IcebergReadLayout::Offsets,
-                creation,
-            )
+            crate::typed_read::codec::public_read_schema(relation, &columns, creation)
         })
     }
     fn installed_adapter(

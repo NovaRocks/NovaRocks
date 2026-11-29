@@ -650,6 +650,7 @@ fn value_signature_decision_with_creation<'a, H>(
             return Ok(None);
         }
     }
+    bindings.default_ordinary_views();
     with_resolution_creation(borrow_creator(&mut creation), work, |creation| {
         creation.array::<FunctionValueType>(arguments.len())
     })?;

@@ -304,7 +304,7 @@ fn varchar_columns(columns: &[(&str, bool)]) -> Arc<[SystemTableColumn]> {
         .map(|(name, nullable)| SystemTableColumn {
             name: (*name).into(),
             hidden: false,
-            value_type: FunctionValueType::new(DataType::Utf8, *nullable),
+            value_type: FunctionValueType::new(DataType::Utf8View, *nullable),
         })
         .collect()
 }
@@ -546,7 +546,7 @@ mod tests {
             let expected = if ordinal == 7 {
                 DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()))
             } else {
-                DataType::Utf8
+                DataType::Utf8View
             };
             assert_eq!(column.value_type, FunctionValueType::new(expected, true));
         }
@@ -584,7 +584,7 @@ mod tests {
             for (column, nullable) in declaration.columns.iter().zip(nullability) {
                 assert_eq!(
                     column.value_type,
-                    FunctionValueType::new(DataType::Utf8, nullable)
+                    FunctionValueType::new(DataType::Utf8View, nullable)
                 );
             }
         }

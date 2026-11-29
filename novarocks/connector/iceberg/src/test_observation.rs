@@ -50,9 +50,8 @@ enum Parameters {
         node_id: Option<i32>,
         max_markers: usize,
     },
-    ReadRepresentation {
+    ReadDictionary {
         statement_run_token: String,
-        scan_layout: crate::typed_read::runtime::IcebergReadLayout,
         dictionary_output: bool,
     },
     WriterMarker {
@@ -71,7 +70,7 @@ impl Parameters {
             | Self::ReaderStatementMarker { max_markers, .. }
             | Self::WriterMarker { max_markers, .. }
             | Self::WriterStatementMarker { max_markers, .. } => *max_markers,
-            Self::ReadRepresentation { .. } => 1,
+            Self::ReadDictionary { .. } => 1,
         }
     }
     fn statement_input_token(&self) -> Option<&str> {
@@ -80,7 +79,7 @@ impl Parameters {
                 statement_run_token,
                 ..
             }
-            | Self::ReadRepresentation {
+            | Self::ReadDictionary {
                 statement_run_token,
                 ..
             } => Some(statement_run_token),
@@ -194,7 +193,7 @@ impl IcebergObservationSlot {
                     statement_run_token,
                     ..
                 }
-                | Parameters::ReadRepresentation {
+                | Parameters::ReadDictionary {
                     statement_run_token,
                     ..
                 } => {
@@ -243,17 +242,17 @@ impl IcebergObservationSlot {
                         },
                     ) => a == b,
                     (
-                        Parameters::ReadRepresentation {
+                        Parameters::ReadDictionary {
                             statement_run_token: a,
                             ..
                         },
-                        Parameters::ReadRepresentation {
+                        Parameters::ReadDictionary {
                             statement_run_token: b,
                             ..
                         },
                     ) => a == b,
-                    (Parameters::ReadRepresentation { .. }, _)
-                    | (_, Parameters::ReadRepresentation { .. }) => false,
+                    (Parameters::ReadDictionary { .. }, _)
+                    | (_, Parameters::ReadDictionary { .. }) => false,
                     (a, b) => {
                         a.reader() == b.reader()
                             && std::mem::discriminant(a) != std::mem::discriminant(b)
@@ -371,16 +370,14 @@ impl IcebergObservationSlot {
         }
         Ok(())
     }
-    pub(crate) fn read_representation(
+    pub(crate) fn dictionary_output(
         &self,
         context: &novarocks_spi::connector::ConnectorRequestContext,
-    ) -> Option<(crate::typed_read::runtime::IcebergReadLayout, bool)> {
+    ) -> Option<bool> {
         let mut state = self.0.lock().ok()?;
         for observation in state.as_mut()? {
-            let Parameters::ReadRepresentation {
-                scan_layout,
-                dictionary_output,
-                ..
+            let Parameters::ReadDictionary {
+                dictionary_output, ..
             } = observation.parameters
             else {
                 continue;
@@ -402,7 +399,7 @@ impl IcebergObservationSlot {
                 claim.record_hit().ok()?;
                 observation.claim = Some(claim);
             }
-            return Some((scan_layout, dictionary_output));
+            return Some(dictionary_output);
         }
         None
     }

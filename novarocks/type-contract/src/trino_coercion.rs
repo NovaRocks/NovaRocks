@@ -378,8 +378,9 @@ fn common_value<E>(
             let carrier = match &kind {
                 Scalar(ty) => ty.clone(),
                 ValueKind::Temporal(ty) => ty.carrier(),
-                String | BoundedCharacter(_) => DataType::Utf8,
-                ValueKind::Binary => DataType::Binary,
+                String | BoundedCharacter(_) | ValueKind::Binary => kind
+                    .ordinary_byte_execution_layout()
+                    .expect("ordinary SQL byte kind"),
                 ValueKind::Nominal(domain) => {
                     debug_assert!(domain.validate_carrier(left_carrier).is_ok());
                     creation.cloned_data_type(left_carrier)?

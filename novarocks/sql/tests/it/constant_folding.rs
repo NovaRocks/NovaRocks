@@ -365,7 +365,7 @@ fn public_sql_map_float_probe_keeps_nullable_try_cast_before_optional_folding() 
         assert_eq!(is_null(value), null_index);
         let result = owner.plan().result_port().unwrap();
         assert_eq!(result.fields.len(), 1);
-        assert_eq!(result.fields[0].ty.data_type(), &DataType::Utf8);
+        assert_eq!(result.fields[0].ty.data_type(), &DataType::Utf8View);
         assert_eq!(
             result.fields[0].ty.logical_type(),
             ValueLogicalType::Physical

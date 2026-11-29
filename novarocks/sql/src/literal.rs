@@ -561,13 +561,12 @@ pub fn sql_type_to_arrow_type(sql_type: &SqlType) -> Result<DataType, String> {
         )),
         SqlType::Float => Ok(DataType::Float32),
         SqlType::Double => Ok(DataType::Float64),
-        SqlType::String | SqlType::BoundedCharacter(_) => Ok(DataType::Utf8),
+        SqlType::String | SqlType::BoundedCharacter(_) => Ok(DataType::Utf8View),
         SqlType::Json => Ok(DataType::LargeBinary),
-        SqlType::Binary
-        | SqlType::Bitmap
-        | SqlType::Hll
-        | SqlType::Object
-        | SqlType::Percentile => Ok(DataType::Binary),
+        SqlType::Binary => Ok(DataType::BinaryView),
+        SqlType::Bitmap | SqlType::Hll | SqlType::Object | SqlType::Percentile => {
+            Ok(DataType::Binary)
+        }
         SqlType::Boolean => Ok(DataType::Boolean),
         SqlType::Date => Ok(DataType::Date32),
         SqlType::DateTime => Ok(DataType::Timestamp(TimeUnit::Microsecond, None)),

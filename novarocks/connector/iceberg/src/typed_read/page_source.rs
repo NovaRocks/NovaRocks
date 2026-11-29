@@ -267,7 +267,7 @@ fn file_predicate_value(value: &ConnectorValue) -> Option<MinMaxPredicateValue> 
     }
 }
 
-use super::runtime::{IcebergReadLayout, IcebergReadProjection};
+use super::runtime::IcebergReadProjection;
 use super::schema_binding::{
     IcebergColumnSource, IcebergSchemaBinding, IcebergSchemaBindingRequest, IcebergSplitFacts,
     bind_decoder_columns, bind_scan_columns,
@@ -825,7 +825,7 @@ impl IcebergReadRelation {
         partition_spec_id: i32,
     ) -> Result<Self, ConnectorError> {
         Ok(Self {
-            read_projection: IcebergReadProjection::for_table(handle, IcebergReadLayout::Offsets),
+            read_projection: IcebergReadProjection::for_table(handle),
             nominals: Arc::new(handle.nominal_declarations().clone()),
             table_schema: Arc::new(handle.parse_table_schema()?),
             partition_spec: handle.parse_partition_spec(partition_spec_id)?,
@@ -850,7 +850,7 @@ impl IcebergReadRelation {
         partition_spec_id: i32,
     ) -> Result<Self, ConnectorError> {
         Ok(Self {
-            read_projection: IcebergReadProjection::Sql(IcebergReadLayout::Offsets),
+            read_projection: IcebergReadProjection::Sql,
             nominals: Arc::new(handle.nominal_declarations().clone()),
             table_schema: Arc::new(handle.parse_table_schema()?),
             partition_spec: handle.parse_partition_spec(partition_spec_id)?,
@@ -886,13 +886,6 @@ impl IcebergReadRelation {
                 handle.to_read_domain()
             }));
         Ok(relation)
-    }
-
-    pub(super) fn with_output_layout(mut self, layout: IcebergReadLayout) -> Self {
-        if let IcebergReadProjection::Sql(current) = &mut self.read_projection {
-            *current = layout;
-        }
-        self
     }
 
     pub fn table_schema(&self) -> &Arc<Schema> {
@@ -1734,14 +1727,15 @@ impl IcebergParquetPageSource {
                 .map(|column| Arc::clone(column.target()))
                 .collect::<Vec<_>>(),
         ));
-        let output_targets = page_schema
-            .fields()
+        let output_targets = binding
+            .columns()
             .iter()
             .take(self.prefix_len)
-            .map(|field| {
+            .map(|column| {
                 output_carrier(
-                    field,
-                    self.read_projection,
+                    column.target(),
+                    self.read_projection
+                        .for_column(column.handle().base_field_id()),
                     &self.nominals,
                     &self.table_schema,
                 )

@@ -206,22 +206,13 @@ fn compile(
         columns.push(column);
         work.step()?;
     }
-    if !super::super::runtime::IcebergReadLayout::applies_to(&relation)
-        && (execution.layout != super::super::runtime::IcebergReadLayout::Offsets
-            || execution.preserve_top_level_dictionary)
-    {
+    if execution.preserve_top_level_dictionary && !relation.permits_dictionary_output() {
         return Err(invalid(
             "execution",
-            "Scan representation selection requires a data relation",
+            "Dictionary output requires an ordinary data relation",
         ));
     }
-    super::program_fields::validate_program_columns(
-        &relation,
-        &columns,
-        public,
-        execution.layout,
-        work,
-    )?;
+    super::program_fields::validate_program_columns(&relation, &columns, public, work)?;
     // Assignments, negotiated predicates, remaining expressions and RF hints
     // retain the original public authority. In particular a private pushed
     // predicate can have been downgraded to pruning-only; it is not an engine

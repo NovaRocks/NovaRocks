@@ -361,16 +361,20 @@ impl DateShiftResolver {
                     ) => (*source).clone(),
                     _ => return Err(FunctionBindingError::NoMatchingOverload),
                 };
-                let pattern = varchar_argument(pattern)?;
-                let carrier = if pattern.data_type() == &DataType::Utf8View
-                    || request
-                        .expected_result_type
-                        .is_some_and(|ty| ty.data_type() == &DataType::Utf8View)
+                let expected_carrier = request
+                    .expected_result_type
+                    .map(FunctionValueType::data_type)
+                    .filter(|ty| matches!(ty, DataType::Utf8 | DataType::Utf8View));
+                let pattern = if pattern.data_type() == &DataType::Null
+                    && expected_carrier != Some(&DataType::Utf8)
                 {
-                    DataType::Utf8View
+                    FunctionValueType::new(DataType::Utf8View, pattern.nullable())
                 } else {
-                    DataType::Utf8
+                    varchar_argument(pattern)?
                 };
+                let carrier = expected_carrier
+                    .cloned()
+                    .unwrap_or_else(|| pattern.data_type().clone());
                 (
                     source.clone(),
                     vec![source, pattern],

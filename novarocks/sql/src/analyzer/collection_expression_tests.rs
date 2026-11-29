@@ -821,7 +821,7 @@ fn row_syntax_preserves_original_arguments_and_declared_field_names() {
             .unwrap();
         assert_eq!(
             inspected.value_type,
-            novarocks_functions::FunctionValueType::new(DataType::Utf8, false)
+            novarocks_functions::FunctionValueType::new(DataType::Utf8View, false)
         );
         let ExprKind::FunctionCall { args, .. } = inspected.kind else {
             panic!("typeof retains its row argument");

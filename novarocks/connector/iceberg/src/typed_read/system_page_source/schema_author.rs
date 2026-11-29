@@ -155,8 +155,8 @@ fn scalar(
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<FunctionValueType, Failure> {
     let kind = match &ty {
-        DataType::Utf8 => ValueKind::String,
-        DataType::Binary => ValueKind::Binary,
+        DataType::Utf8View => ValueKind::String,
+        DataType::BinaryView => ValueKind::Binary,
         _ => ValueKind::Scalar(ty.clone()),
     };
     bind(kind, ty, nullable, creation)
@@ -192,7 +192,7 @@ fn primitive(
                 creation,
             );
         }
-        PrimitiveType::Fixed(_) => DataType::Binary,
+        PrimitiveType::Fixed(_) => DataType::BinaryView,
         _ => iceberg_primitive_to_arrow(ty)?,
     };
     scalar(ty, nullable, creation)
@@ -204,14 +204,14 @@ pub(crate) fn value_for_primitive(
 ) -> Result<FunctionValueType, Failure> {
     if crate::temporal::declaration(ty).is_some() {
         let declaration = Type::Primitive(ty.clone());
-        Ok(crate::schema_mapping::typed_value::from_declaration(
-            &declaration,
-            nullable,
-            None,
-            None,
-            creation,
-        )?
-        .binding)
+        Ok(
+            crate::schema_mapping::typed_value::from_system_read_declaration(
+                &declaration,
+                nullable,
+                creation,
+            )?
+            .binding,
+        )
     } else {
         primitive(ty, nullable, creation)
     }
@@ -407,8 +407,8 @@ fn file_fields(
     let mut columns = creation.reserve(if entries { 17 } else { 27 })?;
     for (name, ty) in [
         ("content", DataType::Int32),
-        ("file_path", DataType::Utf8),
-        ("file_format", DataType::Utf8),
+        ("file_path", DataType::Utf8View),
+        ("file_format", DataType::Utf8View),
         ("spec_id", DataType::Int32),
     ] {
         s(&mut columns, name, ty, false, creation)?;
@@ -439,7 +439,7 @@ fn file_fields(
                 &mut columns,
                 name,
                 DataType::Int32,
-                DataType::Utf8,
+                DataType::Utf8View,
                 creation,
             )?;
         }
@@ -451,7 +451,7 @@ fn file_fields(
     s(
         &mut columns,
         "key_metadata",
-        DataType::Binary,
+        DataType::BinaryView,
         true,
         creation,
     )?;
@@ -491,9 +491,9 @@ pub(super) fn files(
         ("added_snapshot_id", DataType::Int64, true),
         ("file_sequence_number", DataType::Int64, true),
         ("data_sequence_number", DataType::Int64, true),
-        ("referenced_data_file", DataType::Utf8, true),
+        ("referenced_data_file", DataType::Utf8View, true),
         ("pos", DataType::Int64, true),
-        ("manifest_location", DataType::Utf8, false),
+        ("manifest_location", DataType::Utf8View, false),
         ("first_row_id", DataType::Int64, true),
         ("content_offset", DataType::Int64, true),
         ("content_size_in_bytes", DataType::Int64, true),
@@ -530,19 +530,25 @@ fn snapshots(creation: &mut ConnectorReadSchemaCreation<'_>) -> Result<Columns, 
         creation,
     )?;
     s(&mut columns, "parent_id", DataType::Int64, true, creation)?;
-    s(&mut columns, "operation", DataType::Utf8, true, creation)?;
+    s(
+        &mut columns,
+        "operation",
+        DataType::Utf8View,
+        true,
+        creation,
+    )?;
     s(
         &mut columns,
         "manifest_list",
-        DataType::Utf8,
+        DataType::Utf8View,
         false,
         creation,
     )?;
     m(
         &mut columns,
         "summary",
-        DataType::Utf8,
-        DataType::Utf8,
+        DataType::Utf8View,
+        DataType::Utf8View,
         creation,
     )?;
     Ok(columns)
@@ -570,8 +576,8 @@ fn history(creation: &mut ConnectorReadSchemaCreation<'_>) -> Result<Columns, Fa
 }
 fn refs(creation: &mut ConnectorReadSchemaCreation<'_>) -> Result<Columns, Failure> {
     let mut columns = creation.reserve(6)?;
-    s(&mut columns, "name", DataType::Utf8, false, creation)?;
-    s(&mut columns, "type", DataType::Utf8, false, creation)?;
+    s(&mut columns, "name", DataType::Utf8View, false, creation)?;
+    s(&mut columns, "type", DataType::Utf8View, false, creation)?;
     s(
         &mut columns,
         "snapshot_id",
@@ -606,7 +612,7 @@ fn manifests(creation: &mut ConnectorReadSchemaCreation<'_>) -> Result<Columns, 
     let mut columns = creation.reserve(12)?;
     for (name, ty) in [
         ("content", DataType::Int32),
-        ("path", DataType::Utf8),
+        ("path", DataType::Utf8View),
         ("length", DataType::Int64),
         ("partition_spec_id", DataType::Int32),
     ] {
@@ -644,8 +650,20 @@ fn manifests(creation: &mut ConnectorReadSchemaCreation<'_>) -> Result<Columns, 
         true,
         creation,
     )?;
-    s(&mut summary, "lower_bound", DataType::Utf8, true, creation)?;
-    s(&mut summary, "upper_bound", DataType::Utf8, true, creation)?;
+    s(
+        &mut summary,
+        "lower_bound",
+        DataType::Utf8View,
+        true,
+        creation,
+    )?;
+    s(
+        &mut summary,
+        "upper_bound",
+        DataType::Utf8View,
+        true,
+        creation,
+    )?;
     let summary = row(summary, true, creation)?;
     let summary = list(summary, true, creation)?;
     add(&mut columns, "partition_summaries", summary, creation)?;
@@ -826,11 +844,9 @@ fn publish_read_schema_inner(
             creation,
         )?;
         let execution = if crate::temporal::contains_temporal(&declaration) {
-            crate::schema_mapping::typed_value::from_declaration(
+            crate::schema_mapping::typed_value::from_system_read_declaration(
                 &declaration,
                 value.nullable(),
-                None,
-                None,
                 creation,
             )?
             .binding
@@ -1364,7 +1380,7 @@ mod tests {
             source[1].data_type(),
             &DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()))
         );
-        assert_eq!(source[3].data_type(), &DataType::Binary);
+        assert_eq!(source[3].data_type(), &DataType::BinaryView);
         let execution = public.execution_schema().unwrap();
         let value = execution.binding(0).unwrap().value_type();
         let ValueKind::Struct(fields) = value.kind() else {

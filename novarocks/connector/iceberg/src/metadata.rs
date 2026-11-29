@@ -1849,7 +1849,7 @@ pub(crate) fn build_table_metadata(
         projected_snapshot,
     )?;
     let read_projection = if payload.metadata_table_type.is_none()
-        && crate::schema_mapping::typed_value::contains_plain_fixed(
+        && crate::schema_mapping::typed_value::contains_sql_read_projection(
             definition_schema.as_struct().fields(),
             &nominal_document.nominals,
             creation,

@@ -30,7 +30,6 @@ use std::{alloc::Layout, cell::RefCell, sync::Arc};
 pub(super) enum Body {
     ArrowScalar,
     Structure,
-    ByteViewProjection,
     ByteToView,
     TrinoCharBinary(u32),
 }
@@ -142,10 +141,6 @@ pub(super) fn prepare(
     result: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Option<Body>, CastPrepareError> {
-    if novarocks_type_contract::byte_view_to_offsets_projection(source, result) {
-        work.step()?;
-        return Ok(Some(Body::ByteViewProjection));
-    }
     if source.logical_type() != ValueLogicalType::Physical
         || result.logical_type() != ValueLogicalType::Physical
     {
@@ -478,7 +473,7 @@ pub(super) fn evaluate<'a>(
                 || work.borrow_mut().step(),
             );
         }
-        if matches!(body, Body::Structure | Body::ByteViewProjection) {
+        if matches!(body, Body::Structure) {
             let mut indices = reserve::<Option<u64>>(selection.len(), &work)?;
             let mut journal = inherited.iter().peekable();
             for (ordinal, logical_row) in selection.iter().enumerate() {
@@ -524,7 +519,6 @@ pub(super) fn evaluate<'a>(
                 })?;
             work.borrow_mut().flush()?;
             let out = match body {
-                Body::ByteViewProjection => project_byte_views(&compact, &recipe.result, &work)?,
                 _ => {
                     let order = if recipe.trino_mode.is_some() {
                         StructureOrder::Position
@@ -677,52 +671,6 @@ pub(super) fn evaluate<'a>(
     })();
     work.into_inner().finish_result(outcome)
 }
-fn project_byte_views(
-    array: &ArrayRef,
-    target: &FunctionValueType,
-    work: &RefCell<EvaluationCheckpoints<'_>>,
-) -> Result<ArrayRef, KernelFailure> {
-    use novarocks_value_arrays::{
-        ValueFailure,
-        decode::ValueConversionContext,
-        hydrate::{HydrateOptions, HydratePlan, HydrateProjection},
-    };
-
-    let failure = |error| match error {
-        ValueFailure::Value(error) => KernelFailure::from_domain(error),
-        ValueFailure::Caller(error) => error,
-    };
-    let mut conversions = ValueConversionContext::default();
-    let mut growth = |_| work.borrow_mut().flush();
-    let mut step = |units| {
-        for _ in 0..units {
-            work.borrow_mut().step()?;
-        }
-        Ok(())
-    };
-    let options = HydrateOptions {
-        projection: HydrateProjection::ExactByteLayouts,
-        ..HydrateOptions::default()
-    };
-    let plan = HydratePlan::plan_with_options_observed(
-        array,
-        target.typed_binding(),
-        options,
-        &mut conversions,
-        &mut |_, _| false,
-        &mut growth,
-        &mut step,
-        &mut |_| work.borrow_mut().flush(),
-    )
-    .map_err(failure)?;
-    plan.require_complete()
-        .map_err(KernelFailure::from_domain)?;
-    plan.execute_observed(&mut conversions, &mut growth, &mut step, &mut |_| {
-        work.borrow_mut().flush()
-    })
-    .map_err(failure)
-}
-
 fn concrete_source(array: &dyn Array) -> bool {
     macro_rules! is {
         ($ty:ty) => {

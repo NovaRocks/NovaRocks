@@ -728,7 +728,7 @@ fn requested_type_value(value: &str) -> Option<DataType> {
         DataType::Boolean
         | DataType::Int64
         | DataType::Float64
-        | DataType::Utf8
+        | DataType::Utf8View
         | DataType::Date32 => Some(data_type),
         _ => None,
     }

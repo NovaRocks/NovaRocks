@@ -32,11 +32,11 @@ fn column(name: &str, data_type: DataType, hidden: bool) -> SystemTableColumn {
 }
 
 fn text(name: &str) -> SystemTableColumn {
-    column(name, DataType::Utf8, false)
+    column(name, DataType::Utf8View, false)
 }
 
 fn hidden_text(name: &str) -> SystemTableColumn {
-    column(name, DataType::Utf8, true)
+    column(name, DataType::Utf8View, true)
 }
 
 fn bigint(name: &str) -> SystemTableColumn {
@@ -380,7 +380,7 @@ pub(super) fn runtime_registrations() -> [SystemTableRegistration; 2] {
                 text("query"),
                 column(
                     "resource_group_id",
-                    DataType::List(Arc::new(Field::new("item", DataType::Utf8, false))),
+                    DataType::List(Arc::new(Field::new("item", DataType::Utf8View, false))),
                     false,
                 ),
                 bigint("queued_time_ms"),
