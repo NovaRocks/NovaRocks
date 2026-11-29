@@ -1,15 +1,15 @@
 -- query 3
 -- types	varchar	bigint
 label	n
-Brighton Marina	2
 Björk Harbour	1
+Brighton Marina	2
 NULL	1
 
 -- query 4
 -- types	varchar	bigint
 label	n
-Brighton Marina	2
 Björk Harbour	1
+Brighton Marina	2
 NULL	1
 
 -- query 5
