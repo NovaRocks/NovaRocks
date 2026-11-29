@@ -84,7 +84,7 @@ fn folds_int32_addition_without_an_integer_carrier_roundtrip() {
 fn folds_date_format_and_utf8_to_date32_through_real_kernels() {
     let probe = Arc::new(FoldProbe::default());
     compile(
-        "SELECT date_format(CAST('2020-01-01' AS DATE), '%Y-%m-%d')",
+        "SELECT date_format(CAST('2020-01-01' AS DATE), '%Y-%m')",
         &probe,
     );
     let receipts = probe.receipts.lock().unwrap();
@@ -103,7 +103,53 @@ fn folds_date_format_and_utf8_to_date32_through_real_kernels() {
             if function.function_id.as_str().starts_with("builtin.scalar/date_format/"))
         })
         .unwrap();
-    assert_eq!(text(formatted.result.as_ref().unwrap()), "2020-01-01");
+    let result = formatted.result.as_ref().unwrap();
+    assert_eq!(result.value_type().data_type(), &DataType::Utf8View);
+    assert_eq!(text(result), "2020-01");
+}
+
+#[test]
+fn folds_immutable_text_and_binary_views_with_exact_output_carriers() {
+    let probe = Arc::new(FoldProbe::default());
+    let owner = compile(
+        "SELECT upper('MiXeD'), rpad('', 100, 'p'), to_utf8('雪abcdefghijk')",
+        &probe,
+    );
+    let receipts = probe.receipts.lock().unwrap();
+    for (function, expected) in [
+        ("builtin.scalar/upper/v1", "MIXED".to_string()),
+        ("builtin.scalar/rpad/v1", "p".repeat(100)),
+    ] {
+        let receipt = receipts
+            .iter()
+            .find(|receipt| receipt.is_call(function))
+            .unwrap();
+        let result = receipt.result.as_ref().unwrap();
+        assert_eq!(result.value_type().data_type(), &DataType::Utf8View);
+        assert_eq!(text(result), expected);
+    }
+    let binary = receipts
+        .iter()
+        .find(|receipt| receipt.is_call("builtin.scalar/to_utf8/v1"))
+        .unwrap()
+        .result
+        .as_ref()
+        .unwrap();
+    assert_eq!(binary.value_type().data_type(), &DataType::BinaryView);
+    assert_eq!(
+        binary.try_binary().unwrap(),
+        Some("雪abcdefghijk".as_bytes())
+    );
+    for function_id in [
+        "builtin.scalar/upper/v1",
+        "builtin.scalar/rpad/v1",
+        "builtin.scalar/to_utf8/v1",
+    ] {
+        assert!(!expression_sources(&owner).any(|(_, _, node)| {
+            matches!(&node.kind, ExprKind::FunctionCall { function, .. }
+                if function.function_id.as_str() == function_id)
+        }));
+    }
 }
 
 #[test]
