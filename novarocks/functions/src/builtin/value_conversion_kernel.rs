@@ -971,7 +971,7 @@ fn utf8_largeint(
     selection: Selection<'_>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<ArrayRef, KernelFailure> {
-    let source: &arrow_array::StringArray = downcast(argument.array())?;
+    let source = super::string_measure::SelectedStrings::bind(argument.array())?;
     extent(selection.len(), 16)?;
     work.flush()?;
     let mut output = FixedSizeBinaryBuilder::with_capacity(selection.len(), 16);

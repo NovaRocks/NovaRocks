@@ -90,7 +90,7 @@ impl Input {
             Self::Bigint => value == &DataType::Int64,
             Self::Real => value == &DataType::Float32,
             Self::Double => value == &DataType::Float64,
-            Self::Varchar => value == &DataType::Utf8,
+            Self::Varchar => matches!(value, DataType::Utf8 | DataType::Utf8View),
             Self::DoubleArray => {
                 matches!(value, DataType::List(field) if field.data_type() == &DataType::Float64)
             }

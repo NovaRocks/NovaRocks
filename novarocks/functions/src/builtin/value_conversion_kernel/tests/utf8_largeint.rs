@@ -154,6 +154,28 @@ fn utf8_largeint_original_parse_grammar_and_full_i128_range_are_successful_null_
 }
 
 #[test]
+fn utf8_largeint_view_keeps_full_width_and_selected_nulls() {
+    let source = physical(DataType::Utf8View, true);
+    let target = large_type(true);
+    let input = Arc::new(arrow_array::StringViewArray::from(vec![
+        Some(" 170141183460469231731687303715884105727 "),
+        Some("75"),
+        Some("-170141183460469231731687303715884105728"),
+        Some("170141183460469231731687303715884105728"),
+        None,
+    ])) as ArrayRef;
+    let selection = Selection::try_sparse(input.len(), &[0, 2, 3, 4]).unwrap();
+    let result = run(
+        &source,
+        &target,
+        EvaluatedArgument::Column(&input),
+        selection,
+    );
+    let expected = large(&[Some(i128::MAX), Some(i128::MIN), None, None]);
+    assert_eq!(result.to_data(), expected.to_data());
+}
+
+#[test]
 fn utf8_largeint_dense_sparse_compact_scalar_and_checked_constant_use_exact_original_rows() {
     let source = physical(DataType::Utf8, true);
     let target = large_type(true);
