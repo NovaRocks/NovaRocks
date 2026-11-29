@@ -247,7 +247,12 @@ fn common_value<E>(
     let retained = match (left.kind(), right.kind()) {
         (_, Scalar(DataType::Null)) => Some((left, left_carrier)),
         (Scalar(DataType::Null), _) => Some((right, right_carrier)),
-        _ if left.shares_storage(right) => Some((left, left_carrier)),
+        _ if left.shares_storage(right)
+            && (left.kind().ordinary_byte_execution_layout().is_none()
+                || left_carrier == right_carrier) =>
+        {
+            Some((left, left_carrier))
+        }
         _ => None,
     };
     if let Some((value, carrier)) = retained {
@@ -378,6 +383,25 @@ fn common_value<E>(
             let carrier = match &kind {
                 Scalar(ty) => ty.clone(),
                 ValueKind::Temporal(ty) => ty.carrier(),
+                // An explicit shared offsets layout is part of the selected
+                // binding. Fresh and frozen rebinds may have distinct type
+                // allocations for the same semantic facts.
+                String | BoundedCharacter(_)
+                    if matches!(
+                        (left_carrier, right_carrier),
+                        (DataType::Utf8, DataType::Utf8)
+                    ) =>
+                {
+                    DataType::Utf8
+                }
+                ValueKind::Binary
+                    if matches!(
+                        (left_carrier, right_carrier),
+                        (DataType::Binary, DataType::Binary)
+                    ) =>
+                {
+                    DataType::Binary
+                }
                 String | BoundedCharacter(_) | ValueKind::Binary => kind
                     .ordinary_byte_execution_layout()
                     .expect("ordinary SQL byte kind"),
@@ -478,6 +502,52 @@ fn decimal_shape(kind: &DataType) -> Option<(u8, u8)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_byte_common_layout_is_independent_of_semantic_storage_identity() {
+        let storage = ValueTypeStorageLifetime::pure();
+        for (offsets_type, view_type) in [
+            (DataType::Utf8, DataType::Utf8View),
+            (DataType::Binary, DataType::BinaryView),
+        ] {
+            let offsets = FunctionValueType::new(offsets_type.clone(), false);
+            let cloned_offsets = offsets.clone();
+            let separate_offsets = FunctionValueType::new(offsets_type.clone(), true);
+            let shared_view = FunctionValueType::try_from_value(
+                offsets.value_type().clone(),
+                ValueLayout::try_new(&view_type, storage.clone()).unwrap(),
+            )
+            .unwrap();
+            assert!(
+                offsets
+                    .value_type()
+                    .shares_storage(shared_view.value_type())
+            );
+            assert!(
+                !offsets
+                    .value_type()
+                    .shares_storage(separate_offsets.value_type())
+            );
+            for (left, right, expected) in [
+                (&offsets, &cloned_offsets, &offsets_type),
+                (&offsets, &separate_offsets, &offsets_type),
+                (&offsets, &shared_view, &view_type),
+                (&shared_view, &offsets, &view_type),
+            ] {
+                let common = trino_common_type_with_construction::<std::convert::Infallible>(
+                    left,
+                    right,
+                    storage.clone(),
+                    None,
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(common.data_type(), expected);
+                assert_eq!(common.nullable(), left.nullable() || right.nullable());
+            }
+        }
+    }
+
     use DataType::{Boolean, Decimal128, Float32, Int8, Int16, Int64};
     use ValueKind::{BoundedCharacter, Scalar, String, Temporal};
 
