@@ -974,9 +974,12 @@ fn validate_physical_column(
 /// connector reads into either binary array width, and the aggregate state
 /// column is written as the large one. Comparing the Arrow variants exactly
 /// demands a coincidence of layouts the signature never promised, and the
-/// aggregate layout's own validators already accept either.
+/// aggregate layout's own validators already accept either. Only the plain
+/// Iceberg string and binary primitives project to Utf8 and Binary here, so
+/// these can also match the corresponding ordinary execution Views.
 fn denote_one_provider_type(left: &DataType, right: &DataType) -> bool {
     match (left, right) {
+        (DataType::Utf8, DataType::Utf8View) | (DataType::Binary, DataType::BinaryView) => true,
         (DataType::Binary | DataType::LargeBinary, DataType::Binary | DataType::LargeBinary) => {
             true
         }
