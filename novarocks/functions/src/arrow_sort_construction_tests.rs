@@ -15,10 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 use super::*;
-use arrow_array::{ArrayRef, Int64Array, StringViewArray};
+use arrow_array::{ArrayRef, BinaryViewArray, Int64Array, ListViewArray, StringViewArray};
 use arrow_ord::sort::lexsort_to_indices;
+use arrow_schema::{Field, SortOptions};
 use novarocks_type_contract::ValueTypeStorageLifetime;
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 #[derive(Debug, Eq, PartialEq)]
 struct Refusal(u32);
 fn columns(rows: usize, count: usize) -> Vec<SortColumn> {
@@ -34,16 +35,23 @@ fn columns(rows: usize, count: usize) -> Vec<SortColumn> {
         .collect()
 }
 fn observe(columns: &[SortColumn], limit: Option<usize>) -> (LexsortStructureFacts, usize, usize) {
-    let (mut temporary_bytes, mut retained_bytes) = (0, 0);
+    let temporary_bytes = Cell::new(0);
+    let retained_bytes = Cell::new(0);
     let facts = {
-        let mut temporary_request = |_: Layout| Ok::<_, Refusal>(());
-        let mut retained_request = |_: Layout| Ok::<_, Refusal>(());
+        let mut temporary_request = |layout: Layout| {
+            temporary_bytes.set(temporary_bytes.get() + layout.size());
+            Ok::<_, Refusal>(())
+        };
+        let mut retained_request = |layout: Layout| {
+            retained_bytes.set(retained_bytes.get() + layout.size());
+            Ok::<_, Refusal>(())
+        };
         let mut temporary_opaque = |bytes| {
-            temporary_bytes += bytes;
+            temporary_bytes.set(temporary_bytes.get() + bytes);
             Ok::<_, Refusal>(())
         };
         let mut retained_opaque = |bytes| {
-            retained_bytes += bytes;
+            retained_bytes.set(retained_bytes.get() + bytes);
             Ok::<_, Refusal>(())
         };
         // Pure model probes record the two genuine observation channels. They
@@ -67,7 +75,7 @@ fn observe(columns: &[SortColumn], limit: Option<usize>) -> (LexsortStructureFac
         )
         .unwrap()
     };
-    (facts, temporary_bytes, retained_bytes)
+    (facts, temporary_bytes.get(), retained_bytes.get())
 }
 #[test]
 fn lexsort_structures_follow_actual_single_fixed_and_dynamic_branches_without_row_fees() {
@@ -199,9 +207,17 @@ fn lexsort_structure_first_host_or_work_refusal_is_nominal_without_tail() {
     assert_eq!(work_calls, 1);
 }
 #[test]
-fn lexsort_model_coverage_failure_does_not_claim_arrow_view_is_unsupported() {
+fn lexsort_model_coverage_failure_keeps_unadmitted_list_view_separate() {
+    let list_view = ListViewArray::try_new(
+        Arc::new(Field::new("item", DataType::Int64, false)),
+        vec![0_i32, 1].into(),
+        vec![1_i32, 1].into(),
+        Arc::new(Int64Array::from(vec![2, 1])),
+        None,
+    )
+    .unwrap();
     let columns = vec![SortColumn {
-        values: Arc::new(StringViewArray::from(vec!["b", "a"])) as ArrayRef,
+        values: Arc::new(list_view),
         options: None,
     }];
     assert_eq!(
@@ -241,6 +257,179 @@ fn lexsort_model_coverage_failure_does_not_claim_arrow_view_is_unsupported() {
         failure,
         CopyConstructionError::Resource(LayoutResourceError::SourceModel)
     ));
+}
+
+#[test]
+fn single_view_lexsort_admits_its_original_inline_mixed_and_bitmap_allocations() {
+    for inline in [true, false] {
+        let long_values = (0..83)
+            .rev()
+            .map(|row| format!("row {row:03} has a non-inline value"))
+            .collect::<Vec<_>>();
+        let short_values = (0..83)
+            .rev()
+            .map(|row| format!("{row:03}"))
+            .collect::<Vec<_>>();
+        let values = if inline { &short_values } else { &long_values };
+        let text = values
+            .iter()
+            .enumerate()
+            .map(|(row, value)| (inline || row % 11 != 0).then_some(value.as_str()))
+            .collect::<Vec<_>>();
+        let binary = text
+            .iter()
+            .map(|v| v.map(str::as_bytes))
+            .collect::<Vec<_>>();
+        for (view, offsets) in [
+            (
+                Arc::new(StringViewArray::from(text.clone())) as ArrayRef,
+                Arc::new(StringArray::from(text)) as ArrayRef,
+            ),
+            (
+                Arc::new(BinaryViewArray::from(binary.clone())) as ArrayRef,
+                Arc::new(BinaryArray::from(binary)) as ArrayRef,
+            ),
+        ] {
+            // Start at a non-word-aligned bit and cross a word boundary.
+            check_single_view_sort(view.slice(5, 75), offsets.slice(5, 75));
+        }
+    }
+}
+
+#[test]
+fn list_view_leaf_ranking_admits_colliding_and_cached_tuples_with_nulls() {
+    for colliding in [false, true] {
+        let text = (0..87)
+            .rev()
+            .map(|row| {
+                if colliding {
+                    format!("same 16-byte prefix {row:03}")
+                } else {
+                    format!("{row:03}: a non-inline value")
+                }
+            })
+            .collect::<Vec<_>>();
+        let children = text
+            .iter()
+            .enumerate()
+            .map(|(row, value)| (row % 13 != 0).then_some(value.as_str()))
+            .collect::<Vec<_>>();
+        let binary = children
+            .iter()
+            .map(|v| v.map(str::as_bytes))
+            .collect::<Vec<_>>();
+        for (view, offsets) in [
+            (
+                Arc::new(StringViewArray::from(children.clone())) as ArrayRef,
+                Arc::new(StringArray::from(children)) as ArrayRef,
+            ),
+            (
+                Arc::new(BinaryViewArray::from(binary.clone())) as ArrayRef,
+                Arc::new(BinaryArray::from(binary)) as ArrayRef,
+            ),
+        ] {
+            let list = |values: ArrayRef| -> ArrayRef {
+                Arc::new(ListArray::new(
+                    Arc::new(Field::new("item", values.data_type().clone(), true)),
+                    OffsetBuffer::new(vec![0_i32, 3, 6, 8, 40, 42, 87].into()),
+                    values,
+                    Some(NullBuffer::from(vec![true, true, false, true, true, true])),
+                ))
+            };
+            check_single_view_sort(list(view), list(offsets));
+        }
+    }
+}
+
+fn check_single_view_sort(view: ArrayRef, offsets: ArrayRef) {
+    for options in [
+        SortOptions {
+            descending: false,
+            nulls_first: true,
+        },
+        SortOptions {
+            descending: true,
+            nulls_first: false,
+        },
+    ] {
+        let sort = [SortColumn {
+            values: view.clone(),
+            options: Some(options),
+        }];
+        let offset_sort = [SortColumn {
+            values: offsets.clone(),
+            options: Some(options),
+        }];
+        let (_, _, full_output) = observe(&sort, None);
+        for limit in [None, Some(0), Some(3)] {
+            let (facts, temporary, retained) = observe(&sort, limit);
+            assert_eq!(facts.comparator_nodes, 0);
+            assert_eq!(facts.comparator_vectors, 0);
+            if limit == Some(0) {
+                assert_eq!(temporary, 0);
+                assert_eq!(full_output - retained, view.len() * size_of::<u32>());
+            } else {
+                assert!(temporary > 0);
+                assert_eq!(
+                    retained, full_output,
+                    "the View path reserves the full output Vec"
+                );
+            }
+            let (actual, (requested, _, _, _)) =
+                crate::source_custody_resources_tests::measured(|| {
+                    Arc::new(lexsort_to_indices(&sort, limit).unwrap())
+                });
+            assert!(
+                requested <= temporary + retained,
+                "type={:?}, limit={limit:?}, requested={requested}, temporary={temporary}, retained={retained}",
+                view.data_type(),
+            );
+            assert_eq!(*actual, lexsort_to_indices(&offset_sort, limit).unwrap());
+        }
+    }
+}
+
+#[test]
+fn lexical_view_comparator_keeps_original_headers_and_stable_order() {
+    let values = StringViewArray::from(vec![
+        Some("shared long prefix Z"),
+        None,
+        Some("a"),
+        Some("shared long prefix A"),
+    ]);
+    let keys: ArrayRef = Arc::new(values);
+    let columns = [
+        SortColumn {
+            values: keys.clone(),
+            options: None,
+        },
+        SortColumn {
+            values: Arc::new(Int64Array::from(vec![0, 1, 2, 3])),
+            options: None,
+        },
+    ];
+    let (facts, temporary, _) = observe(&columns, None);
+    assert_eq!(facts.comparator_nodes, 2);
+    assert_eq!(facts.comparator_vectors, 1);
+    let (comparator, (requested, _, _, _)) =
+        crate::source_custody_resources_tests::measured(|| {
+            arrow_ord::ord::make_comparator(keys.as_ref(), keys.as_ref(), SortOptions::default())
+                .unwrap()
+        });
+    assert!(requested > 0 && requested <= facts.comparator_upper_bytes);
+    assert!(temporary >= facts.comparator_upper_bytes);
+    assert_eq!(comparator(3, 0), std::cmp::Ordering::Less);
+    assert_eq!(
+        lexsort_to_indices(&columns, None)
+            .unwrap()
+            .values()
+            .as_ref(),
+        &[1, 2, 3, 0],
+    );
+    let (empty, temporary, _) = observe(&columns, Some(0));
+    assert_eq!(empty.comparator_nodes, 0);
+    assert_eq!(empty.comparator_vectors, 0);
+    assert_eq!(temporary, 0);
 }
 
 // Reuse the crate's existing System/TLS request observer. Its cumulative
