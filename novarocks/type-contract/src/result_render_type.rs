@@ -219,12 +219,13 @@ fn render_carrier_matches(
 mod tests {
     use super::*;
     use arrow_schema::{DataType as D, Field};
-    use novarocks_result_contract::OpaqueRenderType;
+    use novarocks_result_contract::{OpaqueRenderType, RenderPresentation};
     use std::sync::Arc;
 
     #[test]
     fn render_occurrences_accept_ordinary_views_and_keep_opaque_storage_exact() {
         let field = |native_type| RenderField {
+            presentation: RenderPresentation::TrinoValue,
             native_type,
             nullable: true,
         };
