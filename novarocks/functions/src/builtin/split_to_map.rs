@@ -20,11 +20,16 @@
 //! Selected Trino split_to_map with per-row parsing and failure attribution.
 use std::{collections::HashSet, sync::Arc};
 
+use super::string_case::{observe_view_work, view_write_failure};
+use super::string_measure::SelectedStrings;
+use crate::selected_copy::ByteViewOutputCharge;
 use arrow_array::{
-    Array, ArrayRef, StringArray,
+    ArrayRef, MapArray, StructArray,
     builder::{MapBuilder, MapFieldNames, StringBuilder},
 };
+use arrow_buffer::{BooleanBufferBuilder, NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, FieldRef, Fields};
+use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 
 use super::collection_arrow::{ArrowSite, arrow_failure};
 use crate::{
@@ -40,9 +45,8 @@ pub(super) fn result_fields(result: &DataType) -> Result<(&FieldRef, &Fields), K
         return Err(invalid("split_to_map result requires Struct entries"));
     };
     if fields.len() != 2
-        || fields
-            .iter()
-            .any(|field| field.data_type() != &DataType::Utf8)
+        || !matches!(fields[0].data_type(), DataType::Utf8 | DataType::Utf8View)
+        || fields[0].data_type() != fields[1].data_type()
     {
         return Err(invalid(
             "split_to_map requires VARCHAR key and value carriers",
@@ -51,47 +55,200 @@ pub(super) fn result_fields(result: &DataType) -> Result<(&FieldRef, &Fields), K
     Ok((entries, fields))
 }
 
-pub(super) fn evaluate<'a>(
+enum MapOutput {
+    Offsets(MapBuilder<StringBuilder, StringBuilder>),
+    View {
+        keys: ValueBuilder,
+        values: ValueBuilder,
+        key_charge: ByteViewOutputCharge,
+        value_charge: ByteViewOutputCharge,
+        offsets: Vec<i32>,
+        validity: BooleanBufferBuilder,
+        null_count: usize,
+    },
+}
+
+impl MapOutput {
+    fn new(
+        entries: &FieldRef,
+        fields: &Fields,
+        rows: usize,
+        host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Self, KernelFailure> {
+        let offset_count = super::collection_arrow::list_offset_entries(rows)?;
+        if fields[0].data_type() == &DataType::Utf8View {
+            let mut offsets = Vec::new();
+            offsets
+                .try_reserve_exact(offset_count)
+                .map_err(|_| KernelFailure::ResourceExhausted)?;
+            offsets.push(0);
+            return Ok(Self::View {
+                keys: ValueBuilder::new(ByteLayout::Utf8View),
+                values: ValueBuilder::new(ByteLayout::Utf8View),
+                key_charge: ByteViewOutputCharge::new(host)?,
+                value_charge: ByteViewOutputCharge::new(host)?,
+                offsets,
+                validity: BooleanBufferBuilder::new(rows),
+                null_count: 0,
+            });
+        }
+        let names = MapFieldNames {
+            entry: entries.name().clone(),
+            key: fields[0].name().clone(),
+            value: fields[1].name().clone(),
+        };
+        Ok(Self::Offsets(
+            MapBuilder::with_capacity(
+                Some(names),
+                StringBuilder::new(),
+                StringBuilder::new(),
+                rows,
+            )
+            .with_keys_field(Arc::clone(&fields[0]))
+            .with_values_field(Arc::clone(&fields[1])),
+        ))
+    }
+
+    fn pair(
+        &mut self,
+        key: &str,
+        value: &str,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        match self {
+            Self::Offsets(builder) => append_pair(builder, key, value),
+            Self::View {
+                keys,
+                values,
+                key_charge,
+                value_charge,
+                ..
+            } => {
+                for (builder, charge, text) in
+                    [(keys, key_charge, key), (values, value_charge, value)]
+                {
+                    builder
+                        .append_str(text, &mut |layout| charge.grow(layout), &mut |units| {
+                            observe_view_work(work, units)
+                        })
+                        .map_err(view_write_failure)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn row(&mut self, valid: bool, entry_count: i32) -> Result<(), KernelFailure> {
+        match self {
+            Self::Offsets(builder) => builder
+                .append(valid)
+                .map_err(|source| arrow_failure("split_to_map", ArrowSite::Construct, source)),
+            Self::View {
+                offsets,
+                validity,
+                null_count,
+                ..
+            } => {
+                offsets.push(entry_count);
+                validity.append(valid);
+                *null_count += usize::from(!valid);
+                Ok(())
+            }
+        }
+    }
+
+    fn finish(
+        self,
+        entries: &FieldRef,
+        fields: &Fields,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        let Self::View {
+            keys,
+            values,
+            key_charge,
+            value_charge,
+            offsets,
+            mut validity,
+            null_count,
+        } = self
+        else {
+            let Self::Offsets(mut builder) = self else {
+                unreachable!()
+            };
+            return Ok(Arc::new(builder.finish()));
+        };
+        let keys = key_charge.finish(keys, work)?;
+        let values = value_charge.finish(values, work)?;
+        work.flush()?;
+        let pairs = StructArray::try_new(fields.clone(), vec![keys, values], None)
+            .map_err(|source| arrow_failure("split_to_map", ArrowSite::Construct, source))?;
+        // SAFETY: each selected row appends the checked, monotonic child
+        // count and one matching validity bit.
+        let (offsets, nulls) = unsafe {
+            let offsets = OffsetBuffer::new_unchecked(offsets.into());
+            let nulls =
+                (null_count != 0).then(|| NullBuffer::new_unchecked(validity.finish(), null_count));
+            (offsets, nulls)
+        };
+        let array = MapArray::try_new(entries.clone(), offsets, pairs, nulls, false)
+            .map_err(|source| arrow_failure("split_to_map", ArrowSite::Construct, source))?;
+        Ok(Arc::new(array))
+    }
+}
+
+pub(super) struct Instance(pub(super) Option<Arc<dyn crate::AggregateStateAllocator>>);
+
+impl crate::ScalarKernelInstance for Instance {
+    fn evaluate<'a>(
+        &mut self,
+        input: ScalarCallInput<'_, 'a>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<SelectedValues<'a>, KernelFailure> {
+        evaluate(input, control, self.0.as_ref())
+    }
+
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+    }
+}
+
+fn evaluate<'a>(
     input: ScalarCallInput<'_, 'a>,
     control: &dyn KernelEvaluationControl,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     let [string, entries, pairs] = input.arguments() else {
         return Err(invalid("split_to_map requires STRING and two delimiters"));
     };
     let arguments = [*string, *entries, *pairs];
-    let arrays = arguments.map(|argument| argument.array().as_any().downcast_ref::<StringArray>());
-    let [Some(strings), Some(entry_delimiters), Some(pair_delimiters)] = arrays else {
-        return Err(invalid("split_to_map received a non-VARCHAR carrier"));
-    };
-    let arrays = [strings, entry_delimiters, pair_delimiters];
+    let [strings, entry_delimiters, pair_delimiters] = arguments.map(|argument| {
+        SelectedStrings::bind(argument.array())
+            .map_err(|_| invalid("split_to_map received a non-VARCHAR carrier"))
+    });
+    let arrays = [strings?, entry_delimiters?, pair_delimiters?];
     let target = input.contract().result_type().data_type();
     let (entries, fields) = result_fields(target)?;
     let selection = input.selection();
     let mut work = EvaluationCheckpoints::new(control);
     work.flush()?;
-    let names = MapFieldNames {
-        entry: entries.name().clone(),
-        key: fields[0].name().clone(),
-        value: fields[1].name().clone(),
-    };
-    super::collection_arrow::list_offset_entries(selection.len())?;
-    let mut result = MapBuilder::with_capacity(
-        Some(names),
-        StringBuilder::new(),
-        StringBuilder::new(),
-        selection.len(),
-    )
-    .with_keys_field(Arc::clone(&fields[0]))
-    .with_values_field(Arc::clone(&fields[1]));
+    let mut result = MapOutput::new(entries, fields, selection.len(), host)?;
     let mut errors = Vec::new();
     let mut entry_count = 0;
     for (ordinal, row) in selection.iter().enumerate() {
         work.step()?;
         let indices = arguments.map(|argument| argument.value_row(ordinal, row));
+        if arrays
+            .into_iter()
+            .zip(indices)
+            .any(|(array, index)| index >= array.len())
+        {
+            return Err(invalid("split_to_map selected row is outside its carrier"));
+        }
         let row_valid = match arrays
             .into_iter()
             .zip(indices)
-            .all(|(array, index)| array.is_valid(index))
+            .all(|(array, index)| !array.is_null(index))
         {
             false => false,
             true => {
@@ -105,7 +262,7 @@ pub(super) fn evaluate<'a>(
                         )?;
                         for (key, value) in pairs {
                             work.step()?;
-                            append_pair(&mut result, key, value)?;
+                            result.pair(key, value, &mut work)?;
                         }
                         true
                     }
@@ -125,12 +282,10 @@ pub(super) fn evaluate<'a>(
                 }
             }
         };
-        result
-            .append(row_valid)
-            .map_err(|source| arrow_failure("split_to_map", ArrowSite::Construct, source))?;
+        result.row(row_valid, entry_count)?;
     }
     work.flush()?;
-    let result: ArrayRef = Arc::new(result.finish());
+    let result = result.finish(entries, fields, &mut work)?;
     let output = SelectedValues::try_new_observed::<KernelFailure>(
         selection,
         target,

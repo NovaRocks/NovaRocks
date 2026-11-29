@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 #[derive(Default)]
-struct Control {
+pub(super) struct Control {
     observations: AtomicUsize,
     stop: Option<usize>,
 }
@@ -133,7 +133,7 @@ fn regexp_f10_replacement_checks_references_only_on_a_match() {
         let mut result = Vec::<u8>::new();
         search
             .replace("abcd", "xx", work, |bytes, _| {
-                result.extend(bytes);
+                result.extend(bytes.as_bytes());
                 Ok(())
             })
             .unwrap();
@@ -143,7 +143,7 @@ fn regexp_f10_replacement_checks_references_only_on_a_match() {
         let mut result = Vec::<u8>::new();
         search
             .replace("ac", r"${letter}  \\\$ $10 $2", work, |bytes, _| {
-                result.extend(bytes);
+                result.extend(bytes.as_bytes());
                 Ok(())
             })
             .unwrap();
@@ -151,7 +151,7 @@ fn regexp_f10_replacement_checks_references_only_on_a_match() {
         result.clear();
         search
             .replace("z", "$3", work, |bytes, _| {
-                result.extend(bytes);
+                result.extend(bytes.as_bytes());
                 Ok(())
             })
             .unwrap();

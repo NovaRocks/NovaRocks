@@ -311,34 +311,72 @@ struct PreparedStringPad {
     operation: StringPadOp,
     contract: Arc<ScalarCallContract>,
 }
+impl PreparedStringPad {
+    fn has_view_result(&self) -> bool {
+        matches!(
+            self.contract.result_type().data_type(),
+            arrow_schema::DataType::Utf8View | arrow_schema::DataType::BinaryView
+        )
+    }
+}
 impl PreparedScalarKernel for PreparedStringPad {
     fn contract(&self) -> &Arc<ScalarCallContract> {
         &self.contract
     }
 
     fn instance_retained_upper_bound(&self) -> usize {
-        // The immutable discriminator is the instance's only owned state.
-        // This representational bound is not a formal Account/grant receipt.
-        std::mem::size_of::<StringPadInstance>()
+        if self.has_view_result() {
+            std::mem::size_of::<StringPadViewInstance>()
+        } else {
+            std::mem::size_of::<StringPadInstance>()
+        }
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        Ok(Box::new(StringPadInstance {
-            operation: self.operation,
-        }))
+        self.create_instance_with_allocator(None)
+    }
+
+    fn create_instance_with_allocator(
+        &self,
+        host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        Ok(if self.has_view_result() {
+            Box::new(StringPadViewInstance {
+                operation: self.operation,
+                host,
+            })
+        } else {
+            Box::new(StringPadInstance(self.operation))
+        })
     }
 }
 
-struct StringPadInstance {
-    operation: StringPadOp,
-}
+struct StringPadInstance(StringPadOp);
 impl ScalarKernelInstance for StringPadInstance {
     fn evaluate<'a>(
         &mut self,
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        super::string_pad::evaluate_string_pad(self.operation, input, control)
+        super::string_pad::evaluate_string_pad(self.0, input, None, control)
+    }
+
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+    }
+}
+
+struct StringPadViewInstance {
+    operation: StringPadOp,
+    host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+}
+impl ScalarKernelInstance for StringPadViewInstance {
+    fn evaluate<'a>(
+        &mut self,
+        input: ScalarCallInput<'_, 'a>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<SelectedValues<'a>, KernelFailure> {
+        super::string_pad::evaluate_string_pad(self.operation, input, self.host.as_ref(), control)
     }
 
     fn retained_bytes(&self) -> usize {

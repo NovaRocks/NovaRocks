@@ -19,18 +19,20 @@
 
 pub(super) mod unicode;
 
-use super::string_measure::fixed_char_width;
+use super::string_measure::{SelectedStrings, fixed_char_width};
+use crate::selected_copy::ByteViewOutputCharge;
 use crate::{
     EvaluatedArgument, FunctionArgumentType, KernelEvaluationControl, KernelFailure,
     ScalarCallInput, SelectedValues, Selection,
     kernel_control::{internal, invalid},
     kernel_input::EvaluationCheckpoints,
 };
-use arrow_array::{Array, ArrayRef, StringArray};
+use arrow_array::{Array, ArrayRef, StringArray, StringViewArray};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
 use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
 use novarocks_type_contract::ValueLogicalType;
+use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -150,6 +152,7 @@ impl NormalizationForm {
 
 pub(super) fn evaluate_normalize<'a>(
     input: ScalarCallInput<'_, 'a>,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
     control: &dyn KernelEvaluationControl,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     control.checkpoint(0)?;
@@ -170,20 +173,13 @@ pub(super) fn evaluate_normalize<'a>(
         };
         let target = input.contract().result_type();
         if [source_type, form_type, target].iter().any(|ty| {
-            ty.logical_type() != ValueLogicalType::Physical || ty.data_type() != &DataType::Utf8
+            ty.logical_type() != ValueLogicalType::Physical
+                || !matches!(ty.data_type(), DataType::Utf8 | DataType::Utf8View)
         }) {
             return Err(invalid("normalize differs from its checked string profile"));
         }
-        let strings = source
-            .array()
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .ok_or_else(|| internal("normalize selected source is not Utf8"))?;
-        let forms = form
-            .array()
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .ok_or_else(|| internal("normalize selected form is not Utf8"))?;
+        let strings = SelectedStrings::bind(source.array())?;
+        let forms = SelectedStrings::bind(form.array())?;
         let selection = input.selection();
         let row_values = |ordinal, batch_row, work: &mut EvaluationCheckpoints<'_>| {
             let source_row = source.value_row(ordinal, batch_row);
@@ -200,6 +196,52 @@ pub(super) fn evaluate_normalize<'a>(
                 NormalizationForm::from_argument(forms.value(form_row)),
             )))
         };
+        if target.data_type() == &DataType::Utf8View {
+            let mut output = ValueBuilder::new(ByteLayout::Utf8View);
+            let mut errors = Vec::new();
+            let charge = ByteViewOutputCharge::new(host)?;
+            let mut grow = |layout| charge.grow(layout);
+            for (ordinal, batch_row) in selection.iter().enumerate() {
+                match row_values(ordinal, batch_row, &mut work)? {
+                    Some((text, Some(form))) => {
+                        work.flush()?;
+                        let mut row = output.begin_row();
+                        form.visit(text, &mut work, |character, work| {
+                            let mut encoded = [0; 4];
+                            row.write_str(
+                                character.encode_utf8(&mut encoded),
+                                &mut grow,
+                                &mut |units| observe_view_work(work, units),
+                            )
+                            .map_err(view_write_failure)
+                        })?;
+                        row.commit(&mut grow, &mut |units| observe_view_work(&mut work, units))
+                            .map_err(view_write_failure)?;
+                    }
+                    invalid => {
+                        if invalid.is_some() {
+                            errors
+                                .try_reserve(1)
+                                .map_err(|_| KernelFailure::ResourceExhausted)?;
+                            errors.push(invalid_normalization_form(ordinal));
+                        }
+                        output
+                            .append_null(&mut grow, &mut |units| {
+                                observe_view_work(&mut work, units)
+                            })
+                            .map_err(view_write_failure)?;
+                    }
+                }
+            }
+            let array = charge.finish(output, &mut work)?;
+            return SelectedValues::try_new_observed(
+                selection,
+                target.data_type(),
+                array,
+                errors.into_boxed_slice(),
+                || work.step(),
+            );
+        }
 
         let mut extent = 0i32;
         let mut error_count = 0;
@@ -255,13 +297,7 @@ pub(super) fn evaluate_normalize<'a>(
                     true
                 }
                 Some((_, None)) => {
-                    errors.push(crate::RowDataError::with_reason(
-                        ordinal,
-                        crate::DataFailureReason::Domain(
-                            novarocks_function_contract::kernel_failure::INVALID_FUNCTION_ARGUMENT,
-                        ),
-                        "Normalization form must be one of [NFD, NFC, NFKD, NFKC]",
-                    ));
+                    errors.push(invalid_normalization_form(ordinal));
                     false
                 }
                 None => false,
@@ -293,9 +329,20 @@ pub(super) fn evaluate_normalize<'a>(
     work.finish_result(result)
 }
 
+fn invalid_normalization_form(ordinal: usize) -> crate::RowDataError {
+    crate::RowDataError::with_reason(
+        ordinal,
+        crate::DataFailureReason::Domain(
+            novarocks_function_contract::kernel_failure::INVALID_FUNCTION_ARGUMENT,
+        ),
+        "Normalization form must be one of [NFD, NFC, NFKD, NFKC]",
+    )
+}
+
 pub(super) fn evaluate_string_case<'a>(
     op: StringCaseOp,
     input: ScalarCallInput<'_, 'a>,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
     control: &dyn KernelEvaluationControl,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     control.checkpoint(0)?;
@@ -311,9 +358,9 @@ pub(super) fn evaluate_string_case<'a>(
         };
         let target = input.contract().result_type();
         if source.logical_type() != ValueLogicalType::Physical
-            || source.data_type() != &DataType::Utf8
+            || !matches!(source.data_type(), DataType::Utf8 | DataType::Utf8View)
             || target.logical_type() != ValueLogicalType::Physical
-            || target.data_type() != &DataType::Utf8
+            || target.data_type() != source.data_type()
             || target.nullable() != source.nullable()
             || fixed_char_width(source) != fixed_char_width(target)
         {
@@ -322,7 +369,11 @@ pub(super) fn evaluate_string_case<'a>(
             ));
         }
         let selection = input.selection();
-        let array = build_case_array(op, *argument, selection, source.nullable(), &mut work)?;
+        let array = if target.data_type() == &DataType::Utf8View {
+            build_case_view(op, *argument, selection, source.nullable(), host, &mut work)?
+        } else {
+            build_case_array(op, *argument, selection, source.nullable(), &mut work)?
+        };
         SelectedValues::try_new_observed::<KernelFailure>(
             selection,
             target.data_type(),
@@ -332,6 +383,66 @@ pub(super) fn evaluate_string_case<'a>(
         )
     })();
     work.finish_result(result)
+}
+
+pub(super) use crate::selected_copy::{
+    byte_view_write_failure as view_write_failure, observe_byte_view_work as observe_view_work,
+};
+
+fn build_case_view(
+    op: StringCaseOp,
+    argument: EvaluatedArgument<'_>,
+    selection: Selection<'_>,
+    nullable: bool,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<ArrayRef, KernelFailure> {
+    let views = argument
+        .array()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .ok_or_else(|| internal("case conversion selected carrier is not Utf8View"))?;
+    let mut output = ValueBuilder::new(ByteLayout::Utf8View);
+    let charge = ByteViewOutputCharge::new(host)?;
+    let mut grow = |layout| charge.grow(layout);
+    for (ordinal, row) in selection.iter().enumerate() {
+        work.step()?;
+        let row = argument.value_row(ordinal, row);
+        if row >= views.len() {
+            return Err(internal(
+                "case conversion selected row is outside its view carrier",
+            ));
+        }
+        if views.is_null(row) {
+            if !nullable {
+                return Err(internal(
+                    "case conversion non-null view contains selected SQL NULL",
+                ));
+            }
+            output
+                .append_null(&mut grow, &mut |units| observe_view_work(work, units))
+                .map_err(view_write_failure)?;
+            continue;
+        }
+        let mut value = output.begin_row();
+        visit_case(op, views.value(row), work, |character, work| {
+            let mut encoded = [0; 4];
+            value
+                .write_str(
+                    character.encode_utf8(&mut encoded),
+                    &mut grow,
+                    &mut |units| observe_view_work(work, units),
+                )
+                .map_err(view_write_failure)
+        })?;
+        value
+            .commit(&mut grow, &mut |units| observe_view_work(work, units))
+            .map_err(view_write_failure)?;
+    }
+    work.flush()?;
+    let result = charge.finish(output, work)?;
+    work.flush()?;
+    Ok(result)
 }
 
 /// Both output passes use the same simple scalar map without a temporary string.

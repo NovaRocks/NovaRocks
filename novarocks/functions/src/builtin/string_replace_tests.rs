@@ -893,3 +893,48 @@ fn string_replace_output_over_one_mib_is_not_null_or_capped_and_batch_partitioni
         }
     }
 }
+
+#[test]
+fn string_replace_preserves_exact_view_result_and_nonoverlapping_matches() {
+    use arrow_array::StringViewArray;
+
+    let view = FunctionValueType::new(DataType::Utf8View, true);
+    let args = [view.clone(), view.clone(), view];
+    let prepared =
+        prepared_for_test_with_policy("replace", &args, DecimalOverflowPolicy::OutputNull).unwrap();
+    assert_eq!(
+        prepared.contract().result_type().data_type(),
+        &DataType::Utf8View
+    );
+    let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
+    let haystack: ArrayRef = Arc::new(StringViewArray::from(vec![Some("aaa"), None, Some("åå")]));
+    let needle: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("aa"),
+        Some("a"),
+        Some("å"),
+    ]));
+
+    let replacement: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("long replacement"),
+        Some("x"),
+        Some("é"),
+    ]));
+    let args = [
+        EvaluatedArgument::Column(&haystack),
+        EvaluatedArgument::Column(&needle),
+        EvaluatedArgument::Column(&replacement),
+    ];
+    let result = kernel
+        .evaluate(Selection::all(3), &args, &Control::default())
+        .unwrap();
+    assert!(result.errors().is_empty());
+    let output = result
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(
+        output.iter().collect::<Vec<_>>(),
+        vec![Some("long replacementa"), None, Some("éé")]
+    );
+}

@@ -282,18 +282,30 @@ impl PreparedScalarKernel for PreparedStringCase {
         &self.contract
     }
 
+    fn supports_scalar_broadcast(&self, ordinal: usize) -> bool {
+        ordinal < self.contract.selected().argument_types.len()
+    }
     fn instance_retained_upper_bound(&self) -> usize {
         std::mem::size_of::<StringCaseInstance>()
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        self.create_instance_with_allocator(None)
+    }
+
+    fn create_instance_with_allocator(
+        &self,
+        host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
         Ok(Box::new(StringCaseInstance {
             operation: self.operation,
+            host,
         }))
     }
 }
 
 struct StringCaseInstance {
+    host: Option<Arc<dyn crate::AggregateStateAllocator>>,
     operation: StringCaseKernel,
 }
 impl ScalarKernelInstance for StringCaseInstance {
@@ -303,10 +315,15 @@ impl ScalarKernelInstance for StringCaseInstance {
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
         match self.operation {
-            StringCaseKernel::Case(operation) => {
-                super::string_case::evaluate_string_case(operation, input, control)
+            StringCaseKernel::Case(operation) => super::string_case::evaluate_string_case(
+                operation,
+                input,
+                self.host.as_ref(),
+                control,
+            ),
+            StringCaseKernel::Normalize => {
+                super::string_case::evaluate_normalize(input, self.host.as_ref(), control)
             }
-            StringCaseKernel::Normalize => super::string_case::evaluate_normalize(input, control),
         }
     }
 

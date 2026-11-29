@@ -23,8 +23,8 @@ use super::*;
 use arrow_array::types::{BinaryType, LargeBinaryType, LargeUtf8Type, Utf8Type};
 use std::mem::size_of;
 
-/// Closed nested indexed carriers. Views, dictionaries, Union and run-end
-/// encodings retain their separate unsupported boundary.
+/// Closed indexed carriers. Dictionaries, Union and run-end encodings retain
+/// their separate unsupported boundary.
 pub fn supports_guarded_result(ty: &DataType) -> bool {
     match ty {
         DataType::List(field) => supports_guarded_result(field.data_type()),
@@ -47,6 +47,8 @@ pub fn supports_guarded_result(ty: &DataType) -> bool {
         | DataType::Boolean
         | DataType::Utf8
         | DataType::Binary
+        | DataType::Utf8View
+        | DataType::BinaryView
         | DataType::LargeUtf8
         | DataType::LargeBinary => true,
         _ => ty.primitive_width().is_some(),
@@ -188,6 +190,26 @@ fn visit_interleave(
         DataType::LargeUtf8 => selected_bytes::<LargeUtf8Type>(sources, selection, true, work),
         DataType::Binary => selected_bytes::<BinaryType>(sources, selection, false, work),
         DataType::LargeBinary => selected_bytes::<LargeBinaryType>(sources, selection, true, work),
+        DataType::Utf8View | DataType::BinaryView => {
+            let mut source_buffers = 0;
+            for source in sources {
+                work.step()?;
+                let buffers = if ty == &DataType::Utf8View {
+                    downcast::<arrow_array::StringViewArray>(*source)?.data_buffers()
+                } else {
+                    downcast::<arrow_array::BinaryViewArray>(*source)?.data_buffers()
+                };
+                source_buffers = add(source_buffers, buffers.len())?;
+            }
+            // Arrow prepares one source-table offset per input and a remap
+            // entry for every original payload region. It only mounts distinct
+            // regions referenced by output records, at most one per row.
+            buffer_extent(add(sources.len(), 1)?, size_of::<usize>())?;
+            buffer_extent(source_buffers, size_of::<u32>())?;
+            let regions = rows.min(source_buffers);
+            limit(regions, u32::MAX as usize, CopyLayout::ViewBufferTable)?;
+            buffer_extent(regions, size_of::<arrow_buffer::Buffer>())
+        }
         _ => fixed_interleave_extent(ty, rows),
     }
 }

@@ -15,6 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 //! ONE original byte/scalar measurement with explicit carrier projections.
+use super::string_case::{observe_view_work, view_write_failure};
+use crate::selected_copy::ByteViewOutputCharge;
+
 use crate::{
     FunctionArgumentType, KernelEvaluationControl, KernelFailure, ScalarCallInput, SelectedValues,
     Selection,
@@ -22,11 +25,12 @@ use crate::{
     kernel_input::EvaluationCheckpoints,
 };
 use arrow_array::{
-    Array, ArrayRef, BinaryArray, Int32Array, Int64Array, StringArray,
+    Array, ArrayRef, Int32Array, Int64Array, StringArray, StringViewArray,
     builder::{Int32Builder, StringBuilder},
 };
 use arrow_schema::DataType;
 use novarocks_type_contract::{CharacterKind, ValueKind, ValueLogicalType};
+use novarocks_value_arrays::{ByteLayout, access::ByteSource, build::ValueBuilder};
 use std::sync::Arc;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum StringMeasureOp {
@@ -107,6 +111,47 @@ fn string_reader(array: &ArrayRef, op: StringMeasureOp) -> Result<&StringArray, 
         .downcast_ref::<StringArray>()
         .ok_or_else(|| KernelFailure::from_domain(MeasureFailure::Carrier(op)))
 }
+#[derive(Clone, Copy)]
+pub(super) enum SelectedStrings<'a> {
+    Offsets(&'a StringArray),
+    View(&'a StringViewArray),
+}
+
+impl<'a> SelectedStrings<'a> {
+    pub(super) fn bind(array: &'a ArrayRef) -> Result<Self, KernelFailure> {
+        match array.data_type() {
+            DataType::Utf8 => array
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .map(Self::Offsets),
+            DataType::Utf8View => array
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .map(Self::View),
+            _ => None,
+        }
+        .ok_or_else(|| internal("selected string carrier differs from its installed layout"))
+    }
+    pub(super) fn len(self) -> usize {
+        match self {
+            Self::Offsets(values) => values.len(),
+            Self::View(values) => values.len(),
+        }
+    }
+    pub(super) fn is_null(self, row: usize) -> bool {
+        match self {
+            Self::Offsets(values) => values.is_null(row),
+            Self::View(values) => values.is_null(row),
+        }
+    }
+    pub(super) fn value(self, row: usize) -> &'a str {
+        match self {
+            Self::Offsets(values) => values.value(row),
+            Self::View(values) => values.value(row),
+        }
+    }
+}
+
 fn original_value(
     op: StringMeasureOp,
     text: &str,
@@ -135,7 +180,7 @@ fn original_value(
 }
 fn compute_rows(
     op: StringMeasureOp,
-    values: &StringArray,
+    values: SelectedStrings<'_>,
     address: impl Fn(usize, usize) -> usize,
     selection: Selection<'_>,
     nullable: Option<bool>,
@@ -208,17 +253,27 @@ pub(super) fn check_types(
     target: &crate::FunctionValueType,
 ) -> Result<(), StaticProfileFailure> {
     let (source_matches, target_carrier, nullable) = match op {
-        StringMeasureOp::Chr => (source.data_type() == &DataType::Int64, DataType::Utf8, true),
-        StringMeasureOp::Codepoint => {
-            (source.data_type() == &DataType::Utf8, DataType::Int32, true)
-        }
+        StringMeasureOp::Chr => (
+            source.data_type() == &DataType::Int64
+                && matches!(target.data_type(), DataType::Utf8 | DataType::Utf8View),
+            target.data_type().clone(),
+            true,
+        ),
+        StringMeasureOp::Codepoint => (
+            matches!(source.data_type(), DataType::Utf8 | DataType::Utf8View),
+            DataType::Int32,
+            true,
+        ),
         StringMeasureOp::Bytes if target.data_type() == &DataType::Int64 => (
-            matches!(source.data_type(), DataType::Utf8 | DataType::Binary),
+            matches!(
+                source.data_type(),
+                DataType::Utf8 | DataType::Utf8View | DataType::Binary | DataType::BinaryView
+            ),
             DataType::Int64,
             source.nullable(),
         ),
         _ => (
-            source.data_type() == &DataType::Utf8,
+            matches!(source.data_type(), DataType::Utf8 | DataType::Utf8View),
             DataType::Int32,
             op == StringMeasureOp::Ascii || source.nullable(),
         ),
@@ -237,6 +292,7 @@ pub(super) fn check_types(
 fn evaluate_trino_measurement<'a>(
     op: StringMeasureOp,
     input: ScalarCallInput<'_, 'a>,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
     control: &dyn KernelEvaluationControl,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     let mut work = EvaluationCheckpoints::new(control);
@@ -257,11 +313,8 @@ fn evaluate_trino_measurement<'a>(
                     .try_reserve_exact(selection.len())
                     .map_err(|_| KernelFailure::ResourceExhausted)?;
                 match array.data_type() {
-                    DataType::Utf8 => {
-                        let strings = array
-                            .as_any()
-                            .downcast_ref::<StringArray>()
-                            .ok_or_else(|| internal("length selected source is not Utf8"))?;
+                    DataType::Utf8 | DataType::Utf8View => {
+                        let strings = SelectedStrings::bind(array)?;
                         if let Some(width) = fixed_char_width(source) {
                             for (ordinal, batch) in selection.iter().enumerate() {
                                 let row = argument.value_row(ordinal, batch);
@@ -275,7 +328,7 @@ fn evaluate_trino_measurement<'a>(
                                         "length non-null CHAR source contains selected SQL NULL",
                                     ));
                                 }
-                                values.push(strings.is_valid(row).then_some(width as i64));
+                                values.push((!strings.is_null(row)).then_some(width as i64));
                                 work.step()?;
                             }
                         } else {
@@ -295,23 +348,15 @@ fn evaluate_trino_measurement<'a>(
                             observed.take().unwrap().finish()?;
                         }
                     }
-                    DataType::Binary => {
-                        let binaries = array
-                            .as_any()
-                            .downcast_ref::<BinaryArray>()
-                            .ok_or_else(|| internal("length selected source is not Binary"))?;
+                    DataType::Binary | DataType::BinaryView => {
+                        let layout = ByteLayout::from_data_type(source.data_type())
+                            .ok_or_else(|| internal("length selected source is not binary"))?;
+                        let bytes = ByteSource::parse(array, layout, None)
+                            .map_err(KernelFailure::from_domain)?;
                         for (ordinal, batch) in selection.iter().enumerate() {
                             let row = argument.value_row(ordinal, batch);
-                            if row >= binaries.len() {
-                                return Err(internal(
-                                    "length selected byte address is out of bounds",
-                                ));
-                            }
-                            values.push(
-                                binaries
-                                    .is_valid(row)
-                                    .then(|| binaries.value(row).len() as i64),
-                            );
+                            let value = bytes.value_len(row).map_err(KernelFailure::from_domain)?;
+                            values.push(value.map(|length| length as i64));
                             work.step()?;
                         }
                     }
@@ -324,39 +369,78 @@ fn evaluate_trino_measurement<'a>(
                     .as_any()
                     .downcast_ref::<Int64Array>()
                     .ok_or_else(|| internal("chr selected source is not Int64"))?;
-                let bytes = selection
-                    .len()
-                    .checked_mul(4)
-                    .ok_or(KernelFailure::ResourceExhausted)?;
-                i32::try_from(bytes).map_err(|_| KernelFailure::ResourceExhausted)?;
-                let mut strings = StringBuilder::with_capacity(selection.len(), bytes);
-                for (ordinal, batch) in selection.iter().enumerate() {
-                    let row = argument.value_row(ordinal, batch);
-                    if row >= positions.len() {
-                        return Err(internal("chr selected address is out of bounds"));
+                let mut visit = |work: &mut EvaluationCheckpoints<'_>,
+                                 append: &mut dyn FnMut(
+                    Option<char>,
+                    &mut EvaluationCheckpoints<'_>,
+                )
+                    -> Result<(), KernelFailure>| {
+                    for (ordinal, batch) in selection.iter().enumerate() {
+                        let row = argument.value_row(ordinal, batch);
+                        if row >= positions.len() {
+                            return Err(internal("chr selected address is out of bounds"));
+                        }
+                        let value = if positions.is_null(row) {
+                            None
+                        } else if let Some(ch) = unicode_scalar(positions.value(row)) {
+                            Some(ch)
+                        } else {
+                            errors
+                                .try_reserve(1)
+                                .map_err(|_| KernelFailure::ResourceExhausted)?;
+                            errors.push(crate::RowDataError::with_reason(
+                                ordinal,
+                                crate::DataFailureReason::Domain(
+                                    novarocks_function_contract::kernel_failure::INVALID_FUNCTION_ARGUMENT,
+                                ),
+                                "Not a valid Unicode code point",
+                            ));
+                            None
+                        };
+                        append(value, work)?;
+                        work.step()?;
                     }
-                    if positions.is_null(row) {
-                        strings.append_null();
-                    } else if let Some(ch) = unicode_scalar(positions.value(row)) {
-                        let mut encoded = [0u8; 4];
-                        strings.append_value(ch.encode_utf8(&mut encoded));
-                    } else {
-                        errors
-                            .try_reserve(1)
-                            .map_err(|_| KernelFailure::ResourceExhausted)?;
-                        errors.push(crate::RowDataError::with_reason(ordinal,
-                        crate::DataFailureReason::Domain(novarocks_function_contract::kernel_failure::INVALID_FUNCTION_ARGUMENT), "Not a valid Unicode code point"));
-                        strings.append_null();
-                    }
-                    work.step()?;
+                    Ok(())
+                };
+                if input.contract().result_type().data_type() == &DataType::Utf8View {
+                    let charge = ByteViewOutputCharge::new(host)?;
+                    let mut output = ValueBuilder::new(ByteLayout::Utf8View);
+                    let mut grow = |layout| charge.grow(layout);
+                    visit(&mut work, &mut |value, work| {
+                        let mut observed = |units| observe_view_work(work, units);
+                        if let Some(value) = value {
+                            let mut bytes = [0; 4];
+                            let mut row = output.begin_row();
+                            row.write_str(value.encode_utf8(&mut bytes), &mut grow, &mut observed)
+                                .map_err(view_write_failure)?;
+                            row.commit(&mut grow, &mut observed)
+                        } else {
+                            output.append_null(&mut grow, &mut observed)
+                        }
+                        .map_err(view_write_failure)
+                    })?;
+                    charge.finish(output, &mut work)?
+                } else {
+                    let bytes = selection
+                        .len()
+                        .checked_mul(4)
+                        .ok_or(KernelFailure::ResourceExhausted)?;
+                    i32::try_from(bytes).map_err(|_| KernelFailure::ResourceExhausted)?;
+                    let mut strings = StringBuilder::with_capacity(selection.len(), bytes);
+                    visit(&mut work, &mut |value, _| {
+                        if let Some(value) = value {
+                            let mut bytes = [0; 4];
+                            strings.append_value(value.encode_utf8(&mut bytes));
+                        } else {
+                            strings.append_null();
+                        }
+                        Ok(())
+                    })?;
+                    Arc::new(strings.finish())
                 }
-                Arc::new(strings.finish())
             }
             StringMeasureOp::Codepoint => {
-                let strings = array
-                    .as_any()
-                    .downcast_ref::<StringArray>()
-                    .ok_or_else(|| internal("codepoint selected source is not Utf8"))?;
+                let strings = SelectedStrings::bind(array)?;
                 output_capacity(selection.len())?;
                 let mut values = Int32Builder::with_capacity(selection.len());
                 for (ordinal, batch) in selection.iter().enumerate() {
@@ -407,6 +491,7 @@ fn single_codepoint(text: &str) -> Option<i32> {
 pub(super) fn evaluate_string_measure<'a>(
     op: StringMeasureOp,
     input: ScalarCallInput<'_, 'a>,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
     control: &dyn KernelEvaluationControl,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     control.checkpoint(0)?;
@@ -421,15 +506,9 @@ pub(super) fn evaluate_string_measure<'a>(
     if matches!(op, StringMeasureOp::Chr | StringMeasureOp::Codepoint)
         || (op == StringMeasureOp::Bytes && target.data_type() == &DataType::Int64)
     {
-        return evaluate_trino_measurement(op, input, control);
+        return evaluate_trino_measurement(op, input, host, control);
     }
-    if argument.array().data_type() != &DataType::Utf8 {
-        return Err(internal(
-            "string measurement carrier differs from its checked argument",
-        ));
-    }
-    let values = string_reader(argument.array(), op)
-        .map_err(|_| internal("string measurement selected Utf8 carrier cannot be downcast"))?;
+    let values = SelectedStrings::bind(argument.array())?;
     let selection = input.selection();
     output_capacity(selection.len())?;
     let mut work = Some(EvaluationCheckpoints::new(control));
@@ -460,7 +539,7 @@ pub fn evaluate_required_ascii(array: &ArrayRef) -> Result<ArrayRef, KernelFailu
     let mut rows = Vec::with_capacity(array.len());
     compute_rows(
         StringMeasureOp::Ascii,
-        values,
+        SelectedStrings::Offsets(values),
         |_, batch| batch,
         Selection::all(array.len()),
         None,
@@ -487,7 +566,7 @@ pub fn evaluate_required_length(
     let mut rows = Vec::with_capacity(array.len());
     compute_rows(
         op,
-        values,
+        SelectedStrings::Offsets(values),
         |_, batch| batch,
         Selection::all(array.len()),
         None,

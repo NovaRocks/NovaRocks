@@ -138,23 +138,27 @@ impl UuidConversion {
             source.data_type(),
             result.data_type(),
         ) {
-            (_, Nominal(ValueLogicalType::Uuid), DataType::Utf8, FixedSizeBinary(16))
-                if matches!(from_text, Some(TextKind::Varchar(_))) =>
-            {
-                Some(Self::ParseText)
-            }
+            (
+                _,
+                Nominal(ValueLogicalType::Uuid),
+                DataType::Utf8 | DataType::Utf8View,
+                FixedSizeBinary(16),
+            ) if matches!(from_text, Some(TextKind::Varchar(_))) => Some(Self::ParseText),
             (ValueKind::Binary, Nominal(ValueLogicalType::Uuid), Binary, FixedSizeBinary(16)) => {
                 Some(Self::FromBinary)
             }
             (Nominal(ValueLogicalType::Uuid), ValueKind::Binary, FixedSizeBinary(16), Binary) => {
                 Some(Self::ToBinary)
             }
-            (Nominal(ValueLogicalType::Uuid), _, FixedSizeBinary(16), DataType::Utf8) => {
-                match to_text {
-                    Some(TextKind::Varchar(limit)) => Some(Self::ToText(limit)),
-                    _ => None,
-                }
-            }
+            (
+                Nominal(ValueLogicalType::Uuid),
+                _,
+                FixedSizeBinary(16),
+                DataType::Utf8 | DataType::Utf8View,
+            ) => match to_text {
+                Some(TextKind::Varchar(limit)) => Some(Self::ToText(limit)),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -162,15 +166,9 @@ impl UuidConversion {
     fn evaluate(self, array: &dyn Array, row: usize) -> Result<CastRowResult, ConversionFailure> {
         use novarocks_value_arrays::uuid::{format_uuid, parse_uuid};
         match self {
-            Self::ParseText => {
-                let text = array
-                    .as_any()
-                    .downcast_ref::<StringArray>()
-                    .ok_or_else(|| internal("UUID text source differs from its frozen carrier"))?;
-                parse_uuid(text.value(row))
-                    .map(CastRowResult::UuidBytes)
-                    .ok_or(ConversionFailure::Invalid)
-            }
+            Self::ParseText => parse_uuid(read_text(array, row)?)
+                .map(CastRowResult::UuidBytes)
+                .ok_or(ConversionFailure::Invalid),
             Self::FromBinary => {
                 let binary = array
                     .as_any()
@@ -292,6 +290,25 @@ fn prepare_value(
     };
     work.step()?;
     if source.same_physical_binding_ignoring_root_nullability_observed(result, || work.step())? {
+        return Ok(recipe);
+    }
+    let byte_relayout = match (source.data_type(), result.data_type()) {
+        (DataType::Utf8, DataType::Utf8View) | (DataType::Binary, DataType::BinaryView) => {
+            Some(f3_array::Body::ByteToView)
+        }
+        (DataType::Utf8View, DataType::Utf8) | (DataType::BinaryView, DataType::Binary) => {
+            Some(f3_array::Body::ByteViewProjection)
+        }
+        _ => None,
+    };
+    if let Some(body) = byte_relayout
+        && source
+            .same_semantics_ignoring_nullability_observed(result, || {
+                work.step().map_err(KernelFailure::CompileControl)
+            })
+            .map_err(CastPrepareError::Kernel)?
+    {
+        recipe.body = CastBody::SelectedArray(body);
         return Ok(recipe);
     }
     if mode == TrinoCastMode::Implicit
@@ -429,17 +446,17 @@ fn prepare_value(
     }
     let from_number = Numeric::from_kind(from);
     let to_number = Numeric::from_kind(to);
-    if (from_text.is_some() && source.data_type() != &Utf8)
-        || (to_text.is_some() && result.data_type() != &Utf8)
+    let text_layout = |ty: &DataType| matches!(ty, Utf8 | DataType::Utf8View);
+    if (from_text.is_some() && !text_layout(source.data_type()))
+        || (to_text.is_some() && !text_layout(result.data_type()))
     {
         return Err(CastPrepareError::Unsupported);
     }
     recipe.body = if let (Some(from), Some(to)) = (from_text, to_text) {
-        if source.data_type() != &Utf8 || result.data_type() != &Utf8 {
-            return Err(CastPrepareError::Unsupported);
-        }
-        if from.can_retag_to(to) {
+        if from.can_retag_to(to) && source.data_type() == result.data_type() {
             CastBody::Identity
+        } else if from.can_retag_to(to) && result.data_type() == &DataType::Utf8View {
+            CastBody::SelectedArray(f3_array::Body::ByteToView)
         } else {
             CastBody::Trino(Scalar::Character {
                 target: to,
@@ -797,6 +814,29 @@ impl FailureProjection for ConversionFailure {
     }
 }
 
+pub(super) fn is_text_array(array: &dyn Array) -> bool {
+    match array.data_type() {
+        DataType::Utf8 => array.as_any().is::<StringArray>(),
+        DataType::Utf8View => array.as_any().is::<arrow_array::StringViewArray>(),
+        _ => false,
+    }
+}
+
+pub(super) fn read_text(array: &dyn Array, row: usize) -> Result<&str, KernelFailure> {
+    match array.data_type() {
+        DataType::Utf8 => array
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .map(|text| text.value(row)),
+        DataType::Utf8View => array
+            .as_any()
+            .downcast_ref::<arrow_array::StringViewArray>()
+            .map(|text| text.value(row)),
+        _ => None,
+    }
+    .ok_or_else(|| internal("cast text source lost its checked carrier"))
+}
+
 pub(super) fn evaluate_scalar(
     recipe: &PreparedCastRecipe,
     body: Scalar,
@@ -819,6 +859,7 @@ pub(super) fn evaluate_scalar(
                 DataType::FixedSizeBinary(16) if matches!(body, Scalar::Uuid(_)) => {
                     array.as_any().is::<arrow_array::FixedSizeBinaryArray>()
                 }
+                DataType::Utf8View => is_text_array(array),
                 DataType::Binary if matches!(body, Scalar::Uuid(_)) => {
                     array.as_any().is::<arrow_array::BinaryArray>()
                 }
@@ -835,13 +876,7 @@ pub(super) fn evaluate_scalar(
     }
     let output = (|| {
         work.step()?;
-        let text = || {
-            array
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .map(|text| text.value(row))
-                .ok_or_else(|| internal("cast text source lost its checked carrier"))
-        };
+        let text = || read_text(array, row);
         Ok(match body {
             Scalar::Character {
                 target,

@@ -18,7 +18,9 @@
 //! Selected Unicode scalar substring over the original borrowed UTF-8 values.
 //! Layout checks cover requested representability, not formal host memory grants.
 
-use super::string_measure::{fixed_char_padding, fixed_char_width};
+use super::string_case::{observe_view_work, view_write_failure};
+use super::string_measure::{SelectedStrings, fixed_char_padding, fixed_char_width};
+use crate::selected_copy::ByteViewOutputCharge;
 use crate::{
     FunctionArgumentType, KernelEvaluationControl, KernelFailure, ScalarCallInput, SelectedValues,
     kernel_control::{internal, invalid},
@@ -28,6 +30,7 @@ use arrow_array::{Array, ArrayRef, BinaryArray, Int32Array, Int64Array, StringAr
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
 use novarocks_type_contract::{CharacterKind, ValueKind, ValueLogicalType};
+use novarocks_value_arrays::{ByteLayout, access::ByteSource, build::ValueBuilder};
 use std::{alloc::Layout, ops::Range, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -200,6 +203,7 @@ impl<'a> StringIntegerArray<'a> {
 pub(super) fn evaluate_string_substring<'a>(
     _op: StringSubstringOp,
     input: ScalarCallInput<'_, 'a>,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
     control: &dyn KernelEvaluationControl,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     control.checkpoint(0)?;
@@ -220,7 +224,18 @@ pub(super) fn evaluate_string_substring<'a>(
         else {
             return Err(invalid("substring requires checked source and position"));
         };
-        let binary = source.data_type() == &DataType::Binary;
+        let source_layout = ByteLayout::from_data_type(source.data_type())
+            .filter(|layout| {
+                matches!(
+                    layout,
+                    ByteLayout::Utf8
+                        | ByteLayout::Utf8View
+                        | ByteLayout::Binary
+                        | ByteLayout::BinaryView
+                )
+            })
+            .ok_or_else(|| invalid("substring requires its checked string or binary carrier"))?;
+        let binary = !source_layout.is_utf8();
         let char_width = fixed_char_width(source);
         let index_type = start.data_type();
         if !matches!(index_type, DataType::Int32 | DataType::Int64)
@@ -236,10 +251,8 @@ pub(super) fn evaluate_string_substring<'a>(
             };
             if ty.logical_type() != ValueLogicalType::Physical
                 || ty.data_type()
-                    != if index == 0 && binary {
-                        &DataType::Binary
-                    } else if index == 0 {
-                        &DataType::Utf8
+                    != if index == 0 {
+                        source.data_type()
                     } else {
                         index_type
                     }
@@ -266,25 +279,12 @@ pub(super) fn evaluate_string_substring<'a>(
                 "substring differs from its exact installed result profile",
             ));
         }
-        let source = arguments[0].array().as_any();
-        let strings = if binary {
-            None
-        } else {
-            Some(
-                source
-                    .downcast_ref::<StringArray>()
-                    .ok_or_else(|| internal("substring selected source is not Utf8"))?,
-            )
-        };
-        let binaries = if binary {
-            Some(
-                source
-                    .downcast_ref::<BinaryArray>()
-                    .ok_or_else(|| internal("substring selected source is not Binary"))?,
-            )
-        } else {
-            None
-        };
+        let source_array = arguments[0].array();
+        let strings = (!binary)
+            .then(|| SelectedStrings::bind(source_array))
+            .transpose()?;
+        let source = ByteSource::parse(source_array, source_layout, None)
+            .map_err(KernelFailure::from_domain)?;
         let starts = StringIntegerArray::read(arguments[1].array().as_ref())?;
         let lengths = arguments
             .get(2)
@@ -328,17 +328,98 @@ pub(super) fn evaluate_string_substring<'a>(
                     substring_span(source, start, length, work)
                         .map(|text| Some(SubstringSpan::borrowed(text.as_bytes())))
                 }
-            } else if let Some(binaries) = binaries {
-                Ok(Some(SubstringSpan::borrowed(binary_span(
-                    binaries.value(rows[0]),
-                    start,
-                    length,
-                ))))
             } else {
-                Err(internal("substring has no prepared source carrier"))
+                let bytes = source
+                    .value(rows[0])
+                    .map_err(KernelFailure::from_domain)?
+                    .ok_or_else(|| internal("selected non-null binary substring is NULL"))?;
+                Ok(Some(SubstringSpan::borrowed(binary_span(
+                    bytes, start, length,
+                ))))
             }
         };
         let selection = input.selection();
+        if source_layout.is_view() {
+            let mut output = ValueBuilder::new(source_layout);
+            let charge = ByteViewOutputCharge::new(host)?;
+            let mut grow = |layout| charge.grow(layout);
+            for (ordinal, batch) in selection.iter().enumerate() {
+                if let Some(span) = row_span(ordinal, batch, &mut work)? {
+                    let row = arguments[0].value_row(ordinal, batch);
+                    let mut writer = output.begin_row();
+                    let mut observed = |units| observe_view_work(&mut work, units);
+                    if !span.bytes.is_empty() {
+                        let complete = source
+                            .value(row)
+                            .map_err(KernelFailure::from_domain)?
+                            .ok_or_else(|| internal("non-null substring view lost its source"))?;
+                        let start = (span.bytes.as_ptr() as usize)
+                            .checked_sub(complete.as_ptr() as usize)
+                            .ok_or_else(|| internal("checked substring lies outside its source"))?;
+                        let end = start
+                            .checked_add(span.bytes.len())
+                            .ok_or_else(|| internal("checked substring byte extent overflowed"))?;
+                        if end > complete.len() {
+                            return Err(internal("checked substring exceeds its source extent"));
+                        }
+                        let reuse = if span.spaces == 0 && span.bytes.len() > 12 {
+                            source
+                                .backing_region(row)
+                                .map_err(KernelFailure::from_domain)?
+                        } else {
+                            None
+                        };
+                        let selected = strings
+                            .map(|strings| {
+                                strings.value(row).get(start..end).ok_or_else(|| {
+                                    internal("checked substring splits a UTF-8 code point")
+                                })
+                            })
+                            .transpose()?;
+                        match (reuse, selected) {
+                            (Some(region), Some(text)) => writer.write_string_region(
+                                region.buffer,
+                                region.offset + start..region.offset + end,
+                                text,
+                                &mut grow,
+                                &mut observed,
+                            ),
+                            (Some(region), None) => writer.write_binary_region(
+                                region.buffer,
+                                region.offset + start..region.offset + end,
+                                &mut grow,
+                                &mut observed,
+                            ),
+                            (None, Some(text)) => writer.write_str(text, &mut grow, &mut observed),
+                            (None, None) => {
+                                writer.write_bytes(span.bytes, &mut grow, &mut observed)
+                            }
+                        }
+                        .map_err(view_write_failure)?;
+                    }
+                    for _ in 0..span.spaces {
+                        writer
+                            .write_str(" ", &mut grow, &mut observed)
+                            .map_err(view_write_failure)?;
+                    }
+                    writer
+                        .commit(&mut grow, &mut observed)
+                        .map_err(view_write_failure)?;
+                } else {
+                    output
+                        .append_null(&mut grow, &mut |units| observe_view_work(&mut work, units))
+                        .map_err(view_write_failure)?;
+                }
+            }
+            let array = charge.finish(output, &mut work)?;
+            return SelectedValues::try_new_observed(
+                selection,
+                target.data_type(),
+                array,
+                Box::default(),
+                || work.step(),
+            );
+        }
         output_capacity(selection.len(), 0)?;
         let mut total = 0usize;
         for (ordinal, batch_row) in selection.iter().enumerate() {

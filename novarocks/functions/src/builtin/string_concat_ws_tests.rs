@@ -1134,3 +1134,102 @@ fn string_concat_ws_complete_success_traces_and_bounded_all_seven_causes() {
         "C12-P2 string_concat_ws first-cause checks={checks}; cap-mask entry/tail only; other fixtures complete"
     );
 }
+
+#[test]
+fn concat_ws_view_preserves_skipped_null_values_and_empty_text() {
+    use arrow_array::StringViewArray;
+
+    let ty = FunctionValueType::new(DataType::Utf8View, true);
+    let types = [ty.clone(), ty.clone(), ty];
+    let prepared =
+        prepared_for_test_with_policy("concat_ws", &types, DecimalOverflowPolicy::OutputNull)
+            .unwrap();
+    assert_eq!(
+        prepared.contract().result_type().data_type(),
+        &DataType::Utf8View
+    );
+    let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
+    let separator: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some(":"),
+        Some(":"),
+        None,
+        Some("-"),
+    ]));
+    let left: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("long selected"),
+        None,
+        Some("ignored"),
+        Some(""),
+    ]));
+    let right: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("value"),
+        None,
+        Some("ignored"),
+        Some("x"),
+    ]));
+    let args = [
+        EvaluatedArgument::Column(&separator),
+        EvaluatedArgument::Column(&left),
+        EvaluatedArgument::Column(&right),
+    ];
+    let result = kernel
+        .evaluate(Selection::all(4), &args, &Control::default())
+        .unwrap();
+    assert!(result.errors().is_empty());
+    let output = result
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(
+        output.iter().collect::<Vec<_>>(),
+        vec![Some("long selected:value"), Some(""), None, Some("-x")]
+    );
+}
+
+#[test]
+fn concat_ws_view_list_skips_nullable_children_and_checks_parent_validity() {
+    use arrow_array::StringViewArray;
+    use arrow_schema::Field;
+
+    let item = Arc::new(Field::new("item", DataType::Utf8View, true));
+    let child: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("a"),
+        None,
+        Some(""),
+        Some("unreachable"),
+    ]));
+    let list: ArrayRef = Arc::new(ListArray::new(
+        item,
+        OffsetBuffer::new(vec![0, 3, 4, 4].into()),
+        child,
+        Some(NullBuffer::from(vec![true, false, true])),
+    ));
+    let separator: ArrayRef =
+        Arc::new(StringViewArray::from(vec![Some(":"), Some(":"), Some(":")]));
+    let types = [
+        FunctionValueType::new(DataType::Utf8View, true),
+        FunctionValueType::new(list.data_type().clone(), true),
+    ];
+    let prepared =
+        prepared_for_test_with_policy("concat_ws", &types, DecimalOverflowPolicy::OutputNull)
+            .unwrap();
+    let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
+    let args = [
+        EvaluatedArgument::Column(&separator),
+        EvaluatedArgument::Column(&list),
+    ];
+    let result = kernel
+        .evaluate(Selection::all(3), &args, &Control::default())
+        .unwrap();
+    assert!(result.errors().is_empty());
+    let output = result
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(
+        output.iter().collect::<Vec<_>>(),
+        vec![Some("a:"), None, Some("")]
+    );
+}

@@ -2331,7 +2331,25 @@ impl TreeDriver<'_, '_> {
                             .as_ref()
                             .map(|custody| custody.continuation(&array, work.control))
                             .transpose()?;
-                        if let Some(lambda) = lambda {
+                        if super::input::is_direct_string_dictionary(
+                            result_type.data_type(),
+                            array.data_type(),
+                        ) {
+                            let rows = completion_rows.iter().map(|&row| match lambda {
+                                Some(lambda) => lambda.root_row(row),
+                                None => frame.domain.physical_ordinal(row).ok_or_else(|| {
+                                    invalid("demanded slot row is outside its actual domain")
+                                }),
+                            });
+                            let mapped = super::mapped::MappedValues::from_string_dictionary(
+                                result_type.data_type(),
+                                &array,
+                                rows,
+                                allocator,
+                                work,
+                            )?;
+                            OwnedValue::Mapped(mapped).with_continuation(owner)
+                        } else if let Some(lambda) = lambda {
                             let mut value = super::mapped::MappedValues::new(
                                 result_type.data_type(),
                                 1,

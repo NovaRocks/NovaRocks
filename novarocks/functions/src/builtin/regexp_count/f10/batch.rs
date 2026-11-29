@@ -18,6 +18,8 @@
 //! Actual-use memo and selected Arrow result construction for the ordered call.
 
 use super::*;
+use crate::builtin::string_case::{observe_view_work, view_write_failure};
+use crate::selected_copy::ByteViewOutputCharge;
 use crate::{
     DataFailureReason, FunctionCallContract, FunctionResultType, FunctionSpecializationFailure,
     KernelEvaluationControl, RowDataError, arrow_result_custody::custody_type_metadata_upper_bound,
@@ -32,6 +34,7 @@ use novarocks_failure_contract::{
 use novarocks_function_contract::kernel_failure::{
     INVALID_FUNCTION_ARGUMENT, UNSUPPORTED_REGEXP_PATTERN,
 };
+use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::{panic::AssertUnwindSafe, ptr::NonNull};
 
 use super::rows::RegexpValueFailure;
@@ -172,6 +175,10 @@ impl<'p> RegexpBatch<'p> {
 
     pub fn finish(self, control: &dyn KernelEvaluationControl) -> Result<ArrayRef, KernelFailure> {
         control.checkpoint(0)?;
+        let mut work = EvaluationCheckpoints::new(control);
+        if let Output::Text(Strings::View { builder, charge }) = self.output {
+            return charge.finish(builder, &mut work);
+        }
         let nodes = if matches!(self.output, Output::List { .. }) {
             2
         } else {
@@ -183,7 +190,7 @@ impl<'p> RegexpBatch<'p> {
         stock.reconcile_under_reservation(bytes, &mut reservation)?;
         let stock = Arc::new(stock);
         control.checkpoint(0)?;
-        Ok(self.output.finish(&stock))
+        self.output.finish(&stock, &mut work)
     }
 }
 
@@ -324,13 +331,13 @@ impl Validity {
     }
 }
 
-struct Strings {
+struct OffsetStrings {
     values: BufferValues<u8>,
     offsets: BufferValues<i32>,
     validity: Validity,
 }
 
-impl Strings {
+impl OffsetStrings {
     fn new(
         allocator: &HostAggregateAllocator,
         work: &mut EvaluationCheckpoints<'_>,
@@ -392,6 +399,95 @@ impl Strings {
     }
 }
 
+enum Strings {
+    Offset(OffsetStrings),
+    View {
+        builder: ValueBuilder,
+        charge: ByteViewOutputCharge,
+    },
+}
+
+impl Strings {
+    fn new_view(host: &Arc<dyn AggregateStateAllocator>) -> Result<Self, KernelFailure> {
+        Ok(Self::View {
+            builder: ValueBuilder::new(ByteLayout::Utf8View),
+            charge: ByteViewOutputCharge::new(Some(host))?,
+        })
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Offset(strings) => strings.validity.len,
+            Self::View { builder, .. } => builder.len(),
+        }
+    }
+
+    fn append(
+        &mut self,
+        value: Option<&str>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        match self {
+            Self::Offset(strings) => strings.append(value, work),
+            Self::View { builder, charge } => {
+                let mut grow = |layout| charge.grow(layout);
+                let mut observe = |units| observe_view_work(work, units);
+                match value {
+                    Some(value) => builder.append_str(value, &mut grow, &mut observe),
+                    None => builder.append_null(&mut grow, &mut observe),
+                }
+                .map_err(view_write_failure)
+            }
+        }
+    }
+
+    fn replace(
+        &mut self,
+        source: &str,
+        replacement: &str,
+        search: &mut RegexpSearch<'_, '_>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), RegexpValueFailure> {
+        match self {
+            Self::Offset(strings) => {
+                let begin = strings.values.len();
+                let replaced = search.replace(source, replacement, work, |value, work| {
+                    strings.bytes(value.as_bytes(), work)
+                });
+                if matches!(replaced, Err(RegexpValueFailure::Data(_))) {
+                    strings.values.truncate(begin);
+                }
+                replaced?;
+                strings.close(true, work)?;
+            }
+            Self::View { builder, charge } => {
+                let mut grow = |layout| charge.grow(layout);
+                let mut row = builder.begin_row();
+                search.replace(source, replacement, work, |value, work| {
+                    row.write_str(value, &mut grow, &mut |units| {
+                        observe_view_work(work, units)
+                    })
+                    .map_err(view_write_failure)
+                })?;
+                row.commit(&mut grow, &mut |units| observe_view_work(work, units))
+                    .map_err(view_write_failure)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(
+        self,
+        stock: &Arc<OpaqueRetainedCharge>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        match self {
+            Self::Offset(strings) => Ok(Arc::new(strings.finish(stock))),
+            Self::View { builder, charge } => charge.finish(builder, work),
+        }
+    }
+}
+
 enum Output {
     Integer(BufferValues<i32>, Validity),
     Bigint(BufferValues<i64>, Validity),
@@ -410,20 +506,28 @@ impl Output {
         host: Arc<dyn AggregateStateAllocator>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<Self, KernelFailure> {
-        let allocator = HostAggregateAllocator::try_new_with_journal(host)?;
+        if ty == &DataType::Utf8View {
+            return Ok(Self::Text(Strings::new_view(&host)?));
+        }
+        let allocator = HostAggregateAllocator::try_new_with_journal(Arc::clone(&host))?;
         let validity = Validity::new(&allocator);
         Ok(match ty {
             DataType::Int32 => Self::Integer(HostVec::new_in(allocator), validity),
             DataType::Int64 => Self::Bigint(HostVec::new_in(allocator), validity),
-            DataType::Utf8 => Self::Text(Strings::new(&allocator, work)?),
+            DataType::Utf8 => Self::Text(Strings::Offset(OffsetStrings::new(&allocator, work)?)),
             DataType::List(field)
-                if field.data_type() == &DataType::Utf8 && field.is_nullable() =>
+                if matches!(field.data_type(), DataType::Utf8 | DataType::Utf8View)
+                    && field.is_nullable() =>
             {
                 let mut offsets = HostVec::new_in(allocator.clone());
                 push_observed(&mut offsets, 0, work)?;
                 Self::List {
                     field: Arc::clone(field),
-                    strings: Strings::new(&allocator, work)?,
+                    strings: if field.data_type() == &DataType::Utf8View {
+                        Strings::new_view(&host)?
+                    } else {
+                        Strings::Offset(OffsetStrings::new(&allocator, work)?)
+                    },
                     offsets,
                     validity,
                 }
@@ -487,8 +591,8 @@ impl Output {
                 search.extract_all(source, group, work, |found, work| {
                     strings.append(found, work)
                 })?;
-                let end = i32::try_from(strings.validity.len)
-                    .map_err(|_| KernelFailure::ResourceExhausted)?;
+                let end =
+                    i32::try_from(strings.len()).map_err(|_| KernelFailure::ResourceExhausted)?;
                 push_observed(offsets, end, work)?;
                 validity.append(true, work)?;
             }
@@ -497,15 +601,7 @@ impl Output {
                     [Text(replacement)] => replacement,
                     _ => "",
                 };
-                let begin = strings.values.len();
-                let replaced = search.replace(source, replacement, work, |bytes, work| {
-                    strings.bytes(bytes, work)
-                });
-                if matches!(replaced, Err(RegexpValueFailure::Data(_))) {
-                    strings.values.truncate(begin);
-                }
-                replaced?;
-                strings.close(true, work)?;
+                strings.replace(source, replacement, search, work)?;
             }
             _ => {
                 return Err(invalid(
@@ -538,8 +634,12 @@ impl Output {
         }
     }
 
-    fn finish(self, stock: &Arc<OpaqueRetainedCharge>) -> ArrayRef {
-        match self {
+    fn finish(
+        self,
+        stock: &Arc<OpaqueRetainedCharge>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        Ok(match self {
             Self::Integer(values, validity) => Arc::new(Int32Array::new(
                 scalar_buffer(values, stock),
                 validity.finish(stock),
@@ -548,25 +648,110 @@ impl Output {
                 scalar_buffer(values, stock),
                 validity.finish(stock),
             )),
-            Self::Text(strings) => Arc::new(strings.finish(stock)),
+            Self::Text(strings) => strings.finish(stock, work)?,
             Self::List {
                 field,
                 strings,
                 offsets: list_offsets,
                 validity,
             } => {
-                // SAFETY: the child is the exact Utf8 field, offsets only
+                // SAFETY: the child is the exact declared string field, offsets only
                 // reference completed child values, and there is one validity
                 // bit for each finalized row.
                 Arc::new(unsafe {
                     ListArray::new_unchecked(
                         field,
                         offsets(list_offsets, stock),
-                        Arc::new(strings.finish(stock)),
+                        strings.finish(stock, work)?,
                         validity.finish(stock),
                     )
                 })
             }
-        }
+        })
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+    use crate::builtin::array_invocation_test_support::Host;
+    use arrow_array::{Array, StringViewArray};
+    use arrow_schema::Field;
+
+    #[test]
+    fn regexp_selected_view_results_rollback_failed_replacement_and_preserve_list_children() {
+        let host = Host::with_limit(1 << 20);
+        let allocation: Arc<dyn AggregateStateAllocator> = host.clone();
+        let control = super::super::tests::Control::default();
+        let mut work = EvaluationCheckpoints::new(&control);
+        let mut programs = PatternPrograms::try_new(allocation.clone()).unwrap();
+        let program = programs.get("(a)?b", &mut work).unwrap().unwrap();
+        let mut search = RegexpSearch::try_new(program, allocation.clone(), &mut work).unwrap();
+        let stock = Arc::new(OpaqueRetainedCharge::try_new(allocation.clone()).unwrap());
+
+        let mut text = Output::try_new(&DataType::Utf8View, allocation.clone(), &mut work).unwrap();
+        let error = text
+            .append(
+                RegexpOperation::Replace,
+                "long retained prefix ab",
+                &[RegexpArgument::Text("$2")],
+                &mut search,
+                &mut work,
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            RegexpValueFailure::Data("unknown group in regexp replacement")
+        ));
+        text.null(&mut work).unwrap();
+        text.append(
+            RegexpOperation::Replace,
+            "long retained prefix ab",
+            &[RegexpArgument::Text(r"\界$1")],
+            &mut search,
+            &mut work,
+        )
+        .unwrap();
+        let text_array = text.finish(&stock, &mut work).unwrap();
+        let text = text_array
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        assert_eq!(
+            text.iter().collect::<Vec<_>>(),
+            vec![None, Some("long retained prefix 界a")]
+        );
+
+        let field = Arc::new(Field::new("item", DataType::Utf8View, true));
+        let list_ty = DataType::List(field);
+        let mut list = Output::try_new(&list_ty, allocation, &mut work).unwrap();
+        list.append(
+            RegexpOperation::ExtractAll,
+            "abb",
+            &[RegexpArgument::Bigint(1)],
+            &mut search,
+            &mut work,
+        )
+        .unwrap();
+        list.null(&mut work).unwrap();
+        let list_array = list.finish(&stock, &mut work).unwrap();
+        assert_eq!(list_array.data_type(), &list_ty);
+        let list = list_array.as_any().downcast_ref::<ListArray>().unwrap();
+        assert!(list.is_null(1));
+        assert_eq!(list.value_offsets(), &[0, 2, 2]);
+        let child = list
+            .values()
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        assert_eq!(child.iter().collect::<Vec<_>>(), vec![Some("a"), None]);
+
+        drop(text_array);
+        drop(list_array);
+        drop(search);
+        drop(programs);
+        drop(stock);
+        work.finish().unwrap();
+        host.released();
     }
 }

@@ -31,6 +31,7 @@ pub(super) enum Body {
     ArrowScalar,
     Structure,
     ByteViewProjection,
+    ByteToView,
     TrinoCharBinary(u32),
 }
 
@@ -371,6 +372,7 @@ pub(super) fn evaluate<'a>(
     selection: Selection<'a>,
     inherited: &[RowDataError],
     control: &dyn KernelEvaluationControl,
+    allocator: Option<&Arc<dyn crate::AggregateStateAllocator>>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     control.checkpoint(0)?;
     let work = RefCell::new(EvaluationCheckpoints::new(control));
@@ -418,6 +420,63 @@ pub(super) fn evaluate<'a>(
             return Err(invalid(
                 "selected CAST source has a foreign concrete carrier",
             ));
+        }
+        if body == Body::ByteToView {
+            use crate::selected_copy::{
+                ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work,
+            };
+            use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
+            let layout = ByteLayout::from_data_type(recipe.result.data_type())
+                .filter(|layout| layout.is_view())
+                .ok_or_else(|| internal("CAST layout projection requires an exact view"))?;
+            let charge = ByteViewOutputCharge::new(allocator)?;
+            let mut growth = |layout| charge.grow(layout);
+            let mut output = ValueBuilder::new(layout);
+            let mut journal = inherited.iter().peekable();
+            for (ordinal, logical_row) in selection.iter().enumerate() {
+                let mut work = work.borrow_mut();
+                work.step()?;
+                let mut observe = |units| observe_byte_view_work(&mut work, units);
+                if journal
+                    .peek()
+                    .is_some_and(|e| e.selected_ordinal() == ordinal)
+                {
+                    journal.next();
+                    output
+                        .append_null(&mut growth, &mut observe)
+                        .map_err(byte_view_write_failure)?;
+                } else {
+                    let row = argument.value_row(ordinal, logical_row);
+                    let values = argument.array().as_ref();
+                    if row >= values.len() {
+                        return Err(invalid("selected CAST address exceeds its input"));
+                    }
+                    if !recipe.source.nullable() && values.is_null(row) {
+                        return Err(invalid("non-null selected CAST source contains NULL"));
+                    }
+                    output
+                        .append_array_value(values, row, &mut growth, &mut observe)
+                        .map_err(byte_view_write_failure)?;
+                }
+            }
+            if journal.next().is_some() {
+                return Err(invalid(
+                    "selected CAST inherited journal exceeds its domain",
+                ));
+            }
+            let mut errors = reserve::<RowDataError>(inherited.len(), &work)?;
+            for error in inherited {
+                work.borrow_mut().step()?;
+                errors.push(error.clone());
+            }
+            let values = charge.finish(output, &mut work.borrow_mut())?;
+            return SelectedValues::try_new_observed(
+                selection,
+                recipe.result.data_type(),
+                values,
+                errors.into_boxed_slice(),
+                || work.borrow_mut().step(),
+            );
         }
         if matches!(body, Body::Structure | Body::ByteViewProjection) {
             let mut indices = reserve::<Option<u64>>(selection.len(), &work)?;

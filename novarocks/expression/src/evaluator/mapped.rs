@@ -143,6 +143,77 @@ impl MappedValues {
         })
     }
 
+    /// Keep key NULL distinct from a populated key whose checked bottom
+    /// occurrence is NULL. Only demanded bottom positions are ever projected.
+    pub(super) fn from_string_dictionary(
+        layout: &DataType,
+        array: &ArrayRef,
+        rows: impl ExactSizeIterator<Item = Result<usize, KernelFailure>>,
+        allocator: Option<&Arc<dyn AggregateStateAllocator>>,
+        work: &mut Work<'_, '_, impl Sized>,
+    ) -> Result<Self, KernelFailure> {
+        use arrow::array::{DictionaryArray, types::Int32Type};
+        if !super::input::is_direct_string_dictionary(layout, array.data_type()) {
+            return Err(internal("string dictionary differs from its frozen layout"));
+        }
+        let dictionary = array
+            .as_any()
+            .downcast_ref::<DictionaryArray<Int32Type>>()
+            .ok_or_else(|| internal("checked string dictionary is not an Int32 array"))?;
+        let keys = dictionary.keys();
+        let capacity = rows.len().min(dictionary.values().len());
+        let _bottom_reservation = reserve(allocator, bytes::<usize>(capacity)?)?;
+        let mut bottom = buffer::<usize>(capacity)?;
+        let mut by_key = ScopedMap::<usize, usize>::new();
+        let mut result = Self::new(layout, 1, rows.len(), allocator)?;
+        for row in rows {
+            work.step()?;
+            let row = row?;
+            if row >= keys.len() {
+                return Err(internal("demanded dictionary key is outside its carrier"));
+            }
+            let mapped = if keys.is_null(row) {
+                None
+            } else {
+                let key = usize::try_from(keys.value(row))
+                    .map_err(|_| internal("negative dictionary bottom address"))?;
+                if key >= dictionary.values().len() {
+                    return Err(internal("dictionary key is outside its checked bottom"));
+                }
+                let ordinal = if let Some(&ordinal) = by_key.get(&key) {
+                    ordinal
+                } else {
+                    let ordinal = bottom.len();
+                    by_key.insert(key, ordinal, allocator, work)?;
+                    bottom.push(key);
+                    ordinal
+                };
+                Some((0, ordinal))
+            };
+            // The private result already reserved exactly the demand length.
+            // The compact source is installed below after discovering its rows.
+            result.rows.push(mapped);
+        }
+        work.flush()?;
+        let source = if layout == &DataType::Utf8View {
+            novarocks_functions::selected_copy::selected_utf8_offsets_as_view(
+                dictionary.values(),
+                bottom.iter().copied(),
+                allocator,
+                work.control,
+            )?
+        } else {
+            take_rows(
+                dictionary.values(),
+                bottom.iter().copied().map(Some),
+                allocator,
+                work,
+            )?
+        };
+        result.push_source(source)?;
+        Ok(result)
+    }
+
     pub(super) fn with_errors(mut self, errors: Box<[RowDataError]>) -> Self {
         self.errors = errors;
         self

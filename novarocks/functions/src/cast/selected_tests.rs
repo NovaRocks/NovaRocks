@@ -498,3 +498,69 @@ fn unified_selected_port_keeps_the_existing_selected_array_body() {
     same(&actual, &expected);
     assert!(actual.errors().is_empty());
 }
+
+#[test]
+fn explicit_cast_to_ordinary_view_uses_the_original_selected_text_backing() {
+    use arrow_array::StringViewArray;
+
+    let source: ArrayRef = Arc::new(StringArray::from(vec![
+        Some("not selected"),
+        Some("Brighton Marina field"),
+        None,
+    ]));
+    let recipe = PreparedCastRecipe::try_new_trino(
+        &ty(DataType::Utf8),
+        &ty(DataType::Utf8View),
+        TrinoCastMode::Explicit,
+        crate::binding_test_control(),
+    )
+    .unwrap();
+    let selection = Selection::try_sparse(source.len(), &[1, 2]).unwrap();
+    let result = recipe
+        .evaluate_selected(
+            EvaluatedArgument::Column(&source),
+            selection,
+            &[],
+            &Control::default(),
+        )
+        .unwrap();
+    let input = source.as_any().downcast_ref::<StringArray>().unwrap();
+    let output = result
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(
+        output.iter().collect::<Vec<_>>(),
+        [Some("Brighton Marina field"), None]
+    );
+    assert_eq!(output.value(0).as_ptr(), input.value(1).as_ptr());
+    assert!(result.errors().is_empty());
+
+    let render = PreparedCastRecipe::try_new_trino(
+        &ty(DataType::Int64),
+        &ty(DataType::Utf8View),
+        TrinoCastMode::Explicit,
+        crate::binding_test_control(),
+    )
+    .unwrap();
+    let integer: ArrayRef = Arc::new(Int64Array::from(vec![Some(i64::MAX), None]));
+    let output = render
+        .evaluate_selected(
+            EvaluatedArgument::Column(&integer),
+            Selection::all(2),
+            &[],
+            &Control::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        output
+            .values()
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        [Some("9223372036854775807"), None],
+    );
+}

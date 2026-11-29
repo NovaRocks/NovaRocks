@@ -1286,9 +1286,9 @@ impl PreparedCastRecipe {
             CastBody::Collection => {
                 self.evaluate_collection(argument, selection, inherited, control)
             }
-            CastBody::SelectedArray(body) => {
-                f3_array::evaluate(body, self, argument, selection, inherited, control)
-            }
+            CastBody::SelectedArray(body) => f3_array::evaluate(
+                body, self, argument, selection, inherited, control, allocator,
+            ),
             _ => Err(invalid(
                 "selected array invocation requires its prepared CAST body",
             )),
@@ -1322,7 +1322,7 @@ impl PreparedCastRecipe {
         } else if self.uses_selected_array() {
             self.evaluate_selected_array_scoped(argument, selection, inherited, control, allocator)
         } else {
-            selected::evaluate(self, argument, selection, inherited, control)
+            selected::evaluate(self, argument, selection, inherited, control, allocator)
         }
     }
     pub fn own_effects(&self, context: ExpressionEffectContext) -> ScopedExpressionEffects {
@@ -1366,6 +1366,7 @@ impl PreparedCastRecipe {
             CastBody::SelectedArray(
                 f3_array::Body::Structure
                 | f3_array::Body::ByteViewProjection
+                | f3_array::Body::ByteToView
                 | f3_array::Body::TrinoCharBinary(_),
             ) => false,
             CastBody::Trino(trino::Scalar::Render { .. })
@@ -2152,8 +2153,13 @@ impl PreparedCastRecipe {
                 });
             }
             if self.body == CastBody::ArrayDateText {
-                let row =
-                    self.checked_row(Source::Utf8, argument, ordinal, logical_row, &mut work)?;
+                let row = self.checked_row_with_shape(
+                    argument,
+                    ordinal,
+                    logical_row,
+                    &mut work,
+                    trino::is_text_array,
+                )?;
                 if logical_is_null(argument.array().as_ref(), row, 1, &mut work)? {
                     return if self.source.nullable() {
                         Ok(CastRowResult::Null)
@@ -2163,12 +2169,7 @@ impl PreparedCastRecipe {
                         ))
                     };
                 }
-                let text = argument
-                    .array()
-                    .as_any()
-                    .downcast_ref::<StringArray>()
-                    .ok_or_else(|| internal("DATE text cast has a foreign String carrier"))?
-                    .value(row);
+                let text = trino::read_text(argument.array().as_ref(), row)?;
                 return calendar::evaluate_trino_array_date(text, ordinal, &mut work);
             }
             if let CastBody::Text { source } = self.body {

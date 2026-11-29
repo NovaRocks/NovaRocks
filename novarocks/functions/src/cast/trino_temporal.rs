@@ -80,11 +80,7 @@ impl Operation {
         };
         let output = match self {
             Self::TextToTimestamp | Self::TextToTime => {
-                let text = array
-                    .as_any()
-                    .downcast_ref::<StringArray>()
-                    .ok_or_else(|| invalid("temporal cast text source lost its checked carrier"))?
-                    .value(row);
+                let text = super::trino::read_text(array, row)?;
                 for _ in text.as_bytes().chunks(64) {
                     work.step()?;
                 }

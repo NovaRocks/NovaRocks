@@ -1,0 +1,206 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Layout projection for the selected bottom values of a checked UTF-8 dictionary.
+
+use crate::{
+    AggregateStateAllocator, EvaluationCheckpoints, KernelEvaluationControl, KernelFailure,
+    SourceBackingOwner, kernel_control::invalid, opaque_memory::OpaqueRetainedCharge,
+    retain_source_backing,
+};
+use arrow_array::{ArrayRef, BinaryViewArray, StringViewArray};
+use arrow_schema::DataType;
+use novarocks_value_arrays::{
+    ByteLayout, ValueFailure,
+    build::{ValueBuilder, WriteFailure},
+    control::ValueStructure,
+};
+use std::{alloc::Layout, cell::RefCell, sync::Arc};
+
+fn failure(cause: ValueFailure<KernelFailure>) -> KernelFailure {
+    match cause {
+        ValueFailure::Caller(cause) => cause,
+        ValueFailure::Value(cause) => KernelFailure::from_domain(cause),
+    }
+}
+
+pub(crate) fn byte_view_write_failure(error: WriteFailure<KernelFailure>) -> KernelFailure {
+    match error {
+        WriteFailure::Failure(error) => failure(error),
+        WriteFailure::Full => KernelFailure::ResourceExhausted,
+    }
+}
+
+/// Allocation authority for byte-view construction. The builder admits its
+/// peak requests before allocating. Once it publishes, the actual live buffers
+/// and publication owners retain the charge. Borrowed regions keep their source
+/// custody without an additional payload charge.
+pub(crate) struct ByteViewOutputCharge {
+    host: Option<Arc<dyn AggregateStateAllocator>>,
+    retained: RefCell<Option<OpaqueRetainedCharge>>,
+}
+
+impl ByteViewOutputCharge {
+    pub(crate) fn new(
+        host: Option<&Arc<dyn AggregateStateAllocator>>,
+    ) -> Result<Self, KernelFailure> {
+        let retained = host
+            .cloned()
+            .map(OpaqueRetainedCharge::try_new)
+            .transpose()?;
+        Ok(Self {
+            host: host.cloned(),
+            retained: RefCell::new(retained),
+        })
+    }
+
+    fn reserve(&self, bytes: usize) -> Result<(), KernelFailure> {
+        if let Some(retained) = self.retained.borrow_mut().as_mut()
+            && bytes != 0
+        {
+            let total = retained
+                .bytes()
+                .checked_add(bytes)
+                .ok_or(KernelFailure::ResourceExhausted)?;
+            let mut admitted = retained.reserve_operation(bytes)?;
+            retained.reconcile_under_reservation(total, &mut admitted)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn grow(&self, layout: Layout) -> Result<(), KernelFailure> {
+        self.reserve(layout.size())
+    }
+
+    pub(crate) fn finish(
+        self,
+        output: ValueBuilder,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        let mut live = if self.host.is_some() {
+            output
+                .owned_view_backing_bytes_observed(&mut |units| observe_byte_view_work(work, units))
+                .map_err(failure)?
+        } else {
+            0
+        };
+        let mut growth = |layout| self.grow(layout);
+        let result = output
+            .finish_structured_observed(
+                &mut growth,
+                &mut |units| observe_byte_view_work(work, units),
+                &mut |event| {
+                    let bytes = view_structure_bytes(event)?;
+                    live = live
+                        .checked_add(bytes)
+                        .ok_or(KernelFailure::ResourceExhausted)?;
+                    self.reserve(bytes)
+                },
+            )
+            .map_err(failure)?
+            .array;
+        match self.host.zip(self.retained.into_inner()) {
+            Some((host, mut retained)) => {
+                work.flush()?;
+                // The builder's temporary tables, unmounted validity backing,
+                // and replaced buffers have dropped. Transfer only the live
+                // part of the already admitted peak.
+                {
+                    let mut no_growth = retained.reserve_operation(0)?;
+                    retained.reconcile_under_reservation(live, &mut no_growth)?;
+                }
+                let control = work.control();
+                let custody = SourceBackingOwner::try_from_owned(retained, host, control)?;
+                retain_source_backing(result, &custody, control)
+            }
+            None => Ok(result),
+        }
+    }
+}
+
+fn view_structure_bytes(event: ValueStructure) -> Result<usize, KernelFailure> {
+    let (layout, new_buffer_owners) = match event {
+        ValueStructure::SharedOwner(layout) => return Ok(layout.size()),
+        ValueStructure::ByteArray {
+            layout,
+            new_buffer_owners,
+        } => (layout, new_buffer_owners),
+    };
+    let headers = crate::arrow_result_custody::original_buffer_header_upper_bound()?
+        .checked_mul(new_buffer_owners)
+        .ok_or(KernelFailure::ResourceExhausted)?;
+    let payload = match layout {
+        ByteLayout::Utf8View => Layout::new::<StringViewArray>(),
+        ByteLayout::BinaryView => Layout::new::<BinaryViewArray>(),
+        _ => {
+            return Err(invalid(
+                "byte view publication requires an exact view layout",
+            ));
+        }
+    };
+    let array = novarocks_type_contract::owned_resources::layout::arc_layout(payload)
+        .map_err(|_| KernelFailure::ResourceExhausted)?;
+    array
+        .size()
+        .checked_add(headers)
+        .ok_or(KernelFailure::ResourceExhausted)
+}
+
+pub(crate) fn observe_byte_view_work(
+    work: &mut EvaluationCheckpoints<'_>,
+    units: usize,
+) -> Result<(), KernelFailure> {
+    if units == 0 {
+        return work.flush();
+    }
+    for _ in 0..units {
+        work.step()?;
+    }
+    Ok(())
+}
+
+/// Project only the supplied bottom coordinates. Long string views borrow
+/// offsets backing from the actual source, while the produced descriptor and
+/// validity backing retain their own allocation receipts.
+pub fn selected_utf8_offsets_as_view(
+    values: &ArrayRef,
+    rows: impl ExactSizeIterator<Item = usize>,
+    host: Option<&Arc<dyn AggregateStateAllocator>>,
+    control: &dyn KernelEvaluationControl,
+) -> Result<ArrayRef, KernelFailure> {
+    if values.data_type() != &DataType::Utf8 {
+        return Err(invalid(
+            "view projection requires exact Utf8 dictionary bottom values",
+        ));
+    }
+    let charge = ByteViewOutputCharge::new(host)?;
+    let mut growth = |layout| charge.grow(layout);
+    let mut control_work = EvaluationCheckpoints::new(control);
+    let mut work = |units| observe_byte_view_work(&mut control_work, units);
+    let mut output = ValueBuilder::new(ByteLayout::Utf8View);
+    let count = rows.len();
+    output
+        .reserve_planned_observed(count, 0, count, &mut growth, &mut work)
+        .map_err(failure)?;
+    for row in rows {
+        output
+            .append_array_value(values.as_ref(), row, &mut growth, &mut work)
+            .map_err(byte_view_write_failure)?;
+    }
+    let result = charge.finish(output, &mut control_work);
+    control_work.finish_result(result)
+}

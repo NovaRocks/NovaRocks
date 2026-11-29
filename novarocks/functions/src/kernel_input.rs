@@ -74,6 +74,10 @@ impl<'a> EvaluationCheckpoints<'a> {
         self.pending = 0;
         Ok(())
     }
+    pub(crate) fn control(&self) -> &'a dyn KernelEvaluationControl {
+        self.control
+    }
+
     pub(crate) fn regexp_search_progress(&mut self, offset: usize) -> Result<(), KernelFailure> {
         self.flush()?;
         if let Err(cause) = self.control.regexp_search_progress(offset) {

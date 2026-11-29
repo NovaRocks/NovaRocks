@@ -180,6 +180,23 @@ impl<'a> ByteSource<'a> {
             }),
         )
     }
+    /// Borrow the actual addressed byte window when it resides in a Buffer.
+    /// NULL and inline values have no external region. Use `mapped_row` and
+    /// `value` when the caller needs to distinguish their logical states.
+    pub fn backing_region(&self, row: usize) -> Result<Option<ByteRegion<'a>>, ValueError> {
+        Ok(match self.span(row)? {
+            Some(ByteSpan::Region {
+                buffer,
+                offset,
+                len,
+            }) => Some(ByteRegion {
+                buffer,
+                offset,
+                len,
+            }),
+            _ => None,
+        })
+    }
     pub(crate) fn span(&self, row: usize) -> Result<Option<ByteSpan<'a>>, ValueError> {
         let Some(row) = self.mapped_row(row)? else {
             return Ok(None);

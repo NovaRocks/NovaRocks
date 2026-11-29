@@ -505,3 +505,167 @@ fn ordered_regexp_keeps_the_first_checkpoint_failure_and_releases_its_allocation
     assert!(reserved > 0);
     assert_eq!(reserved, refunded);
 }
+
+#[test]
+fn normalize_replays_row_errors_to_every_demanded_dictionary_occurrence() {
+    use arrow::array::{DictionaryArray, Int32Array, StringViewArray, types::Int32Type};
+
+    let columns = [("s", 0), ("form", 1)].map(|(name, ordinal)| TextColumn {
+        name: name.to_owned(),
+        value: ValueId::new(ordinal),
+        value_type: FunctionValueType::new(DataType::Utf8View, true),
+    });
+    let dictionary = |keys, bottom| -> ArrayRef {
+        Arc::new(
+            DictionaryArray::<Int32Type>::try_new(
+                Int32Array::from(keys),
+                Arc::new(StringArray::from(bottom)),
+            )
+            .unwrap(),
+        )
+    };
+    let data = vec![
+        dictionary(
+            vec![Some(0), Some(0), Some(1), Some(0), None],
+            vec![
+                Some("e\u{301} and Brighton Marina"),
+                None,
+                Some("unreferenced long value"),
+            ],
+        ),
+        dictionary(
+            vec![Some(0), Some(1), Some(2), Some(1), Some(0)],
+            vec![
+                Some("NFC"),
+                Some("invalid"),
+                Some("NFC"),
+                Some("unused form"),
+            ],
+        ),
+    ];
+    let fields = columns
+        .iter()
+        .zip(&data)
+        .map(|(column, array)| {
+            column
+                .value_type
+                .try_to_field(&column.name)
+                .unwrap()
+                .with_data_type(array.data_type().clone())
+        })
+        .collect::<Vec<_>>();
+    let input = RecordBatch::try_new(Arc::new(Schema::new(fields)), data).unwrap();
+    let (program, result) = text_program(r#""normalize"(s, form)"#, &columns).unwrap();
+    assert_eq!(result.data_type(), &DataType::Utf8View);
+    let allocator = Arc::new(CountingAllocator::new(usize::MAX));
+    let mut evaluator = instance(&program, &allocator);
+    let output = evaluate(&mut evaluator, &input, Selection::all(5), &HarnessControl).unwrap();
+    let values = output
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(
+        values.iter().collect::<Vec<_>>(),
+        [Some("é and Brighton Marina"), None, None, None, None]
+    );
+    assert_eq!(
+        output
+            .errors()
+            .iter()
+            .map(|error| error.selected_ordinal())
+            .collect::<Vec<_>>(),
+        [1, 3]
+    );
+
+    let sparse = Selection::try_sparse(5, &[0, 3, 4]).unwrap();
+    let one_error = evaluate(&mut evaluator, &input, sparse, &HarnessControl).unwrap();
+    assert_eq!(one_error.errors().len(), 1);
+    assert_eq!(one_error.errors()[0].selected_ordinal(), 1);
+
+    let (guarded, _) = text_program(r#"TRY("normalize"(s, form))"#, &columns).unwrap();
+    let mut guarded = instance(&guarded, &allocator);
+    let caught = evaluate(&mut guarded, &input, Selection::all(5), &HarnessControl).unwrap();
+    assert!(caught.errors().is_empty());
+    assert_eq!(
+        caught
+            .values()
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        [Some("é and Brighton Marina"), None, None, None, None]
+    );
+
+    let refusal = Arc::new(CountingAllocator::new(0));
+    let mut refused = instance(&program, &refusal);
+    assert!(matches!(
+        evaluate(&mut refused, &input, Selection::all(5), &HarnessControl),
+        Err(ExprEvaluationFailure::Kernel(
+            KernelFailure::ResourceExhausted
+        ))
+    ));
+    assert_eq!(refusal.outstanding(), 0);
+
+    drop((caught, one_error, output, guarded, evaluator));
+    assert_eq!(allocator.outstanding(), 0);
+}
+
+#[test]
+fn cast_view_dictionary_preserves_original_row_errors_and_try_nulls() {
+    use arrow::array::{DictionaryArray, Int32Array, types::Int32Type};
+
+    let col = TextColumn {
+        name: "s".into(),
+        value: ValueId::new(0),
+        value_type: FunctionValueType::new(DataType::Utf8View, true),
+    };
+    let data: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![Some(0), Some(2), Some(0), Some(1), None]),
+            Arc::new(StringArray::from(vec![
+                Some("invalid selected integer"),
+                None,
+                Some("184"),
+                Some("invalid unreferenced integer"),
+            ])),
+        )
+        .unwrap(),
+    );
+    let field = col
+        .value_type
+        .try_to_field(&col.name)
+        .unwrap()
+        .with_data_type(data.data_type().clone());
+    let input = RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![data]).unwrap();
+    let selection = Selection::all(5);
+    let allocation = Arc::new(CountingAllocator::new(usize::MAX));
+    for (sql, expected_errors) in [
+        ("CAST(s AS BIGINT)", &[0, 2][..]),
+        ("TRY_CAST(s AS BIGINT)", &[][..]),
+    ] {
+        let (program, _) = text_program(sql, std::slice::from_ref(&col)).unwrap();
+        let mut evaluator = instance(&program, &allocation);
+        let output = evaluate(&mut evaluator, &input, selection, &HarnessControl).unwrap();
+        assert_eq!(
+            output
+                .errors()
+                .iter()
+                .map(|error| error.selected_ordinal())
+                .collect::<Vec<_>>(),
+            expected_errors
+        );
+        assert_eq!(
+            output
+                .values()
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            [None, Some(184), None, None, None],
+        );
+    }
+    assert_eq!(allocation.outstanding(), 0);
+}

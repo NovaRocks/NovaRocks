@@ -20,8 +20,8 @@
 use std::sync::Arc;
 
 use arrow_array::{
-    Array, ArrayRef, BinaryArray, GenericBinaryArray, GenericStringArray, LargeBinaryArray,
-    OffsetSizeTrait, StringArray,
+    Array, ArrayRef, BinaryArray, BinaryViewArray, GenericBinaryArray, GenericStringArray,
+    LargeBinaryArray, OffsetSizeTrait, StringArray, StringViewArray,
 };
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
@@ -30,14 +30,17 @@ use novarocks_function_contract::kernel_failure::{
     INVALID_FUNCTION_ARGUMENT, JSON_INPUT_CONVERSION_ERROR,
 };
 use novarocks_type_contract::{CharacterKind, ValueKind};
+use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 
 use super::json_sql::{JsonEncoding, JsonFunction, read_scalar};
+use super::string_case::{observe_view_work, view_write_failure};
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::arrow_result_custody::retain_result_backing_direct;
 use crate::json_value::{self, Input, JsonError, JsonWork, Kind, Node, Scalar};
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::opaque_memory::{OpaqueReservation, OpaqueRetainedCharge};
+use crate::selected_copy::ByteViewOutputCharge;
 use crate::{
     AggregateStateAllocator, DataFailureReason, EvaluatedArgument, KernelEvaluationControl,
     KernelFailure, RowDataError, ScalarCallInput, SelectedValues,
@@ -118,6 +121,9 @@ pub(super) fn evaluate<'a>(
         DataType::Utf8 | DataType::Binary => {
             evaluate_bytes::<i32>(function, input, allocator, host, &mut work)
         }
+        DataType::Utf8View | DataType::BinaryView => {
+            evaluate_view(function, input, host, &mut work)
+        }
         _ => Err(invalid(
             "SQL JSON function has an unexpected result carrier",
         )),
@@ -152,11 +158,12 @@ pub(crate) fn assemble_bytes<'a, O: OffsetSizeTrait>(
     allocator: &HostAggregateAllocator,
     host: &Arc<dyn AggregateStateAllocator>,
     work: &mut EvaluationCheckpoints<'_>,
-    mut evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<Vec<u8>>, RowFailure>,
+    evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<Vec<u8>>, RowFailure>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     let offset_count = add(selection.len(), 1)?;
     let mut charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
     let mut journal_charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
+    let row_charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
     work.flush()?;
     let mut base =
         charge.reserve_operation(crate::scalar_output_resources::flat_arrow_output_peak(
@@ -166,14 +173,157 @@ pub(crate) fn assemble_bytes<'a, O: OffsetSizeTrait>(
     let mut offsets = reserve_vec::<O>(offset_count)?;
     let mut validity = BooleanBufferBuilder::new(selection.len());
     let mut payload = Vec::new();
-    let mut errors = Vec::new();
-    let mut diagnostic_bytes = 0usize;
     let mut null_count = 0;
     offsets.push(O::usize_as(0));
 
+    let errors = evaluate_rows(
+        selection,
+        inherited,
+        suppress_own_data,
+        &row_charge,
+        &mut journal_charge,
+        work,
+        evaluate,
+        |result, work| {
+            if let Some(bytes) = result {
+                if ty == &DataType::Utf8 {
+                    validate_output_utf8(&bytes, work)?;
+                }
+                let next = add(payload.len(), bytes.len())?;
+                O::from_usize(next).ok_or(KernelFailure::ResourceExhausted)?;
+                if next > payload.capacity() {
+                    let target = payload.capacity().checked_mul(2).unwrap_or(next).max(next);
+                    work.flush()?;
+                    let mut growth = charge.reserve_operation(target)?;
+                    payload
+                        .try_reserve_exact(target - payload.len())
+                        .map_err(|_| KernelFailure::ResourceExhausted)?;
+                    charge.reconcile_under_reservation(payload.capacity(), &mut growth)?;
+                }
+                for chunk in bytes.chunks(1024) {
+                    work.step()?;
+                    payload.extend_from_slice(chunk);
+                }
+                validity.append(true);
+            } else {
+                null_count += 1;
+                validity.append(false);
+            }
+            offsets.push(O::from_usize(payload.len()).ok_or(KernelFailure::ResourceExhausted)?);
+            Ok(())
+        },
+    )?;
+    work.flush()?;
+    // SAFETY: offsets begin at zero and each selected row appends a
+    // representable payload length. Lengths never decrease.
+    let offsets = unsafe { OffsetBuffer::new_unchecked(offsets.into()) };
+    let payload = Buffer::from(payload);
+    // SAFETY: the assembly increments null_count exactly when appending false.
+    let nulls = (null_count != 0)
+        .then(|| unsafe { NullBuffer::new_unchecked(validity.finish(), null_count) });
+    let output: ArrayRef = if ty == &DataType::Utf8 {
+        // SAFETY: each row starts at the previous checked payload extent,
+        // contains validated UTF-8, and appended one matching validity bit.
+        Arc::new(unsafe { GenericStringArray::<O>::new_unchecked(offsets, payload, nulls) })
+    } else {
+        // SAFETY: each row appends one checked extent and validity bit.
+        Arc::new(unsafe { GenericBinaryArray::<O>::new_unchecked(offsets, payload, nulls) })
+    };
+    let output = retain_result_backing_direct(output, charge, &mut base, allocator.clone(), work)?;
+    finish_rows(selection, ty, output.values, errors, &journal_charge, work)
+}
+
+fn finish_rows<'a>(
+    selection: crate::Selection<'a>,
+    ty: &DataType,
+    output: ArrayRef,
+    errors: Vec<RowDataError>,
+    journal_charge: &OpaqueRetainedCharge,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<SelectedValues<'a>, KernelFailure> {
+    let _compact_grant = if errors.len() != errors.capacity() {
+        Some(journal_charge.reserve_operation(size::<RowDataError>(errors.len())?)?)
+    } else {
+        None
+    };
+    SelectedValues::try_new_observed(selection, ty, output, errors.into_boxed_slice(), || {
+        work.step()
+    })
+}
+
+fn evaluate_view<'a>(
+    function: JsonFunction,
+    input: ScalarCallInput<'_, 'a>,
+    host: &Arc<dyn AggregateStateAllocator>,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<SelectedValues<'a>, KernelFailure> {
+    let ty = input.contract().result_type().data_type();
+    let layout = ByteLayout::from_data_type(ty)
+        .ok_or_else(|| invalid("SQL JSON function has an unexpected view result carrier"))?;
+    let output_charge = ByteViewOutputCharge::new(Some(host))?;
+    let row_charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
+    let mut journal_charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
+    let mut output = ValueBuilder::new(layout);
+    let mut grow = |layout| output_charge.grow(layout);
+    let errors = evaluate_rows(
+        input.selection(),
+        &[],
+        function.null_on_error(),
+        &row_charge,
+        &mut journal_charge,
+        work,
+        |ordinal, batch_row, row| evaluate_row(function, input, ordinal, batch_row, row),
+        |result, work| {
+            match result {
+                None => output.append_null(&mut grow, &mut |units| observe_view_work(work, units)),
+                Some(bytes) if layout.is_utf8() => {
+                    validate_output_utf8(&bytes, work)?;
+                    // SAFETY: the original controlled UTF-8 validator just
+                    // checked these immutable bytes.
+                    let value = unsafe { std::str::from_utf8_unchecked(&bytes) };
+                    output.append_str(value, &mut grow, &mut |units| {
+                        observe_view_work(work, units)
+                    })
+                }
+                Some(bytes) => output.append_bytes(&bytes, &mut grow, &mut |units| {
+                    observe_view_work(work, units)
+                }),
+            }
+            .map_err(view_write_failure)
+        },
+    )?;
+    let output = output_charge.finish(output, work)?;
+    finish_rows(input.selection(), ty, output, errors, &journal_charge, work)
+}
+
+fn validate_output_utf8(
+    bytes: &[u8],
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<(), KernelFailure> {
+    match json_value::validate_utf8(bytes, &mut || work.step()) {
+        Ok(()) => Ok(()),
+        Err(json_value::ObservedError::Control(cause)) => Err(cause),
+        Err(json_value::ObservedError::Value(_)) => {
+            Err(internal("SQL JSON renderer returned invalid UTF-8"))
+        }
+    }
+}
+
+fn evaluate_rows(
+    selection: crate::Selection<'_>,
+    inherited: &[RowDataError],
+    suppress_own_data: bool,
+    charge: &OpaqueRetainedCharge,
+    journal_charge: &mut OpaqueRetainedCharge,
+    work: &mut EvaluationCheckpoints<'_>,
+    mut evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<Vec<u8>>, RowFailure>,
+    mut append: impl FnMut(Option<Vec<u8>>, &mut EvaluationCheckpoints<'_>) -> Result<(), KernelFailure>,
+) -> Result<Vec<RowDataError>, KernelFailure> {
+    let mut errors = Vec::new();
+    let mut diagnostic_bytes = 0usize;
     let mut inherited = inherited.iter().peekable();
     for (ordinal, batch_row) in selection.iter().enumerate() {
-        let mut row = RowWork::new(work, &charge);
+        let mut row = RowWork::new(work, charge);
         row.step()?;
         let inherited_error = if inherited
             .peek()
@@ -240,73 +390,14 @@ pub(crate) fn assemble_bytes<'a, O: OffsetSizeTrait>(
             let stock = add(size::<RowDataError>(errors.capacity())?, diagnostic_bytes)?;
             journal_charge.reconcile_under_reservation(stock, &mut grant)?;
         }
-        let output_charge = row.output.take();
-        if let Some(bytes) = result {
-            if ty == &DataType::Utf8 {
-                match json_value::validate_utf8(&bytes, &mut || work.step()) {
-                    Ok(()) => {}
-                    Err(json_value::ObservedError::Control(cause)) => return Err(cause),
-                    Err(json_value::ObservedError::Value(_)) => {
-                        return Err(internal("SQL JSON renderer returned invalid UTF-8"));
-                    }
-                }
-            }
-            let next = add(payload.len(), bytes.len())?;
-            O::from_usize(next).ok_or(KernelFailure::ResourceExhausted)?;
-            if next > payload.capacity() {
-                let target = payload.capacity().checked_mul(2).unwrap_or(next).max(next);
-                work.flush()?;
-                let mut growth = charge.reserve_operation(target)?;
-                payload
-                    .try_reserve_exact(target - payload.len())
-                    .map_err(|_| KernelFailure::ResourceExhausted)?;
-                charge.reconcile_under_reservation(payload.capacity(), &mut growth)?;
-            }
-            for chunk in bytes.chunks(1024) {
-                work.step()?;
-                payload.extend_from_slice(chunk);
-            }
-            validity.append(true);
-        } else {
-            null_count += 1;
-            validity.append(false);
-        }
-        drop(output_charge);
-        offsets.push(O::from_usize(payload.len()).ok_or(KernelFailure::ResourceExhausted)?);
+        let _output_charge = row.output.take();
+        append(result, row.work)?;
     }
 
     if inherited.next().is_some() {
         return Err(invalid("SQL JSON row journal exceeds the selected input"));
     }
-    work.flush()?;
-    // SAFETY: offsets begin at zero and each selected row appends a
-    // representable payload length. Lengths never decrease.
-    let offsets = unsafe { OffsetBuffer::new_unchecked(offsets.into()) };
-    let payload = Buffer::from(payload);
-    // SAFETY: the assembly increments null_count exactly when appending false.
-    let nulls = (null_count != 0)
-        .then(|| unsafe { NullBuffer::new_unchecked(validity.finish(), null_count) });
-    let output: ArrayRef = if ty == &DataType::Utf8 {
-        // SAFETY: each row starts at the previous checked payload extent,
-        // contains validated UTF-8, and appended one matching validity bit.
-        Arc::new(unsafe { GenericStringArray::<O>::new_unchecked(offsets, payload, nulls) })
-    } else {
-        // SAFETY: each row appends one checked extent and validity bit.
-        Arc::new(unsafe { GenericBinaryArray::<O>::new_unchecked(offsets, payload, nulls) })
-    };
-    let output = retain_result_backing_direct(output, charge, &mut base, allocator.clone(), work)?;
-    let _compact_grant = if errors.len() != errors.capacity() {
-        Some(journal_charge.reserve_operation(size::<RowDataError>(errors.len())?)?)
-    } else {
-        None
-    };
-    SelectedValues::try_new_observed(
-        selection,
-        ty,
-        output.values,
-        errors.into_boxed_slice(),
-        || work.step(),
-    )
+    Ok(errors)
 }
 
 pub(crate) enum RowFailure {
@@ -377,7 +468,15 @@ impl<'a> RowArgument<'a> {
             .as_any()
             .downcast_ref::<StringArray>()
             .map(|array| array.value(self.row))
-            .ok_or_else(|| internal("SQL JSON text source lacks its declared Utf8 carrier").into())
+            .or_else(|| {
+                self.array()
+                    .as_any()
+                    .downcast_ref::<StringViewArray>()
+                    .map(|array| array.value(self.row))
+            })
+            .ok_or_else(|| {
+                internal("SQL JSON text source lacks its declared string carrier").into()
+            })
     }
 
     fn binary(self) -> Result<&'a [u8], RowFailure> {
@@ -385,6 +484,12 @@ impl<'a> RowArgument<'a> {
             .as_any()
             .downcast_ref::<BinaryArray>()
             .map(|array| array.value(self.row))
+            .or_else(|| {
+                self.array()
+                    .as_any()
+                    .downcast_ref::<BinaryViewArray>()
+                    .map(|array| array.value(self.row))
+            })
             .ok_or_else(|| {
                 internal("SQL JSON binary source lacks its declared VARBINARY carrier").into()
             })

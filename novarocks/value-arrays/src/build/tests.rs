@@ -1478,3 +1478,49 @@ fn view_table_structure_refusal_precedes_publication_and_keeps_original_sources(
         }
     }
 }
+
+#[test]
+fn global_view_backing_reports_only_mounted_owned_buffers() {
+    use crate::control::{global_growth, uncontrolled};
+
+    let source = StringArray::from(vec!["original shared string backing"]);
+    for with_null in [false, true] {
+        let mut builder = ValueBuilder::new(ByteLayout::Utf8View);
+        builder
+            .reserve_planned_observed(3, 32, 1, &mut global_growth, &mut uncontrolled)
+            .unwrap();
+        builder
+            .append_array_value(&source, 0, &mut global_growth, &mut uncontrolled)
+            .unwrap();
+        builder
+            .append_str(
+                "new independent string backing",
+                &mut global_growth,
+                &mut uncontrolled,
+            )
+            .unwrap();
+        if with_null {
+            builder
+                .append_null(&mut global_growth, &mut uncontrolled)
+                .unwrap();
+        }
+        let reported = builder
+            .owned_view_backing_bytes_observed(&mut uncontrolled)
+            .unwrap();
+        let published = builder.finish().unwrap().array;
+        let data = published.to_data();
+        let validity = data.nulls().map_or(0, |nulls| nulls.buffer().capacity());
+        let owned = data
+            .buffers()
+            .iter()
+            .filter(|buffer| buffer.as_ptr() != source.values().as_ptr())
+            .map(Buffer::capacity)
+            .sum::<usize>();
+        assert!(
+            data.buffers()
+                .iter()
+                .any(|buffer| buffer.as_ptr() == source.values().as_ptr())
+        );
+        assert_eq!(reported, owned + validity);
+    }
+}

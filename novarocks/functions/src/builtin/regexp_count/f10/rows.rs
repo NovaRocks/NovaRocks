@@ -142,7 +142,7 @@ impl RegexpSearch<'_, '_> {
         source: &str,
         replacement: &str,
         work: &mut EvaluationCheckpoints<'_>,
-        mut emit: impl FnMut(&[u8], &mut EvaluationCheckpoints<'_>) -> Result<(), KernelFailure>,
+        mut emit: impl FnMut(&str, &mut EvaluationCheckpoints<'_>) -> Result<(), KernelFailure>,
     ) -> Result<(), RegexpValueFailure> {
         let mut cursor = Some(0);
         let mut end = 0;
@@ -151,12 +151,12 @@ impl RegexpSearch<'_, '_> {
                 break;
             };
             let span = found.span();
-            emit(&source.as_bytes()[end..span.start], work)?;
-            found.replace_match(source.as_bytes(), replacement.as_bytes(), work, &mut emit)?;
+            emit(&source[end..span.start], work)?;
+            found.replace_match(source, replacement, work, &mut emit)?;
             end = span.end;
             cursor = found.next_start(source);
         }
-        emit(&source.as_bytes()[end..], work)?;
+        emit(&source[end..], work)?;
         Ok(())
     }
 }
@@ -178,31 +178,47 @@ fn offset_at(
 impl RegexpMatch<'_, '_> {
     fn replace_match(
         &self,
-        source: &[u8],
-        replacement: &[u8],
+        source: &str,
+        replacement: &str,
         work: &mut EvaluationCheckpoints<'_>,
-        emit: &mut impl FnMut(&[u8], &mut EvaluationCheckpoints<'_>) -> Result<(), KernelFailure>,
+        emit: &mut impl FnMut(&str, &mut EvaluationCheckpoints<'_>) -> Result<(), KernelFailure>,
     ) -> Result<(), RegexpValueFailure> {
         let mut cursor = 0;
-        while let Some(byte) = replacement.get(cursor).copied() {
+        while let Some(character) = replacement[cursor..].chars().next() {
             work.step()?;
-            cursor += 1;
-            match byte {
-                b'\\' => {
-                    let next = replacement.get(cursor).ok_or(RegexpValueFailure::Data(
-                        "trailing escape in regexp replacement",
-                    ))?;
+            match character {
+                '\\' => {
                     cursor += 1;
-                    emit(std::slice::from_ref(next), work)?;
+                    let next =
+                        replacement[cursor..]
+                            .chars()
+                            .next()
+                            .ok_or(RegexpValueFailure::Data(
+                                "trailing escape in regexp replacement",
+                            ))?;
+                    let end = cursor + next.len_utf8();
+                    for _ in 1..next.len_utf8() {
+                        work.step()?;
+                    }
+                    emit(&replacement[cursor..end], work)?;
+                    cursor = end;
                 }
-                b'$' => {
-                    let (group, end) = self.replacement_group(replacement, cursor, work)?;
+                '$' => {
+                    let (group, end) =
+                        self.replacement_group(replacement.as_bytes(), cursor + 1, work)?;
                     cursor = end;
                     if let Some(span) = self.capture(group) {
                         emit(&source[span], work)?;
                     }
                 }
-                _ => emit(std::slice::from_ref(&byte), work)?,
+                _ => {
+                    let end = cursor + character.len_utf8();
+                    for _ in 1..character.len_utf8() {
+                        work.step()?;
+                    }
+                    emit(&replacement[cursor..end], work)?;
+                    cursor = end;
+                }
             }
         }
         Ok(())

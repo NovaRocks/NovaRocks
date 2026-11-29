@@ -950,13 +950,13 @@ impl InputEncodingPolicy for CompiledProjectProcessor {
         &self,
         occurrence: crate::exec::pipeline::operator::EncodedValueOccurrence<'_>,
     ) -> bool {
-        let Some(pairs) = &self.final_identity_slots else {
+        if !checked_string_dictionary_carrier(occurrence.carrier) {
             return false;
-        };
-        let installed = matches!(occurrence.carrier, arrow::datatypes::DataType::Dictionary(key, value)
-            if key.as_ref() == &arrow::datatypes::DataType::Int32
-                && matches!(value.as_ref(), arrow::datatypes::DataType::Utf8 | arrow::datatypes::DataType::LargeUtf8));
-        installed && pairs.iter().any(|(source, _)| *source == occurrence.slot)
+        }
+        match &self.final_identity_slots {
+            Some(pairs) => pairs.iter().any(|(source, _)| *source == occurrence.slot),
+            None => occurrence.path.is_empty(),
+        }
     }
 }
 impl TransformKernel for CompiledProjectProcessor {
@@ -1233,7 +1233,21 @@ impl OperatorLifecycle for CompiledFilterProcessor {
         &self.name
     }
 }
-impl crate::exec::pipeline::operator::InputEncodingPolicy for CompiledFilterProcessor {}
+impl crate::exec::pipeline::operator::InputEncodingPolicy for CompiledFilterProcessor {
+    fn retains_encoded_path(
+        &self,
+        occurrence: crate::exec::pipeline::operator::EncodedValueOccurrence<'_>,
+    ) -> bool {
+        occurrence.path.is_empty() && checked_string_dictionary_carrier(occurrence.carrier)
+    }
+}
+
+fn checked_string_dictionary_carrier(carrier: &arrow::datatypes::DataType) -> bool {
+    use arrow::datatypes::DataType;
+    matches!(carrier, DataType::Dictionary(key, value)
+        if key.as_ref() == &DataType::Int32
+            && matches!(value.as_ref(), DataType::Utf8 | DataType::LargeUtf8))
+}
 impl crate::exec::pipeline::shape::TransformKernel for CompiledFilterProcessor {
     fn end_input(
         &mut self,

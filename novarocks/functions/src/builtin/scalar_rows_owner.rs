@@ -302,15 +302,24 @@ impl PreparedScalarKernel for PreparedScalarRows {
     fn instance_retained_upper_bound(&self) -> usize {
         match self.operation {
             Operation::Uuid => std::mem::size_of::<super::uuid_owner::Instance>(),
+            Operation::SplitToMap => std::mem::size_of::<super::split_to_map::Instance>(),
             _ => std::mem::size_of::<ScalarRowsInstance>(),
         }
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        if self.operation == Operation::Uuid {
-            return Ok(Box::new(super::uuid_owner::Instance::default()));
-        }
-        Ok(Box::new(ScalarRowsInstance(self.operation)))
+        self.create_instance_with_allocator(None)
+    }
+
+    fn create_instance_with_allocator(
+        &self,
+        allocator: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        Ok(match self.operation {
+            Operation::Uuid => Box::new(super::uuid_owner::Instance::default()),
+            Operation::SplitToMap => Box::new(super::split_to_map::Instance(allocator)),
+            _ => Box::new(ScalarRowsInstance(self.operation)),
+        })
     }
 }
 
@@ -332,8 +341,9 @@ impl ScalarKernelInstance for ScalarRowsInstance {
             }
             Operation::Bar => TrinoSynopse::Bar.evaluate(input, control),
             Operation::Bucket => TrinoSynopse::WidthBucket.evaluate(input, control),
-            Operation::SplitToMap => super::split_to_map::evaluate(input, control),
-            Operation::Uuid => Err(invalid("scalar row operation does not match its instance")),
+            Operation::SplitToMap | Operation::Uuid => {
+                Err(invalid("scalar row operation does not match its instance"))
+            }
         }
     }
 
@@ -445,4 +455,122 @@ impl ScalarRowsOwner {
         work.finish().map_err(compile_failure)?;
         result
     }
+}
+
+#[cfg(test)]
+#[test]
+fn split_to_map_view_publishes_exact_children_and_selected_row_errors() {
+    use crate::builtin::array_invocation_test_support::Control;
+    use crate::{
+        EvaluatedArgument, FunctionArgument, FunctionValueType, ScalarEvaluationInstance,
+        ScopedExpressionEffects, Selection, specialize_scalar,
+    };
+    use arrow_array::{Array, ArrayRef, MapArray, StringViewArray};
+    use novarocks_type_contract::{
+        DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId, ExpressionEffectContext,
+        ExpressionUseId, SemanticParameters,
+    };
+
+    let (_, signatures) = super::registry::builtin_scalar_declarations()
+        .into_iter()
+        .find(|(name, _)| name == "split_to_map")
+        .unwrap();
+    let (declaration, resolver) = super::catalogue::scalar_definition_parts(
+        "split_to_map",
+        &signatures,
+        FunctionKind::Scalar,
+    )
+    .unwrap();
+    let owner = ScalarRowsOwner::new("split_to_map", declaration, resolver).unwrap();
+    let arguments = std::array::from_fn::<_, 3, _>(|_| FunctionArgument::Value {
+        value_type: FunctionValueType::new(DataType::Utf8View, true),
+        constant: None,
+    });
+    let request = FunctionBindingRequest {
+        arguments: &arguments,
+        logical_argument_count: arguments.len(),
+        expected_result_type: None,
+    };
+    let compile = crate::binding_test_control();
+    let selected = Arc::new(owner.resolve(request, compile).unwrap());
+    let context = ExpressionEffectContext {
+        use_id: ExpressionUseId::new(41),
+        region: EvaluationRegionId::new(7),
+        demand: EvaluationDemand::Value,
+    };
+    let uses = [42, 43, 44].map(|id| Some(ExpressionUseId::new(id)));
+    let parameters = SemanticParameters::try_new([]).unwrap();
+    let prepared = specialize_scalar(
+        &owner,
+        CallEffectInput {
+            context: context.into(),
+            argument_uses: crate::CallArgumentUses::SelectedChannels(&uses),
+            function_id: owner.declaration.function_id(),
+            kind: FunctionKind::Scalar,
+            selected: &selected,
+            request,
+            environment: &[],
+            parameters: &parameters,
+            decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+            proof_scope: CallProofScope::Unconditional,
+        },
+        selected.clone(),
+        ScopedExpressionEffects::pure_value(context),
+        compile,
+    )
+    .unwrap()
+    .into_prepared();
+    let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
+    let text: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("long selected key=;b=long selected value"),
+        Some("ignored malformed"),
+        Some(""),
+        None,
+        Some("k=v;k=w"),
+    ]));
+    let entry: ArrayRef = Arc::new(StringViewArray::from(vec![Some(";"); 5]));
+    let pair: ArrayRef = Arc::new(StringViewArray::from(vec![Some("="); 5]));
+    let args = [
+        EvaluatedArgument::Column(&text),
+        EvaluatedArgument::Column(&entry),
+        EvaluatedArgument::Column(&pair),
+    ];
+    let result = kernel
+        .evaluate(
+            Selection::try_sparse(5, &[0, 2, 3, 4]).unwrap(),
+            &args,
+            &Control::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        result
+            .errors()
+            .iter()
+            .map(|error| error.selected_ordinal())
+            .collect::<Vec<_>>(),
+        vec![3]
+    );
+    let map = result.values().as_any().downcast_ref::<MapArray>().unwrap();
+    assert_eq!(map.value_offsets(), &[0, 2, 2, 2, 2]);
+    assert!(map.is_valid(1));
+    assert!(map.is_null(2));
+    assert!(map.is_null(3));
+    let keys = map
+        .keys()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    let values = map
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(
+        keys.iter().collect::<Vec<_>>(),
+        vec![Some("long selected key"), Some("b")]
+    );
+    assert_eq!(
+        values.iter().collect::<Vec<_>>(),
+        vec![Some(""), Some("long selected value")]
+    );
 }

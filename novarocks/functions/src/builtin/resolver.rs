@@ -610,9 +610,14 @@ fn value_signature_decision_with_creation<'a, H>(
         BindMode::Strict
     };
     let mut bindings = Bindings::default();
+    if let Some(expected) = arguments.expected() {
+        work.step()?;
+        bindings.observe_ordinary_view(expected);
+    }
     for (index, actual) in arguments.iter().enumerate() {
         work.step()?;
         work.flush()?;
+        bindings.observe_ordinary_view(actual);
         let spec = signature_spec_at(signature, index);
         if allow_coercion
             && index == 1

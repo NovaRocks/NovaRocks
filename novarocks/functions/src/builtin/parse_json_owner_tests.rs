@@ -83,8 +83,17 @@ fn prepare_operation(
     uses: &[Option<ExpressionUseId>],
     control: &dyn PureCompileControl,
 ) -> Result<Arc<dyn PreparedScalarKernel>, FunctionSpecializationFailure> {
+    prepare_operation_with_result(operation, request(args), uses, control)
+}
+
+fn prepare_operation_with_result(
+    operation: JsonFunction,
+    request: FunctionBindingRequest<'_>,
+    uses: &[Option<ExpressionUseId>],
+    control: &dyn PureCompileControl,
+) -> Result<Arc<dyn PreparedScalarKernel>, FunctionSpecializationFailure> {
     let owner = owner(operation);
-    let selected = Arc::new(owner.resolve(request(args), control)?);
+    let selected = Arc::new(owner.resolve(request, control)?);
     let parameters = SemanticParameters::try_new([]).unwrap();
     specialize_scalar(
         &owner,
@@ -94,7 +103,7 @@ fn prepare_operation(
             function_id: owner.declaration.function_id(),
             kind: FunctionKind::Scalar,
             selected: &selected,
-            request: request(args),
+            request,
             environment: &[],
             parameters: &parameters,
             decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
@@ -621,4 +630,119 @@ fn json_serialization_input_error_is_row_scoped_and_can_return_sql_null() {
         drop(kernel);
         empty(&host);
     }
+}
+
+#[test]
+fn sql_json_accepts_plain_views_and_formats_into_exact_view_carriers() {
+    use super::super::json_sql::JsonEncoding;
+    use arrow_array::{BinaryViewArray, StringViewArray};
+
+    let host = Arc::new(Host::default());
+    let view: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some(r#"{"text":"long unicode 你好"}"#),
+        Some("{]"),
+        None,
+    ]));
+    let mut parse = selected_operation(
+        JsonFunction::Parse,
+        vec![FunctionValueType::new(DataType::Utf8View, true)],
+        &host,
+    );
+    let args = [EvaluatedArgument::Column(&view)];
+    let parsed = parse
+        .evaluate(Selection::all(3), &args, &Control::default())
+        .unwrap();
+    assert_eq!(parsed.values().data_type(), &DataType::LargeBinary);
+    assert_eq!(parsed.errors().len(), 1);
+    assert_eq!(parsed.errors()[0].selected_ordinal(), 1);
+    assert_eq!(
+        texts(parsed.values()),
+        vec![Some(r#"{"text":"long unicode 你好"}"#.into()), None, None]
+    );
+
+    let raw: ArrayRef = Arc::new(BinaryViewArray::from(vec![
+        Some(br#""long binary input""#.as_slice()),
+        None,
+    ]));
+    let mut reader = selected_operation(
+        JsonFunction::ReadBinary {
+            encoding: JsonEncoding::Utf8,
+            null_on_error: false,
+        },
+        vec![FunctionValueType::new(DataType::BinaryView, true)],
+        &host,
+    );
+    let args = [EvaluatedArgument::Column(&raw)];
+    let read = reader
+        .evaluate(Selection::all(2), &args, &Control::default())
+        .unwrap();
+    assert_eq!(read.values().data_type(), &DataType::LargeBinary);
+    assert_eq!(
+        texts(read.values()),
+        vec![Some(r#""long binary input""#.into()), None]
+    );
+
+    let input = json_strings(&[Some(r#"{"text":"long unicode 你好"}"#), None]);
+    let arg_types = [FunctionArgument::Value {
+        value_type: FunctionValueType::try_with_logical_type(
+            DataType::LargeBinary,
+            true,
+            novarocks_type_contract::ValueLogicalType::Json,
+        )
+        .unwrap(),
+        constant: None,
+    }];
+    for (op, ty) in [
+        (JsonFunction::Format, DataType::Utf8View),
+        (
+            JsonFunction::SerializeBinary(JsonEncoding::Utf8),
+            DataType::BinaryView,
+        ),
+    ] {
+        let target = FunctionValueType::new(ty.clone(), true);
+        let request = FunctionBindingRequest {
+            expected_result_type: Some(&target),
+            ..request(&arg_types)
+        };
+        let prepared = prepare_operation_with_result(
+            op,
+            request,
+            &[Some(ExpressionUseId::new(42))],
+            crate::binding_test_control(),
+        )
+        .unwrap();
+        let mut output = ScalarEvaluationInstance::instantiate_with_allocator(
+            prepared,
+            Some(host.clone() as Arc<dyn AggregateStateAllocator>),
+        )
+        .unwrap();
+        let args = [EvaluatedArgument::Column(&input)];
+        let result = output
+            .evaluate(Selection::all(2), &args, &Control::default())
+            .unwrap();
+        assert!(result.errors().is_empty());
+        assert_eq!(result.values().data_type(), &ty);
+        let expected = r#"{"text":"long unicode 你好"}"#;
+        if let Some(string) = result.values().as_any().downcast_ref::<StringViewArray>() {
+            assert_eq!(
+                string.iter().collect::<Vec<_>>(),
+                vec![Some(expected), None]
+            );
+        } else {
+            let binary = result
+                .values()
+                .as_any()
+                .downcast_ref::<BinaryViewArray>()
+                .unwrap();
+            assert_eq!(
+                binary.iter().collect::<Vec<_>>(),
+                vec![Some(expected.as_bytes()), None]
+            );
+        }
+    }
+    drop(read);
+    drop(reader);
+    drop(parsed);
+    drop(parse);
+    empty(&host);
 }

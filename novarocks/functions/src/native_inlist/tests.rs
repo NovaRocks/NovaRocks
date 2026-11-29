@@ -77,6 +77,68 @@ fn group_reduction_uses_ieee_equality_and_preserves_unknowns() {
     );
 }
 #[test]
+fn group_membership_compares_contents_of_ordinary_view_bytes() {
+    use super::MembershipEquality;
+    use crate::EvaluatedArgument;
+    use arrow_array::{BinaryViewArray, StringViewArray};
+    use novarocks_type_contract::FunctionValueType;
+
+    let source = [Some("equal non-inline text"), Some("different text"), None];
+    let candidate = [source[0], Some("other byte content"), Some("ignored")];
+    let cases = [
+        (
+            DataType::Utf8View,
+            Arc::new(StringViewArray::from(source.to_vec())) as ArrayRef,
+            Arc::new(StringViewArray::from(candidate.to_vec())) as ArrayRef,
+        ),
+        (
+            DataType::BinaryView,
+            Arc::new(BinaryViewArray::from(
+                source.map(|s| s.map(str::as_bytes)).to_vec(),
+            )) as ArrayRef,
+            Arc::new(BinaryViewArray::from(
+                candidate.map(|s| s.map(str::as_bytes)).to_vec(),
+            )) as ArrayRef,
+        ),
+    ];
+    let control = Control {
+        trace: Mutex::new(Vec::new()),
+        fail: None,
+    };
+    for (layout, left, right) in cases {
+        let ty = FunctionValueType::new(layout, true);
+        let MembershipEquality::Comparison(equality) =
+            MembershipEquality::prepare_group(&ty, &ty, crate::binding_test_control()).unwrap()
+        else {
+            panic!("ordinary view equality must borrow its selected rows");
+        };
+        let mut state = InRows::begin_in_observed(3, None, &mut accept).unwrap();
+        for row in 0..3 {
+            let result = equality
+                .compare_rows(
+                    EvaluatedArgument::Column(&left),
+                    row,
+                    row,
+                    EvaluatedArgument::Column(&right),
+                    row,
+                    row,
+                    &control,
+                )
+                .unwrap();
+            state.record_equality(row, result).unwrap();
+        }
+        assert_eq!(
+            values(
+                &state
+                    .finish_group_observed(false, &[], &mut accept)
+                    .unwrap()
+            ),
+            vec![Some(true), Some(false), None],
+        );
+    }
+}
+
+#[test]
 fn membership_match_dominates_candidate_null_and_preserves_probe_null() {
     let mut state = InRows::begin_in_observed(3, None, &mut accept).unwrap();
     state.record_equality(2, None).unwrap();

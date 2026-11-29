@@ -17,7 +17,7 @@
 
 //! Ordered arguments and original-row attribution for F10.
 use super::*;
-use arrow::array::{Int32Array, Int64Array, StringArray};
+use arrow::array::{Int32Array, Int64Array, StringArray, StringViewArray};
 use novarocks_functions::{PreparedRegexp, RegexpArgument, ScalarInvocationActivation};
 
 pub(super) use novarocks_type_contract::ORDERED_REGEXP_PATTERN_ORDINAL as PATTERN_ORDINAL;
@@ -76,11 +76,18 @@ impl OwnedValue {
 }
 
 fn text(array: &ArrayRef, row: usize) -> Result<&str, KernelFailure> {
-    array
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .map(|values| values.value(row))
-        .ok_or_else(|| invalid("ordered regexp text argument differs from its checked carrier"))
+    match array.data_type() {
+        DataType::Utf8 => array
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .map(|values| values.value(row)),
+        DataType::Utf8View => array
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .map(|values| values.value(row)),
+        _ => None,
+    }
+    .ok_or_else(|| invalid("ordered regexp text argument differs from its checked carrier"))
 }
 
 fn operand(array: &ArrayRef, row: usize) -> Result<RegexpArgument<'_>, KernelFailure> {
@@ -93,7 +100,7 @@ fn operand(array: &ArrayRef, row: usize) -> Result<RegexpArgument<'_>, KernelFai
             .as_any()
             .downcast_ref::<Int64Array>()
             .map(|values| RegexpArgument::Bigint(values.value(row))),
-        DataType::Utf8 => return text(array, row).map(RegexpArgument::Text),
+        DataType::Utf8 | DataType::Utf8View => return text(array, row).map(RegexpArgument::Text),
         _ => None,
     }
     .ok_or_else(|| invalid("ordered regexp late argument differs from its checked carrier"))

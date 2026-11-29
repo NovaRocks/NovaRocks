@@ -793,3 +793,51 @@ fn string_reverse_shared_all_actual_callbacks_preserve_seven_causes_and_failed_l
         }
     }
 }
+
+#[test]
+fn string_reverse_uses_exact_string_and_binary_view_results() {
+    use arrow_array::{BinaryViewArray, StringViewArray};
+
+    let text: ArrayRef = Arc::new(StringViewArray::from(vec![Some("é中👩‍💻"), None, Some("a")]));
+    let binary: ArrayRef = Arc::new(BinaryViewArray::from(vec![
+        Some(b"0123456789abcdef\0\xff".as_slice()),
+        None,
+        Some(b"a".as_slice()),
+    ]));
+    for input in [text, binary] {
+        let ty = FunctionValueType::new(input.data_type().clone(), true);
+        let prepared =
+            prepared_for_test_with_policy("reverse", &ty, DecimalOverflowPolicy::OutputNull)
+                .unwrap();
+        assert_eq!(
+            prepared.contract().result_type().data_type(),
+            input.data_type()
+        );
+        let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
+        let args = [EvaluatedArgument::Column(&input)];
+        let result = kernel
+            .evaluate(Selection::all(3), &args, &Control::default())
+            .unwrap();
+        assert!(result.errors().is_empty());
+        if let Some(output) = result.values().as_any().downcast_ref::<StringViewArray>() {
+            assert_eq!(
+                output.iter().collect::<Vec<_>>(),
+                vec![Some("💻‍👩中é"), None, Some("a")]
+            );
+        } else {
+            let output = result
+                .values()
+                .as_any()
+                .downcast_ref::<BinaryViewArray>()
+                .unwrap();
+            assert_eq!(
+                output.iter().collect::<Vec<_>>(),
+                vec![
+                    Some(b"\xff\0fedcba9876543210".as_slice()),
+                    None,
+                    Some(b"a".as_slice())
+                ]
+            );
+        }
+    }
+}

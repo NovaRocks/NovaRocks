@@ -124,6 +124,7 @@ pub fn supports_typed_string(name: &str) -> bool {
 pub(super) fn type_literal(
     context: &super::TypingContext<'_>,
     literal: LiteralSyntax<'_>,
+    ordinary_execution: bool,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<LiteralEmission, TypingError> {
     work.step()?;
@@ -150,13 +151,22 @@ pub(super) fn type_literal(
             )
         }
         LiteralSyntax::String(value) => {
-            return string_literal(context, value, work).map(LiteralEmission::Direct);
+            return string_literal(context, value, ordinary_execution, work)
+                .map(LiteralEmission::Direct);
         }
-        LiteralSyntax::Binary(value) => (
-            LiteralValue::Binary(value.to_vec()),
-            DataType::Binary,
-            false,
-        ),
+        LiteralSyntax::Binary(value) => {
+            let ty = literal_storage(
+                FunctionValueType::new(DataType::Binary, false),
+                ordinary_execution,
+            )?;
+            return TypedLiteral::checked(
+                LiteralValue::Binary(value.to_vec()),
+                ty,
+                context.constant_policy,
+                work,
+            )
+            .map(LiteralEmission::Direct);
+        }
         LiteralSyntax::TypedString { name, value } => {
             let is_time = name.eq_ignore_ascii_case("time");
             if is_time || name.eq_ignore_ascii_case("timestamp") {
@@ -270,7 +280,7 @@ pub(super) fn type_literal(
                 )
                 .map(LiteralEmission::Direct);
             }
-            let input = string_literal(context, value, work)?;
+            let input = string_literal(context, value, ordinary_execution, work)?;
             let conversion = super::type_cast(
                 context,
                 &input.value_type,
@@ -325,6 +335,7 @@ fn temporal_constant(
 fn string_literal(
     context: &super::TypingContext<'_>,
     text: &str,
+    ordinary_execution: bool,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<TypedLiteral, TypingError> {
     use novarocks_type_contract::{
@@ -346,13 +357,30 @@ fn string_literal(
         .map_err(novarocks_type_contract::ValueTypeError::from)?;
     let layout = ValueLayout::try_from_normalized_arrow(DataType::Utf8, storage)
         .map_err(novarocks_type_contract::ValueTypeError::from)?;
-    let ty = FunctionValueType::try_from_value(ty, layout)?;
+    let ty = literal_storage(
+        FunctionValueType::try_from_value(ty, layout)?,
+        ordinary_execution,
+    )?;
     TypedLiteral::checked(
         LiteralValue::String(text.to_owned()),
         ty,
         context.constant_policy,
         work,
     )
+}
+
+fn literal_storage(
+    original: FunctionValueType,
+    ordinary_execution: bool,
+) -> Result<FunctionValueType, TypingError> {
+    if !ordinary_execution {
+        return Ok(original);
+    }
+    let binding = original
+        .typed_binding()
+        .with_ordinary_execution_layout(novarocks_type_contract::ValueTypeStorageLifetime::pure())
+        .map_err(novarocks_type_contract::ValueTypeError::from)?;
+    Ok(FunctionValueType::try_from_typed_binding(binding)?)
 }
 
 fn infer_decimal_literal_type(s: &str) -> Result<DataType, TypingError> {
@@ -456,6 +484,7 @@ mod tests {
                 name: "JSON",
                 value: &content,
             },
+            false,
             &mut compile,
         )
         .unwrap() else {

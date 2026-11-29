@@ -199,6 +199,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
     pub(super) fn character(
         &mut self,
         character: CharacterType,
+        carrier: DataType,
         nullable: bool,
     ) -> Result<FunctionValueType, Failure<E>> {
         let storage = self.storage();
@@ -208,8 +209,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
             storage.clone(),
             self.observer(),
         )?;
-        let layout =
-            ValueLayout::try_new_with_construction(&DataType::Utf8, storage, self.observer())?;
+        let layout = ValueLayout::try_new_with_construction(&carrier, storage, self.observer())?;
         Ok(FunctionValueType::try_from_value(value, layout)?)
     }
     pub(super) fn nullable(

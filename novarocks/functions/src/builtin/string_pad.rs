@@ -30,6 +30,11 @@ use arrow_array::{Array, ArrayRef, BinaryArray, Int64Array, StringArray};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
 use novarocks_type_contract::{FunctionIntrinsicRowError, ValueKind, ValueLogicalType};
+use novarocks_value_arrays::{
+    ByteLayout, ValueFailure,
+    access::ByteSource,
+    build::{ValueBuilder, WriteFailure},
+};
 use std::{alloc::Layout, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,8 +115,12 @@ impl CyclicCharacters for BorrowedCycle<'_> {
 }
 /// Inline storage projection: no per-row String, Vec<char>, or scratch grant.
 /// The shared original program alone selects prefix, fill count, side, and caps.
+type PadWriter<'a, 'control> =
+    dyn FnMut(&[u8], &mut EvaluationCheckpoints<'control>) -> Result<(), KernelFailure> + 'a;
+
 struct CompactPadProjection<'a, 'control> {
     bytes: Option<&'a mut Vec<u8>>,
+    writer: Option<&'a mut PadWriter<'a, 'control>>,
     total: usize,
     extent: usize,
     char_width: Option<usize>,
@@ -119,23 +128,37 @@ struct CompactPadProjection<'a, 'control> {
     work: &'a mut EvaluationCheckpoints<'control>,
 }
 impl CompactPadProjection<'_, '_> {
-    fn push(&mut self, byte: u8) -> Result<(), KernelFailure> {
-        self.extent = self
-            .extent
-            .checked_add(1)
-            .ok_or(KernelFailure::ResourceExhausted)?;
-        if let Some(bytes) = &mut self.bytes {
-            if bytes.len() >= self.total {
+    fn write_fragment(&mut self, fragment: &[u8]) -> Result<(), KernelFailure> {
+        if let Some(writer) = &mut self.writer {
+            self.extent = self
+                .extent
+                .checked_add(fragment.len())
+                .ok_or(KernelFailure::ResourceExhausted)?;
+            if self.extent > self.total {
                 return Err(internal("lpad/rpad exceeded its measured output extent"));
             }
-            bytes.push(byte);
+            return writer(fragment, self.work);
         }
-        self.work.step()
+        for byte in fragment {
+            self.extent = self
+                .extent
+                .checked_add(1)
+                .ok_or(KernelFailure::ResourceExhausted)?;
+            if let Some(bytes) = &mut self.bytes {
+                if bytes.len() >= self.total {
+                    return Err(internal("lpad/rpad exceeded its measured output extent"));
+                }
+                bytes.push(*byte);
+            }
+            self.work.step()?;
+        }
+        Ok(())
+    }
+    fn push(&mut self, byte: u8) -> Result<(), KernelFailure> {
+        self.write_fragment(std::slice::from_ref(&byte))
     }
     fn copy(&mut self, source: &str) -> Result<(), KernelFailure> {
-        for byte in source.bytes() {
-            self.push(byte)?;
-        }
+        self.write_fragment(source.as_bytes())?;
         for _ in 0..self.source_spaces {
             self.push(b' ')?;
         }
@@ -191,10 +214,7 @@ impl<'source> PadProjection<'source> for CompactPadProjection<'_, '_> {
     }
     fn push_fill(&mut self, _fill: &mut (), ch: char) -> Result<(), KernelFailure> {
         let mut utf8 = [0u8; 4];
-        for byte in ch.encode_utf8(&mut utf8).bytes() {
-            self.push(byte)?;
-        }
-        Ok(())
+        self.write_fragment(ch.encode_utf8(&mut utf8).as_bytes())
     }
     fn compose_left(&mut self, _fill: (), source: &str) -> Result<usize, KernelFailure> {
         self.copy(source)?;
@@ -258,7 +278,10 @@ pub(super) fn check_argument(
 }
 pub(super) fn check_result(target: &crate::FunctionValueType) -> Result<(), StaticProfileFailure> {
     if target.logical_type() != ValueLogicalType::Physical
-        || !matches!(target.data_type(), DataType::Utf8 | DataType::Binary)
+        || !matches!(
+            target.data_type(),
+            DataType::Utf8 | DataType::Utf8View | DataType::Binary | DataType::BinaryView
+        )
         || !target.nullable()
     {
         return Err(StaticProfileFailure::Result);
@@ -366,6 +389,7 @@ type SelectedPadRow<'a> = Result<Option<(PadRow<'a>, i64)>, &'static str>;
 pub(super) fn evaluate_string_pad<'a>(
     op: StringPadOp,
     input: ScalarCallInput<'_, 'a>,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
     control: &dyn KernelEvaluationControl,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     control.checkpoint(0)?;
@@ -384,21 +408,19 @@ pub(super) fn evaluate_string_pad<'a>(
         let trino = input.contract().effects().own_row_error == FunctionIntrinsicRowError::MayRaise;
         let char_width = check_character_profile(op, types, target, trino)
             .map_err(|error| invalid(error.message()))?;
-        let binary = target.data_type() == &DataType::Binary;
+        let layout = ByteLayout::from_data_type(target.data_type())
+            .ok_or_else(|| internal("lpad/rpad binding lacks its exact byte layout"))?;
+        let binary = !layout.is_utf8();
         let lengths = arguments[1]
             .array()
             .as_any()
             .downcast_ref::<Int64Array>()
             .ok_or_else(|| internal("lpad/rpad selected length is not Int64"))?;
-        let source = arguments[0].array().as_any();
-        let fill = arguments[2].array().as_any();
-        let texts = source
-            .downcast_ref::<StringArray>()
-            .zip(fill.downcast_ref::<StringArray>());
-        let binaries = source
-            .downcast_ref::<BinaryArray>()
-            .zip(fill.downcast_ref::<BinaryArray>());
-        if (binary && (!trino || binaries.is_none())) || (!binary && texts.is_none()) {
+        let source = ByteSource::parse(arguments[0].array(), layout, None)
+            .map_err(KernelFailure::from_domain)?;
+        let fill = ByteSource::parse(arguments[2].array(), layout, None)
+            .map_err(KernelFailure::from_domain)?;
+        if binary && !trino {
             return Err(internal(
                 "lpad/rpad selected carriers differ from their checked types",
             ));
@@ -410,6 +432,7 @@ pub(super) fn evaluate_string_pad<'a>(
          -> Result<SelectedPadRow<'_>, KernelFailure> {
             let mut rows = [0usize; 3];
             let mut is_null = false;
+            let mut selected_bytes = [None; 2];
             for (index, argument) in arguments.iter().enumerate() {
                 let row = argument.value_row(ordinal, batch_row);
                 rows[index] = row;
@@ -417,7 +440,19 @@ pub(super) fn evaluate_string_pad<'a>(
                 if row >= argument.array().len() {
                     return Err(internal("lpad/rpad selected argument row is out of bounds"));
                 }
-                if argument.array().is_null(row) {
+                let missing = match index {
+                    0 => {
+                        selected_bytes[0] =
+                            source.value(row).map_err(KernelFailure::from_domain)?;
+                        selected_bytes[0].is_none()
+                    }
+                    2 => {
+                        selected_bytes[1] = fill.value(row).map_err(KernelFailure::from_domain)?;
+                        selected_bytes[1].is_none()
+                    }
+                    _ => argument.array().is_null(row),
+                };
+                if missing {
                     let FunctionArgumentType::Value(ty) = &types[index] else {
                         return Err(invalid("lpad/rpad requires value arguments"));
                     };
@@ -433,19 +468,19 @@ pub(super) fn evaluate_string_pad<'a>(
                 return Ok(Ok(None));
             }
             let length = lengths.value(rows[1]);
-            let row = if let Some((strings, pads)) = texts {
+            let [Some(source), Some(fill)] = selected_bytes else {
+                return Err(internal(
+                    "lpad/rpad did not prepare its non-NULL byte arguments",
+                ));
+            };
+            let row = if binary {
+                PadRow::Binary { source, fill }
+            } else {
                 PadRow::Text {
-                    source: strings.value(rows[0]),
-                    fill: pads.value(rows[2]),
+                    source: checked_text(source)?,
+                    fill: checked_text(fill)?,
                     char_width,
                 }
-            } else if let Some((binaries, pads)) = binaries {
-                PadRow::Binary {
-                    source: binaries.value(rows[0]),
-                    fill: pads.value(rows[2]),
-                }
-            } else {
-                return Err(internal("lpad/rpad did not prepare a value carrier"));
             };
             if trino {
                 if !(0..=i64::from(i32::MAX)).contains(&length) {
@@ -458,6 +493,9 @@ pub(super) fn evaluate_string_pad<'a>(
             Ok(Ok(Some((row, length))))
         };
         let selection = input.selection();
+        if layout.is_view() {
+            return render_views(input, layout, left, trino, host, selected_plan, &mut work);
+        }
         output_capacity(selection.len(), 0)?;
         let mut total = 0usize;
         for (ordinal, batch_row) in selection.iter().enumerate() {
@@ -468,6 +506,7 @@ pub(super) fn evaluate_string_pad<'a>(
                     trino,
                     CompactPadProjection {
                         bytes: None,
+                        writer: None,
                         total: 0,
                         extent: 0,
                         char_width: None,
@@ -515,6 +554,7 @@ pub(super) fn evaluate_string_pad<'a>(
                         trino,
                         CompactPadProjection {
                             bytes: None,
+                            writer: None,
                             total: 0,
                             extent: 0,
                             char_width: None,
@@ -536,6 +576,7 @@ pub(super) fn evaluate_string_pad<'a>(
                         trino,
                         CompactPadProjection {
                             bytes: Some(&mut bytes),
+                            writer: None,
                             total,
                             extent: 0,
                             char_width: None,
@@ -582,6 +623,115 @@ pub(super) fn evaluate_string_pad<'a>(
     }
     work.finish()?;
     result
+}
+
+fn checked_text(value: &[u8]) -> Result<&str, KernelFailure> {
+    std::str::from_utf8(value).map_err(|_| internal("lpad/rpad requires admitted UTF-8"))
+}
+
+fn render_views<'a, 'control>(
+    input: ScalarCallInput<'_, 'a>,
+    layout: ByteLayout,
+    left: bool,
+    trino: bool,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
+    selected_plan: impl Fn(
+        usize,
+        usize,
+        &mut EvaluationCheckpoints<'control>,
+    ) -> Result<SelectedPadRow<'a>, KernelFailure>,
+    work: &mut EvaluationCheckpoints<'control>,
+) -> Result<SelectedValues<'a>, KernelFailure> {
+    use crate::selected_copy::{ByteViewOutputCharge, observe_byte_view_work};
+    let write_failure = |error| match error {
+        WriteFailure::Full => KernelFailure::ResourceExhausted,
+        WriteFailure::Failure(ValueFailure::Caller(cause)) => cause,
+        WriteFailure::Failure(ValueFailure::Value(cause)) => KernelFailure::from_domain(cause),
+    };
+    let selection = input.selection();
+    let charge = ByteViewOutputCharge::new(host)?;
+    let mut grow = |request| charge.grow(request);
+    let mut output = ValueBuilder::new(layout);
+    let mut errors = Vec::new();
+    for (ordinal, row) in selection.iter().enumerate() {
+        let planned = selected_plan(ordinal, row, work)?;
+        let measured = match planned {
+            Ok(None) => None,
+            Err(message) => {
+                errors
+                    .try_reserve(1)
+                    .map_err(|_| KernelFailure::ResourceExhausted)?;
+                errors.push(crate::RowDataError::with_reason(
+                    ordinal,
+                    crate::DataFailureReason::Domain(
+                        novarocks_function_contract::kernel_failure::INVALID_FUNCTION_ARGUMENT,
+                    ),
+                    message,
+                ));
+                None
+            }
+            Ok(Some((row, length))) => row
+                .render(
+                    length,
+                    left,
+                    trino,
+                    CompactPadProjection {
+                        bytes: None,
+                        writer: None,
+                        total: 0,
+                        extent: 0,
+                        char_width: None,
+                        source_spaces: 0,
+                        work,
+                    },
+                )?
+                .map(|extent| (row, length, extent)),
+        };
+        let Some((row, length, extent)) = measured else {
+            output
+                .append_null(&mut grow, &mut |units| observe_byte_view_work(work, units))
+                .map_err(write_failure)?;
+            continue;
+        };
+        let mut target = output.begin_row();
+        let mut writer = |fragment: &[u8], work: &mut EvaluationCheckpoints<'control>| {
+            let mut check = |units| observe_byte_view_work(work, units);
+            if layout.is_utf8() {
+                target.write_str(checked_text(fragment)?, &mut grow, &mut check)
+            } else {
+                target.write_bytes(fragment, &mut grow, &mut check)
+            }
+            .map_err(write_failure)
+        };
+        let written = row.render(
+            length,
+            left,
+            trino,
+            CompactPadProjection {
+                bytes: None,
+                writer: Some(&mut writer),
+                total: extent,
+                extent: 0,
+                char_width: None,
+                source_spaces: 0,
+                work,
+            },
+        )?;
+        if written != Some(extent) {
+            return Err(internal("lpad/rpad differs from its measured view extent"));
+        }
+        target
+            .commit(&mut grow, &mut |units| observe_byte_view_work(work, units))
+            .map_err(write_failure)?;
+    }
+    let values = charge.finish(output, work)?;
+    SelectedValues::try_new_observed(
+        selection,
+        input.contract().result_type().data_type(),
+        values,
+        errors.into_boxed_slice(),
+        || work.step(),
+    )
 }
 
 #[cfg(test)]

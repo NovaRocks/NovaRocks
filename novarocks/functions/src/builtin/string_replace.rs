@@ -20,6 +20,9 @@
 //! Standard search and Arrow construction have opaque before/after checkpoints.
 //! Layout gates are representation checks, not a formal host memory grant.
 
+use super::string_case::{observe_view_work, view_write_failure};
+use super::string_measure::SelectedStrings;
+use crate::selected_copy::ByteViewOutputCharge;
 use crate::{
     FunctionArgumentType, KernelEvaluationControl, KernelFailure, ScalarCallInput, SelectedValues,
     kernel_control::{internal, invalid},
@@ -29,6 +32,7 @@ use arrow_array::{Array, ArrayRef, StringArray};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
 use novarocks_type_contract::ValueLogicalType;
+use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::{alloc::Layout, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -98,6 +102,7 @@ pub(super) fn evaluate_string_replace<'a>(
     op: StringReplaceOp,
     input: ScalarCallInput<'_, 'a>,
     control: &dyn KernelEvaluationControl,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     let StringReplaceOp::Replace = op;
     control.checkpoint(0)?;
@@ -110,46 +115,37 @@ pub(super) fn evaluate_string_replace<'a>(
                 "replace requires two checked arguments and an optional replacement",
             ));
         }
-        for ty in types {
+        for (ty, argument) in types.iter().zip(arguments) {
             let FunctionArgumentType::Value(ty) = ty else {
                 return Err(invalid("replace requires value arguments"));
             };
             let exact = ty.logical_type() == ValueLogicalType::Physical
-                && ty.data_type() == &DataType::Utf8;
+                && matches!(ty.data_type(), DataType::Utf8 | DataType::Utf8View);
             work.step()?;
             if !exact {
                 return Err(invalid(
                     "replace differs from its exact installed argument profile",
                 ));
             }
+            if argument.array().data_type() != ty.data_type() {
+                return Err(internal(
+                    "replace selected carrier differs from its checked type",
+                ));
+            }
         }
         let target = input.contract().result_type();
         if target.logical_type() != ValueLogicalType::Physical
-            || target.data_type() != &DataType::Utf8
+            || !matches!(target.data_type(), DataType::Utf8 | DataType::Utf8View)
         {
             return Err(invalid(
                 "replace differs from its exact installed result profile",
             ));
         }
-        let strings = arguments[0]
-            .array()
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .ok_or_else(|| internal("replace selected source is not Utf8"))?;
-        let needles = arguments[1]
-            .array()
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .ok_or_else(|| internal("replace selected needle is not Utf8"))?;
+        let strings = SelectedStrings::bind(arguments[0].array())?;
+        let needles = SelectedStrings::bind(arguments[1].array())?;
         let replacements = arguments
             .get(2)
-            .map(|argument| {
-                argument
-                    .array()
-                    .as_any()
-                    .downcast_ref::<StringArray>()
-                    .ok_or_else(|| internal("replace selected replacement is not Utf8"))
-            })
+            .map(|argument| SelectedStrings::bind(argument.array()))
             .transpose()?;
         let selected_texts = |ordinal,
                               batch_row,
@@ -186,6 +182,38 @@ pub(super) fn evaluate_string_replace<'a>(
             ]))
         };
         let selection = input.selection();
+        if target.data_type() == &DataType::Utf8View {
+            let mut output = ValueBuilder::new(ByteLayout::Utf8View);
+            let charge = ByteViewOutputCharge::new(host)?;
+            let mut grow = |layout| charge.grow(layout);
+            for (ordinal, batch_row) in selection.iter().enumerate() {
+                if let Some([text, needle, replacement]) =
+                    selected_texts(ordinal, batch_row, &mut work)?
+                {
+                    let mut value = output.begin_row();
+                    visit_replaced(text, needle, replacement, &mut work, |span, work| {
+                        value
+                            .write_str(span, &mut grow, &mut |units| observe_view_work(work, units))
+                            .map_err(view_write_failure)
+                    })?;
+                    value
+                        .commit(&mut grow, &mut |units| observe_view_work(&mut work, units))
+                        .map_err(view_write_failure)?;
+                } else {
+                    output
+                        .append_null(&mut grow, &mut |units| observe_view_work(&mut work, units))
+                        .map_err(view_write_failure)?;
+                }
+            }
+            let array = charge.finish(output, &mut work)?;
+            return SelectedValues::try_new_observed(
+                selection,
+                target.data_type(),
+                array,
+                Box::default(),
+                || work.step(),
+            );
+        }
         output_capacity(selection.len(), 0)?;
         let mut total = 0usize;
         for (ordinal, batch_row) in selection.iter().enumerate() {

@@ -55,6 +55,7 @@ fn string_pad_char_projection_writes_declared_spaces_without_a_padded_source() {
                 true,
                 true,
                 CompactPadProjection {
+                    writer: None,
                     bytes: Some(&mut output),
                     total: expected.len(),
                     extent: 0,
