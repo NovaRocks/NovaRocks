@@ -18,7 +18,7 @@
 //! Public observation of complete optional-fold units before plan publication.
 
 use crate::fixtures::{compile_table_free, expression_sources, session, text};
-use arrow::array::BinaryArray;
+use arrow::array::BinaryViewArray;
 use arrow::datatypes::DataType;
 use novarocks_expression_contract::{BoundExprSet, ExprId, ExprKind, ExprNode, RootOrdinal};
 use novarocks_functions::{ConstantValidation, ConstantValue};
@@ -180,7 +180,7 @@ fn sql_fold_dependency_keeps_actual_binary_between_decode_and_encode() {
         .pool()
         .array()
         .as_any()
-        .downcast_ref::<BinaryArray>()
+        .downcast_ref::<BinaryViewArray>()
         .unwrap();
     assert_eq!(bytes.value(decoded.ordinal() as usize), [0xff, 0]);
     let encoded = receipts
