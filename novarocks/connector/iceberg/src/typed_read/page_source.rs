@@ -2551,7 +2551,7 @@ fn output_carrier(
                     )));
                 }
                 if projection.projects_fixed_as_binary() {
-                    DataType::Binary
+                    projection.byte_carrier(&DataType::Binary, domain)
                 } else {
                     ty.clone()
                 }

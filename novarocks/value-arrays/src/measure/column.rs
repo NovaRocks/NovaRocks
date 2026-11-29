@@ -545,12 +545,15 @@ fn leaf(
     if project_fixed_binary
         && matches!(
             (source_type, target),
-            (DataType::FixedSizeBinary(_), DataType::Binary)
+            (
+                DataType::FixedSizeBinary(_),
+                DataType::Binary | DataType::BinaryView
+            )
         )
     {
         return Ok(Shape::Bytes {
             source: ByteInput::Fixed,
-            target: ByteLayout::Binary,
+            target: ByteLayout::from_data_type(target).ok_or_else(layout)?,
         });
     }
     let source_layout = match source_type {

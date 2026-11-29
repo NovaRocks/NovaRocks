@@ -294,9 +294,10 @@ fn author(
                 domain => ValueKind::Nominal(domain),
             };
             let layout = match purpose {
-                DeclarationPurpose::Read(projection) if !raw_fixed => {
-                    projection.byte_carrier(&data_type, domain)
-                }
+                DeclarationPurpose::Read(projection) => projection.byte_carrier(&data_type, domain),
+                DeclarationPurpose::CanonicalWriteInput if !raw_fixed => kind
+                    .ordinary_byte_execution_layout()
+                    .unwrap_or_else(|| data_type.clone()),
                 _ => data_type.clone(),
             };
             (source, layout, kind)

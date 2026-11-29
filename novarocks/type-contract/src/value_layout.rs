@@ -25,7 +25,7 @@ use std::{
 use arrow_schema::{DataType, Field, Fields, UnionFields};
 
 use crate::{
-    ArrowTypeDepth, ArrowTypeProfile, ValueKind, ValueTypeRef,
+    ArrowTypeDepth, ArrowTypeProfile, ValueTypeRef,
     value_type::{ExecutionValueTypeError, ValueTypeStorageLifetime},
 };
 
@@ -792,11 +792,9 @@ fn normalize<E>(
         DataType::RunEndEncoded(_, values) => {
             normalize(values.data_type(), ordinary, comparison_work, construction)?
         }
-        _ => match ordinary.map(ValueTypeRef::kind) {
-            Some(ValueKind::String | ValueKind::BoundedCharacter(_)) => DataType::Utf8View,
-            Some(ValueKind::Binary) => DataType::BinaryView,
-            _ => data_type.clone(),
-        },
+        _ => ordinary
+            .and_then(|value| value.kind().ordinary_byte_execution_layout())
+            .unwrap_or_else(|| data_type.clone()),
     })
 }
 

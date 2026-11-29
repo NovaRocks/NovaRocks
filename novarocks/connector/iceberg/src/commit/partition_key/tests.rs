@@ -296,7 +296,7 @@ fn void_of_a_nested_source_does_not_add_a_partition_distinction() {
                     Type::Struct(StructType::new(vec![Arc::new(NestedField::optional(
                         3,
                         "v",
-                        Type::Primitive(PrimitiveType::Long),
+                        Type::Primitive(PrimitiveType::String),
                     ))])),
                 )),
             ])
@@ -318,7 +318,7 @@ fn void_of_a_nested_source_does_not_add_a_partition_distinction() {
     };
     let values = arrow::array::StructArray::new(
         fields.clone(),
-        vec![Arc::new(Int64Array::from(vec![7, 8, 9]))],
+        vec![Arc::new(StringArray::from(vec!["alpha", "beta", "gamma"]))],
         None,
     );
     let batch = RecordBatch::try_new(
@@ -328,11 +328,172 @@ fn void_of_a_nested_source_does_not_add_a_partition_distinction() {
     .unwrap();
     let evaluator = IcebergPartitionKeyEvaluator::new(&schema, &spec, &target).unwrap();
     let splitter =
-        RecordBatchPartitionSplitter::try_new_with_computed_values(schema, spec).unwrap();
+        RecordBatchPartitionSplitter::try_new_with_computed_values(schema.clone(), spec.clone())
+            .unwrap();
     let keys = evaluator.partition_keys(&batch).unwrap();
     assert_eq!(keys.value(0), keys.value(1));
     assert_ne!(keys.value(0), keys.value(2));
     let split = splitter.split(&batch).unwrap();
     assert_eq!(split.len(), 2);
     assert!(split.iter().all(|(key, _)| key.data().is_null_at_index(1)));
+
+    use arrow::array::{Array, StringViewArray};
+    let values = arrow::array::StructArray::new(
+        vec![Arc::new(
+            fields[0]
+                .as_ref()
+                .clone()
+                .with_data_type(arrow::datatypes::DataType::Utf8View),
+        )]
+        .into(),
+        vec![Arc::new(StringViewArray::from(vec![
+            "alpha", "beta", "gamma",
+        ]))],
+        None,
+    );
+    let view_schema = Arc::new(ArrowSchema::new(vec![
+        target.fields()[0].clone(),
+        Arc::new(
+            target
+                .field(1)
+                .clone()
+                .with_data_type(values.data_type().clone()),
+        ),
+    ]));
+    let views =
+        RecordBatch::try_new(view_schema, vec![batch.column(0).clone(), Arc::new(values)]).unwrap();
+    let split = PartitionRows::new(schema, spec)
+        .unwrap()
+        .split(&views)
+        .unwrap();
+    assert_eq!(split.len(), 2);
+    assert!(split.iter().all(|(key, batch)| {
+        key.data().is_null_at_index(1) && batch.schema() == views.schema()
+    }));
+}
+
+#[test]
+fn partition_view_sources_match_offsets_and_keep_original_payload() {
+    use crate::iceberg::arrow::PROJECTED_PARTITION_VALUE_COLUMN;
+    use arrow::array::{Array, BinaryViewArray, StringViewArray};
+
+    let kinds = [
+        ("city", PrimitiveType::String),
+        ("token", PrimitiveType::Binary),
+        (PROJECTED_PARTITION_VALUE_COLUMN, PrimitiveType::String),
+    ];
+    let schema = Arc::new(
+        Schema::builder()
+            .with_fields(
+                kinds
+                    .into_iter()
+                    .enumerate()
+                    .map(|(ordinal, (name, kind))| {
+                        Arc::new(NestedField::optional(
+                            ordinal as i32 + 1,
+                            name,
+                            Type::Primitive(kind),
+                        ))
+                    }),
+            )
+            .build()
+            .unwrap(),
+    );
+    let spec = Arc::new(
+        PartitionSpec::builder(schema.clone())
+            .add_partition_field("city", "city_name", Transform::Identity)
+            .unwrap()
+            .add_partition_field("city", "city_bucket", Transform::Bucket(17))
+            .unwrap()
+            .add_partition_field("token", "token_bucket", Transform::Bucket(11))
+            .unwrap()
+            .add_partition_field("token", "token_exact", Transform::Identity)
+            .unwrap()
+            .build()
+            .unwrap(),
+    );
+    let city = [
+        Some("Brighton Marina"),
+        Some("Brighton Marina"),
+        None,
+        Some("Björk Harbour"),
+    ];
+    let token = [
+        Some(b"0123456789abcdef".as_slice()),
+        Some(b"0123456789ghijkl".as_slice()),
+        None,
+        Some(b"76543210abcdxyz".as_slice()),
+    ];
+    let payload = [
+        "original payload row 0",
+        "original payload row 1",
+        "original payload row 2",
+        "original payload row 3",
+    ];
+    let batch = |columns: Vec<ArrayRef>| {
+        let fields = ["city", "token", PROJECTED_PARTITION_VALUE_COLUMN]
+            .into_iter()
+            .zip(&columns)
+            .map(|(name, array)| Field::new(name, array.data_type().clone(), true))
+            .collect::<Vec<_>>();
+        RecordBatch::try_new(Arc::new(ArrowSchema::new(fields)), columns).unwrap()
+    };
+    let offsets = batch(vec![
+        Arc::new(StringArray::from(city.to_vec())),
+        Arc::new(BinaryArray::from(token.to_vec())),
+        Arc::new(StringArray::from(payload.to_vec())),
+    ]);
+    let views = batch(vec![
+        Arc::new(StringViewArray::from(city.to_vec())),
+        Arc::new(BinaryViewArray::from(token.to_vec())),
+        Arc::new(StringViewArray::from(payload.to_vec())),
+    ]);
+    let exact_target = Arc::new(schema_to_arrow_schema(&schema).unwrap());
+    let offsets = adapt_batch(&offsets, &exact_target).unwrap();
+    let annotated = adapt_batch(&views, &exact_target).unwrap();
+    assert!(Arc::ptr_eq(annotated.column(2), views.column(2)));
+
+    let oracle =
+        RecordBatchPartitionSplitter::try_new_with_computed_values(schema.clone(), spec.clone())
+            .unwrap();
+    let splitter = PartitionRows::new(schema.clone(), spec.clone()).unwrap();
+    let evaluator = IcebergPartitionKeyEvaluator::new(&schema, &spec, views.schema_ref()).unwrap();
+    let keys = evaluator.partition_keys(&views).unwrap();
+    let expected = (0..views.num_rows())
+        .map(|row| {
+            let partitioned = oracle.split(&offsets.slice(row, 1)).unwrap();
+            assert_eq!(partitioned.len(), 1);
+            partitioned[0].0.data().clone()
+        })
+        .collect::<Vec<_>>();
+    let mut seen = vec![false; views.num_rows()];
+    for (key, chunk) in splitter.split(&annotated).unwrap() {
+        assert_eq!(chunk.schema(), annotated.schema());
+        let values = chunk
+            .column(2)
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        for value in values.iter().flatten() {
+            let row = payload
+                .iter()
+                .position(|expected| *expected == value)
+                .unwrap();
+            assert!(!seen[row]);
+            seen[row] = true;
+            assert_eq!(key.data(), &expected[row]);
+            let mut hash = DefaultHasher::new();
+            key.data().hash(&mut hash);
+            assert_eq!(keys.value(row), hash.finish() as i64);
+            let body = views
+                .column(2)
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .unwrap();
+            assert_eq!(value.as_ptr(), body.value(row).as_ptr());
+        }
+    }
+    assert!(seen.into_iter().all(|observed| observed));
+    assert_eq!(keys.value(0), keys.value(1));
+    assert_ne!(keys.value(0), keys.value(3));
 }

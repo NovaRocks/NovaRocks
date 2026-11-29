@@ -1053,9 +1053,9 @@ mod tests {
     }
 
     #[test]
-    fn complete_read_bindings_need_no_redundant_write_input_override() {
-        // Complete read declarations already carry VARIANT and BINARY. Raw
-        // Arrow display carriers do not require a second type interpretation.
+    fn canonical_write_binding_is_explicit_for_raw_binary_display_fields() {
+        // Stable nominal and fixed-width bindings need no write override.
+        // Ordinary binary carries its canonical view and exact storage pair.
         let arrow_schema = Arc::new(Schema::new(vec![
             Field::new("v", DataType::Utf8, true),
             Field::new("b", DataType::Binary, true),
@@ -1066,7 +1066,15 @@ mod tests {
             .expect("planning facts");
 
         assert_eq!(facts.column_facts()[0].write_input(), None);
-        assert_eq!(facts.column_facts()[1].write_input(), None);
+        let binary = facts.column_facts()[1].write_input().unwrap();
+        assert_eq!(
+            binary.execution_type().unwrap().data_type(),
+            &DataType::BinaryView
+        );
+        assert_eq!(
+            binary.storage_type().unwrap().data_type(),
+            &DataType::Binary
+        );
         assert_eq!(facts.column_facts()[2].write_input(), None);
     }
 

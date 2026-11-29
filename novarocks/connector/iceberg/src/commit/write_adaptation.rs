@@ -25,7 +25,7 @@ use arrow::array::{
     Int8Array, Int16Array, Int32Array, LargeBinaryArray, LargeStringArray, ListArray, MapArray,
     StringBuilder, StructArray, make_array,
 };
-use arrow::datatypes::{DataType, Field, Int32Type, SchemaRef};
+use arrow::datatypes::{DataType, Field, FieldRef, Int32Type, Schema, SchemaRef};
 use arrow::record_batch::{RecordBatch, RecordBatchOptions};
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 use novarocks_value_arrays::{reachability::SelectionSet, visit_reachable_child_rows_observed};
@@ -100,14 +100,43 @@ pub(super) fn adapt_batch(
         .zip(target.fields())
         .map(|((array, from), to)| adapt_array(array, from, to, to.name(), true, None))
         .collect::<Result<Vec<_>, _>>()?;
+    let batch_schema = if columns
+        .iter()
+        .zip(target.fields())
+        .all(|(array, field)| array.data_type() == field.data_type())
+    {
+        target.clone()
+    } else {
+        let fields = target
+            .fields()
+            .iter()
+            .zip(&columns)
+            .map(|(field, array)| with_array_type(field, array))
+            .collect::<Vec<_>>();
+        Arc::new(Schema::new_with_metadata(fields, target.metadata().clone()))
+    };
     RecordBatch::try_new_with_options(
-        target.clone(),
+        batch_schema,
         columns,
         &RecordBatchOptions::new().with_row_count(Some(input.num_rows())),
     )
     .map_err(|error| {
         WriteAdaptationError::Contract(format!("Iceberg write adaptation batch failed: {error}"))
     })
+}
+
+/// Retain the Iceberg field identity, requiredness and annotations while
+/// describing the execution array actually passed to the Parquet writer.
+fn with_array_type(field: &FieldRef, array: &ArrayRef) -> FieldRef {
+    if field.data_type() == array.data_type() {
+        return field.clone();
+    }
+    Arc::new(
+        field
+            .as_ref()
+            .clone()
+            .with_data_type(array.data_type().clone()),
+    )
 }
 
 pub(super) fn validate_temporal_batch_schema(
@@ -188,6 +217,7 @@ enum Adaptation {
     Int8,
     Int16,
     Binary,
+    BorrowView,
     FixedWidth(i32),
     Timezone,
     Dictionary,
@@ -207,6 +237,9 @@ fn adaptation(
         (DataType::Int8, DataType::Int32) if top_level => Adaptation::Int8,
         (DataType::Int16, DataType::Int32) if top_level => Adaptation::Int16,
         (DataType::Binary, DataType::LargeBinary) => Adaptation::Binary,
+        (DataType::Utf8View, DataType::Utf8) | (DataType::BinaryView, DataType::LargeBinary) => {
+            Adaptation::BorrowView
+        }
         (DataType::Binary | DataType::FixedSizeBinary(_), DataType::FixedSizeBinary(width)) => {
             if *width < 0 {
                 return Err(format!(
@@ -457,7 +490,7 @@ fn adapt_array(
         (kind, _) => kind,
     };
     let output = match kind {
-        Adaptation::Identity => array.clone(),
+        Adaptation::Identity | Adaptation::BorrowView => array.clone(),
         Adaptation::Int8 => {
             let a = array
                 .as_any()
@@ -566,16 +599,16 @@ fn adapt_array(
             {
                 array.clone()
             } else {
+                let fields = target_fields
+                    .iter()
+                    .zip(&columns)
+                    .map(|(field, array)| with_array_type(field, array))
+                    .collect::<arrow::datatypes::Fields>();
                 Arc::new(
-                    StructArray::try_new_with_length(
-                        target_fields.clone(),
-                        columns,
-                        a.nulls().cloned(),
-                        a.len(),
-                    )
-                    .map_err(|error| {
-                        format!("Iceberg write adaptation struct at `{path}` failed: {error}")
-                    })?,
+                    StructArray::try_new_with_length(fields, columns, a.nulls().cloned(), a.len())
+                        .map_err(|error| {
+                            format!("Iceberg write adaptation struct at `{path}` failed: {error}")
+                        })?,
                 ) as ArrayRef
             }
         }
@@ -606,7 +639,7 @@ fn adapt_array(
             } else {
                 Arc::new(
                     ListArray::try_new(
-                        target.clone(),
+                        with_array_type(target, &values),
                         a.offsets().clone(),
                         values,
                         a.nulls().cloned(),
@@ -649,13 +682,14 @@ fn adapt_array(
             if source == target && Arc::ptr_eq(&entries, &original_entries) {
                 array.clone()
             } else {
+                let target = with_array_type(target, &entries);
                 let entries = entries
                     .as_any()
                     .downcast_ref::<StructArray>()
                     .expect("adapted map entries");
                 Arc::new(
                     MapArray::try_new(
-                        target.clone(),
+                        target,
                         a.offsets().clone(),
                         entries.clone(),
                         a.nulls().cloned(),
@@ -1070,7 +1104,7 @@ mod tests {
             ),
             (
                 Arc::new(arrow::array::StringViewArray::from(vec![Some("a"), None])) as ArrayRef,
-                DataType::Utf8,
+                DataType::Binary,
             ),
             (
                 Arc::new(

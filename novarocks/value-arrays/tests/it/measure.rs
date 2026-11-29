@@ -469,3 +469,53 @@ fn minimum_nested_row_fails_by_real_representation_without_large_allocation() {
     assert_eq!(facts.required, Some((repetitions * value.len()) as u64));
     assert_eq!(planner.remaining_rows(), 1);
 }
+
+#[test]
+fn selected_fixed_bytes_use_the_explicit_binary_view_projection() {
+    use arrow_array::{BinaryViewArray, FixedSizeBinaryArray};
+
+    let first = [0xff; 16];
+    let last = [3; 16];
+    let fixed = FixedSizeBinaryArray::try_from_sparse_iter_with_size(
+        [Some(first), None, Some(last)].into_iter(),
+        16,
+    )
+    .unwrap();
+    let source: ArrayRef = Arc::new(fixed.clone());
+    assert!(
+        PrefixPlanner::new(
+            &[OutputColumn::new(&source, &DataType::BinaryView)],
+            OutputRows::Contiguous(0..3),
+            &mut global_growth,
+            &mut uncontrolled,
+        )
+        .is_err()
+    );
+
+    let mut planner = PrefixPlanner::new(
+        &[OutputColumn::new(&source, &DataType::BinaryView).with_fixed_binary_projection()],
+        OutputRows::Contiguous(0..3),
+        &mut global_growth,
+        &mut uncontrolled,
+    )
+    .unwrap();
+    let plan = planner
+        .plan_prefix(cap(3), 1024, &mut uncontrolled)
+        .unwrap();
+    assert_eq!(plan.rows(), 3);
+    assert_eq!(plan.logical_bytes(), 32);
+    assert!(plan.shares_source());
+    let output = plan
+        .build_observed(&mut global_growth, &mut uncontrolled)
+        .unwrap();
+    let output = output[0]
+        .as_any()
+        .downcast_ref::<BinaryViewArray>()
+        .unwrap();
+    assert_eq!(
+        output.iter().collect::<Vec<_>>(),
+        vec![Some(first.as_slice()), None, Some(last.as_slice())]
+    );
+    assert_eq!(output.value(0).as_ptr(), fixed.value(0).as_ptr());
+    assert_eq!(output.value(2).as_ptr(), fixed.value(2).as_ptr());
+}

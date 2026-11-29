@@ -58,12 +58,14 @@ impl IcebergReadLayout {
         domain: novarocks_type_contract::ValueLogicalType,
     ) -> arrow::datatypes::DataType {
         use arrow::datatypes::DataType;
-        use novarocks_type_contract::ValueLogicalType;
-        match (self, domain, data_type) {
-            (Self::View, ValueLogicalType::Physical, DataType::Utf8) => DataType::Utf8View,
-            (Self::View, ValueLogicalType::Physical, DataType::Binary) => DataType::BinaryView,
-            _ => data_type.clone(),
-        }
+        use novarocks_type_contract::{ValueKind, ValueLogicalType};
+        let kind = match (self, domain, data_type) {
+            (Self::View, ValueLogicalType::Physical, DataType::Utf8) => ValueKind::String,
+            (Self::View, ValueLogicalType::Physical, DataType::Binary) => ValueKind::Binary,
+            _ => return data_type.clone(),
+        };
+        kind.ordinary_byte_execution_layout()
+            .expect("ordinary Iceberg byte domain")
     }
 
     pub(crate) fn applies_to(relation: &IcebergRuntimeRelation) -> bool {

@@ -1454,7 +1454,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![
                 provider_field("id", DataType::Int64, false, 1),
-                provider_field("name", DataType::Utf8, true, 2),
+                provider_field("name", DataType::Utf8View, true, 2),
             ]
         );
 
@@ -1594,7 +1594,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![
                 provider_field("id", DataType::Int64, false, 1),
-                provider_field("name", DataType::Utf8, true, 2),
+                provider_field("name", DataType::Utf8View, true, 2),
                 Field::new("_row_id", DataType::Int64, true),
                 Field::new("_last_updated_sequence_number", DataType::Int64, true),
             ]

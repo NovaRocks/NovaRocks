@@ -234,6 +234,8 @@ fn project_write_field<'source>(
     }
     let data_type = match (source.data_type(), target) {
         (DataType::FixedSizeBinary(_), DataType::Binary) => DataType::Binary,
+        (DataType::Utf8, DataType::Utf8View)
+        | (DataType::Binary | DataType::LargeBinary, DataType::BinaryView) => target.clone(),
         (DataType::Struct(fields), DataType::Struct(targets)) if fields.len() == targets.len() => {
             let mut output = creation
                 .reserve(fields.len())
@@ -291,7 +293,7 @@ fn project_write_field<'source>(
         }
         _ => {
             return Err(invalid_write_activation(
-                "canonical writer source layout differs beyond its admitted temporal and raw Fixed leaves",
+                "canonical writer source layout differs beyond its admitted byte and temporal projections",
             ));
         }
     };
@@ -806,6 +808,13 @@ mod tests {
                 assert_eq!(
                     request.storage_type(),
                     Some(&FunctionValueType::new(DataType::FixedSizeBinary(16), true))
+                );
+            } else if ordinal == 6 {
+                assert_eq!(input.data_type(), &DataType::BinaryView);
+                assert_eq!(request.field().data_type(), &DataType::BinaryView);
+                assert_eq!(
+                    request.storage_type(),
+                    Some(&FunctionValueType::new(DataType::Binary, true))
                 );
             } else {
                 assert_eq!(request.field(), original.field(ordinal));
