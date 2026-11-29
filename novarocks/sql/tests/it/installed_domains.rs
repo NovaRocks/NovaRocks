@@ -143,7 +143,7 @@ fn collection_overloads_keep_independent_array_and_map_result_types() {
         panic!("array concat must preserve its selected List output");
     };
     assert_eq!(item.data_type(), &DataType::Int64);
-    assert_eq!(fields[1].ty.data_type(), &DataType::Utf8);
+    assert_eq!(fields[1].ty.data_type(), &DataType::Utf8View);
     for field in &fields[2..] {
         assert_eq!(field.ty.data_type(), &DataType::Int64);
     }

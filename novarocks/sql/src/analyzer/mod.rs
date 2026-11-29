@@ -5544,7 +5544,7 @@ mod tests {
         let resolved = parse_raw_and_analyze("SELECT X'AB01'").expect("analysis should succeed");
         assert_eq!(
             resolved.output_columns[0].value_type.data_type().clone(),
-            DataType::Binary
+            DataType::BinaryView
         );
         let QueryBody::Select(select) = &resolved.body else {
             panic!("expected select body");
@@ -8137,14 +8137,14 @@ mod tests {
         else {
             panic!("expected length argument cast, got {:?}", args[0].kind);
         };
-        assert_eq!(target, &arrow::datatypes::DataType::Utf8);
+        assert_eq!(target, &arrow::datatypes::DataType::Utf8View);
         assert_eq!(
             *cast_mode,
             Some(novarocks_type_contract::TrinoCastMode::Explicit)
         );
         assert_eq!(
             args[0].value_type.data_type().clone(),
-            arrow::datatypes::DataType::Utf8
+            arrow::datatypes::DataType::Utf8View
         );
         assert_eq!(
             expr.value_type.data_type().clone(),
@@ -8178,7 +8178,7 @@ mod tests {
         else {
             panic!("expected substring argument cast, got {:?}", args[0].kind);
         };
-        assert_eq!(target, &arrow::datatypes::DataType::Utf8);
+        assert_eq!(target, &arrow::datatypes::DataType::Utf8View);
         assert_eq!(
             *cast_mode,
             Some(novarocks_type_contract::TrinoCastMode::Explicit)
@@ -8267,7 +8267,7 @@ mod tests {
         else {
             panic!("expected ARRAY return type");
         };
-        assert_eq!(item.data_type(), &arrow::datatypes::DataType::Utf8);
+        assert_eq!(item.data_type(), &arrow::datatypes::DataType::Utf8View);
         let ExprKind::FunctionCall { args, .. } = &sel.projection[0].expr.kind else {
             panic!(
                 "expected FunctionCall, got {:?}",
@@ -8285,7 +8285,7 @@ mod tests {
             ));
             assert_eq!(
                 argument.value_type.data_type(),
-                &arrow::datatypes::DataType::Utf8
+                &arrow::datatypes::DataType::Utf8View
             );
         }
     }

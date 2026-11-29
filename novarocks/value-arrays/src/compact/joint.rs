@@ -18,9 +18,8 @@
 //! Storage shared across view leaves within a single retained row set.
 
 use super::{
-    Group, Reference, RegionKey, Row, array_layout, arrow_raw, copied_region,
-    copy_reference_range, extent, merge_reference_ranges, reserve, sort, validate_address,
-    validate_region_count,
+    Group, Reference, RegionKey, Row, array_layout, arrow_raw, copied_region, copy_reference_range,
+    extent, merge_reference_ranges, reserve, sort, validate_address, validate_region_count,
 };
 use crate::{
     ByteLayout, ValueError, ValueFailure, ValueViolation,
