@@ -454,8 +454,10 @@ impl<'a> RootSchemaInspection<'a> {
             | DataType::Time64(TimeUnit::Microsecond | TimeUnit::Nanosecond)
             | DataType::Utf8
             | DataType::LargeUtf8
+            | DataType::Utf8View
             | DataType::Binary
             | DataType::LargeBinary
+            | DataType::BinaryView
             | DataType::FixedSizeBinary(_) => {}
             DataType::Timestamp(_, zone) => {
                 if let Some(zone) = zone {

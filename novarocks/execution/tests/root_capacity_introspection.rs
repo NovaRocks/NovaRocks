@@ -448,14 +448,118 @@ fn borrowed_storage_includes_list_child_and_sliced_null_backing() {
 }
 
 #[test]
-fn storage_inspection_does_not_accept_unclosed_view_carriers() {
-    use arrow::array::StringViewArray;
+fn view_storage_includes_sliced_descriptors_validity_and_unreferenced_backing() {
+    use arrow::array::{BinaryViewArray, StringViewArray, make_view};
+    use arrow::buffer::{BooleanBuffer, NullBuffer, ScalarBuffer};
     use novarocks_execution::exec::chunk::{RootArrayStorageError, borrowed_root_array_storage};
-    let view = StringViewArray::from(vec!["value"]);
+
+    let payload = b"a selected long string";
+    let mut referenced = Vec::with_capacity(128 * 1024);
+    referenced.extend_from_slice(payload);
+    let referenced_capacity = referenced.capacity();
+    let mut unused = Vec::with_capacity(1024 * 1024);
+    unused.extend_from_slice(b"unreferenced");
+    let unused_capacity = unused.capacity();
+    let buffers = Arc::from(vec![Buffer::from_vec(referenced), Buffer::from_vec(unused)]);
+    let mut descriptors = Vec::<u128>::with_capacity(8192);
+    descriptors.extend([0, make_view(payload, 0, 0)]);
+    let descriptor_capacity = descriptors.capacity() * std::mem::size_of::<u128>();
+    let mut validity = Vec::<u8>::with_capacity(8192);
+    validity.push(0b10);
+    let validity_capacity = validity.capacity();
+    let nulls = NullBuffer::new(BooleanBuffer::new(Buffer::from_vec(validity), 0, 2));
+    let original =
+        StringViewArray::try_new(ScalarBuffer::from(descriptors), buffers, Some(nulls)).unwrap();
+    let text = original.slice(1, 1);
+    let bytes =
+        BinaryViewArray::try_new(text.views().clone(), Arc::clone(text.data_buffers()), None)
+            .unwrap();
+    drop(original);
+    assert_eq!(text.value(0).as_bytes(), payload);
+    assert_eq!(bytes.value(0), payload);
+    let held = referenced_capacity + unused_capacity + descriptor_capacity + validity_capacity;
+    let charged =
+        no_allocation(|| borrowed_root_array_storage(&text, storage_limits(held + 4096))).unwrap();
+    assert!(charged >= held + text.data_buffers().len() * std::mem::size_of::<Buffer>());
     assert_eq!(
-        no_allocation(|| { borrowed_root_array_storage(&view, storage_limits(96 * 1024 * 1024)) }),
-        Err(RootArrayStorageError::UnsupportedCarrier)
+        no_allocation(|| borrowed_root_array_storage(&text, storage_limits(held - 1))),
+        Err(RootArrayStorageError::CapacityExceeded)
     );
+    assert_eq!(
+        no_allocation(|| {
+            borrowed_root_array_storage(
+                &bytes,
+                storage_limits(referenced_capacity + descriptor_capacity),
+            )
+        }),
+        Err(RootArrayStorageError::CapacityExceeded)
+    );
+}
+
+#[test]
+fn view_storage_reuses_one_shared_immutable_buffer_table_and_payload() {
+    use arrow::array::{BinaryViewArray, StringViewArray, make_view};
+    use arrow::buffer::ScalarBuffer;
+    use novarocks_execution::exec::chunk::borrowed_root_batch_storage;
+
+    let payload = vec![b'x'; 128 * 1024];
+    let description = make_view(&payload, 0, 0);
+    // Many immutable aliases amplify the table cost without extra payload.
+    let text = StringViewArray::try_new(
+        ScalarBuffer::from(vec![description]),
+        Arc::from(vec![Buffer::from_vec(payload); 128]),
+        None,
+    )
+    .unwrap();
+    let payload_bytes = text.value(0).len();
+    let bytes =
+        BinaryViewArray::try_new(text.views().clone(), Arc::clone(text.data_buffers()), None)
+            .unwrap();
+    let limit = storage_limits(payload_bytes * 2);
+    let one = RecordBatch::try_from_iter([("text", Arc::new(text.clone()) as ArrayRef)]).unwrap();
+    let both = RecordBatch::try_from_iter([
+        ("text", Arc::new(text) as ArrayRef),
+        ("binary", Arc::new(bytes) as ArrayRef),
+    ])
+    .unwrap();
+    let one_size = no_allocation(|| borrowed_root_batch_storage(&one, limit)).unwrap();
+    let both_size = no_allocation(|| borrowed_root_batch_storage(&both, limit)).unwrap();
+    assert!(one_size >= payload_bytes + 128 * std::mem::size_of::<Buffer>());
+    assert!(both_size > one_size);
+    assert!(both_size - one_size < 4096);
+}
+
+#[test]
+fn view_storage_uses_the_foreign_buffer_region_and_leaves_its_owner_custody_intact() {
+    use arrow::array::{StringViewArray, make_view};
+    use arrow::buffer::ScalarBuffer;
+    use novarocks_execution::exec::chunk::borrowed_root_array_storage;
+
+    let text = "a long string in a received message";
+    let mut message = Vec::with_capacity(1024 * 1024);
+    message.extend_from_slice(text.as_bytes());
+    let retained_by_owner = message.capacity();
+    let pointer = NonNull::new(message.as_mut_ptr()).unwrap();
+    let owner = Arc::new(message);
+    let weak = Arc::downgrade(&owner);
+    // SAFETY: owner retains the initialized read-only region for every alias.
+    let region = unsafe { Buffer::from_custom_allocation(pointer, text.len(), owner) };
+    let views = StringViewArray::try_new(
+        ScalarBuffer::from(vec![make_view(text.as_bytes(), 0, 0)]),
+        Arc::from(vec![region]),
+        None,
+    )
+    .unwrap();
+    let alias = views.slice(0, 1);
+    drop(views);
+    assert_eq!(alias.value(0), text);
+    let charged =
+        no_allocation(|| borrowed_root_array_storage(&alias, storage_limits(4096))).unwrap();
+    assert!(charged >= text.len());
+    assert!(charged < retained_by_owner);
+    assert!(weak.upgrade().is_some());
+    drop(alias);
+    assert!(weak.upgrade().is_none());
 }
 
 #[test]

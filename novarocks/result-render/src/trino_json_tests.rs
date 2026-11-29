@@ -285,6 +285,55 @@ fn scalar_type_values_and_nulls_follow_trino() {
     );
 }
 #[test]
+fn views_and_nested_string_dictionary_keep_trino_bytes_and_nulls() {
+    use arrow::datatypes::Int32Type;
+
+    let text = Arc::new(StringViewArray::from(vec![
+        Some("a\"\n中文 beyond inline"),
+        None,
+    ]));
+    let bytes = Arc::new(BinaryViewArray::from(vec![
+        Some(b"\x00\xff\x80long payload".as_slice()),
+        None,
+    ]));
+    let dictionary = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![Some(1), None, Some(0), Some(1)]),
+            Arc::new(StringArray::from(vec![None, Some("repeat")])),
+        )
+        .unwrap(),
+    );
+    let list = Arc::new(
+        ListArray::try_new(
+            Arc::new(Field::new("item", dictionary.data_type().clone(), true)),
+            OffsetBuffer::from_lengths([4, 0]),
+            dictionary,
+            Some(arrow::buffer::NullBuffer::from(vec![true, false])),
+        )
+        .unwrap(),
+    );
+    let rows = payloads(
+        encoder(
+            vec![text, bytes, list],
+            vec![
+                field(N::String, true),
+                field(N::Binary, true),
+                field(N::List(Box::new(field(N::String, true))), true),
+            ],
+            TrinoJsonFacts::default(),
+        ),
+        7,
+    );
+    assert_eq!(
+        rows,
+        [
+            r#"["a\"\n中文 beyond inline","AP+AbG9uZyBwYXlsb2Fk",["repeat",null,null,"repeat"]]"#,
+            "[null,null,null]",
+        ]
+    );
+}
+
+#[test]
 fn finite_and_nonfinite_floats_are_numbers_or_trino_strings() {
     let arrays: Vec<ArrayRef> = vec![
         Arc::new(Float64Array::from(vec![
