@@ -55,6 +55,10 @@ pub(super) fn result_fields(result: &DataType) -> Result<(&FieldRef, &Fields), K
     Ok((entries, fields))
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep both charged output builders on the evaluation stack without an extra allocation."
+)]
 enum MapOutput {
     Offsets(MapBuilder<StringBuilder, StringBuilder>),
     View {

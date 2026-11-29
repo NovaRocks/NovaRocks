@@ -597,16 +597,12 @@ pub(super) fn evaluate<'a>(
                         .into_kernel()
                 })?;
             work.borrow_mut().flush()?;
-            let out = match body {
-                _ => {
-                    let order = if recipe.trino_mode.is_some() {
-                        StructureOrder::Position
-                    } else {
-                        StructureOrder::MatchNames
-                    };
-                    retag(&compact, recipe.result.data_type(), order, &work)?
-                }
+            let order = if recipe.trino_mode.is_some() {
+                StructureOrder::Position
+            } else {
+                StructureOrder::MatchNames
             };
+            let out = retag(&compact, recipe.result.data_type(), order, &work)?;
             let mut errors = reserve::<RowDataError>(inherited.len(), &work)?;
             for error in inherited {
                 work.borrow_mut().flush()?;

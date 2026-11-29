@@ -369,12 +369,10 @@ fn evaluate_trino_measurement<'a>(
                     .as_any()
                     .downcast_ref::<Int64Array>()
                     .ok_or_else(|| internal("chr selected source is not Int64"))?;
+                type CharacterWriter<'a> = dyn FnMut(Option<char>, &mut EvaluationCheckpoints<'_>) -> Result<(), KernelFailure>
+                    + 'a;
                 let mut visit = |work: &mut EvaluationCheckpoints<'_>,
-                                 append: &mut dyn FnMut(
-                    Option<char>,
-                    &mut EvaluationCheckpoints<'_>,
-                )
-                    -> Result<(), KernelFailure>| {
+                                 append: &mut CharacterWriter<'_>| {
                     for (ordinal, batch) in selection.iter().enumerate() {
                         let row = argument.value_row(ordinal, batch);
                         if row >= positions.len() {
