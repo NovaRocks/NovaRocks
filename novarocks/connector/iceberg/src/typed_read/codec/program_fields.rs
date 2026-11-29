@@ -736,7 +736,9 @@ mod tests {
         ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorReadInputVersion,
         ConnectorReadProperties, ConnectorReadStaticFacts,
     };
-    use novarocks_spi::connector::read_stack::{SchemaTableName, TupleDomain};
+    use novarocks_spi::connector::read_stack::{
+        ConnectorReadSchemaCreation, SchemaTableName, TupleDomain,
+    };
     use novarocks_type_contract::{CompilePhase, PureCompileControl};
     use std::sync::Mutex;
 
@@ -1027,19 +1029,40 @@ mod tests {
             "not reconstructed".to_string(),
         );
         field = field.with_metadata(metadata);
-        let public = physical_public(vec![
+        let storage_public = physical_public(vec![
             Arc::new(field),
             Arc::clone(&fields.fields()[0]),
             Arc::clone(&fields.fields()[0]),
         ]);
-        let before = public.clone();
-        run(
-            &IcebergRuntimeRelation::Table(table(&schema, BTreeMap::new())),
-            &columns,
-            &public,
-            &Control::default(),
+        let relation = IcebergRuntimeRelation::Table(table(&schema, BTreeMap::new()));
+        rejected(&relation, &columns, &storage_public);
+        let storage = novarocks_type_contract::ValueTypeStorageLifetime::pure();
+        let mut request = |_| Ok(());
+        let mut observe = |_| Ok(());
+        let mut creation =
+            ConnectorReadSchemaCreation::new(storage.clone(), &mut request, &mut observe);
+        let (execution, _) = public_read_schema(
+            &relation,
+            &columns.iter().collect::<Vec<_>>(),
+            &mut creation,
+        )
+        .unwrap()
+        .into_typed_parts()
+        .unwrap();
+        assert_eq!(
+            execution.binding(0).unwrap().data_type(),
+            &DataType::Utf8View
+        );
+        let public = ConnectorReadPublicFacts::try_new_typed(
+            storage_public.source().clone(),
+            None,
+            execution,
+            storage_public.source_schema_facts().unwrap().clone(),
+            storage,
         )
         .unwrap();
+        let before = public.clone();
+        run(&relation, &columns, &public, &Control::default()).unwrap();
         assert_eq!(public, before);
         assert_eq!(
             public
