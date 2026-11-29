@@ -150,9 +150,10 @@ pub(super) fn prepare_common(
             Some(ArrayCastFailureMode::ReportError),
         ));
     }
-    if source.data_type() == &DataType::Utf8
-        && result.data_type() == &DataType::Utf8
-        && source.logical_type() == ValueLogicalType::Physical
+    if matches!(
+        (source.data_type(), result.data_type()),
+        (DataType::Utf8, DataType::Utf8) | (DataType::Utf8View, DataType::Utf8View)
+    ) && source.logical_type() == ValueLogicalType::Physical
         && result.logical_type() == ValueLogicalType::Physical
     {
         // The checked common relation admits only compatible text. A

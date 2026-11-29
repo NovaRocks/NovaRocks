@@ -362,6 +362,77 @@ fn common_coercion_cannot_borrow_explicit_cast_or_narrowing_profiles() {
 }
 
 #[test]
+fn common_varchar_width_widening_preserves_the_exact_text_carrier() {
+    use crate::CharacterType;
+
+    let bounded = |layout: DataType, width, nullable| {
+        let storage = ValueTypeStorageLifetime::pure();
+        FunctionValueType::try_from_value(
+            ValueTypeRef::try_new(
+                ValueKind::BoundedCharacter(
+                    CharacterType::new(CharacterKind::Varchar, width).unwrap(),
+                ),
+                nullable,
+                storage.clone(),
+            )
+            .unwrap(),
+            ValueLayout::try_new(&layout, storage).unwrap(),
+        )
+        .unwrap()
+    };
+    for layout in [DataType::Utf8, DataType::Utf8View] {
+        let short = bounded(layout.clone(), 1, false);
+        let wide = bounded(layout.clone(), 10, true);
+        let unbounded = physical(layout, true);
+        for (source, target, expected) in [
+            (&short, &wide, true),
+            (&short, &unbounded, true),
+            (&wide, &unbounded, true),
+            (&wide, &short, false),
+            (&unbounded, &wide, false),
+        ] {
+            assert_eq!(
+                array_common_coercion_types_valid_observed::<Infallible>(source, target, || Ok(()))
+                    .unwrap(),
+                expected,
+            );
+            assert_eq!(
+                array_common_coercion_types_valid_observed::<Infallible>(
+                    &nested(source, false),
+                    &nested(target, true),
+                    || Ok(())
+                )
+                .unwrap(),
+                expected,
+            );
+        }
+    }
+    let view = bounded(DataType::Utf8View, 1, false);
+    let offsets = physical(DataType::Utf8, true);
+    let binary = physical(DataType::BinaryView, true);
+    for target in [&offsets, &binary] {
+        assert!(
+            !array_common_coercion_types_valid_observed::<Infallible>(&view, target, || Ok(()))
+                .unwrap()
+        );
+        assert!(
+            !array_common_coercion_types_valid_observed::<Infallible>(
+                &nested(&view, false),
+                &nested(target, true),
+                || Ok(())
+            )
+            .unwrap()
+        );
+    }
+    let nullable = bounded(DataType::Utf8View, 1, true);
+    let required = physical(DataType::Utf8View, false);
+    assert!(
+        !array_common_coercion_types_valid_observed::<Infallible>(&nullable, &required, || Ok(()))
+            .unwrap()
+    );
+}
+
+#[test]
 fn array_common_allows_lossless_datetime_precision_across_carriers() {
     use crate::{TemporalPrecision, TemporalType};
 
