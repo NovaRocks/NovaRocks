@@ -420,6 +420,37 @@ pub(crate) fn freeze_write_input_request(
     })
 }
 
+/// Freeze the input of the original rewrite from the complete storage schema.
+pub(crate) fn freeze_rewrite_write_input_request(
+    metadata: &TableMetadata,
+    input: &ConnectorWriteInputRequest,
+    context: &novarocks_spi::connector::ConnectorRequestContext,
+) -> Result<ConnectorWriteInputRequest, ConnectorError> {
+    crate::metadata::with_pure_schema_creation(context, |creation| {
+        let data_fields =
+            crate::commit::write_shared::exact_rewrite_data_write_fields(metadata, creation)?;
+        match input {
+            ConnectorWriteInputRequest::Data { .. } => Ok(ConnectorWriteInputRequest::Data {
+                fields: data_fields,
+            }),
+            ConnectorWriteInputRequest::RowLineage {
+                row_identity_fields,
+                ..
+            } => Ok(ConnectorWriteInputRequest::RowLineage {
+                data_fields,
+                row_identity_fields: exact_metadata_write_fields(
+                    metadata,
+                    row_identity_fields,
+                    creation,
+                )?,
+            }),
+            _ => Err(invalid_write_activation(
+                "Iceberg data rewrite has no data input",
+            )),
+        }
+    })
+}
+
 pub(crate) fn freeze_position_mutation_input(
     metadata: &TableMetadata,
     target_ref: &str,

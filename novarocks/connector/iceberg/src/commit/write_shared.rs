@@ -142,6 +142,28 @@ pub(crate) fn canonical_data_write_fields(
     metadata: &TableMetadata,
     creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
+    data_write_fields(metadata, DataWriteLayout::Canonical, creation)
+}
+
+/// The pinned rewrite reader supplies the exact stored values directly to its writer.
+pub(crate) fn exact_rewrite_data_write_fields(
+    metadata: &TableMetadata,
+    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
+    data_write_fields(metadata, DataWriteLayout::Storage, creation)
+}
+
+#[derive(Clone, Copy)]
+enum DataWriteLayout {
+    Canonical,
+    Storage,
+}
+
+fn data_write_fields(
+    metadata: &TableMetadata,
+    layout: DataWriteLayout,
+    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     let document =
         crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
     let schema = metadata.current_schema();
@@ -153,13 +175,29 @@ pub(crate) fn canonical_data_write_fields(
         creation,
     )
     .map_err(crate::metadata::metadata_creation_error)?;
-    canonical_data_write_fields_from_declaration(&document, schema, &execution, creation)
+    data_write_fields_from_declaration(&document, schema, &execution, layout, creation)
 }
 
 pub(crate) fn canonical_data_write_fields_from_declaration(
     document: &crate::schema_mapping::nominal_declaration::TableNominalDocument,
     schema: &Schema,
     execution: &novarocks_connector_contract::ConnectorReadExecutionSchema,
+    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
+    data_write_fields_from_declaration(
+        document,
+        schema,
+        execution,
+        DataWriteLayout::Canonical,
+        creation,
+    )
+}
+
+fn data_write_fields_from_declaration(
+    document: &crate::schema_mapping::nominal_declaration::TableNominalDocument,
+    schema: &Schema,
+    execution: &novarocks_connector_contract::ConnectorReadExecutionSchema,
+    layout: DataWriteLayout,
     creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     let original = crate::scalar_integer_domain::sql_schema_from_document(schema, document)?;
@@ -171,19 +209,22 @@ pub(crate) fn canonical_data_write_fields_from_declaration(
         .map_err(crate::metadata::metadata_creation_error)?;
     for (ordinal, field) in schema.as_struct().fields().iter().enumerate() {
         let storage = execution.bindings().get(ordinal).ok_or_else(|| {
-            invalid_write_activation(
-                "canonical data input has no complete original storage declaration",
-            )
+            invalid_write_activation("data input has no complete original storage declaration")
         })?;
-        let input = crate::schema_mapping::typed_value::from_write_field(
-            field,
-            !field.required,
-            &document.nominals,
-            integers.get(&field.id).copied(),
-            creation,
-        )
-        .map_err(crate::metadata::metadata_creation_error)?
-        .binding;
+        let input = match layout {
+            DataWriteLayout::Storage => storage.clone(),
+            DataWriteLayout::Canonical => {
+                crate::schema_mapping::typed_value::from_write_field(
+                    field,
+                    !field.required,
+                    &document.nominals,
+                    integers.get(&field.id).copied(),
+                    creation,
+                )
+                .map_err(crate::metadata::metadata_creation_error)?
+                .binding
+            }
+        };
         let same = input
             .exactly_equals_checked_observed(storage, || creation.work(1))
             .map_err(crate::metadata::metadata_creation_error)?;
