@@ -1333,7 +1333,7 @@ mod scalar_domain_tests {
         let ExprKind::Cast {
             expr: original,
             cast_mode: Some(novarocks_type_contract::TrinoCastMode::Explicit),
-            target: DataType::Utf8,
+            target: DataType::Utf8View,
             ..
         } = &args[0].kind
         else {

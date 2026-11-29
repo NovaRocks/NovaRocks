@@ -1085,7 +1085,10 @@ fn nested_json_conversion_preserves_source_facts_before_same_domain_cast() {
         );
         assert_eq!(
             expression.value_type,
-            crate::test_value_types::string_list(true, false, mode == TrinoCastMode::Try)
+            FunctionValueType::new(
+                DataType::List(Arc::new(Field::new("item", DataType::Utf8View, true))),
+                mode == TrinoCastMode::Try,
+            )
         );
         let DataType::List(target) = expression.value_type.data_type() else {
             panic!("target list");

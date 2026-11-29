@@ -16800,7 +16800,7 @@ mod tests {
             novarocks_type_contract::ValueLogicalType::Variant,
         )
         .unwrap();
-        let mut synthetic = column(2, "__variant_payload_0", DataType::Utf8, true);
+        let mut synthetic = column(2, "__variant_payload_0", DataType::Utf8View, true);
         synthetic.is_internal = true;
         let mut row_id = column(3, "_row_id", DataType::Int64, false);
         row_id.is_internal = true;
@@ -16838,7 +16838,7 @@ mod tests {
         };
         let string_literal = |value: &str| TypedExpr {
             kind: ExprKind::Literal(LiteralValue::String(value.to_string())),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false),
+            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8View, false),
         };
         let binding_args = [
             column_ref(&payload),
@@ -16894,7 +16894,7 @@ mod tests {
             synthetic.column_id,
             synthetic.name.clone(),
             "$.k".into(),
-            DataType::Utf8,
+            DataType::Utf8View,
             "string".into(),
             true,
             Arc::new(original_source),
@@ -17130,12 +17130,12 @@ mod tests {
                 assert_eq!(
                     selected.result_type,
                     novarocks_functions::FunctionResultType::Scalar(ValueType::new(
-                        DataType::Utf8,
+                        DataType::Utf8View,
                         true
                     ))
                 );
                 assert!(selected.aggregate.is_none());
-                assert_eq!(emitted.ty, ValueType::new(DataType::Utf8, true));
+                assert_eq!(emitted.ty, ValueType::new(DataType::Utf8View, true));
                 let ContractExprKind::FunctionCall { function, .. } = &emitted.kind else {
                     unreachable!()
                 };

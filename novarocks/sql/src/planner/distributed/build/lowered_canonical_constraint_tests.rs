@@ -221,7 +221,7 @@ fn explicit_json_text_casts_keep_their_target_and_original_scalar_sources() {
                 for expression in unit.definitions() {
                     let ContractExprKind::Cast {
                         expr,
-                        target: DataType::Utf8,
+                        target: DataType::Utf8View,
                         cast_mode: novarocks_type_contract::TrinoCastMode::Explicit,
                     } = &expression.kind
                     else {
@@ -261,7 +261,7 @@ fn explicit_json_text_casts_keep_their_target_and_original_scalar_sources() {
         let DataType::List(item) = &result.fields.last().unwrap().ty.data_type() else {
             panic!("independent final ARRAY<VARCHAR> schema");
         };
-        assert_eq!(item.data_type(), &DataType::Utf8);
+        assert_eq!(item.data_type(), &DataType::Utf8View);
         assert_eq!(
             result
                 .fields

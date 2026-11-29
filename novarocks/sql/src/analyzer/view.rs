@@ -910,7 +910,10 @@ mod tests {
                 panic!("stored SELECT");
             };
             let value = &inner.projection[0].expr;
-            assert_eq!(value.value_type, FunctionValueType::new(D::Utf8, nullable));
+            assert_eq!(
+                value.value_type,
+                FunctionValueType::new(D::Utf8View, nullable)
+            );
             let ExprKind::Constant(constant) = &value.kind else {
                 panic!("frozen session expression");
             };
