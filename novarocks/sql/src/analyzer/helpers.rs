@@ -1417,14 +1417,20 @@ mod tests {
     }
 
     #[test]
-    fn sql_type_to_arrow_reports_unavailable_variant_capability() {
+    fn sql_type_to_value_type_preserves_nominal_variant() {
         let data_type = parse_native_cast_type("SELECT CAST(NULL AS VARIANT)");
-        let error = sql_type_to_arrow(&data_type).unwrap_err();
+        let value = sql_type_to_value_type(
+            &data_type,
+            true,
+            &crate::compiler::SqlCompileControl::unbounded(),
+        )
+        .unwrap();
+        assert_eq!(value.data_type(), &DataType::LargeBinary);
         assert_eq!(
-            error.kind(),
-            crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression
+            value.logical_type(),
+            novarocks_type_contract::ValueLogicalType::Variant
         );
-        assert_eq!(error.span(), Some(data_type.span));
+        assert!(value.nullable());
     }
 
     #[test]
