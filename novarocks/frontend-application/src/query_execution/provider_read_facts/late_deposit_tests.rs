@@ -70,6 +70,7 @@ enum ReadOpenCall {
         ConnectorReadRelationVersion,
         Option<String>,
     ),
+    OriginalSnapshot(SchemaTableName, i64, ConnectorTableObjectId),
     WholeMv(SchemaTableName, ConnectorTableObjectId, Option<i64>),
     PartitionMv(SchemaTableName, ConnectorMvTargetPartitionSelection),
     Prepared(ConnectorReadSourceSelection, ConnectorReadSourceProjection),
@@ -250,6 +251,36 @@ impl ProviderReadMetadata for LateProvider {
             use novarocks_spi::connector::read_stack::ConnectorReadRelationPreparationKind as K;
             let name = request.name();
             match request.kind() {
+                K::Table {
+                    version: ConnectorReadRelationVersion::SnapshotId(snapshot),
+                    reference: None,
+                } if request.original_table().is_some() => {
+                    let original = request.original_table().unwrap();
+                    let source = self.tiny_source.lock().unwrap();
+                    let source = source.as_ref().unwrap();
+                    original.source.validate_owner(&source.owner)?;
+                    let object = original
+                        .source
+                        .value::<ConnectorTableObjectId>(source.owner.instance_id.as_str())?;
+                    if original.table != source.metadata.table
+                        || object.as_ref() != &source.object
+                        || *snapshot != 41
+                    {
+                        return Err(ConnectorError::new(
+                            ConnectorErrorKind::InvalidRequest,
+                            "statement snapshot differs from the original tiny observation",
+                        ));
+                    }
+                    self.open_table(
+                        name,
+                        ReadOpenCall::OriginalSnapshot(
+                            name.clone(),
+                            *snapshot,
+                            object.as_ref().clone(),
+                        ),
+                    )
+                    .map(|v| v.map(|v| (v, None)))
+                }
                 K::Table { version, reference } => self
                     .get_table_handle(session, name, *version, reference.as_deref())
                     .map(|v| v.map(|v| (v, None))),
@@ -1732,6 +1763,72 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
     assert!(Arc::ptr_eq(adapter.table(&delta_handle).unwrap(), &table));
     assert!(
         matches!(provider.read_opens.lock().unwrap().last(), Some(ReadOpenCall::Prepared(ConnectorReadSourceSelection::ChangeWindow(window), P::Delta)) if *window == ConnectorReadChangeWindow::new(40, 41))
+    );
+    let rewrite = bindings
+        .resolve_or_insert_with_id(
+            QueryTableBindingKey::mv_rewrite_snapshot(
+                &metadata.identity,
+                lease.control_runtime_id(),
+                object.clone(),
+                41,
+                [1; 32],
+            ),
+            |id| {
+                let mut value = make_binding(id);
+                value.admission = QueryTableBindingAdmission::MvRewriteSnapshot(
+                    lease.clone(),
+                    ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
+                        provider.descriptor.provider_id.clone(),
+                        &object,
+                        Some(41),
+                    )
+                    .unwrap(),
+                );
+                value
+                    .frozen_snapshot_materializations
+                    .insert(41, value.scan_materialization.as_ref().unwrap().clone());
+                Ok(value)
+            },
+        )
+        .unwrap();
+    let rewrite_need = |version| {
+        novarocks_sql::compiler::fixtures::provider_read_need(
+            2,
+            novarocks_physical_plan::ProviderReadOccurrenceId::new(2),
+            rewrite,
+            ProviderReadRelationNeed::FrozenInputSet {
+                relation: relation.clone(),
+                version,
+            },
+            vec![column.clone()],
+            Vec::new(),
+            None,
+        )
+        .unwrap()
+    };
+    for version in [
+        ProviderReadVersionNeed::Current,
+        ProviderReadVersionNeed::Snapshot(42),
+    ] {
+        let wrong = rewrite_need(version);
+        assert!(prepare_read_opening(&wrong, &host, &bindings, &context).is_err());
+    }
+    *provider.table.lock().unwrap() = Some(table.clone());
+    let mut rewrite_read = begin_one_read(
+        rewrite_need(ProviderReadVersionNeed::Snapshot(41)),
+        &host,
+        &bindings,
+        &context,
+    )
+    .unwrap();
+    futures::executor::block_on(prepare_observation(&mut rewrite_read, &session)).unwrap();
+    assert_eq!(
+        provider.read_opens.lock().unwrap().last(),
+        Some(&ReadOpenCall::OriginalSnapshot(
+            SchemaTableName::try_new("db", "orders").unwrap(),
+            41,
+            object.clone(),
+        )),
     );
     let missing = need(ProviderReadRelationNeed::Delta {
         relation: relation.clone(),

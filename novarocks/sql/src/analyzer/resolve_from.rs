@@ -27,6 +27,7 @@ use crate::planning::catalog::MetadataTableKind;
 use crate::system_table::{StatementSystemRelation, SystemTableDeclaration};
 use std::sync::Arc;
 
+use super::helpers::eval_const_i64;
 use super::scope::AnalyzerScope;
 
 #[derive(Clone, Copy)]
@@ -260,36 +261,12 @@ impl<'a> super::AnalyzerContext<'a> {
                         _ => left_key.clone(),
                     };
                     using_output.push((col_name, left_id, right_id, output));
-                    let legacy_key = |key: &TypedExpr| {
-                        use crate::common::binary_operator::{
-                            requires_legacy_wide, uses_structural_comparison,
-                        };
-                        requires_legacy_wide(key.value_type.value_type())
-                            || uses_structural_comparison(key.value_type.value_type())
-                    };
-                    if legacy_key(&left_key) || legacy_key(&right_key) {
-                        conds.push(TypedExpr {
-                            value_type: novarocks_type_contract::FunctionValueType::new(
-                                DataType::Boolean,
-                                false,
-                            ),
-
-                            kind: ExprKind::BinaryOp {
-                                left: novarocks_parser::ast::AstBox::new(left_key),
-                                op: BinOp::Eq,
-                                right: novarocks_parser::ast::AstBox::new(right_key),
-                                decimal_overflow_policy:
-                                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-                            },
-                        });
-                    } else {
-                        conds.push(self.analyze_binary_operator(
-                            novarocks_type_contract::OperatorFunction::Equal,
-                            left_key,
-                            right_key,
-                            col_obj.span,
-                        )?);
-                    }
+                    conds.push(self.analyze_binary_operator(
+                        novarocks_type_contract::OperatorFunction::Equal,
+                        left_key,
+                        right_key,
+                        col_obj.span,
+                    )?);
                 }
                 if conds.is_empty() {
                     None
@@ -303,12 +280,10 @@ impl<'a> super::AnalyzerContext<'a> {
                                 false,
                             ),
 
-                            kind: ExprKind::BinaryOp {
+                            kind: ExprKind::BooleanConnective {
                                 left: novarocks_parser::ast::AstBox::new(prev),
-                                op: BinOp::And,
+                                op: crate::common::BooleanOp::And,
                                 right: novarocks_parser::ast::AstBox::new(result),
-                                decimal_overflow_policy:
-                                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
                             },
                         };
                     }
@@ -1392,42 +1367,6 @@ fn parse_join_operator(
         ast::JoinType::Full => JoinKind::FullOuter,
     };
     (kind, criteria)
-}
-
-#[recursive::recursive]
-fn eval_const_i64(expr: &ast::Expr) -> Result<i64, AnalyzeError> {
-    match expr {
-        ast::Expr::Literal(ast::Literal {
-            kind:
-                ast::LiteralKind::Long {
-                    parsed_value: number,
-                    ..
-                },
-            ..
-        }) => Ok(*number),
-        ast::Expr::Unary(unary) if matches!(unary.operator, ast::UnaryOperator::Minus) => {
-            Ok(-eval_const_i64(&unary.expression)?)
-        }
-        ast::Expr::Binary(binary) => {
-            let left = eval_const_i64(&binary.left)?;
-            let right = eval_const_i64(&binary.right)?;
-            match binary.operator {
-                ast::BinaryOperator::Add => Ok(left + right),
-                ast::BinaryOperator::Subtract => Ok(left - right),
-                ast::BinaryOperator::Multiply => Ok(left * right),
-                ast::BinaryOperator::Divide if right != 0 => Ok(left / right),
-                ast::BinaryOperator::Modulo if right != 0 => Ok(left % right),
-                operator => Err(AnalyzeError::invalid_argument(
-                    format!("unsupported operator in constant expression: {operator:?}"),
-                    expr.span(),
-                )),
-            }
-        }
-        _ => Err(AnalyzeError::invalid_literal(
-            format!("expected constant integer expression, got: {expr:?}"),
-            expr.span(),
-        )),
-    }
 }
 
 fn derived_table_output_columns(

@@ -1,0 +1,65 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# Trino 484 配置清单
+
+Server 直接读取版本化的 `trino_484_keys.json`。常规构建、测试和配置准备无需 Trino、Docker 或网络。清单只记录上游事实，NovaRocks 的解释策略由配置声明提供。
+
+## 固定输入
+
+- Trino `484` 对应 `e2d50bb733e193607c44be84ad80ce2430ba1d01`，本地 Git checkout 必须拥有该对象和标签。
+- 使用本地 Trino 484 发行镜像的 ID 或 digest。工具核对 JDK 25、Trino、Airlift 451、Launcher 321 和 units 1.13，并把实际镜像引用、平台、命令、退出和容器收束保存在尝试目录。
+- Python 3.9+、Docker 和 Git。探针只用合成配置。容器禁用网络，挂载输入只读，且不拉取镜像。
+
+## 清单边界
+
+`manifest.json` 声明按源码核对的绑定类、前缀、Guice 注解和适用选项。直接建立的 Bootstrap 配置通过发行包字节码核对。Launcher 消费的 `node.data-dir`、静态 catalog 的 `connector.name`、由具体插件 loader 消费的键和文件分别带上游锚点。静态 catalog 目录、禁用列表以及日志级别域各自保留读取规则。插件默认路径以其原 loader 解释，相对路径不从 Launcher 的 `--etc-dir` 推断。
+
+`profiles.json` 是独立观察输入。它只包含角色、上游选项和使用真实模块所需的合成属性。Server 使用发行版 Server 的 `getAdditionalModules()`，Iceberg 由生产类加载器运行实际 `createConnector`。两个观察模块只注册 Airlift binding listener，它报告实际的 Guice key、类和完整前缀。配置哨兵令 Bootstrap 在校验后退出。观察在注册期发生，不依赖应用成功启动。
+
+已核对的 Server profile 包含 coordinator 和 worker 的静态、动态 catalog 装配，以及 HTTP PASSWORD 和启用 Web UI 表单认证的对照。Iceberg profile 固定 REST 并分别切换 S3，核对两种角色的绑定。每个 profile 的完整性只适用于该输入及其实际启用的模块。其它 Trino 模块组合需要自己的参考装配。`node` 域收录该文件的节点配置和 Launcher 直读项。Launcher 还会把节点条目传给 JVM 系统属性层，这不将所有 JVM 参数列为 NovaRocks 的节点配置键。
+
+键的身份包含域、绑定类、完整前缀、Guice key 和拼写。正式名、旧名、独立旧 setter、废弃以及敏感标记来自实际发行包的 Airlift 元数据。Iceberg 的元数据在同一生产插件类加载器内读取。个别拼写被多个配置类共同读取，数据保留各自的上游来源。只有有独立源码依据的参考缺省会写入清单。其他缺省由对应声明或领域 owner 提供，不能用探针 JVM 的派生值填充。
+
+## 复现与核对
+
+把下面的路径和镜像 ID 改为已核对的本地输入。尝试目录在仓库外独占建立。
+
+```bash
+cfg_source=/path/to/trino
+cfg_image=sha256:...
+cfg_attempt=/path/to/exclusive/attempt
+cfg_tool=tools/trino-config-inventory/inventory.py
+
+python3 "$cfg_tool" capture-profiles --source "$cfg_source" --image "$cfg_image" --output "$cfg_attempt/registered"
+python3 "$cfg_tool" verify-coverage --source "$cfg_source" --observed "$cfg_attempt/registered" \
+  --verify-missing-group --output "$cfg_attempt/coverage"
+
+python3 "$cfg_tool" generate --source "$cfg_source" --image "$cfg_image" --output "$cfg_attempt/trino-484-a.json"
+python3 "$cfg_tool" generate --source "$cfg_source" --image "$cfg_image" --output "$cfg_attempt/trino-484-b.json"
+cmp "$cfg_attempt/trino-484-a.json" "$cfg_attempt/trino-484-b.json"
+cmp "$cfg_attempt/trino-484-a.json" novarocks-server/library/src/deployment_config/trino_484_keys.json
+
+python3 "$cfg_tool" verify-bindings --source "$cfg_source" --image "$cfg_image" --output "$cfg_attempt/binding-differences"
+python3 "$cfg_tool" verify-readers --image "$cfg_image" --output "$cfg_attempt/readers"
+```
+
+`generate` 独立观察实际绑定，并在相邻的 `.evidence` 目录保留执行和差异记录。它可以生成标为未完整的数据，用于分析未核实的域。`verify-coverage` 在声明与观察不一致时失败，输出缺少和多出的完整身份。`--verify-missing-group` 从独立清单的副本移除整组 `worker-info`，复用同一次实际观察，核对有该组的 coordinator profile 全部失去完整资格。它也验证把该组错误加入 worker 会产生多项差异。用 `generate --observed` 可对同一次捕获重生成原清单和缺组副本。
+
+两组实际 Launcher 差分分别对照 coordinator/worker 的 `catalog.store` 和 S3 开关下的 `s3.region`。四次配置校验退出均保留原始错误。双读取器探针将相同字节分别交给 Airlift `ConfigurationLoader` 和 Launcher 321，从 JVM 系统属性观察节点值，并独立确认 Launcher 实际以该节点值选择数据目录。材料保留输入字节、配置、镜像身份、日志与每个容器的退出及清理状态。

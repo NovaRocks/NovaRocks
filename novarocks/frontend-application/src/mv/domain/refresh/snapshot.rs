@@ -57,6 +57,7 @@ pub(crate) enum RefreshDecision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutableRefreshDecision {
     SkipEmpty,
+    NoChange,
     FirstRefresh,
     MetadataOnly,
     Incremental,
@@ -75,7 +76,7 @@ impl ExecutableRefreshDecision {
 
     pub(crate) fn mode(self) -> RefreshMode {
         match self {
-            Self::SkipEmpty | Self::MetadataOnly => RefreshMode::Noop,
+            Self::SkipEmpty | Self::NoChange | Self::MetadataOnly => RefreshMode::Noop,
             Self::FirstRefresh => RefreshMode::Full,
             Self::Incremental => RefreshMode::Incremental,
         }

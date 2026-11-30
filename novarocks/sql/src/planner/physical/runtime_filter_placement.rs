@@ -187,15 +187,18 @@ fn collect_typed_expr_column_ids(expr: &TypedExpr, out: &mut Vec<ColumnId>) {
                 out.push(*column_id);
             }
         }
-        ExprKind::BinaryOp { left, right, .. } => {
+        ExprKind::BooleanConnective { left, right, .. }
+        | ExprKind::Let {
+            initializer: left,
+            body: right,
+            ..
+        } => {
             collect_typed_expr_column_ids(left, out);
             collect_typed_expr_column_ids(right, out);
         }
-        ExprKind::UnaryOp { expr, .. }
-        | ExprKind::Cast { expr, .. }
-        | ExprKind::IsNull { expr, .. }
-        | ExprKind::IsTruthValue { expr, .. }
-        | ExprKind::Nested(expr) => collect_typed_expr_column_ids(expr, out),
+        ExprKind::Cast { expr, .. } | ExprKind::IsNull { expr, .. } | ExprKind::Nested(expr) => {
+            collect_typed_expr_column_ids(expr, out)
+        }
         ExprKind::FunctionCall { args, .. } => {
             for arg in args {
                 collect_typed_expr_column_ids(arg, out);
@@ -209,23 +212,6 @@ fn collect_typed_expr_column_ids(expr: &TypedExpr, out: &mut Vec<ColumnId>) {
             for item in order_by {
                 collect_typed_expr_column_ids(&item.expr, out);
             }
-        }
-        ExprKind::InList { expr, list, .. } => {
-            collect_typed_expr_column_ids(expr, out);
-            for item in list {
-                collect_typed_expr_column_ids(item, out);
-            }
-        }
-        ExprKind::Between {
-            expr, low, high, ..
-        } => {
-            collect_typed_expr_column_ids(expr, out);
-            collect_typed_expr_column_ids(low, out);
-            collect_typed_expr_column_ids(high, out);
-        }
-        ExprKind::Like { expr, pattern, .. } => {
-            collect_typed_expr_column_ids(expr, out);
-            collect_typed_expr_column_ids(pattern, out);
         }
         ExprKind::Case {
             operand,
@@ -263,6 +249,7 @@ fn collect_typed_expr_column_ids(expr: &TypedExpr, out: &mut Vec<ColumnId>) {
         ExprKind::Lambda { body, .. } => collect_typed_expr_column_ids(body, out),
         ExprKind::Literal(_)
         | ExprKind::Constant(_)
+        | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::SubqueryPlaceholder { .. } => {}
     }
@@ -415,14 +402,17 @@ fn bind_expression_to_columns(
                     .with_nullable(input.value_type.nullable())
                     .expect("validated root NULL contract");
             }
-            ExprKind::BinaryOp { left, right, .. } => {
+            ExprKind::BooleanConnective { left, right, .. }
+            | ExprKind::Let {
+                initializer: left,
+                body: right,
+                ..
+            } => {
                 **left = bind(left, columns_by_id)?;
                 **right = bind(right, columns_by_id)?;
             }
-            ExprKind::UnaryOp { expr, .. }
-            | ExprKind::Cast { expr, .. }
+            ExprKind::Cast { expr, .. }
             | ExprKind::IsNull { expr, .. }
-            | ExprKind::IsTruthValue { expr, .. }
             | ExprKind::Nested(expr) => **expr = bind(expr, columns_by_id)?,
             ExprKind::FunctionCall { args, .. } => {
                 for argument in args {
@@ -439,23 +429,6 @@ fn bind_expression_to_columns(
                 for item in order_by {
                     item.expr = bind(&item.expr, columns_by_id)?;
                 }
-            }
-            ExprKind::InList { expr, list, .. } => {
-                **expr = bind(expr, columns_by_id)?;
-                for item in list {
-                    *item = bind(item, columns_by_id)?;
-                }
-            }
-            ExprKind::Between {
-                expr, low, high, ..
-            } => {
-                **expr = bind(expr, columns_by_id)?;
-                **low = bind(low, columns_by_id)?;
-                **high = bind(high, columns_by_id)?;
-            }
-            ExprKind::Like { expr, pattern, .. } => {
-                **expr = bind(expr, columns_by_id)?;
-                **pattern = bind(pattern, columns_by_id)?;
             }
             ExprKind::Case {
                 operand,
@@ -492,6 +465,7 @@ fn bind_expression_to_columns(
             }
             ExprKind::Literal(_)
             | ExprKind::Constant(_)
+            | ExprKind::LocalValue(_)
             | ExprKind::LambdaParamRef { .. }
             | ExprKind::SubqueryPlaceholder { .. } => {}
         }
@@ -822,7 +796,6 @@ fn push_probe_down(
 fn test_effect_query() -> ScalarEffectQuery<'static> {
     ScalarEffectQuery {
         functions: Some(crate::functions::builtin_sql_function_catalog()),
-        allow_throw_exception: false,
         control: crate::optimizer::test_optimizer_control(),
     }
 }
@@ -1761,36 +1734,19 @@ mod tests {
             },
         };
         let int = |value| typed_expr(ExprKind::Literal(crate::analysis::LiteralValue::Int(value)));
-        use novarocks_type_contract::{ArithmeticOperator, arithmetic_result_value_type_with_op};
-        let numerator = int(12);
-        let divisor = col_ref(1, "probe_key");
-        let result = arithmetic_result_value_type_with_op(
-            &numerator.value_type,
-            &divisor.value_type,
-            ArithmeticOperator::Divide,
-        )
-        .unwrap()
-        .with_nullable(true)
-        .unwrap();
-        let div = TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(numerator),
-                op: BinOp::Div,
-                right: novarocks_parser::ast::AstBox::new(divisor),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: result,
-        };
+        let div = crate::common::binary_operator::test_operator(
+            BinOp::Div,
+            int(12),
+            col_ref(1, "probe_key"),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         let bool_type = novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false);
-        let division = TypedExpr {
-            value_type: bool_type.with_nullable(true).unwrap(),
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(div),
-                op: BinOp::Gt,
-                right: novarocks_parser::ast::AstBox::new(int(3)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-        };
+        let division = crate::common::binary_operator::test_operator(
+            BinOp::Gt,
+            div,
+            int(3),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         let total = TypedExpr {
             kind: ExprKind::IsNull {
                 expr: novarocks_parser::ast::AstBox::new(col_ref(1, "probe_key")),
@@ -2608,15 +2564,12 @@ mod tests {
     }
 
     fn binary_expr(left: TypedExpr, right: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op: BinOp::Add,
-                right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
-        }
+        crate::common::binary_operator::test_operator(
+            BinOp::Add,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn eq_cond(left: TypedExpr, right: TypedExpr, null_safe: bool) -> PhysicalHashJoinEqCondition {

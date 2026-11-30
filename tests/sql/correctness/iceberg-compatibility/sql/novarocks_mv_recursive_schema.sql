@@ -35,7 +35,7 @@ workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 -- @skip_result_check=true
 USE ice_rest_add_files.${case_db};
 SET SESSION enable_materialized_view_rewrite = false;
-CREATE MATERIALIZED VIEW recursive_mv WITH (refresh_policy = 'MANUAL') AS
+CREATE MATERIALIZED VIEW recursive_mv AS
 SELECT label, payload, ordered FROM recursive_source;
 REFRESH MATERIALIZED VIEW recursive_mv;
 
@@ -70,12 +70,21 @@ workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
   recursive incremental "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}"
 
 -- query 7
+-- @result_contains=MV_SOURCE_ENDPOINT_ADVANCED
+shell: set -eu
+workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
+"$workspace/tests/sql/fixtures/mv-visible-content-encodings/run.sh" \
+  recursive advance-source "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}"
+
+-- query 8
 -- @skip_result_check=true
+-- @result_contains=MV refresh: FullReplace
 SET SESSION "ice_rest_add_files".incremental_refresh_enabled = false;
+EXPLAIN REFRESH MATERIALIZED VIEW recursive_mv;
 REFRESH MATERIALIZED VIEW recursive_mv;
 RESET SESSION "ice_rest_add_files".incremental_refresh_enabled;
 
--- query 8
+-- query 9
 -- @skip_result_check=true
 -- @result_contains=RECURSIVE_MV_OBSERVED
 shell: set -eu
@@ -83,7 +92,7 @@ workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run.sh" \
   recursive full "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}"
 
--- query 9
+-- query 10
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS ice_rest_add_files.${case_db}.recursive_mv;

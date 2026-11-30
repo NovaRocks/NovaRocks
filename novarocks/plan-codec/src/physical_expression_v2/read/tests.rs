@@ -178,12 +178,6 @@ fn expression(
         kind: Some(kind),
     }
 }
-fn allow() -> semantics::SemanticParameterRef {
-    semantics::SemanticParameterRef {
-        id: Some(0),
-        expected_key: semantics::SemanticParameterKey::AllowThrowException as i32,
-    }
-}
 struct Fixture {
     types: DecodedTypeTable,
     carrier_i64: u32,
@@ -317,11 +311,15 @@ impl Fixture {
         let parameters = SemanticParameters::try_new([
             (
                 SemanticParameterId::new(0),
-                SemanticParameterValue::AllowThrowException(false),
+                SemanticParameterValue::TimeZone(
+                    novarocks_type_contract::TimeZoneKey::parse("UTC").unwrap(),
+                ),
             ),
             (
                 SemanticParameterId::new(u32::MAX),
-                SemanticParameterValue::AllowThrowException(true),
+                SemanticParameterValue::StatementStartUtc(
+                    novarocks_type_contract::StatementStartUtc::try_new(1, 0).unwrap(),
+                ),
             ),
             (
                 SemanticParameterId::new(5),
@@ -454,20 +452,17 @@ impl Fixture {
             expression(
                 1,
                 3,
-                K::Unary(wire::UnaryExpression {
-                    op: wire::UnaryOperator::Not as i32,
+                K::IsNull(wire::IsNullExpression {
+                    negated: true,
                     expr_id: Some(0),
                 }),
             ),
             expression(
                 2,
                 1,
-                K::Binary(wire::BinaryExpression {
-                    left_expr_id: Some(0),
-                    right_expr_id: Some(17),
-                    op: wire::BinaryOperator::Add as i32,
-                    decimal_overflow_policy: semantics::DecimalOverflowPolicy::OutputNull as i32,
-                    allow_throw_exception: Some(allow()),
+                K::LetExpression(wire::LetExpression {
+                    value_expr_id: Some(17),
+                    body_expr_id: Some(0),
                 }),
             ),
             expression(
@@ -505,29 +500,22 @@ impl Fixture {
             expression(
                 9,
                 3,
-                K::InList(wire::InListExpression {
-                    expr_id: Some(17),
-                    list_expr_ids: vec![0, 17, 0],
-                    negated: true,
+                K::Conjunction(wire::ExpressionIds {
+                    expr_ids: vec![17, 0, 17, 0],
                 }),
             ),
             expression(
                 10,
                 3,
-                K::Between(wire::BetweenExpression {
-                    expr_id: Some(0),
-                    low_expr_id: Some(0),
-                    high_expr_id: Some(17),
-                    negated: false,
+                K::Conjunction(wire::ExpressionIds {
+                    expr_ids: vec![0, 0, 17],
                 }),
             ),
             expression(
                 11,
                 3,
-                K::Like(wire::LikeExpression {
-                    expr_id: Some(16),
-                    pattern_expr_id: Some(16),
-                    negated: false,
+                K::Disjunction(wire::ExpressionIds {
+                    expr_ids: vec![16, 16],
                 }),
             ),
             expression(
@@ -554,9 +542,8 @@ impl Fixture {
             expression(
                 14,
                 2,
-                K::IsTruthValue(wire::TruthValueExpression {
+                K::IsNull(wire::IsNullExpression {
                     expr_id: Some(4),
-                    value: true,
                     negated: false,
                 }),
             ),
@@ -580,8 +567,8 @@ fn small() -> Vec<wire::ExpressionDefinition> {
         expression(
             0,
             2,
-            wire::expression_definition::Kind::Unary(wire::UnaryExpression {
-                op: wire::UnaryOperator::Not as i32,
+            wire::expression_definition::Kind::IsNull(wire::IsNullExpression {
+                negated: true,
                 expr_id: Some(1),
             }),
         ),
@@ -646,7 +633,7 @@ fn prefixes(
 }
 
 #[test]
-fn receiving_expressions_cover_all_sixteen_scalar_kinds_and_original_dense_correspondence() {
+fn receiving_expressions_cover_scalar_kinds_and_original_dense_correspondence() {
     use wire::expression_definition::Kind as K;
     let fixture = Fixture::new();
     let definitions = fixture.all_kinds();
@@ -701,7 +688,7 @@ fn receiving_expressions_cover_all_sixteen_scalar_kinds_and_original_dense_corre
                 kinds.push(kind);
             }
         }
-        assert_eq!(kinds.len(), 16);
+        assert_eq!(kinds.len(), 11);
         assert!(token.definition(123456).unwrap().is_none());
         let zero = token.definition(0).unwrap().unwrap();
         let Some(K::Constant(reference)) = zero.kind.as_ref() else {
@@ -721,10 +708,10 @@ fn receiving_expressions_cover_all_sixteen_scalar_kinds_and_original_dense_corre
                 .unwrap(),
             Some(-7)
         );
-        let Some(K::InList(list)) = token.definition(9).unwrap().unwrap().kind.as_ref() else {
-            panic!("actual in-list");
+        let Some(K::Conjunction(list)) = token.definition(9).unwrap().unwrap().kind.as_ref() else {
+            panic!("actual conjunction");
         };
-        assert_eq!(list.list_expr_ids, [0, 17, 0]);
+        assert_eq!(list.expr_ids, [17, 0, 17, 0]);
         // Frozen expected nullable=true accepts this actual nonnullable Value
         // shape. Domain/fits proof remains with the original Fragment author.
         assert_eq!(functions.as_wire()[0].arguments[0], arg(1));
@@ -762,14 +749,12 @@ fn receiving_expressions_reject_missing_closed_payloads_and_forward_reference_fa
     let mut bad = valid.clone();
     bad[0].lambda_scope_expr_id = Some(404);
     cases.push(bad);
-    for (op, expr_id) in [
-        (0, Some(u32::MAX)),
-        (99, Some(u32::MAX)),
-        (wire::UnaryOperator::Not as i32, None),
-        (wire::UnaryOperator::Not as i32, Some(404)),
-    ] {
+    for expr_id in [None, Some(404)] {
         let mut bad = valid.clone();
-        bad[0].kind = Some(K::Unary(wire::UnaryExpression { op, expr_id }));
+        bad[0].kind = Some(K::IsNull(wire::IsNullExpression {
+            expr_id,
+            negated: false,
+        }));
         cases.push(bad);
     }
     let mut bad = valid.clone();
@@ -1022,37 +1007,9 @@ fn receiving_calls_and_lambdas_use_exact_original_namespaces() {
 }
 
 #[test]
-fn receiving_cast_and_all_arithmetic_parameter_references_are_not_defaults() {
+fn receiving_cast_requires_its_exact_carrier() {
     use wire::expression_definition::Kind as K;
     let fixture = Fixture::new();
-    for op in [
-        wire::BinaryOperator::Add,
-        wire::BinaryOperator::Subtract,
-        wire::BinaryOperator::Multiply,
-        wire::BinaryOperator::Divide,
-        wire::BinaryOperator::Modulo,
-    ] {
-        for id in [0, u32::MAX] {
-            let mut defs = small();
-            defs[0].value_type_id = Some(1);
-            defs[0].kind = Some(K::Binary(wire::BinaryExpression {
-                left_expr_id: Some(1),
-                right_expr_id: Some(1),
-                op: op as i32,
-                decimal_overflow_policy: semantics::DecimalOverflowPolicy::ReportError as i32,
-                allow_throw_exception: Some(semantics::SemanticParameterRef {
-                    id: Some(id),
-                    ..allow()
-                }),
-            }));
-            assert!(run(&fixture, &defs, SOURCE, limits(), &Control::default()).is_ok());
-            let Some(K::Binary(binary)) = defs[0].kind.as_mut() else {
-                unreachable!()
-            };
-            binary.allow_throw_exception = None;
-            assert!(run(&fixture, &defs, SOURCE, limits(), &Control::default()).is_err());
-        }
-    }
     let cast = expression(
         0,
         1,
@@ -1084,15 +1041,6 @@ fn receiving_cast_and_all_arithmetic_parameter_references_are_not_defaults() {
     value.target_carrier_type_id = Some(none_zone);
     defs[0].value_type_id = Some(8);
     assert!(run(&fixture, &defs, SOURCE, limits(), &Control::default()).is_err());
-    let mut binary = small();
-    binary[0].kind = Some(K::Binary(wire::BinaryExpression {
-        left_expr_id: Some(1),
-        right_expr_id: Some(1),
-        op: wire::BinaryOperator::Eq as i32,
-        decimal_overflow_policy: semantics::DecimalOverflowPolicy::OutputNull as i32,
-        allow_throw_exception: Some(allow()),
-    }));
-    assert!(run(&fixture, &binary, SOURCE, limits(), &Control::default()).is_err());
 }
 
 #[test]
@@ -1150,9 +1098,9 @@ fn receiving_expression_success_ordinary_tails_and_real_quantum_preserve_all_con
     let defs = small();
     prefixes(&fixture, &defs, SOURCE, limits(), true, true);
     let mut bad = defs.clone();
-    bad[0].kind = Some(wire::expression_definition::Kind::Unary(
-        wire::UnaryExpression {
-            op: wire::UnaryOperator::Not as i32,
+    bad[0].kind = Some(wire::expression_definition::Kind::IsNull(
+        wire::IsNullExpression {
+            negated: true,
             expr_id: Some(404),
         },
     ));
@@ -1225,8 +1173,8 @@ fn receiving_expression_success_ordinary_tails_and_real_quantum_preserve_all_con
             expression(
                 id,
                 2,
-                wire::expression_definition::Kind::Unary(wire::UnaryExpression {
-                    op: wire::UnaryOperator::Not as i32,
+                wire::expression_definition::Kind::IsNull(wire::IsNullExpression {
+                    negated: true,
                     expr_id: Some(320),
                 }),
             )

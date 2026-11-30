@@ -32,8 +32,7 @@ mod original_requests;
 mod primitives;
 pub use primitives::{
     ComparisonSite, ProgramPrimitiveError as PrimitiveError, case_static_own_effects,
-    prepare_arithmetic_node, prepare_cast_node, prepare_comparison_node,
-    prepare_null_safe_comparison_node,
+    prepare_cast_node,
 };
 mod scopes;
 pub mod typing;

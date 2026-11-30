@@ -52,15 +52,21 @@ fn collect_scalar_column_id_refs_strict_inner(
             }
             out.insert(*column_id);
         }
-        ScalarNode::LambdaParamRef { .. } | ScalarNode::Literal(_) | ScalarNode::Constant(_) => {}
-        ScalarNode::BinaryOp { left, right, .. } => {
+        ScalarNode::LocalValue(_)
+        | ScalarNode::LambdaParamRef { .. }
+        | ScalarNode::Literal(_)
+        | ScalarNode::Constant(_) => {}
+        ScalarNode::BooleanConnective { left, right, .. }
+        | ScalarNode::Let {
+            initializer: left,
+            body: right,
+            ..
+        } => {
             collect_scalar_column_id_refs_strict_inner(arena, *left, out)?;
             collect_scalar_column_id_refs_strict_inner(arena, *right, out)?;
         }
-        ScalarNode::UnaryOp { child, .. }
-        | ScalarNode::Cast { child, .. }
+        ScalarNode::Cast { child, .. }
         | ScalarNode::IsNull { child, .. }
-        | ScalarNode::IsTruthValue { child, .. }
         | ScalarNode::Nested(child) => {
             collect_scalar_column_id_refs_strict_inner(arena, *child, out)?;
         }
@@ -76,23 +82,6 @@ fn collect_scalar_column_id_refs_strict_inner(
         }
         ScalarNode::LambdaFunction { body, .. } | ScalarNode::Lambda { body, .. } => {
             collect_scalar_column_id_refs_strict_inner(arena, *body, out)?;
-        }
-        ScalarNode::InList { child, list, .. } => {
-            collect_scalar_column_id_refs_strict_inner(arena, *child, out)?;
-            for item in list {
-                collect_scalar_column_id_refs_strict_inner(arena, *item, out)?;
-            }
-        }
-        ScalarNode::Between {
-            child, low, high, ..
-        } => {
-            collect_scalar_column_id_refs_strict_inner(arena, *child, out)?;
-            collect_scalar_column_id_refs_strict_inner(arena, *low, out)?;
-            collect_scalar_column_id_refs_strict_inner(arena, *high, out)?;
-        }
-        ScalarNode::Like { child, pattern, .. } => {
-            collect_scalar_column_id_refs_strict_inner(arena, *child, out)?;
-            collect_scalar_column_id_refs_strict_inner(arena, *pattern, out)?;
         }
         ScalarNode::Case {
             operand,
@@ -351,9 +340,9 @@ mod typed_legacy {
 
     fn split_and_inner(expr: TypedExpr, out: &mut Vec<TypedExpr>) {
         match expr.kind {
-            ExprKind::BinaryOp {
+            ExprKind::BooleanConnective {
                 left,
-                op: BinOp::And,
+                op: crate::common::BooleanOp::And,
                 right,
                 ..
             } => {
@@ -374,12 +363,10 @@ mod typed_legacy {
                     left.value_type.nullable() || result.value_type.nullable(),
                 ),
 
-                kind: ExprKind::BinaryOp {
+                kind: ExprKind::BooleanConnective {
                     left: novarocks_parser::ast::AstBox::new(left),
-                    op: BinOp::And,
+                    op: crate::common::BooleanOp::And,
                     right: novarocks_parser::ast::AstBox::new(result),
-                    decimal_overflow_policy:
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
                 },
             };
         }
@@ -399,15 +386,21 @@ mod typed_legacy {
                     out.insert(*column_id);
                 }
             }
-            ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {}
-            ExprKind::BinaryOp { left, right, .. } => {
+            ExprKind::LocalValue(_)
+            | ExprKind::LambdaParamRef { .. }
+            | ExprKind::Literal(_)
+            | ExprKind::Constant(_) => {}
+            ExprKind::BooleanConnective { left, right, .. }
+            | ExprKind::Let {
+                initializer: left,
+                body: right,
+                ..
+            } => {
                 collect_column_id_refs_inner(left, out);
                 collect_column_id_refs_inner(right, out);
             }
-            ExprKind::UnaryOp { expr, .. }
-            | ExprKind::Cast { expr, .. }
+            ExprKind::Cast { expr, .. }
             | ExprKind::IsNull { expr, .. }
-            | ExprKind::IsTruthValue { expr, .. }
             | ExprKind::Nested(expr) => collect_column_id_refs_inner(expr, out),
             ExprKind::FunctionCall { args, .. } | ExprKind::AggregateCall { args, .. } => {
                 for arg in args {
@@ -421,23 +414,6 @@ mod typed_legacy {
             }
             ExprKind::LambdaFunction { body, .. } | ExprKind::Lambda { body, .. } => {
                 collect_column_id_refs_inner(body, out);
-            }
-            ExprKind::InList { expr, list, .. } => {
-                collect_column_id_refs_inner(expr, out);
-                for item in list {
-                    collect_column_id_refs_inner(item, out);
-                }
-            }
-            ExprKind::Between {
-                expr, low, high, ..
-            } => {
-                collect_column_id_refs_inner(expr, out);
-                collect_column_id_refs_inner(low, out);
-                collect_column_id_refs_inner(high, out);
-            }
-            ExprKind::Like { expr, pattern, .. } => {
-                collect_column_id_refs_inner(expr, out);
-                collect_column_id_refs_inner(pattern, out);
             }
             ExprKind::Case {
                 operand,
@@ -688,34 +664,35 @@ mod typed_legacy {
         keys: &mut Vec<JoinEquiKey>,
     ) {
         match &expr.kind {
-            ExprKind::BinaryOp {
+            ExprKind::BooleanConnective {
                 left,
-                op: BinOp::And,
+                op: crate::common::BooleanOp::And,
                 right,
                 ..
             } => {
                 collect_join_equi_keys(left, left_ids, right_ids, left_cols, right_cols, keys);
                 collect_join_equi_keys(right, left_ids, right_ids, left_cols, right_cols, keys);
             }
-            ExprKind::BinaryOp {
-                left,
-                op: BinOp::Eq,
-                right,
-                ..
-            } => match (
-                classify_operand(left, left_ids, right_ids, left_cols, right_cols),
-                classify_operand(right, left_ids, right_ids, left_cols, right_cols),
-            ) {
-                (Some((JoinSide::Left, le)), Some((JoinSide::Right, re)))
-                | (Some((JoinSide::Right, re)), Some((JoinSide::Left, le))) => {
-                    keys.push(JoinEquiKey {
-                        left: le,
-                        right: re,
-                    });
+            _ => {
+                let Some((BinOp::Eq, [left, right])) =
+                    crate::common::binary_operator::typed_comparison(expr)
+                else {
+                    return;
+                };
+                match (
+                    classify_operand(left, left_ids, right_ids, left_cols, right_cols),
+                    classify_operand(right, left_ids, right_ids, left_cols, right_cols),
+                ) {
+                    (Some((JoinSide::Left, le)), Some((JoinSide::Right, re)))
+                    | (Some((JoinSide::Right, re)), Some((JoinSide::Left, le))) => {
+                        keys.push(JoinEquiKey {
+                            left: le,
+                            right: re,
+                        });
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
-            _ => {}
+            }
         }
     }
 
@@ -764,15 +741,12 @@ mod column_id_helper_tests {
     fn binary_op_collects_both_ids() {
         let id_left = ColumnId::new_for_test(1);
         let id_right = ColumnId::new_for_test(2);
-        let expr = TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(col_ref_expr(id_left)),
-                op: crate::analysis::BinOp::Eq,
-                right: novarocks_parser::ast::AstBox::new(col_ref_expr(id_right)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-        };
+        let expr = crate::common::binary_operator::test_operator(
+            crate::analysis::BinOp::Eq,
+            col_ref_expr(id_left),
+            col_ref_expr(id_right),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         let result = collect_column_id_refs(&expr);
         assert_eq!(result.len(), 2);
         assert!(result.contains(&id_left));
@@ -937,7 +911,7 @@ mod column_id_helper_tests {
     /// `output_column_id` instead of peeking at the expr's ColumnRef.
     #[test]
     fn project_passthrough_and_computed_both_collected() {
-        use crate::analysis::{BinOp, ProjectItem, TypedExpr};
+        use crate::analysis::{BinOp, ProjectItem};
 
         let pass_id = ColumnId::new_for_test(10);
         let comp_id = ColumnId::new_for_test(20);
@@ -957,18 +931,12 @@ mod column_id_helper_tests {
 
         // Computed item: expr is a BinaryOp (not a ColumnRef), but output_column_id is set.
         let computed_item = ProjectItem {
-            expr: TypedExpr {
-                kind: crate::analysis::ExprKind::BinaryOp {
-                    left: novarocks_parser::ast::AstBox::new(col_ref_expr(pass_id)),
-                    op: BinOp::Add,
-                    right: novarocks_parser::ast::AstBox::new(col_ref_expr(
-                        ColumnId::new_for_test(11),
-                    )),
-                    decimal_overflow_policy:
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-                },
-                value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int32, false),
-            },
+            expr: crate::common::binary_operator::test_operator(
+                BinOp::Add,
+                col_ref_expr(pass_id),
+                col_ref_expr(ColumnId::new_for_test(11)),
+                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            ),
             output_name: "computed".to_string(),
             output_column_id: comp_id,
         };
@@ -1116,24 +1084,20 @@ mod column_id_helper_tests {
     }
 
     fn eq_expr(left: TypedExpr, right: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op: crate::analysis::BinOp::Eq,
-                right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        }
+        crate::common::binary_operator::test_operator(
+            crate::analysis::BinOp::Eq,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn and_expr(left: TypedExpr, right: TypedExpr) -> TypedExpr {
         TypedExpr {
-            kind: ExprKind::BinaryOp {
+            kind: ExprKind::BooleanConnective {
                 left: novarocks_parser::ast::AstBox::new(left),
-                op: crate::analysis::BinOp::And,
+                op: crate::common::BooleanOp::And,
                 right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
             value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
         }
@@ -1218,15 +1182,12 @@ mod column_id_helper_tests {
     #[test]
     fn join_equi_keys_skips_non_equi_and_missing_condition() {
         assert!(test_join_equi_keys(&two_table_join(None)).is_empty());
-        let gt = TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(qcol("l", "a", 1)),
-                op: crate::analysis::BinOp::Gt,
-                right: novarocks_parser::ast::AstBox::new(qcol("r", "b", 2)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        };
+        let gt = crate::common::binary_operator::test_operator(
+            crate::analysis::BinOp::Gt,
+            qcol("l", "a", 1),
+            qcol("r", "b", 2),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         assert!(test_join_equi_keys(&two_table_join(Some(gt))).is_empty());
     }
 
@@ -1249,29 +1210,23 @@ mod column_id_helper_tests {
 
     #[test]
     fn join_equi_keys_excludes_null_safe_eq() {
-        let cond = TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(qcol("l", "a", 1)),
-                op: crate::analysis::BinOp::EqForNull,
-                right: novarocks_parser::ast::AstBox::new(qcol("r", "b", 2)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-        };
+        let cond = crate::common::binary_operator::test_operator(
+            crate::analysis::BinOp::EqForNull,
+            qcol("l", "a", 1),
+            qcol("r", "b", 2),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         assert!(test_join_equi_keys(&two_table_join(Some(cond))).is_empty());
     }
 
     #[test]
     fn join_equi_keys_opt_excludes_null_safe_eq() {
-        let cond = TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(qcol("l", "a", 1)),
-                op: crate::analysis::BinOp::EqForNull,
-                right: novarocks_parser::ast::AstBox::new(qcol("r", "b", 2)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-        };
+        let cond = crate::common::binary_operator::test_operator(
+            crate::analysis::BinOp::EqForNull,
+            qcol("l", "a", 1),
+            qcol("r", "b", 2),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         assert!(
             test_join_equi_keys_opt(&two_table_join(Some(cond)))
                 .0

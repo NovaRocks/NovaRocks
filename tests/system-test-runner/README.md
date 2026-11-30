@@ -37,7 +37,7 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 ## 声明与收束材料
 
-认证场景使用原 fixture 的实际 endpoint 和角色凭据引用生成静态 catalog 快照。`frontend-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog/mem-1-m07-real-rest-listing` 沿原动态入口独立验证两段发现，保留触发顺序、精确计数、后续 SQL、独立余量核对和清理。CFG-3c 须在目标提交取得等价证据后才退役该动态入口。
+认证场景使用原 fixture 的实际 endpoint 和角色凭据引用生成静态 catalog 快照。`frontend-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog/mem-1-m07-real-rest-listing` 沿动态入口验证注册零枚举、零元数据加载、后续 SQL 的精确计数、独立余量核对和清理。CFG-3c 须在目标提交取得等价证据后才退役该动态入口。
 
 UEA-5F 的六个 `exchange/` 场景在真实 1FE+3BE 上覆盖 gather/broadcast/shuffle 的有序背压、多查询 probe/build 进展、接纳后丢 Unit 应答与准确重放、grant 订阅新 generation、超传输期限的真实 Source 停泊、以及压力下短查询和 KILL QUERY。它们使用原受管 runtime 的私有 Hadoop Iceberg warehouse 和普通 SQL 写入种子数据，不调用共享 fixture 维护或 benchmark producer。
 

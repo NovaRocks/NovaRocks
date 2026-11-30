@@ -183,7 +183,7 @@ class RendererTests(RendererCase):
                     '[runtime]\nexchange_wait_ms = 300000\nexchange_io_threads = 1\n')
                 path.write_text(text)
 
-        with mock.patch.object(publication, 'RENDERER_REVISION', publication.RENDERER_REVISION - 1), \
+        with mock.patch.object(publication, 'RENDERER_REVISION', 7), \
                 mock.patch.object(entry, 'render_role_configs', side_effect=render_legacy):
             first = self.bind()
         original = Path(first['published_dir'])
@@ -202,6 +202,31 @@ class RendererTests(RendererCase):
             self.assertNotIn('exchange_wait_ms', new_runtime)
             self.assertNotIn('exchange_io_threads', new_runtime)
             self.assertEqual(new_runtime, old_runtime)
+
+    def test_retired_mv_scheduler_settings_publish_a_new_revision(self):
+        render_current = entry.render_role_configs
+
+        def render_legacy(staging, *args, **kwargs):
+            render_current(staging, *args, **kwargs)
+            path = staging / 'fe.toml'
+            path.write_text(path.read_text().replace(
+                '[standalone_server]\n',
+                '[standalone_server]\nmv_refresh_scheduler_enabled = true\n',
+                1,
+            ))
+
+        with (mock.patch.object(publication, 'RENDERER_REVISION', 8),
+              mock.patch.object(entry, 'render_role_configs', side_effect=render_legacy)):
+            original = Path(self.bind()['published_dir'])
+        old_hashes = self.publication_hashes(original)
+
+        current = Path(self.bind()['published_dir'])
+        self.assertNotEqual(original, current)
+        self.assertEqual(self.publication_hashes(original), old_hashes)
+        original_fe = tomllib.loads((original / 'fe.toml').read_text())['standalone_server']
+        current_fe = tomllib.loads((current / 'fe.toml').read_text())['standalone_server']
+        self.assertTrue(original_fe['mv_refresh_scheduler_enabled'])
+        self.assertNotIn('mv_refresh_scheduler_enabled', current_fe)
 
     def test_same_configuration_reuses_exact_publication_and_env_bytes(self):
         first = self.bind()
@@ -309,7 +334,7 @@ class RendererTests(RendererCase):
             path.write_text(text.replace('\n[env]\n', 'password = ""\n\n[env]\n', 1))
 
         with (
-            mock.patch.object(publication, 'RENDERER_REVISION', publication.RENDERER_REVISION - 1),
+            mock.patch.object(publication, 'RENDERER_REVISION', 7),
             mock.patch.object(entry, 'render_entry', side_effect=mysql_renderer),
         ):
             previous = self.bind()

@@ -29,7 +29,7 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east', 10), ROW('east', 10), R
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=0,slot-changes=0,table-commits=1
 USE ice_rest.ns_${uuid0};
-CREATE MATERIALIZED VIEW target_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
+CREATE MATERIALIZED VIEW target_mv AS SELECT k, v FROM fact;
 
 -- query 6
 -- @skip_result_check=true
@@ -58,11 +58,11 @@ SELECT 1;
 
 -- query 10
 -- @skip_result_check=true
--- @result_rows_where=Property=UnsettledEffects
+-- @result_rows_where=name=target_mv
 -- @result_rows_count=1
--- @result_rows_expect=Value=0
--- @result_not_contains=AWAITING_EFFECT_SETTLEMENT
-CALL novarocks_mv_management_status('ice_rest', 'ns_${uuid0}', 'target_mv');
+-- @result_rows_expect=data_eligibility=SERVABLE
+SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'target_mv';
 
 -- query 11
 -- @skip_result_check=true
@@ -71,11 +71,12 @@ REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 12
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=3,slot-changes=0,table-commits=4,full-refreshes=2,metadata-only-last=true,logical-rows=5,total-records=5,source=fact
--- @result_rows_where=Property=UnsettledEffects
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,slot-changes=0,table-commits=3,full-refreshes=2,full-refresh-last=true,logical-rows=5,total-records=5,source=fact
+-- @result_rows_where=name=target_mv
 -- @result_rows_count=1
--- @result_rows_expect=Value=0
-CALL novarocks_mv_management_status('ice_rest', 'ns_${uuid0}', 'target_mv');
+-- @result_rows_expect=data_eligibility=SERVABLE
+SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'target_mv';
 
 -- query 13
 SELECT k, v FROM target_mv ORDER BY k, v;

@@ -54,7 +54,7 @@ impl PreconfiguredCatalog {
     }
 }
 
-// Design: ADR-0282 (docs/adr/ADR-0282-bind-test-catalogs-before-fe-startup.md)
+// Design: ADR-0283 (docs/adr/ADR-0283-bind-test-catalogs-before-fe-startup.md)
 /// One immutable fixture input shared by managed roles and external launchers.
 pub struct PreconfiguredCatalogSnapshot {
     path: PathBuf,

@@ -1759,13 +1759,22 @@ struct ExprDefinitionDisplay<'a> {
 
 impl fmt::Display for ExprDefinitionDisplay<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        use novarocks_expression_contract::ExprKind;
+        use novarocks_expression_contract::{ExprKind, ValueAddress};
         let expr = |id: ExprId| DefinitionRef(self.node, id);
         match &self.expression.kind {
-            ExprKind::Value(value) => self
+            ExprKind::Value(ValueAddress::Input(value)) => self
                 .context
                 .value_name(self.fragment, *value)
                 .fmt(formatter),
+            ExprKind::Value(ValueAddress::Local(binder)) => {
+                write!(formatter, "local-value(binding={})", expr(*binder))
+            }
+            ExprKind::Let { value, body } => write!(
+                formatter,
+                "let(value={}, body={})",
+                expr(*value),
+                expr(*body)
+            ),
             ExprKind::LambdaParameter { lambda, ordinal } => {
                 write!(
                     formatter,
@@ -1778,14 +1787,6 @@ impl fmt::Display for ExprDefinitionDisplay<'_> {
                 "constant-reference(pool={}, ordinal={})",
                 reference.pool.get(),
                 reference.ordinal,
-            ),
-            ExprKind::Unary { op, expr: inner } => write!(
-                formatter,
-                "({}{})",
-                match op {
-                    novarocks_expression_contract::UnaryOperator::Not => "NOT ",
-                },
-                expr(*inner)
             ),
             ExprKind::Conjunction { args } => write!(
                 formatter,
@@ -1805,15 +1806,7 @@ impl fmt::Display for ExprDefinitionDisplay<'_> {
                     |arg: &ExprId, out: &mut fmt::Formatter<'_>| expr(*arg).fmt(out)
                 )
             ),
-            ExprKind::Binary {
-                left, op, right, ..
-            } => write!(
-                formatter,
-                "({} {} {})",
-                expr(*left),
-                binary_operator(*op),
-                expr(*right)
-            ),
+
             ExprKind::FunctionCall { function, args } if is_negation(&function.function_id) => {
                 let [operand] = args.as_ref() else {
                     return Err(fmt::Error);
@@ -1889,49 +1882,6 @@ impl fmt::Display for ExprDefinitionDisplay<'_> {
                 expr(*inner),
                 if *negated { "NOT " } else { "" }
             ),
-            ExprKind::InList {
-                expr: inner,
-                list,
-                negated,
-            } => write!(
-                formatter,
-                "({} {}IN ({}))",
-                expr(*inner),
-                if *negated { "NOT " } else { "" },
-                joined(
-                    list,
-                    ", ",
-                    |item: &ExprId, output: &mut fmt::Formatter<'_>| write!(
-                        output,
-                        "{}",
-                        expr(*item)
-                    )
-                )
-            ),
-            ExprKind::Between {
-                expr: inner,
-                low,
-                high,
-                negated,
-            } => write!(
-                formatter,
-                "({} {}BETWEEN {} AND {})",
-                expr(*inner),
-                if *negated { "NOT " } else { "" },
-                expr(*low),
-                expr(*high)
-            ),
-            ExprKind::Like {
-                expr: inner,
-                pattern,
-                negated,
-            } => write!(
-                formatter,
-                "({} {}LIKE {})",
-                expr(*inner),
-                if *negated { "NOT " } else { "" },
-                expr(*pattern)
-            ),
             ExprKind::Case {
                 operand,
                 when_then,
@@ -1950,17 +1900,6 @@ impl fmt::Display for ExprDefinitionDisplay<'_> {
                 }
                 formatter.write_str(" END")
             }
-            ExprKind::IsTruthValue {
-                expr: inner,
-                value,
-                negated,
-            } => write!(
-                formatter,
-                "({} IS {}{})",
-                expr(*inner),
-                if *negated { "NOT " } else { "" },
-                if *value { "TRUE" } else { "FALSE" }
-            ),
         }
     }
 }
@@ -1976,23 +1915,6 @@ fn format_expr_definition<'a>(
         fragment: fragment_id,
         node,
         expression,
-    }
-}
-
-fn binary_operator(operator: novarocks_expression_contract::BinaryOperator) -> &'static str {
-    match operator {
-        novarocks_expression_contract::BinaryOperator::Add => "+",
-        novarocks_expression_contract::BinaryOperator::Subtract => "-",
-        novarocks_expression_contract::BinaryOperator::Multiply => "*",
-        novarocks_expression_contract::BinaryOperator::Divide => "/",
-        novarocks_expression_contract::BinaryOperator::Modulo => "%",
-        novarocks_expression_contract::BinaryOperator::Eq => "=",
-        novarocks_expression_contract::BinaryOperator::EqForNull => "<=>",
-        novarocks_expression_contract::BinaryOperator::NotEq => "!=",
-        novarocks_expression_contract::BinaryOperator::Lt => "<",
-        novarocks_expression_contract::BinaryOperator::LtEq => "<=",
-        novarocks_expression_contract::BinaryOperator::Gt => ">",
-        novarocks_expression_contract::BinaryOperator::GtEq => ">=",
     }
 }
 
@@ -5153,10 +5075,13 @@ mod tests {
             panic!("the projection input must expose x, y, and z");
         };
         for (operand, expected) in [(x, input_x), (y, input_y), (z, input_z)] {
-            assert!(matches!(
-                &unit.definition(*operand).expect("input definition").kind,
-                ExprKind::Value(value) if value == expected
-            ));
+            assert_eq!(
+                unit.definition(*operand)
+                    .expect("input definition")
+                    .kind
+                    .input_value(),
+                Some(*expected),
+            );
         }
         for (definition, binding, left, right) in [
             (add, add_binding, y, z),

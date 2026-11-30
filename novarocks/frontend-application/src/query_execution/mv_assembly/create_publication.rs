@@ -24,10 +24,7 @@ use crate::mv::domain::{
 use crate::query_execution::write_session::{
     ConnectorWriteSession, WriteBeginReceiving, WritePublicationCall,
 };
-use novarocks_mv_application::{
-    management::{DeploymentOwner, ProcessIncarnation},
-    persistence::create_documents::MvCreateDocuments,
-};
+use novarocks_mv_application::persistence::create_documents::MvCreateDocuments;
 use novarocks_spi::connector::document_storage::{
     ConnectorDocumentManagementAdmission, KeyedCreateIntent,
 };
@@ -64,8 +61,6 @@ pub(crate) enum CreatePublicationInput {
         staged: ConnectorStagedCreateSession,
         handle: ConnectorStagedTableHandle,
         admission: ConnectorDocumentManagementAdmission,
-        owner: DeploymentOwner,
-        incarnation: ProcessIncarnation,
         context: ConnectorRequestContext,
     },
 }
@@ -127,8 +122,6 @@ impl CreatePublicationInput {
                 staged,
                 handle,
                 admission,
-                owner,
-                incarnation,
                 context,
             } => {
                 let target = handle.document_target().ok_or_else(|| {
@@ -155,7 +148,7 @@ impl CreatePublicationInput {
                 .map_err(|error| invalid(error.to_string()))?;
                 let keyed = novarocks_mv_application::persistence::keyed_documents::keyed_create_document_set(
                     &documents.definition, &documents.interpretation, &documents.configuration,
-                    plan.binding_document.clone(), mapping, target, owner, incarnation,
+                    plan.binding_document.clone(), mapping, target,
                 ).map_err(|error| invalid(error.to_string()))?;
                 // This provider method is pure: it binds the already staged
                 // metadata/schema and serializes its original writer handle.

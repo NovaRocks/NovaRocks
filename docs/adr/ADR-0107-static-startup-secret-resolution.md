@@ -5,6 +5,9 @@ domain: [configuration]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0282
+    scope: "Environment-reference grammar for the Trino Properties platform"
 date: 2026-08-25
 provenance:
   - "discussion: 2026-08-25 static startup secret and credential ownership"

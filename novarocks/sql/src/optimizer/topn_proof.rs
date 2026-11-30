@@ -73,16 +73,22 @@ pub(crate) fn collect_column_ids(arena: &ScalarArena, expr: ScalarId) -> ColumnI
 fn collect_column_ids_inner(arena: &ScalarArena, expr: ScalarId, out: &mut Vec<ColumnId>) {
     match arena.node(expr) {
         ScalarNode::ColumnRef(column_id) => out.push(*column_id),
-        ScalarNode::LambdaParamRef { .. } | ScalarNode::Literal(_) | ScalarNode::Constant(_) => {}
-        ScalarNode::BinaryOp { left, right, .. } => {
+        ScalarNode::LocalValue(_)
+        | ScalarNode::LambdaParamRef { .. }
+        | ScalarNode::Literal(_)
+        | ScalarNode::Constant(_) => {}
+        ScalarNode::BooleanConnective { left, right, .. }
+        | ScalarNode::Let {
+            initializer: left,
+            body: right,
+            ..
+        } => {
             collect_column_ids_inner(arena, *left, out);
             collect_column_ids_inner(arena, *right, out);
         }
-        ScalarNode::UnaryOp { child, .. }
-        | ScalarNode::LambdaFunction { body: child, .. }
+        ScalarNode::LambdaFunction { body: child, .. }
         | ScalarNode::Cast { child, .. }
         | ScalarNode::IsNull { child, .. }
-        | ScalarNode::IsTruthValue { child, .. }
         | ScalarNode::Nested(child)
         | ScalarNode::Lambda { body: child, .. } => {
             collect_column_ids_inner(arena, *child, out);
@@ -107,23 +113,6 @@ fn collect_column_ids_inner(arena: &ScalarArena, expr: ScalarId, out: &mut Vec<C
             for key in order_by {
                 collect_column_ids_inner(arena, key.expr, out);
             }
-        }
-        ScalarNode::InList { child, list, .. } => {
-            collect_column_ids_inner(arena, *child, out);
-            for item in list {
-                collect_column_ids_inner(arena, *item, out);
-            }
-        }
-        ScalarNode::Between {
-            child, low, high, ..
-        } => {
-            collect_column_ids_inner(arena, *child, out);
-            collect_column_ids_inner(arena, *low, out);
-            collect_column_ids_inner(arena, *high, out);
-        }
-        ScalarNode::Like { child, pattern, .. } => {
-            collect_column_ids_inner(arena, *child, out);
-            collect_column_ids_inner(arena, *pattern, out);
         }
         ScalarNode::Case {
             operand,
@@ -378,14 +367,11 @@ mod tests {
             ScalarNode::ColumnRef(ColumnId(2)),
             novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
         );
-        let expr = arena.intern(
-            ScalarNode::BinaryOp {
-                op: crate::common::BinOp::Add,
-                left,
-                right,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
+        let expr = arena.test_intern_operator(
+            crate::common::BinOp::Add,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
         );
 
         let columns = collect_column_ids(&arena, expr);
@@ -406,17 +392,8 @@ mod tests {
             ScalarNode::Literal(HashableLiteral(LiteralValue::Int(7))),
             novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
         );
-        let expr = arena.intern(
-            ScalarNode::BinaryOp {
-                op: crate::common::BinOp::Add,
-                left: unset,
-                right: lit,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
-        );
-
-        assert!(collect_column_ids(&arena, expr).is_empty());
+        assert!(collect_column_ids(&arena, unset).is_empty());
+        assert!(collect_column_ids(&arena, lit).is_empty());
     }
 
     #[test]

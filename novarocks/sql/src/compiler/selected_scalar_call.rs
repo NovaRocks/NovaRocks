@@ -20,15 +20,11 @@
 
 use super::SqlFunctionCatalog;
 use crate::binding::SqlFunctionBinding;
-use arrow::datatypes::DataType;
 use novarocks_functions::{
     FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionBindingSelection,
     FunctionResultType,
 };
-use novarocks_type_contract::{
-    ArithmeticOperator, ComparisonOperator, FunctionArgumentType, FunctionValueType,
-    PureCompileControl,
-};
+use novarocks_type_contract::{FunctionArgumentType, FunctionValueType, PureCompileControl};
 use std::sync::Arc;
 
 pub(crate) fn canonical_scalar_request_observed(
@@ -55,25 +51,6 @@ pub(crate) fn canonical_scalar_request_observed(
 
 /// Bare NULL follows the original selected argument's complete declaration.
 /// Both consumers create their own admitted constant through the same target.
-pub(crate) fn canonical_null_target(
-    actual: &FunctionValueType,
-    expected: &FunctionArgumentType,
-) -> Option<FunctionValueType> {
-    if let FunctionArgumentType::Value(expected) = expected
-        && *expected.data_type() != DataType::Null
-        && *actual.data_type() == DataType::Null
-    {
-        Some(
-            expected
-                .clone()
-                .with_nullable(true)
-                .expect("validated root NULL contract"),
-        )
-    } else {
-        None
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct CarrierStep {
     target: FunctionValueType,
@@ -175,54 +152,6 @@ pub(crate) fn comparison_target(
         .clone()
         .with_nullable(source.nullable())
         .expect("validated root NULL contract")
-}
-
-pub(crate) fn membership_operand_can_return_null(
-    source: &FunctionValueType,
-    candidate: &FunctionValueType,
-    control: &dyn PureCompileControl,
-) -> Result<bool, novarocks_functions::ComparisonPrepareError> {
-    use novarocks_functions::PreparedCompositeComparisonRecipe;
-    if candidate.nullable() {
-        return Ok(true);
-    }
-    if !PreparedCompositeComparisonRecipe::is_composite(source) {
-        return Ok(false);
-    }
-    PreparedCompositeComparisonRecipe::try_new(
-        novarocks_type_contract::KeyRelation::Equal,
-        source,
-        candidate,
-        control,
-    )
-    .map(|recipe| recipe.nullable_result())
-}
-
-pub(crate) const fn arithmetic_operator(op: crate::common::BinOp) -> Option<ArithmeticOperator> {
-    use crate::common::BinOp;
-    Some(match op {
-        BinOp::Add => ArithmeticOperator::Add,
-        BinOp::Sub => ArithmeticOperator::Subtract,
-        BinOp::Mul => ArithmeticOperator::Multiply,
-        BinOp::Div => ArithmeticOperator::Divide,
-        BinOp::Mod => ArithmeticOperator::Modulo,
-        _ => return None,
-    })
-}
-pub(crate) const fn comparison_operator(op: crate::common::BinOp) -> Option<ComparisonOperator> {
-    use crate::common::BinOp;
-    Some(match op {
-        BinOp::Eq => ComparisonOperator::Eq,
-        BinOp::Ne => ComparisonOperator::Ne,
-        BinOp::Lt => ComparisonOperator::Lt,
-        BinOp::Le => ComparisonOperator::Le,
-        BinOp::Gt => ComparisonOperator::Gt,
-        BinOp::Ge => ComparisonOperator::Ge,
-        _ => return None,
-    })
-}
-pub(crate) const fn arithmetic_allows_throw(op: crate::common::BinOp) -> bool {
-    arithmetic_operator(op).is_some()
 }
 
 #[cfg(test)]

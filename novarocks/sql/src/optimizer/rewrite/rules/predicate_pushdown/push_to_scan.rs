@@ -211,27 +211,22 @@ mod tests {
     }
 
     fn eq(a: TypedExpr, b: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(a),
-                op: BinOp::Eq,
-                right: novarocks_parser::ast::AstBox::new(b),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-        }
+        crate::common::binary_operator::test_operator(
+            BinOp::Eq,
+            a,
+            b,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn and(a: TypedExpr, b: TypedExpr) -> TypedExpr {
         TypedExpr {
             value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
 
-            kind: ExprKind::BinaryOp {
+            kind: ExprKind::BooleanConnective {
                 left: novarocks_parser::ast::AstBox::new(a),
-                op: BinOp::And,
+                op: crate::common::BooleanOp::And,
                 right: novarocks_parser::ast::AstBox::new(b),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
         }
     }
@@ -574,16 +569,12 @@ mod tests {
     #[test]
     fn scan_moves_a_guard_only_before_the_selected_wait_and_division() {
         let checked = eq(
-            TypedExpr {
-                value_type: col("a").value_type,
-                kind: ExprKind::BinaryOp {
-                    left: novarocks_parser::ast::AstBox::new(int_lit(12)),
-                    op: BinOp::Div,
-                    right: novarocks_parser::ast::AstBox::new(col("a")),
-                    decimal_overflow_policy:
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-                },
-            },
+            crate::common::binary_operator::test_operator(
+                BinOp::Div,
+                int_lit(12),
+                col("a"),
+                novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+            ),
             int_lit(4),
         );
         let wait = bound_call("sleep", col("b"));

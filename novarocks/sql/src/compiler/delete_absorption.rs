@@ -84,7 +84,6 @@ impl SqlAnalyzedQuery {
             self.decimal_overflow_policy,
             control,
         );
-        rewrite.set_root_allow_throw_exception(self.root_allow_throw_exception);
         rewrite.set_fold_dependency_observer(control.fold_dependency_observer().cloned());
         rewrite.set_function_catalog(Arc::clone(&self.function_catalog));
         rewrite.set_sealed_functions(Arc::clone(&self.sealed_functions));
@@ -140,7 +139,6 @@ impl SqlAnalyzedQuery {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
         let effects = ScalarEffectQuery {
             functions: Some(self.function_catalog.as_ref()),
-            allow_throw_exception: self.root_allow_throw_exception,
             control,
         };
         let mut conjuncts = Vec::new();
@@ -148,7 +146,12 @@ impl SqlAnalyzedQuery {
         for conjunct in conjuncts {
             work.step()?;
             if literal_cannot_match(&arena, conjunct, control)? {
-                return work.finish_result(Ok(DeleteAbsorption::Empty), SqlCompileError::from);
+                let absorption = if scan.predicates.is_empty() {
+                    DeleteAbsorption::Empty
+                } else {
+                    DeleteAbsorption::RowLevel
+                };
+                return work.finish_result(Ok(absorption), SqlCompileError::from);
             }
             let expression = scalar::materialize(&arena, conjunct);
             if !effects.typed(&expression)?.can_skip_for_earlier_filter() {

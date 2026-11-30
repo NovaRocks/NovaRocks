@@ -57,8 +57,8 @@ use novarocks_type_contract::{
     ArgumentControl, CallEffects, CallProofScope, CompilePhase, DecimalOverflowPolicy,
     EvaluationDemand, ExpressionEffects, FunctionFailureBehavior, FunctionInstanceState,
     FunctionIntrinsicRowError, FunctionNullBehavior, FunctionValueType, FunctionVolatility,
-    ObservableEffects, RelationCallId, RelationEffectContext, SemanticParameters, WindowBound,
-    WindowFrame, WindowFrameExclusion, WindowFrameUnits,
+    ObservableEffects, OperatorFunction, RelationCallId, RelationEffectContext, SemanticParameters,
+    WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameUnits,
 };
 
 use super::family_fixture::{FixtureControl, constant_policy};
@@ -111,7 +111,8 @@ pub(super) fn window_catalog_from_actual(
     builder.seal_pure(installed).unwrap()
 }
 
-/// Every installed window owner and every installed aggregate OVER owner.
+/// Every installed window owner, each original aggregate OVER fixture owner,
+/// and the exact scalar owner used by overflowing argument roots.
 pub(super) fn installed_catalog() -> PureEngineFunctionCatalog {
     window_catalog(&[
         ("row_number", FunctionKind::Window),
@@ -128,6 +129,10 @@ pub(super) fn installed_catalog() -> PureEngineFunctionCatalog {
         ("sum", FunctionKind::Aggregate),
         ("min", FunctionKind::Aggregate),
         ("max", FunctionKind::Aggregate),
+        (
+            OperatorFunction::Multiply.catalog_name(),
+            FunctionKind::Scalar,
+        ),
     ])
 }
 
@@ -147,20 +152,13 @@ fn declared_aggregate_effects(proof_scope: CallProofScope) -> CallEffects {
 }
 
 /// One call argument: an input column, a checked BIGINT constant, or an
-/// input column times `i64::MAX` under ALLOW_THROW, whose overflow is a row
+/// input column times `i64::MAX`, whose overflow is a row
 /// data error of the argument root.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Arg {
     Column(usize),
     Constant(i64),
     Overflowing(usize),
-}
-
-fn allow_throw() -> novarocks_type_contract::SemanticParameterRef {
-    novarocks_type_contract::SemanticParameterRef {
-        id: novarocks_type_contract::SemanticParameterId::new(u32::MAX),
-        expected_key: novarocks_type_contract::SemanticParameterKey::AllowThrowException,
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -374,16 +372,8 @@ pub(super) fn package_typed(
     catalog: &PureEngineFunctionCatalog,
     max_dop: u32,
 ) -> Arc<FragmentPackage> {
-    let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
-
     let complete =
         novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
-    let mut builder =
-        crate::exec::operators::family_fixture::constant_sources::FragmentBuilder::new(
-            FragmentId::new(43),
-            &fixture_sources,
-        );
-    let columns = typed_literal_values(&mut builder, types, literal_rows);
     // Constants: one non-null BIGINT pool, one ordinal per constant argument.
     let constants = shape
         .calls
@@ -411,6 +401,16 @@ pub(super) fn package_typed(
             .insert(ConstantPoolId::new(CONSTANT_POOL), pool.clone())
             .unwrap();
     }
+    // Scalar unit authors must see the same pool identities as the finished
+    // package when resolving and freezing checked constant occurrences.
+    let fixture_sources =
+        crate::exec::operators::family_fixture::constant_sources::Sources::from_pools(pools);
+    let mut builder =
+        crate::exec::operators::family_fixture::constant_sources::FragmentBuilder::new(
+            FragmentId::new(43),
+            &fixture_sources,
+        );
+    let columns = typed_literal_values(&mut builder, types, literal_rows);
     let pool_value = |ordinal: u32| {
         pool.as_ref()
             .expect("a constant argument has its pool")
@@ -431,7 +431,7 @@ pub(super) fn package_typed(
                     .add(
                         None,
                         types[key.column].clone(),
-                        ExprKind::Value(columns[key.column]),
+                        ExprKind::input(columns[key.column]),
                     )
                     .unwrap();
                 sort_expr(
@@ -459,7 +459,7 @@ pub(super) fn package_typed(
                             .add(
                                 None,
                                 types[*column].clone(),
-                                ExprKind::Value(columns[*column]),
+                                ExprKind::input(columns[*column]),
                             )
                             .unwrap();
                         sort_expr(
@@ -488,7 +488,7 @@ pub(super) fn package_typed(
                 .add(
                     None,
                     types[*column].clone(),
-                    ExprKind::Value(columns[*column]),
+                    ExprKind::input(columns[*column]),
                 )
                 .unwrap();
             sort_expr(
@@ -512,7 +512,7 @@ pub(super) fn package_typed(
                 .add(
                     None,
                     types[key.column].clone(),
-                    ExprKind::Value(columns[key.column]),
+                    ExprKind::input(columns[key.column]),
                 )
                 .unwrap();
             sort_expr(
@@ -544,7 +544,7 @@ pub(super) fn package_typed(
                             .add(
                                 None,
                                 types[*column].clone(),
-                                ExprKind::Value(columns[*column]),
+                                ExprKind::input(columns[*column]),
                             )
                             .unwrap(),
                     );
@@ -566,7 +566,7 @@ pub(super) fn package_typed(
                         .add(
                             None,
                             types[*column].clone(),
-                            ExprKind::Value(columns[*column]),
+                            ExprKind::input(columns[*column]),
                         )
                         .unwrap();
                     let max = builder.constant(
@@ -574,23 +574,11 @@ pub(super) fn package_typed(
                         int64(false),
                         crate::exec::operators::family_fixture::constant_sources::i64(i64::MAX),
                     );
-                    arguments.push(
-                        builder
-                            .unit(WINDOW)
-                            .unwrap()
-                            .add(
-                                None,
-                                int64(true),
-                                ExprKind::Binary {
-                                    op: novarocks_expression_contract::BinaryOperator::Multiply,
-                                    left: value,
-                                    right: max,
-                                    decimal_overflow_policy: POLICY,
-                                    allow_throw_exception: Some(allow_throw()),
-                                },
-                            )
-                            .unwrap(),
-                    );
+                    arguments.push(builder.operator(
+                        WINDOW,
+                        OperatorFunction::Multiply,
+                        [value, max],
+                    ));
                     request.push(FunctionArgument::Value {
                         value_type: int64(true),
                         constant: None,
@@ -746,7 +734,10 @@ pub(super) fn package_typed(
                             value_type: value_type.clone(),
                             constant,
                         },
-                        FunctionArgumentType::Lambda { .. } => panic!("window value channel"),
+                        FunctionArgumentType::Lambda { .. }
+                        | FunctionArgumentType::CandidateGroup { .. } => {
+                            panic!("window value channel")
+                        }
                     })
                     .collect(),
                 logical_argument_count: call.args.len(),
@@ -766,7 +757,7 @@ pub(super) fn package_typed(
             }),
         )
         .unwrap();
-    super::family_fixture::seal_no_call_units(&mut builder);
+    builder.seal_catalogue_units();
     let fragment = builder
         .finish_structure(
             WINDOW,
@@ -781,8 +772,7 @@ pub(super) fn package_typed(
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    let (fragment, sources) = fragment.into_parts();
-    crate::exec::operators::family_fixture::constant_sources::merge(&mut pools, &sources);
+    let (fragment, pools) = fragment.into_parts();
     let fragment = fragment
         .with_call_requests_observed(requests, &FixtureControl)
         .unwrap();
@@ -792,11 +782,7 @@ pub(super) fn package_typed(
         .flat_map(|call| call.args.iter())
         .any(|arg| matches!(arg, Arg::Overflowing(_)));
     let parameters = if overflowing {
-        SemanticParameters::try_new([(
-            allow_throw().id,
-            novarocks_type_contract::SemanticParameterValue::AllowThrowException(true),
-        )])
-        .unwrap()
+        SemanticParameters::default()
     } else {
         SemanticParameters::try_new([]).unwrap()
     };
@@ -885,7 +871,8 @@ pub(super) fn package_typed(
                             .unwrap()
                     }),
                 },
-                StaticFunctionArgument::Lambda { .. } => panic!("window value channel"),
+                StaticFunctionArgument::Lambda { .. }
+                | StaticFunctionArgument::CandidateGroup { .. } => panic!("window value channel"),
             })
             .collect::<Vec<_>>();
         let selection = Arc::new(novarocks_functions::FunctionBindingSelection {
@@ -925,7 +912,7 @@ pub(super) fn package_typed(
             continue;
         }
         // The actual unit compiler authors primitive own-effects and child
-        // composition, including ALLOW_THROW overflow. Only empty argument
+        // composition, including the arithmetic overflow. Only empty argument
         // lists start and finish at the neutral pure-value join identity.
         let mut children = ExpressionEffects::PURE_VALUE;
         for root in source

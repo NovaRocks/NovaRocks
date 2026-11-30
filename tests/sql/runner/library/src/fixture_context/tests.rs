@@ -235,8 +235,32 @@ fn runtime_typed_binding_does_not_bind_legacy_metadata_twice() {
     assert_eq!(typed, &[vec!["logical_db".to_string()]]);
 }
 
+fn syntax_only_iceberg_case_variables(case: &str) -> HashMap<String, String> {
+    let mut vars =
+        crate::config::case_placeholder_variables(&test_variables(&[case]), case).unwrap();
+    // Syntax-only catalog properties are explicit, hermetic input;
+    // this test never starts a fixture or reads external environment.
+    for (key, value) in [
+        ("iceberg_rest_uri", "http://127.0.0.1:1"),
+        ("iceberg_rest_warehouse", "s3://syntax-only/warehouse"),
+        ("iceberg_object_store_credential_mode", "named"),
+        (
+            "iceberg_object_store_metadata_credential_name",
+            "syntax_metadata",
+        ),
+        ("iceberg_object_store_data_credential_name", "syntax_data"),
+        ("iceberg_object_store_credential_generation", "1"),
+        ("oss_endpoint", "http://127.0.0.1:1"),
+        ("oss_region", "us-east-1"),
+        ("oss_path_style", "true"),
+    ] {
+        vars.insert(key.into(), value.into());
+    }
+    vars
+}
+
 #[test]
-fn native_mv_management_status_cases_use_the_owned_namespace() {
+fn native_mv_state_cases_use_the_owned_namespace() {
     for (case, source) in [
         (
             "mv_atomic_repartition",
@@ -249,15 +273,21 @@ fn native_mv_management_status_cases_use_the_owned_namespace() {
             include_str!("../../../../correctness/lnp-3d-mv-accelerator/sql/mv_retain_restart.sql"),
         ),
     ] {
-        let vars =
-            crate::config::case_placeholder_variables(&test_variables(&[case]), case).unwrap();
+        let vars = syntax_only_iceberg_case_variables(case);
         let rendered = render_expected(source, &vars);
         let old = format!("ns_{}", vars["uuid0"]);
         let map = namespace_mapping(&rendered, &vars).unwrap();
         let expected = &map[&old];
-        let rewritten = rewrite_namespaces(&rendered, &vars).unwrap();
-        assert!(rewritten.contains(&format!("'ice_rest', '{expected}', 'orders_mv'")));
-        assert!(!rewritten.contains(&format!("'{old}', 'orders_mv'")));
+        let bound = load_namespace_bound_case(case, source, &vars);
+        let rewritten = bound
+            .steps
+            .iter()
+            .map(|step| step.sql.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rewritten.contains("catalog_name = 'ice_rest'"));
+        assert!(rewritten.contains(&format!("schema_name = '{expected}'")));
+        assert!(!rewritten.contains(&format!("schema_name = '{old}'")));
         assert!(rewritten.contains(&format!(".{expected}.")));
     }
 }
@@ -309,26 +339,7 @@ fn native_lake_and_mv_cases_use_the_owned_namespace() {
             ),
         ),
     ] {
-        let mut vars =
-            crate::config::case_placeholder_variables(&test_variables(&[case]), case).unwrap();
-        // Syntax-only catalog properties are explicit, hermetic input;
-        // this test never starts a fixture or reads external environment.
-        for (key, value) in [
-            ("iceberg_rest_uri", "http://127.0.0.1:1"),
-            ("iceberg_rest_warehouse", "s3://syntax-only/warehouse"),
-            ("iceberg_object_store_credential_mode", "named"),
-            (
-                "iceberg_object_store_metadata_credential_name",
-                "syntax_metadata",
-            ),
-            ("iceberg_object_store_data_credential_name", "syntax_data"),
-            ("iceberg_object_store_credential_generation", "1"),
-            ("oss_endpoint", "http://127.0.0.1:1"),
-            ("oss_region", "us-east-1"),
-            ("oss_path_style", "true"),
-        ] {
-            vars.insert(key.into(), value.into());
-        }
+        let vars = syntax_only_iceberg_case_variables(case);
         let rendered = render_expected(source, &vars);
         let old = format!("ns_{}", vars["uuid0"]);
         let map = namespace_mapping(&rendered, &vars).unwrap();

@@ -32,7 +32,7 @@ SELECT * FROM system.metadata.materialized_views WHERE false;
 -- @skip_result_check=true
 CREATE TABLE system_base (k1 INT NOT NULL, v2 BIGINT) WITH (format_version = 3);
 INSERT INTO system_base VALUES ROW(1, 10);
-CREATE MATERIALIZED VIEW system_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM system_base;
+CREATE MATERIALIZED VIEW system_mv AS SELECT k1, v2 FROM system_base;
 
 -- query 3
 SELECT name, freshness, last_fresh_time, comment, storage_table

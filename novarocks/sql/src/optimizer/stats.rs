@@ -34,11 +34,11 @@ use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileContr
 use std::collections::HashMap;
 
 use super::estimate::ndv::{agg_group_rows, cap_ndv_at_rows};
-use super::estimate::selectivity::apply_filter;
+use super::estimate::selectivity::{apply_filter, range_column_and_bound};
 use super::memo::{GroupId, JoinTree, MExpr, Memo};
 use super::operator::Operator;
 use crate::column_id::ColumnId;
-use crate::common::{BinOp, JoinKind, LiteralValue, OutputColumn, UnOp};
+use crate::common::{BinOp, JoinKind, LiteralValue, OutputColumn};
 use crate::optimizer::estimate::arith::{damped_conjunction, sat_add};
 use crate::optimizer::estimate::cardinality::{
     JoinCardInput, estimate_join_cardinality, except_rows, intersect_rows, union_all_rows,
@@ -883,6 +883,17 @@ fn estimate_selectivity_scalar(
 ) -> Result<f64, SqlCompileError> {
     let node = arena.node(expr);
     work.step()?;
+    if let Some(operand) = crate::common::negation::scalar_boolean_operand(arena, expr) {
+        return Ok(1.0 - estimate_selectivity_scalar(arena, operand, column_stats, work)?);
+    }
+    if let Some((probe, candidates)) = crate::common::binary_operator::scalar_in_list(arena, expr) {
+        let ndv = extract_column_id_scalar(arena, probe)
+            .and_then(|column_id| column_stats.get(&column_id))
+            .and_then(ColumnStatistic::trusted_ndv_value);
+        return Ok(ndv.map_or(IN_PREDICATE_DEFAULT_FILTER, |ndv| {
+            (candidates.len() as f64 / ndv).min(1.0)
+        }));
+    }
     if let Some((op, [left, right])) =
         crate::common::binary_operator::scalar_comparison(arena, expr)
     {
@@ -900,10 +911,10 @@ fn estimate_selectivity_scalar(
         };
     }
     Ok(match node {
-        ScalarNode::BinaryOp {
+        ScalarNode::BooleanConnective {
             left, op, right, ..
         } => match *op {
-            BinOp::And => {
+            crate::common::BooleanOp::And => {
                 let mut conjuncts = Vec::new();
                 flatten_and_scalar(arena, expr, &mut conjuncts, work)?;
                 let mut sels = Vec::new();
@@ -918,12 +929,16 @@ fn estimate_selectivity_scalar(
                 }
                 observed_damped_conjunction(&sels, work)?
             }
-            BinOp::Or => {
+            crate::common::BooleanOp::ExpandedConjunction
+            | crate::common::BooleanOp::ExpandedNegatedConjunction => {
+                estimate_selectivity_scalar(arena, *left, column_stats, work)?
+                    * estimate_selectivity_scalar(arena, *right, column_stats, work)?
+            }
+            crate::common::BooleanOp::Or => {
                 let l = estimate_selectivity_scalar(arena, *left, column_stats, work)?;
                 let r = estimate_selectivity_scalar(arena, *right, column_stats, work)?;
                 l + r - l * r
             }
-            _ => PREDICATE_UNKNOWN_FILTER,
         },
         ScalarNode::IsNull { child, negated } => {
             let col_id = extract_column_id_scalar(arena, *child);
@@ -939,59 +954,6 @@ fn estimate_selectivity_scalar(
                 .unwrap_or(IS_NULL_FILTER);
             if *negated { 1.0 - null_frac } else { null_frac }
         }
-        ScalarNode::InList {
-            child,
-            list,
-            negated,
-        } => {
-            let col_id = extract_column_id_scalar(arena, *child);
-            let ndv = col_id
-                .and_then(|column_id| column_stats.get(&column_id))
-                .and_then(ColumnStatistic::trusted_ndv_value);
-            let sel = if let Some(ndv) = ndv {
-                (list.len() as f64 / ndv).min(1.0)
-            } else {
-                IN_PREDICATE_DEFAULT_FILTER
-            };
-            if *negated { 1.0 - sel } else { sel }
-        }
-        ScalarNode::Between {
-            child,
-            low,
-            high,
-            negated,
-        } => {
-            let ge = estimate_range_selectivity_scalar(
-                arena,
-                *child,
-                *low,
-                BinOp::Ge,
-                column_stats,
-                work,
-            )?;
-            let le = estimate_range_selectivity_scalar(
-                arena,
-                *child,
-                *high,
-                BinOp::Le,
-                column_stats,
-                work,
-            )?;
-            let sel = ge * le;
-            if *negated { 1.0 - sel } else { sel }
-        }
-        ScalarNode::Like { negated, .. } => {
-            if *negated {
-                1.0 - PREDICATE_UNKNOWN_FILTER
-            } else {
-                PREDICATE_UNKNOWN_FILTER
-            }
-        }
-        ScalarNode::UnaryOp {
-            op: UnOp::Not,
-            child,
-        } => 1.0 - estimate_selectivity_scalar(arena, *child, column_stats, work)?,
-        ScalarNode::IsTruthValue { .. } => 0.5,
         ScalarNode::Nested(inner) => {
             estimate_selectivity_scalar(arena, *inner, column_stats, work)?
         }
@@ -1020,8 +982,8 @@ fn flatten_and_scalar(
     let mut pending = vec![expr];
     while let Some(expr) = pending.pop() {
         match arena.node(expr) {
-            ScalarNode::BinaryOp {
-                op: BinOp::And,
+            ScalarNode::BooleanConnective {
+                op: crate::common::BooleanOp::And,
                 left,
                 right,
                 ..
@@ -1128,8 +1090,8 @@ fn estimate_range_selectivity_scalar(
     column_stats: &HashMap<ColumnId, ColumnStatistic>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<f64, SqlCompileError> {
-    let col_id = extract_column_id_scalar(arena, left);
-    let literal_val = scalar_literal_f64(arena, right, work)?;
+    let (col_id, literal, op) = range_column_and_bound(arena, left, right, op);
+    let literal_val = scalar_literal_f64(arena, literal, work)?;
     if let (Some(column_id), Some(val)) = (col_id, literal_val)
         && let Some(cs) = column_stats.get(&column_id)
     {
@@ -1415,8 +1377,8 @@ fn inner_join_conjunct_count(
     while let Some(id) = stack.pop() {
         work.step()?;
         match scalars.node(id) {
-            ScalarNode::BinaryOp {
-                op: BinOp::And,
+            ScalarNode::BooleanConnective {
+                op: crate::common::BooleanOp::And,
                 left,
                 right,
                 ..
@@ -2157,9 +2119,9 @@ fn collect_equi_join_column_pairs_inner_scalar(
         return;
     }
     match arena.node(expr) {
-        ScalarNode::BinaryOp {
+        ScalarNode::BooleanConnective {
             left,
-            op: BinOp::And,
+            op: crate::common::BooleanOp::And,
             right,
             ..
         } => {
@@ -2393,9 +2355,9 @@ fn collect_join_conjuncts_scalar(
     let mut pending = vec![expr];
     while let Some(expr) = pending.pop() {
         match arena.node(expr) {
-            ScalarNode::BinaryOp {
+            ScalarNode::BooleanConnective {
                 left,
-                op: BinOp::And,
+                op: crate::common::BooleanOp::And,
                 right,
                 ..
             } => {
@@ -4368,16 +4330,12 @@ mod tests {
     }
 
     fn eq_expr(left: TypedExpr, right: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op: crate::analysis::BinOp::Eq,
-                right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-        }
+        crate::common::binary_operator::test_operator(
+            crate::analysis::BinOp::Eq,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn selected_comparison(
@@ -4404,7 +4362,6 @@ mod tests {
             )
             .expect("installed comparison for exact fixture arguments");
         crate::common::binary_operator::typed_call(
-            operator,
             crate::binding::SqlFunctionBinding::from_plan(
                 crate::binding::PlanBindingAuthority::Optimizer(
                     crate::optimizer::BindingAuthority(()),
@@ -4420,11 +4377,10 @@ mod tests {
         TypedExpr {
             value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
 
-            kind: ExprKind::BinaryOp {
+            kind: ExprKind::BooleanConnective {
                 left: novarocks_parser::ast::AstBox::new(left),
-                op: crate::analysis::BinOp::And,
+                op: crate::common::BooleanOp::And,
                 right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
         }
     }
@@ -6418,16 +6374,7 @@ mod tests {
     }
 
     fn between_expr(expr: TypedExpr, low: TypedExpr, high: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-
-            kind: ExprKind::Between {
-                expr: novarocks_parser::ast::AstBox::new(expr),
-                low: novarocks_parser::ast::AstBox::new(low),
-                high: novarocks_parser::ast::AstBox::new(high),
-                negated: false,
-            },
-        }
+        crate::common::binary_operator::test_inclusive_range(expr, low, high)
     }
 
     #[test]
@@ -6452,16 +6399,14 @@ mod tests {
         //   NOT BETWEEN sel = 1 - 0.109 ≈ 0.891
         // The negated value (~0.89) is clearly distinct from the positive (~0.11),
         // so this test genuinely exercises the negated branch.
-        let pred = TypedExpr {
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-
-            kind: ExprKind::Between {
-                expr: novarocks_parser::ast::AstBox::new(col_ref("a")),
-                low: novarocks_parser::ast::AstBox::new(int_lit(0)),
-                high: novarocks_parser::ast::AstBox::new(int_lit(10)),
-                negated: true,
-            },
-        };
+        let pred = crate::common::binary_operator::test_predicate(
+            novarocks_type_contract::OperatorFunction::BooleanNot,
+            vec![crate::common::binary_operator::test_inclusive_range(
+                col_ref("a"),
+                int_lit(0),
+                int_lit(10),
+            )],
+        );
         let sel = estimate_selectivity_for_test(&pred, &cs);
         assert!(
             sel > 0.85 && sel < 0.93,
@@ -6744,12 +6689,10 @@ mod tests {
                     false,
                 ),
 
-                kind: ExprKind::BinaryOp {
-                    op: BinOp::And,
+                kind: ExprKind::BooleanConnective {
+                    op: crate::common::BooleanOp::And,
                     left: novarocks_parser::ast::AstBox::new(lit(1)),
                     right: novarocks_parser::ast::AstBox::new(lit(2)),
-                    decimal_overflow_policy:
-                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
                 },
             };
             intern_typed(

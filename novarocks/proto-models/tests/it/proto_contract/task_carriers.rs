@@ -169,7 +169,6 @@ fn query_options() -> novarocks::QueryOptions {
         query_mem_limit: 512 << 20,
         runtime_filter_scan_wait_time_ms: Some(1500),
         runtime_filter_wait_timeout_ms: Some(3000),
-        allow_throw_exception: true,
 
         enable_scan_datacache: true,
         enable_populate_datacache: true,
@@ -210,9 +209,18 @@ fn query_options_runtime_consumed_fields_use_native_tags() {
     assert_eq!(
         fields,
         (1..=29)
-            .filter(|tag| ![1, 6, 10, 11, 12].contains(tag))
+            .filter(|tag| ![1, 6, 9, 10, 11, 12].contains(tag))
             .collect::<Vec<_>>(),
-        "QueryOptions must keep native runtime consumed fields on tags 1..=29 except reserved 1, 6, 10, 11, 12"
+        "QueryOptions must keep native runtime consumed fields on tags 1..=29 except reserved 1, 6, 9, 10, 11, 12"
+    );
+    let pool =
+        prost_reflect::DescriptorPool::decode(novarocks_proto_models::FILE_DESCRIPTOR_SET).unwrap();
+    let options = pool.get_message_by_name("novarocks.QueryOptions").unwrap();
+    assert!(options.reserved_ranges().any(|range| range.contains(&9)));
+    assert!(
+        options
+            .reserved_names()
+            .any(|name| name == "allow_throw_exception")
     );
 }
 

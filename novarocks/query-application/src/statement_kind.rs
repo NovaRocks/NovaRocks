@@ -72,6 +72,7 @@ pub enum StatementKind {
     ResumeMaterializedViewRefresh,
     RepartitionMaterializedView,
     RefreshMaterializedView,
+    AlterMaterializedViewExecute,
     ExplainMaterializedViewRefresh,
     CreateView,
     DropView,
@@ -157,6 +158,7 @@ impl StatementKind {
             | Self::ResumeMaterializedViewRefresh
             | Self::RepartitionMaterializedView
             | Self::RefreshMaterializedView
+            | Self::AlterMaterializedViewExecute
             | Self::CreateView
             | Self::DropView
             | Self::Insert

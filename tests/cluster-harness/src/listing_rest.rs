@@ -60,6 +60,7 @@ pub struct ListingSnapshot {
     pub emitted_entries: u64,
     pub emitted_name_bytes: u64,
     pub table_loads: u64,
+    pub view_loads: u64,
     pub destructive_mutations: u64,
     pub table_commits: u64,
     pub object_store_list_requests: u64,
@@ -395,16 +396,18 @@ async fn reply(state: Arc<FixtureState>, method: Method, uri: Uri) -> Result<Res
             namespace_index < NAMESPACES && member_index < MEMBERS,
             "view outside normal fixture"
         );
-        let facts = state
-            .facts
-            .lock()
-            .map_err(|_| anyhow::anyhow!("listing fixture lock poisoned"))?;
-        if facts.removed_namespaces.contains(namespace)
-            || facts.removed_views.contains(&format!("{namespace}/{name}"))
         {
-            return Ok(StatusCode::NOT_FOUND.into_response());
+            let mut facts = state
+                .facts
+                .lock()
+                .map_err(|_| anyhow::anyhow!("listing fixture lock poisoned"))?;
+            facts.audit.view_loads += 1;
+            if facts.removed_namespaces.contains(namespace)
+                || facts.removed_views.contains(&format!("{namespace}/{name}"))
+            {
+                return Ok(StatusCode::NOT_FOUND.into_response());
+            }
         }
-        drop(facts);
         // A cascade reads each object's type before dispatching DROP VIEW.
         // This is a normal view with no managed-MV properties.
         return Ok(axum::Json(json!({
@@ -658,6 +661,7 @@ mod tests {
         for endpoint in [
             "HEAD /v1/{prefix}/namespaces/{namespace}",
             "HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}",
+            "GET /v1/{prefix}/namespaces/{namespace}/views/{view}",
         ] {
             assert!(endpoints.contains(&json!(endpoint)));
         }
@@ -707,6 +711,28 @@ mod tests {
             .unwrap();
         assert_eq!(page["identifiers"].as_array().unwrap().len(), 128);
         assert_eq!(page["next-page-token"], "128");
+        let namespace = format!("{}/v1/namespaces/cl_ns_0000", fixture.endpoint());
+        let view = format!("{namespace}/views/cl_view_000000");
+        let loaded: Value = client
+            .get(&view)
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(loaded["metadata"]["format-version"], 1);
+        assert_eq!(loaded["metadata"]["properties"], json!({}));
+        assert_eq!(fixture.snapshot().unwrap().view_loads, 1);
+        assert_eq!(
+            client.delete(namespace).send().unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            client.get(view).send().unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(fixture.snapshot().unwrap().view_loads, 2);
     }
     #[test]
     fn controlled_listing_pages_preserve_frozen_boundaries() {

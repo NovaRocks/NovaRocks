@@ -19,7 +19,7 @@ INSERT INTO source_table VALUES (1, DECIMAL '1234567890.01'), (2, DECIMAL '-0.17
 -- query 2
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=0,decimal-mapping=price
-CREATE MATERIALIZED VIEW target_mv WITH (refresh_policy = 'MANUAL') AS SELECT id, price FROM source_table;
+CREATE MATERIALIZED VIEW target_mv AS SELECT id, price FROM source_table;
 
 -- query 3
 -- @skip_result_check=true
@@ -55,7 +55,7 @@ CREATE TABLE rejected_json_ctas AS SELECT id, ARRAY[JSON '1'] AS payload FROM so
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 -- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
 -- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
-CREATE MATERIALIZED VIEW rejected_json_mv WITH (refresh_policy = 'MANUAL')
+CREATE MATERIALIZED VIEW rejected_json_mv
 AS SELECT id, JSON '1' AS payload FROM source_table;
 
 -- query 10

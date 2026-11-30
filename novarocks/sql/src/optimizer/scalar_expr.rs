@@ -21,8 +21,8 @@ use std::collections::HashSet;
 use arrow::datatypes::DataType;
 
 use crate::column_id::ColumnId;
+use crate::common::LiteralValue;
 use crate::common::negation::{render_negation, scalar_operand};
-use crate::common::{BinOp, LiteralValue, UnOp};
 use crate::optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNode, SortKey};
 
 pub(crate) fn column_id(arena: &ScalarArena, expr: ScalarId) -> Option<ColumnId> {
@@ -65,15 +65,21 @@ fn visit_column_refs(
             }
             visit(*id, arena.value_type(expr))?;
         }
-        ScalarNode::LambdaParamRef { .. } | ScalarNode::Literal(_) | ScalarNode::Constant(_) => {}
-        ScalarNode::BinaryOp { left, right, .. } => {
+        ScalarNode::LambdaParamRef { .. }
+        | ScalarNode::LocalValue(_)
+        | ScalarNode::Literal(_)
+        | ScalarNode::Constant(_) => {}
+        ScalarNode::BooleanConnective { left, right, .. }
+        | ScalarNode::Let {
+            initializer: left,
+            body: right,
+            ..
+        } => {
             visit_column_refs(arena, *left, visit)?;
             visit_column_refs(arena, *right, visit)?;
         }
-        ScalarNode::UnaryOp { child, .. }
-        | ScalarNode::Cast { child, .. }
+        ScalarNode::Cast { child, .. }
         | ScalarNode::IsNull { child, .. }
-        | ScalarNode::IsTruthValue { child, .. }
         | ScalarNode::Nested(child) => visit_column_refs(arena, *child, visit)?,
         ScalarNode::FunctionCall { args, .. } => {
             for arg in args {
@@ -98,23 +104,6 @@ fn visit_column_refs(
             for item in order_by {
                 visit_column_refs(arena, item.expr, visit)?;
             }
-        }
-        ScalarNode::InList { child, list, .. } => {
-            visit_column_refs(arena, *child, visit)?;
-            for item in list {
-                visit_column_refs(arena, *item, visit)?;
-            }
-        }
-        ScalarNode::Between {
-            child, low, high, ..
-        } => {
-            visit_column_refs(arena, *child, visit)?;
-            visit_column_refs(arena, *low, visit)?;
-            visit_column_refs(arena, *high, visit)?;
-        }
-        ScalarNode::Like { child, pattern, .. } => {
-            visit_column_refs(arena, *child, visit)?;
-            visit_column_refs(arena, *pattern, visit)?;
         }
         ScalarNode::Case {
             operand,
@@ -160,8 +149,8 @@ fn visit_column_refs(
 pub(crate) fn split_conjuncts(arena: &ScalarArena, expr: ScalarId, out: &mut Vec<ScalarId>) {
     match arena.node(expr) {
         ScalarNode::Nested(inner) => split_conjuncts(arena, *inner, out),
-        ScalarNode::BinaryOp {
-            op: BinOp::And,
+        ScalarNode::BooleanConnective {
+            op: crate::common::BooleanOp::And,
             left,
             right,
             ..
@@ -178,14 +167,14 @@ pub(crate) fn combine_conjuncts(
     mut exprs: Vec<ScalarId>,
     control: &dyn novarocks_type_contract::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
-    combine_binary_bool(arena, &mut exprs, BinOp::And, control)
+    combine_binary_bool(arena, &mut exprs, crate::common::BooleanOp::And, control)
 }
 
 pub(crate) fn split_disjuncts(arena: &ScalarArena, expr: ScalarId, out: &mut Vec<ScalarId>) {
     match arena.node(expr) {
         ScalarNode::Nested(inner) => split_disjuncts(arena, *inner, out),
-        ScalarNode::BinaryOp {
-            op: BinOp::Or,
+        ScalarNode::BooleanConnective {
+            op: crate::common::BooleanOp::Or,
             left,
             right,
             ..
@@ -202,13 +191,13 @@ pub(crate) fn combine_disjuncts(
     mut exprs: Vec<ScalarId>,
     control: &dyn novarocks_type_contract::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
-    combine_binary_bool(arena, &mut exprs, BinOp::Or, control)
+    combine_binary_bool(arena, &mut exprs, crate::common::BooleanOp::Or, control)
 }
 
 fn combine_binary_bool(
     arena: &mut ScalarArena,
     exprs: &mut Vec<ScalarId>,
-    op: BinOp,
+    op: crate::common::BooleanOp,
     control: &dyn novarocks_type_contract::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
     control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
@@ -218,11 +207,10 @@ fn combine_binary_bool(
     while let Some(next) = exprs.pop() {
         let nullable = arena.nullable(next) || arena.nullable(result);
         result = arena.intern_observed(
-            ScalarNode::BinaryOp {
+            ScalarNode::BooleanConnective {
                 op,
                 left: next,
                 right: result,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
             novarocks_type_contract::FunctionValueType::new(DataType::Boolean, nullable),
             control,
@@ -387,33 +375,20 @@ pub(crate) fn literal_count_value(
 pub(crate) fn contains_aggregate(arena: &ScalarArena, expr: ScalarId) -> bool {
     match arena.node(expr) {
         ScalarNode::AggregateCall { .. } => true,
-        ScalarNode::BinaryOp { left, right, .. } => {
-            contains_aggregate(arena, *left) || contains_aggregate(arena, *right)
-        }
-        ScalarNode::UnaryOp { child, .. }
-        | ScalarNode::Cast { child, .. }
+        ScalarNode::BooleanConnective { left, right, .. }
+        | ScalarNode::Let {
+            initializer: left,
+            body: right,
+            ..
+        } => contains_aggregate(arena, *left) || contains_aggregate(arena, *right),
+        ScalarNode::Cast { child, .. }
         | ScalarNode::IsNull { child, .. }
-        | ScalarNode::IsTruthValue { child, .. }
         | ScalarNode::Nested(child) => contains_aggregate(arena, *child),
         ScalarNode::FunctionCall { args, .. } => {
             args.iter().any(|arg| contains_aggregate(arena, *arg))
         }
         ScalarNode::LambdaFunction { body, .. } | ScalarNode::Lambda { body, .. } => {
             contains_aggregate(arena, *body)
-        }
-        ScalarNode::InList { child, list, .. } => {
-            contains_aggregate(arena, *child)
-                || list.iter().any(|item| contains_aggregate(arena, *item))
-        }
-        ScalarNode::Between {
-            child, low, high, ..
-        } => {
-            contains_aggregate(arena, *child)
-                || contains_aggregate(arena, *low)
-                || contains_aggregate(arena, *high)
-        }
-        ScalarNode::Like { child, pattern, .. } => {
-            contains_aggregate(arena, *child) || contains_aggregate(arena, *pattern)
         }
         ScalarNode::Case {
             operand,
@@ -443,6 +418,7 @@ pub(crate) fn contains_aggregate(arena: &ScalarArena, expr: ScalarId) -> bool {
         }
         ScalarNode::ColumnRef(_)
         | ScalarNode::LambdaParamRef { .. }
+        | ScalarNode::LocalValue(_)
         | ScalarNode::Literal(_)
         | ScalarNode::Constant(_) => false,
     }
@@ -462,6 +438,9 @@ pub(crate) fn scalar_display_name(arena: &ScalarArena, expr: ScalarId) -> String
             operator.sql(),
             scalar_display_name_with_parens(arena, right)
         );
+    }
+    if let Some(operand) = crate::common::negation::scalar_boolean_operand(arena, expr) {
+        return format!("NOT ({})", scalar_display_name(arena, operand));
     }
     if let Some(operand) = scalar_operand(arena, expr) {
         let needs_parentheses = crate::common::binary_operator::scalar_operands(arena, operand)
@@ -489,6 +468,17 @@ pub(crate) fn scalar_display_name(arena: &ScalarArena, expr: ScalarId) -> String
             }
             format!("col{}", column_id.0)
         }
+        ScalarNode::Let {
+            binding,
+            initializer,
+            body,
+        } => format!(
+            "LET v{} = {} IN ({})",
+            binding.0,
+            scalar_display_name(arena, *initializer),
+            scalar_display_name(arena, *body),
+        ),
+        ScalarNode::LocalValue(binding) => format!("v{}", binding.0),
         ScalarNode::LambdaParamRef { name, .. } => name.clone(),
         ScalarNode::Literal(HashableLiteral(value)) => literal_display_name(value),
         ScalarNode::FunctionCall { name, args, .. } if name == "__array_literal" => {
@@ -566,19 +556,16 @@ pub(crate) fn scalar_display_name(arena: &ScalarArena, expr: ScalarId) -> String
                 format!("{child} IS NULL")
             }
         }
-        ScalarNode::BinaryOp {
+        ScalarNode::BooleanConnective {
             left, op, right, ..
         } => {
             format!(
                 "{} {} {}",
                 scalar_display_name_with_parens(arena, *left),
-                bin_op_display(*op),
+                op.sql(),
                 scalar_display_name_with_parens(arena, *right)
             )
         }
-        ScalarNode::UnaryOp { op, child } => match op {
-            UnOp::Not => format!("NOT {}", scalar_display_name_with_parens(arena, *child)),
-        },
         ScalarNode::Nested(child) => scalar_display_name(arena, *child),
         other => format!("{:?}", other),
     }
@@ -665,30 +652,12 @@ fn scalar_display_name_with_parens(arena: &ScalarArena, expr: ScalarId) -> Strin
     match arena.node(expr) {
         ScalarNode::ColumnRef(_)
         | ScalarNode::LambdaParamRef { .. }
+        | ScalarNode::LocalValue(_)
         | ScalarNode::Literal(_)
         | ScalarNode::Constant(_)
         | ScalarNode::FunctionCall { .. }
         | ScalarNode::AggregateCall { .. } => scalar_display_name(arena, expr),
         _ => format!("({})", scalar_display_name(arena, expr)),
-    }
-}
-
-fn bin_op_display(op: BinOp) -> &'static str {
-    match op {
-        BinOp::Add => "+",
-        BinOp::Sub => "-",
-        BinOp::Mul => "*",
-        BinOp::Div => "/",
-        BinOp::Mod => "%",
-        BinOp::Eq => "=",
-        BinOp::Ne => "!=",
-        BinOp::Lt => "<",
-        BinOp::Le => "<=",
-        BinOp::Gt => ">",
-        BinOp::Ge => ">=",
-        BinOp::EqForNull => "<=>",
-        BinOp::And => "AND",
-        BinOp::Or => "OR",
     }
 }
 
@@ -970,11 +939,10 @@ mod tests {
         let a = col(&mut arena, 1, true);
         let b = col(&mut arena, 2, false);
         let and = arena.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::And,
+            ScalarNode::BooleanConnective {
+                op: crate::common::BooleanOp::And,
                 left: a,
                 right: b,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
             novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
         );
@@ -992,7 +960,10 @@ mod tests {
         .unwrap();
         assert!(matches!(
             arena.node(rebuilt),
-            ScalarNode::BinaryOp { op: BinOp::And, .. }
+            ScalarNode::BooleanConnective {
+                op: crate::common::BooleanOp::And,
+                ..
+            }
         ));
         assert_eq!(arena.data_type(rebuilt), &DataType::Boolean);
         assert!(arena.nullable(rebuilt));
@@ -1036,15 +1007,7 @@ mod tests {
                 .value_stability
                 .is_volatile()
         );
-        let predicate = arena.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::Eq,
-                left: throwing,
-                right: nullable,
-                decimal_overflow_policy: OutputNull,
-            },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        );
+        let predicate = arena.test_intern_operator(BinOp::Eq, throwing, nullable, OutputNull);
         assert!(arena.effects(predicate).may_raise_data());
         assert!(
             !arena
@@ -1627,7 +1590,6 @@ mod intrinsic_cast_effect_tests {
 
         let query = crate::analysis::scalar_effects::ScalarEffectQuery {
             functions: None,
-            allow_throw_exception: false,
             control: crate::optimizer::test_optimizer_control(),
         };
         for (source, target, expected) in [
@@ -1671,7 +1633,6 @@ mod intrinsic_cast_effect_tests {
         use novarocks_type_contract::{FunctionValueType, TrinoCastMode};
         let query = crate::analysis::scalar_effects::ScalarEffectQuery {
             functions: None,
-            allow_throw_exception: false,
             control: crate::optimizer::test_optimizer_control(),
         };
         let list = |ty| {
@@ -1701,61 +1662,33 @@ mod intrinsic_cast_effect_tests {
     }
 
     #[test]
-    fn decimal_arithmetic_effects_read_the_frozen_policy_and_allow_flag() {
+    fn selected_decimal_arithmetic_preserves_row_error_effect_under_both_session_policies() {
         use novarocks_type_contract::DecimalOverflowPolicy::{OutputNull, ReportError};
-        for allow_throw in [false, true] {
-            let mut arena = ScalarArena::new();
-            arena
-                .bind_effect_environment(
-                    crate::functions::test_function_catalog_snapshot(),
-                    allow_throw,
-                    crate::optimizer::test_optimizer_control(),
-                )
-                .unwrap();
-            for dtype in [DataType::Decimal128(38, 0), DataType::Float64] {
-                let left = arena.intern(
-                    ScalarNode::ColumnRef(ColumnId(51)),
-                    novarocks_type_contract::FunctionValueType::new(dtype.clone(), true),
-                );
-                let right = arena.intern(
-                    ScalarNode::ColumnRef(ColumnId(52)),
-                    novarocks_type_contract::FunctionValueType::new(dtype.clone(), true),
-                );
-                for op in [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div, BinOp::Mod] {
-                    let result = match dtype {
-                        DataType::Decimal128(p, s) => {
-                            novarocks_type_contract::decimal_arithmetic_result_type(
-                                p,
-                                s,
-                                p,
-                                s,
-                                crate::compiler::selected_scalar_call::arithmetic_operator(op)
-                                    .unwrap(),
-                            )
-                            .unwrap()
-                        }
-                        _ => dtype.clone(),
-                    };
-                    for policy in [OutputNull, ReportError] {
-                        let expr = arena.intern(
-                            ScalarNode::BinaryOp {
-                                op,
-                                left,
-                                right,
-                                decimal_overflow_policy: policy,
-                            },
-                            novarocks_type_contract::FunctionValueType::new(result.clone(), true),
-                        );
-                        let is_decimal =
-                            matches!(dtype, DataType::Decimal128(..) | DataType::Decimal256(..));
-                        assert_eq!(
-                            arena.effects(expr).may_raise_data(),
-                            is_decimal
-                                && (op == BinOp::Mul && allow_throw || policy == ReportError),
-                            "{dtype:?}/{op:?}/{policy:?}"
-                        );
-                        assert!(!arena.effects(expr).expression.value_stability.is_volatile());
-                    }
+        let mut arena = ScalarArena::new();
+        for dtype in [DataType::Decimal128(38, 0), DataType::Float64] {
+            let left = arena.intern(
+                ScalarNode::ColumnRef(ColumnId(51)),
+                novarocks_type_contract::FunctionValueType::new(dtype.clone(), true),
+            );
+            let right = arena.intern(
+                ScalarNode::ColumnRef(ColumnId(52)),
+                novarocks_type_contract::FunctionValueType::new(dtype.clone(), true),
+            );
+            for op in [
+                crate::common::BinOp::Add,
+                crate::common::BinOp::Sub,
+                crate::common::BinOp::Mul,
+                crate::common::BinOp::Div,
+                crate::common::BinOp::Mod,
+            ] {
+                for policy in [OutputNull, ReportError] {
+                    let expr = arena.test_intern_operator(op, left, right, policy);
+                    assert_eq!(
+                        arena.effects(expr).may_raise_data(),
+                        matches!(dtype, DataType::Decimal128(..)),
+                        "{dtype:?}/{op:?}/{policy:?}"
+                    );
+                    assert!(!arena.effects(expr).expression.value_stability.is_volatile());
                 }
             }
         }

@@ -25,12 +25,12 @@ WITH (format_version = 3, partitioning = ARRAY['k']);
 INSERT INTO ice_rest.ns_${uuid0}.fact
 SELECT 'excluded', -id, to_hex(sha256(to_utf8(CAST(id AS VARCHAR))))
 FROM TABLE(sequence(1, 4096)) AS cold(id);
-INSERT INTO ice_rest.ns_${uuid0}.fact (k, v) VALUES ROW('east', 10), ROW('west', 20), ROW('discard', -4097);
+INSERT INTO ice_rest.ns_${uuid0}.fact (k, v) VALUES ROW('east', 10), ROW('west', 20), ROW('discard', -4097), ROW('quiet', -4098);
 
 -- query 5
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};
-CREATE MATERIALIZED VIEW rows_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact WHERE v > 0;
+CREATE MATERIALIZED VIEW rows_mv AS SELECT k, v FROM fact WHERE v > 0;
 REFRESH MATERIALIZED VIEW rows_mv;
 
 -- query 6
@@ -85,10 +85,13 @@ SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_
 SELECT k, v FROM rows_mv ORDER BY k;
 
 -- query 16
--- An unchanged source produces a metadata-only publication. Its zero accepted
--- rows must preserve the complete target's logical row count and physical files.
+-- Two source changes outside the MV predicate give a signed source window.
+-- The metadata-only publication accepts zero rows and preserves the complete
+-- target's logical row count and physical files.
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=4,slot-changes=0,logical-rows=2,metadata-only-last=true,full-refreshes=1,table-commits=7
+-- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=4,slot-changes=0,logical-rows=2,metadata-only-last=true,full-refreshes=1,table-commits=8
+INSERT INTO fact (k, v) VALUES ROW('ignored', -1);
+DELETE FROM fact WHERE k = 'quiet';
 REFRESH MATERIALIZED VIEW rows_mv;
 
 -- query 17
@@ -112,7 +115,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW rows_mv;
 -- query 21
 -- Deleting both remaining rows accepts two changes, but leaves zero target rows.
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=5,slot-changes=0,logical-rows=0,full-refreshes=1,table-commits=9
+-- @mv_rest_document_graph=ns_${uuid0}.rows_mv,publications=5,slot-changes=0,logical-rows=0,full-refreshes=1,table-commits=10
 REFRESH MATERIALIZED VIEW rows_mv;
 
 -- query 22

@@ -28,13 +28,13 @@ CREATE SCHEMA ice_rest.ns_${uuid0};
 CREATE TABLE ice_rest.ns_${uuid0}.orders (k1 INT NOT NULL, v1 BIGINT) WITH (format_version = 3);
 INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW(1, 10), ROW(2, 20);
 USE ice_rest.ns_${uuid0};
-CREATE MATERIALIZED VIEW orders_mv WITH (primary_key = ARRAY['k1'], refresh_policy = 'INTERVAL', refresh_interval = '1h') AS SELECT k1, v1 FROM orders;
+CREATE MATERIALIZED VIEW orders_mv WITH (primary_key = ARRAY['k1']) AS SELECT k1, v1 FROM orders;
 
 -- query 2
 -- ALTER and manual refresh must use the same canonical-target activity gate.
 -- @skip_result_check=true
-ALTER MATERIALIZED VIEW orders_mv SET PROPERTIES refresh_paused = true;
-ALTER MATERIALIZED VIEW orders_mv SET PROPERTIES refresh_paused = false;
+ALTER MATERIALIZED VIEW orders_mv SET PROPERTIES gc_enabled = false;
+ALTER MATERIALIZED VIEW orders_mv SET PROPERTIES gc_enabled = true;
 REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 3
@@ -52,8 +52,7 @@ SELECT k1, v1 FROM orders_mv ORDER BY k1;
 SELECT 1;
 
 -- query 5
--- The replacement FE readmits this nonaggregate view without a resume command.
--- Its desired scheduling facts must survive this readmission.
+-- The successor reports the exact target and its published data from the lake.
 -- @retry_count=40
 -- @retry_interval_ms=250
 -- @skip_result_check=true
@@ -61,22 +60,20 @@ SELECT 1;
 -- @result_rows_where=name=orders_mv
 -- @result_rows_count=1
 -- @result_rows_expect=manageability=MANAGEABLE
--- @result_rows_expect=refresh_policy=INTERVAL
--- @result_rows_expect=refresh_interval_ms=3600000
--- @result_rows_expect=refresh_paused=false
 USE ice_rest.ns_${uuid0};
 SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 6
--- No old nonaggregate effect barrier survives automatic readmission.
+-- Cold read-only status has no local effects for the exact target.
 -- @skip_result_check=true
 -- @retry_count=40
 -- @retry_interval_ms=250
--- @result_rows_where=Property=UnsettledEffects
+-- @result_rows_where=name=orders_mv
 -- @result_rows_count=1
--- @result_rows_expect=Value=0
--- @result_not_contains=AWAITING_EFFECT_SETTLEMENT
-CALL novarocks_mv_management_status('ice_rest', 'ns_${uuid0}', 'orders_mv');
+-- @result_rows_expect=unsettled_effects=NULL
+-- @result_rows_expect=data_eligibility=SERVABLE
+SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'orders_mv';
 
 -- query 7
 -- @skip_result_check=true

@@ -114,12 +114,12 @@ test "$raw_before" = "$(shasum -a 256 "$test_root/reclassify/sql/s.results.jsonl
 cat >"$test_root/sql-runner" <<'RUNNER'
 #!/usr/bin/env bash
 [ "$1" = --list-suites ] && [ "$2" = --suite ] && [ "$3" = all ] || exit 2
-printf '%s\n' analytic decimal iceberg-mv-scheduler mv-rewrite runtime-filter-distributed sql-reject subquery
+printf '%s\n' analytic decimal materialized-view mv-rewrite runtime-filter-distributed sql-reject subquery
 RUNNER
 chmod +x "$test_root/sql-runner"
 ci_bound_binary() { printf '%s\n' "$test_root/sql-runner"; }
 defaults="$(ci_tier_suites full "$REPO_ROOT")"
-for name in decimal iceberg-mv-scheduler mv-rewrite runtime-filter-distributed sql-reject subquery; do
+for name in decimal materialized-view mv-rewrite runtime-filter-distributed sql-reject subquery; do
   grep -Fx "$name" <<<"$defaults" >/dev/null
 done
 

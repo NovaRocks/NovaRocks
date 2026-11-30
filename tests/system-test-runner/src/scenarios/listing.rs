@@ -41,12 +41,7 @@ pub struct CatalogListing {
 
 #[derive(Default)]
 struct ListingFixtureOwner {
-    fixtures: Mutex<Option<ListingFixtures>>,
-}
-
-struct ListingFixtures {
-    primary: ListingRestFixture,
-    discovery: Option<ListingRestFixture>,
+    fixture: Mutex<Option<ListingRestFixture>>,
 }
 
 impl ListingFixtureOwner {
@@ -55,39 +50,27 @@ impl ListingFixtureOwner {
         root: &Path,
         mut launch: ScenarioLaunchConfig,
         alias: &str,
-        primary: ListingRestFixture,
-        discovery: Option<ListingRestFixture>,
+        fixture: ListingRestFixture,
     ) -> Result<ScenarioLaunchConfig> {
-        let mut catalogs = vec![listing_catalog(&primary, alias)?];
-        if let Some(fixture) = &discovery {
-            catalogs.push(listing_catalog(fixture, "cl_discovery")?);
-        }
-        let mut slot = self
-            .fixtures
-            .lock()
-            .map_err(|_| anyhow::anyhow!("controlled listing fixture lock poisoned"))?;
+        let catalog = listing_catalog(&fixture, alias)?;
+        let mut slot = self.lock()?;
         ensure!(slot.is_none(), "controlled listing fixture launched twice");
-        *slot = Some(ListingFixtures { primary, discovery });
-        install_static_catalogs(root, &mut launch, &catalogs)?;
+        *slot = Some(fixture);
+        install_static_catalogs(root, &mut launch, &[catalog])?;
         Ok(launch)
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Option<ListingFixtures>>> {
-        self.fixtures
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Option<ListingRestFixture>>> {
+        self.fixture
             .lock()
             .map_err(|_| anyhow::anyhow!("controlled listing fixture lock poisoned"))
     }
 
     fn teardown(&self) -> Result<()> {
-        let Some(mut fixtures) = self.lock()?.take() else {
+        let Some(mut fixture) = self.lock()?.take() else {
             return Ok(());
         };
-        let discovery = fixtures
-            .discovery
-            .as_mut()
-            .map(ListingRestFixture::shutdown)
-            .unwrap_or(Ok(()));
-        listing_with_cleanup(fixtures.primary.shutdown(), discovery)
+        fixture.shutdown()
     }
 }
 
@@ -201,49 +184,32 @@ impl Scenario for CatalogListing {
         true
     }
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
-        let primary = ListingRestFixture::start()?;
-        // Each startup scan has an independent origin and audit. Both origins
-        // can answer the REST handshake when the FE starts materialization.
-        let discovery = ListingRestFixture::start()?;
-        discovery.set_mode(ListingMode::Normal)?;
         self.fixtures.launch(
             root,
             listing_snapshot_launch_config(),
             "cl_normal",
-            primary,
-            Some(discovery),
+            ListingRestFixture::start()?,
         )
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         require_listing_snapshot_capacity(context)?;
         let baseline = resource_baseline(context)?;
-        let fixtures = self.fixtures.lock()?;
-        let fixtures = fixtures
+        let fixture = self.fixtures.lock()?;
+        let fixture = fixture
             .as_ref()
-            .context("controlled listing fixtures missing")?;
-        let fixture = &fixtures.primary;
-        let discovery = fixtures
-            .discovery
-            .as_ref()
-            .context("controlled discovery origin missing")?;
-        let timeout = context
-            .remaining("listing SQL")?
-            .min(Duration::from_secs(120));
+            .context("controlled listing fixture missing")?;
         let user = context.sql_user().to_string();
         let port = context.trino_port();
         let deadline = context.deadline();
         let mut control = SqlSession::new(&user, port, deadline)?;
-        observe_empty_listing_catalog(context, &mut control, fixture, "cl_normal", timeout)?;
-        let mut phases = Vec::new();
-        phases.push(record_listing_phase(context, "lake-discovery", || {
-            require_preconfigured_catalog(&mut control, "cl_discovery", deadline)?;
-            let audit = await_fixture(discovery, timeout, |audit| {
-                audit.table_loads == (NAMESPACES * MEMBERS) as u64
-                    && audit.active_listing_requests == 0
-            })?;
-            Ok(json!({"provider":audit}))
-        })?);
+        let mut phases = vec![observe_listing_catalog_attachment(
+            context,
+            &mut control,
+            fixture,
+            "cl_normal",
+        )?];
+        observe_empty_listing_catalog(context, &mut control, fixture, "cl_normal")?;
         for clients in [1, 8, 16] {
             fixture.set_mode(ListingMode::Normal)?;
             phases.push(record_listing_phase(context, "information-schema", || {
@@ -357,6 +323,7 @@ impl Scenario for CatalogListing {
                 .join("listing-functional-evidence.json"),
             serde_json::to_vec_pretty(&json!({
                 "input_freeze":"docs/testing/mem-1-m07/inputs/cl-listing-freeze-v2.json",
+                "catalog_attachment_oracle":"RWM-10d static attachment completes with zero listing and metadata loads",
                 "fixture":"controlled standard REST protocol; no row data",
                 "scope":"functional listing, pagination, complete refusal and mutation evidence; no allocator measurement or capacity proof",
                 "phases":phases
@@ -370,19 +337,32 @@ impl Scenario for CatalogListing {
     }
 }
 
+fn observe_listing_catalog_attachment(
+    context: &mut ScenarioContext,
+    control: &mut SqlSession,
+    fixture: &ListingRestFixture,
+    catalog: &str,
+) -> Result<Value> {
+    let deadline = context.deadline();
+    record_listing_phase(context, "catalog-attachment", || {
+        require_preconfigured_catalog(control, catalog, deadline)?;
+        let audit = fixture.snapshot()?;
+        ensure!(
+            audit.peak_listing_requests == 0 && audit.table_loads == 0 && audit.view_loads == 0,
+            "catalog attachment enumerated or loaded metadata: {audit:?}"
+        );
+        Ok(json!({"catalog":catalog,"provider":audit}))
+    })
+}
+
 fn observe_empty_listing_catalog(
     context: &mut ScenarioContext,
     control: &mut SqlSession,
     fixture: &ListingRestFixture,
     catalog: &str,
-    timeout: Duration,
 ) -> Result<()> {
     let deadline = context.deadline();
-    require_preconfigured_catalog(control, catalog, deadline)?;
-    // Startup reconciliation may observe a static generation independently
-    // of its admission observer. Bind the one-page witness to a statement
-    // this scenario owns before arming the listing inputs.
-    await_fixture(fixture, timeout, |audit| audit.active_listing_requests == 0)?;
+    // Bind the fixture to a scenario-owned request before arming later traffic.
     fixture.set_mode(ListingMode::Empty)?;
     record_listing_phase(context, "listing-catalog-binding", || {
         listing_sql(control, format!("SHOW SCHEMAS FROM {catalog}"), deadline)?;
@@ -631,27 +611,19 @@ impl Scenario for ObjectStoreListingBoundary {
             listing_fixture_launch_config(),
             "cl_opendal",
             ListingRestFixture::start()?,
-            None,
         )
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let baseline = resource_baseline(context)?;
-        let fixtures = self.fixtures.lock()?;
-        let fixture = &fixtures
+        let fixture = self.fixtures.lock()?;
+        let fixture = fixture
             .as_ref()
-            .context("OpenDAL listing fixture missing")?
-            .primary;
-        let timeout = context
-            .remaining("OpenDAL listing boundary")?
-            .min(Duration::from_secs(120));
+            .context("OpenDAL listing fixture missing")?;
         let deadline = context.deadline();
         let mut control = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
-        require_preconfigured_catalog(&mut control, "cl_opendal", deadline)?;
-        await_fixture(fixture, timeout, |audit| {
-            audit.namespace_pages == 1 && audit.active_listing_requests == 0
-        })?;
+        observe_listing_catalog_attachment(context, &mut control, fixture, "cl_opendal")?;
         for bytes in [
             OBJECT_STORE_LIST_BODY_BYTES,
             OBJECT_STORE_LIST_BODY_BYTES + 1,
@@ -732,18 +704,16 @@ impl Scenario for CatalogListingCancellation {
             config,
             "cl_cancel",
             ListingRestFixture::start_with_held_catalog_config()?,
-            None,
         )
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         require_listing_snapshot_capacity(context)?;
         let baseline = resource_baseline(context)?;
-        let fixtures = self.fixtures.lock()?;
-        let fixture = &fixtures
+        let fixture = self.fixtures.lock()?;
+        let fixture = fixture
             .as_ref()
-            .context("cancellation listing fixture missing")?
-            .primary;
+            .context("cancellation listing fixture missing")?;
         let timeout = context
             .remaining("listing cancellation")?
             .min(Duration::from_secs(20));
@@ -752,7 +722,8 @@ impl Scenario for CatalogListingCancellation {
         let deadline = context.deadline();
         let mut control = SqlSession::new(&user, port, deadline)?;
         fixture.release_catalog_config();
-        observe_empty_listing_catalog(context, &mut control, fixture, "cl_cancel", timeout)?;
+        observe_listing_catalog_attachment(context, &mut control, fixture, "cl_cancel")?;
+        observe_empty_listing_catalog(context, &mut control, fixture, "cl_cancel")?;
         listing_sql(&mut control, "USE cl_cancel.cl_ns_0000", deadline)?;
         fixture.set_mode(ListingMode::Delayed)?;
         record_listing_phase(context, "listing-deadline", || {

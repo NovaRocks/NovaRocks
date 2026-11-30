@@ -15,7 +15,7 @@ USE ice_rest.ns_${uuid0};
 SET SESSION enable_materialized_view_rewrite = false;
 CREATE TABLE source_table (id BIGINT NOT NULL, v BIGINT) WITH (format_version = 3);
 INSERT INTO source_table VALUES (1, 10);
-CREATE MATERIALIZED VIEW target_mv WITH (refresh_policy = 'MANUAL') AS SELECT id, v FROM source_table;
+CREATE MATERIALIZED VIEW target_mv AS SELECT id, v FROM source_table;
 ALTER TABLE source_table RENAME COLUMN v TO lost;
 
 -- query 2

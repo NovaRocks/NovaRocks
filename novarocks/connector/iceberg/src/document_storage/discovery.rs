@@ -155,11 +155,10 @@ pub(crate) fn discover(
                 )
                 .map_err(|(kind, message)| ConnectorError::new(kind, message))?;
             let table = physical.into_table();
-            let marker = match super::keyed::view::management_marker(table.metadata())
+            let Some(binding_root) = super::keyed::view::mv_binding_root(table.metadata())
                 .map_err(super::observation::keyed_read_error)?
-            {
-                Some(marker) => marker,
-                None => continue,
+            else {
+                continue;
             };
             items.push(ConnectorDocumentDiscoveryItem::try_new(
                 ConnectorTableIdentity {
@@ -169,7 +168,8 @@ pub(crate) fn discover(
                 },
                 super::observation::table_object_id(table.metadata())?,
                 super::observation::committed_version(&table)?,
-                marker,
+                binding_root,
+                super::keyed::view::has_retired_mv_management_slot(table.metadata()),
             )?);
         }
         let next = match page_action(items.len(), page.next_page_token)? {

@@ -19,7 +19,7 @@
 use super::SqlCompileError;
 use super::completion::{CompileNeedId, SystemTableSnapshotFact, SystemTableSnapshotNeed};
 use super::completion_predicate::{
-    ProviderPredicateColumn, lower_atom_with_literal, lower_literal,
+    ProviderPredicateColumn, lower_atom_with_literal, lower_literal, reads_predicate_value,
 };
 use crate::analysis::scalar_effects::ScalarEffectQuery;
 use crate::analysis::{BinOp, ExprKind, TypedExpr};
@@ -106,18 +106,16 @@ fn lower_varchar_literal(expression: &TypedExpr) -> Option<ConnectorValue> {
 
 fn like_operands(expression: &TypedExpr) -> Option<(&TypedExpr, &TypedExpr, Option<&TypedExpr>)> {
     match &expression.kind {
-        ExprKind::Like {
-            expr,
-            pattern,
-            negated: false,
-        } => Some((expr, pattern, None)),
         ExprKind::FunctionCall { binding, args, .. }
-            if binding.function_id.as_str() == native_like::ESCAPE_FUNCTION_ID =>
+            if novarocks_type_contract::OperatorFunction::from_function_id(
+                &binding.function_id,
+            ) == Some(novarocks_type_contract::OperatorFunction::Like) =>
         {
-            let [input, pattern, escape] = &args[..] else {
-                return None;
-            };
-            Some((input, pattern, Some(escape)))
+            match &args[..] {
+                [input, pattern] => Some((input, pattern, None)),
+                [input, pattern, escape] => Some((input, pattern, Some(escape))),
+                _ => None,
+            }
         }
         _ => None,
     }
@@ -197,9 +195,9 @@ fn collect_filter_prefix(
 ) -> Result<bool, SqlCompileError> {
     work.step()?;
     let expression = unnest(expression);
-    if let ExprKind::BinaryOp {
+    if let ExprKind::BooleanConnective {
         left,
-        op: BinOp::And,
+        op: crate::common::BooleanOp::And,
         right,
         ..
     } = &expression.kind
@@ -210,7 +208,7 @@ fn collect_filter_prefix(
     let fact = effects.typed(expression)?;
     if !(fact.can_skip_for_earlier_filter()
         || fact.permits_filter_row_elimination
-            && fact.expression.permits_boolean_reordering()
+            && fact.expression.permits_same_row_kernel_replay()
             && total_literal_like(expression, effects, work)?)
     {
         return Ok(false);
@@ -245,7 +243,8 @@ pub(super) fn collect(
                     // This child filter executes before every inherited condition.
                     predicates.clear();
                 }
-                predicates.extend(local);
+                local.append(&mut predicates);
+                predicates = local;
             }
             PhysicalPlanKind::Project(project) => {
                 let mapping = project
@@ -295,6 +294,9 @@ pub(super) fn collect(
                 for predicate in predicates {
                     work.step()?;
                     let expression = unnest(&predicate.expression);
+                    if reads_predicate_value(expression) {
+                        continue;
+                    }
                     let resolve_column = |expression: &TypedExpr| {
                         let expression = varchar_widening_source(expression)?;
                         let ExprKind::ColumnRef { column_id, .. } = &expression.kind else {
@@ -338,51 +340,54 @@ pub(super) fn collect(
                         }
                         lower_varchar_literal(expression)
                     };
+                    // Snapshot keys discard rows before the original filters.
+                    // Allow exact leading atoms, then stop at the first
+                    // operation we cannot establish as safe to evaluate past.
                     if let Some((input, pattern, escape)) = like_operands(expression) {
-                        if let Some((ordinal, literal)) = exact_like_key(
+                        let Some((ordinal, literal)) = exact_like_key(
                             input,
                             pattern,
                             escape,
                             resolve_column,
                             resolve_literal,
                             work,
-                        )? {
-                            constraint.set_values(
-                                ordinal,
-                                SystemTableKeyValues::Values([literal].into()),
-                            );
-                        }
+                        )?
+                        else {
+                            break;
+                        };
+                        constraint
+                            .set_values(ordinal, SystemTableKeyValues::Values([literal].into()));
                         continue;
                     }
                     if !matches!(typed_comparison(expression), Some((BinOp::Eq, _)))
-                        && !matches!(&expression.kind, ExprKind::InList { negated: false, .. })
+                        && crate::common::binary_operator::typed_in_list(expression).is_none()
                     {
-                        continue;
+                        break;
                     }
                     let Some((ordinal, domain)) = lower_atom_with_literal(
                         &predicate.expression,
                         resolve_column,
                         resolve_literal,
                     ) else {
-                        continue;
+                        break;
                     };
                     if domain.null_allowed() {
-                        continue;
+                        break;
                     }
                     let Some(values) = domain.values().discrete_values() else {
-                        continue;
+                        break;
                     };
-                    let values = values
+                    let Some(values) = values
                         .into_iter()
                         .map(|value| match value {
                             ConnectorValue::Varchar(value) => Some(value.to_string()),
                             _ => None,
                         })
-                        .collect::<Option<std::collections::BTreeSet<_>>>();
-                    if let Some(values) = values {
-                        constraint
-                            .set_values(ordinal as usize, SystemTableKeyValues::Values(values));
-                    }
+                        .collect::<Option<std::collections::BTreeSet<_>>>()
+                    else {
+                        break;
+                    };
+                    constraint.set_values(ordinal as usize, SystemTableKeyValues::Values(values));
                 }
                 table.key_constraint = constraint;
                 if materialize {

@@ -52,7 +52,7 @@ INSERT INTO ice_rest.mv_ice_db_${uuid0}.mv_ice_tbl_${uuid0} VALUES
   ROW('abc', 2001, DATE '2023-12-04'),
   ROW(NULL, 2001, DATE '2023-12-04');
 USE ice_rest.mv_ice_db_${uuid0};
-CREATE MATERIALIZED VIEW test_mv1 WITH (refresh_policy = 'MANUAL') AS SELECT dt, sum(col_int) AS s
+CREATE MATERIALIZED VIEW test_mv1 AS SELECT dt, sum(col_int) AS s
 FROM mv_ice_tbl_${uuid0} GROUP BY dt;
 
 -- query 2
@@ -101,7 +101,7 @@ INSERT INTO ice_rest.mv_ice_db_${uuid0}.mv_ice_tbl_${uuid0} VALUES
   ROW('1d8cf2a2c0e14fa89d8117792be6eb6f', 2000, DATE '2023-12-01'),
   ROW('3e82e36e56718dc4abc1168d21ec91ab', 2000, DATE '2023-12-01');
 USE ice_rest.mv_ice_db_${uuid0};
-CREATE MATERIALIZED VIEW test_mv1 WITH (refresh_policy = 'MANUAL') AS SELECT dt, sum(col_int) AS s
+CREATE MATERIALIZED VIEW test_mv1 AS SELECT dt, sum(col_int) AS s
 FROM mv_ice_tbl_${uuid0} GROUP BY dt;
 
 -- query 10

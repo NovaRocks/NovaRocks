@@ -97,11 +97,6 @@ pub(crate) async fn execute(
     )
     .map_err(|error| application_error(error.to_string()))?;
     let mut properties = observation.properties;
-    properties.extend(
-        novarocks_mv_application::engine_properties::definition_properties(
-            &documents.configuration,
-        ),
-    );
     properties.sort_unstable_by(|left, right| left.0.cmp(&right.0));
     let properties =
         crate::catalog_application::create_table_ddl::definition_properties(properties)

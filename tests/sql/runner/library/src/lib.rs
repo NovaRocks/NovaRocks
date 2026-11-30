@@ -7667,7 +7667,6 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             !cli.dry_run && selected_cluster_mode == ClusterMode::CrossProcess
                         })
                         .map(|catalogs| &catalogs.snapshot),
-                    !cli.dry_run && isolated_rest_catalog.is_some() && fixture_catalogs.is_some(),
                 )?;
                 let launched_target_port = cluster_owner.target_port();
                 let launched_target_host = cluster_owner.target_host().map(ToOwned::to_owned);
@@ -8250,7 +8249,6 @@ const ISOLATED_REST_CATALOG_SUITES: &[&str] = &[
     "materialized-view",
     "iceberg-ivm",
     "iceberg-mv-apply",
-    "iceberg-mv-scheduler",
     "lnp-3a-mv-rebuild",
     "lnp-3d-mv-accelerator",
     "mv-storage-contract",

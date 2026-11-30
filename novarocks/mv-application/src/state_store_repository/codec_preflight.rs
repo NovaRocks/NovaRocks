@@ -40,8 +40,10 @@ pub(super) fn projection(payload: &[u8], schema: i32) -> Result<(), String> {
     input.optional(Datum::string)?;
     input.optional(Datum::version_revision)?;
     input.string()?;
-    input.string()?;
-    input.string()?;
+    if schema < 8 {
+        input.string()?;
+        input.string()?;
+    }
     let binding = if schema >= 4 {
         let binding = input.optional(Datum::bytes)?;
         input.optional(Datum::long)?;
@@ -64,11 +66,7 @@ pub(super) fn projection(payload: &[u8], schema: i32) -> Result<(), String> {
     if !input.remaining.is_empty() {
         return Err("MV Accelerator Avro payload has trailing bytes".into());
     }
-    if schema == 4
-        && definition.starts_with(&[8, 1])
-        && interpretation.starts_with(&[8, 2])
-        && binding.is_some_and(|binding| binding.starts_with(&[8, 1]))
-    {
+    if schema < 8 {
         return Ok(());
     }
     if let (Some(binding), Some(mapping)) = (binding, mapping) {
@@ -77,7 +75,7 @@ pub(super) fn projection(payload: &[u8], schema: i32) -> Result<(), String> {
             interpretation,
             binding,
             mapping,
-            configuration,
+            Some(configuration),
         )
         .map_err(|e| e.to_string())?;
         return Ok(());

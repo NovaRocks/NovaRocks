@@ -67,19 +67,6 @@ pub(in crate::scenarios) fn close_content_target(
     )
 }
 
-pub(in crate::scenarios) fn observation(
-    id: &str,
-    catalog: &str,
-    namespace: &str,
-    mv: &str,
-    level: &str,
-) -> DomainGrant {
-    action(
-        id,
-        json!({"action":"document-observation","catalog":catalog,"namespace":namespace,"mv":mv,"level":level}),
-    )
-}
-
 pub(in crate::scenarios) fn document_expiry(
     id: &str,
     catalog: &str,
@@ -93,54 +80,6 @@ pub(in crate::scenarios) fn document_expiry(
         parameters["directory"] = json!(directory);
     }
     action(id, parameters)
-}
-
-pub(in crate::scenarios) fn wipe(id: &str) -> DomainGrant {
-    // This is the versioned consumer input, validated by the canonical owner
-    // novarocks_mv_application::state_family::MV_ACCELERATOR_STATE_FAMILY.
-    action(
-        id,
-        json!({"action":"accelerator-wipe","family":"novarocks/frontend/mv/accelerator/v3"}),
-    )
-}
-
-pub(in crate::scenarios) fn scheduler(
-    id: &str,
-    catalog: &str,
-    namespace: &str,
-    mv: &str,
-    directory: &Path,
-) -> DomainGrant {
-    action(
-        id,
-        json!({"action":"scheduler-hold","catalog":catalog,"namespace":namespace,"mv":mv,"directory":directory}),
-    )
-}
-
-pub(in crate::scenarios) fn scheduler_outcome(
-    id: &str,
-    catalog: &str,
-    namespace: &str,
-    mv: &str,
-    directory: &Path,
-) -> DomainGrant {
-    action(
-        id,
-        json!({"action":"scheduler-outcome","catalog":catalog,"namespace":namespace,"mv":mv,"directory":directory}),
-    )
-}
-
-pub(in crate::scenarios) fn transient(
-    id: &str,
-    catalog: &str,
-    namespace: &str,
-    mv: &str,
-    directory: &Path,
-) -> DomainGrant {
-    action(
-        id,
-        json!({"action":"transient-preparation","catalog":catalog,"namespace":namespace,"mv":mv,"directory":directory}),
-    )
 }
 
 pub(in crate::scenarios) fn recovery(
@@ -180,9 +119,20 @@ pub(in crate::scenarios) fn rewrite(
     run_token: &str,
     directory: &Path,
 ) -> DomainGrant {
+    rewrite_for(id, catalog, namespace, REWRITE_SQL, run_token, directory)
+}
+
+pub(in crate::scenarios) fn rewrite_for(
+    id: &str,
+    catalog: &str,
+    namespace: &str,
+    sql: &str,
+    run_token: &str,
+    directory: &Path,
+) -> DomainGrant {
     action(
         id,
-        json!({"action":"rewrite-hold","catalog":catalog,"namespace":namespace,"sql":REWRITE_SQL,"statement_run_token":run_token,"directory":directory}),
+        json!({"action":"rewrite-hold","catalog":catalog,"namespace":namespace,"sql":sql,"statement_run_token":run_token,"directory":directory}),
     )
 }
 
@@ -374,8 +324,19 @@ impl ObservedQuery {
         namespace: &str,
         run_token: &str,
     ) -> Result<Self> {
+        Self::start_for(context, catalog, namespace, REWRITE_SQL, run_token, false)
+    }
+
+    pub(in crate::scenarios) fn start_for(
+        context: &mut ScenarioContext,
+        catalog: &str,
+        namespace: &str,
+        sql: &str,
+        run_token: &str,
+        selective_projection: bool,
+    ) -> Result<Self> {
         let selected = SelectedStatement {
-            sql: REWRITE_SQL.into(),
+            sql: sql.into(),
             token: run_token.into(),
             faults: Vec::new(),
             deadline: context.deadline(),
@@ -384,10 +345,15 @@ impl ObservedQuery {
         let namespace = namespace.to_owned();
         let actor = ScanActor::start_with_setup(
             context,
-            REWRITE_SQL.into(),
+            sql.into(),
             Some(selected),
             move |session| {
                 session.execute(format!("USE {catalog}.{namespace}"))?;
+                if selective_projection {
+                    session
+                        .execute("SET SESSION disable_optimizer_rules = 'PushDownPredicateScan'")?;
+                    session.execute("SET SESSION enable_materialized_view_rewrite = true")?;
+                }
                 Ok(())
             },
             Ok,

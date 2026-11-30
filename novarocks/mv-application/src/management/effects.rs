@@ -225,6 +225,10 @@ pub struct UnsettledEffect {
 pub struct PublicationRecoveryEvidence {
     pub original: novarocks_spi::connector::ExternalMutationEvidence,
     pub observation: Option<std::sync::Arc<novarocks_spi::connector::KeyedWriteObservation>>,
+    pub(super) marker: Option<(
+        novarocks_spi::connector::ConnectorMarkerKey,
+        novarocks_spi::connector::ConnectorMarkerValue,
+    )>,
 }
 
 impl UnsettledEffect {

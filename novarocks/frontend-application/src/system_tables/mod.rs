@@ -32,8 +32,8 @@ pub(crate) use pinned_catalog::PinnedCatalogListing;
 pub(crate) use provider::{FrontendSystemTableProvider, materialized_view_states_registration};
 pub(crate) use runtime::FrontendRuntimeMetadata;
 pub(crate) use source::{
-    ListableMaterializedViews, MaterializedViewFacts, MaterializedViewInventory, MetadataNames,
-    RuntimeMetadataObservation, StatementSystemTableSource, SystemValueRef, repository_error,
+    MaterializedViewFacts, MaterializedViewInventory, MaterializedViewStateFacts, MetadataNames,
+    RuntimeMetadataObservation, StatementSystemTableSource, SystemValueRef,
 };
 #[cfg(test)]
 mod tests;

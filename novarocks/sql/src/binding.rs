@@ -26,7 +26,7 @@
 mod call_arguments;
 pub(crate) use call_arguments::{
     CapturedLogicalCallArguments, LogicalCallArgumentCaptureError, capture_logical_call_arguments,
-    move_authored_call_arguments_observed,
+    move_authored_call_arguments_observed, scalar_source_count,
 };
 
 mod aggregate_request;
@@ -121,6 +121,7 @@ pub(crate) enum PlanBindingAuthority {
     Optimizer(crate::optimizer::BindingAuthority),
     Planner(crate::planner::BindingAuthority),
     Planning(crate::planning::BindingAuthority),
+    MvRefresh(crate::mv_refresh::first_refresh::BindingAuthority),
     #[cfg(test)]
     Test,
 }
@@ -196,6 +197,31 @@ impl SqlFunctionBinding {
         Ok(Self::from_plan(authority, resolved, policy))
     }
 
+    pub(crate) fn resolve_operator_for_plan(
+        authority: PlanBindingAuthority,
+        catalog: &dyn crate::compiler::SqlFunctionCatalog,
+        operator: novarocks_type_contract::OperatorFunction,
+        args: &[crate::analysis::TypedExpr],
+        policy: novarocks_type_contract::DecimalOverflowPolicy,
+        constant_policy: novarocks_functions::ConstantValidation,
+        control: &dyn novarocks_type_contract::PureCompileControl,
+    ) -> Result<Self, novarocks_functions::FunctionBindingError> {
+        let arguments = args
+            .iter()
+            .map(|arg| crate::analysis::function_argument(arg, constant_policy, control))
+            .collect::<Result<Vec<_>, _>>()?;
+        let resolved = catalog.resolve_scalar_operator_binding(
+            operator,
+            novarocks_functions::FunctionBindingRequest {
+                logical_argument_count: arguments.len(),
+                arguments: &arguments,
+                expected_result_type: None,
+            },
+            control,
+        )?;
+        Ok(Self::from_plan(authority, resolved, policy))
+    }
+
     #[cfg(test)]
     pub(crate) fn from_test(
         resolved: novarocks_functions::ResolvedFunctionBinding,
@@ -242,7 +268,7 @@ impl SqlFunctionBinding {
         Ok(self)
     }
 
-    /// IDs 0–3 belong to AllowThrowException and GROUP_CONCAT. A statement
+    /// IDs 0–3 were reserved for retired parameter sources. A statement
     /// body has one original instant and one effective time zone; required
     /// property constants use their own environment and parameter table.
     pub(crate) fn statement_time_parameters(
@@ -456,3 +482,17 @@ mod tests {
 
 #[cfg(test)]
 mod aggregate_identity_tests;
+
+/// A known SQL NULL in a strict position can decide the scalar before any
+/// runtime argument demand. Dedicated regexp control also rejects every NULL.
+pub(crate) fn strict_null_argument(
+    effects: &novarocks_type_contract::FunctionEffectDeclaration,
+    position: usize,
+) -> bool {
+    use novarocks_type_contract::ArgumentControl;
+    match effects.argument_control {
+        ArgumentControl::OrderedRegexp => true,
+        ArgumentControl::OrderedNull => effects.null_behavior.rejects_null_at(position),
+        _ => false,
+    }
+}

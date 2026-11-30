@@ -430,9 +430,6 @@ fn retraction_count_interpretation(definition: &DefinitionDocument) -> Interpret
 
 fn sample_configuration() -> ConfigurationDocument {
     ConfigurationDocument {
-        refresh_policy: RefreshPolicy::AsyncInterval,
-        paused: false,
-        refresh_interval_ms: Some(60_000),
         max_staleness_ms: Some(120_000),
     }
 }
@@ -815,9 +812,6 @@ pub fn union_all_keyed_projection_fixture(
     fixture.mapping = fixture_mapping(&binding, &fixture.interpretation);
     fixture.binding = binding;
     fixture.configuration = ConfigurationDocument {
-        refresh_policy: RefreshPolicy::Manual,
-        paused: false,
-        refresh_interval_ms: None,
         max_staleness_ms: None,
     };
     if let Some(publication) = fixture.publication.as_mut() {

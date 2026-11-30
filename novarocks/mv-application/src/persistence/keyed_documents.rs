@@ -157,23 +157,15 @@ pub fn keyed_create_document_set(
     binding: BindingDocument,
     mapping: StorageMappingDocument,
     target: &ConnectorPreparedCreateDocumentTarget,
-    owner: &DeploymentOwner,
-    incarnation: &ProcessIncarnation,
 ) -> Result<KeyedCreate, MvDocumentError> {
     super::documents::validate_create_target(interpretation, target)?;
     let versions = build_keyed_versions(definition, interpretation, binding, mapping)?;
     Ok(KeyedCreate {
         versions: versions.versions(),
-        slots: BTreeMap::from([
-            (
-                configuration_slot_name()?,
-                configuration_slot(configuration)?,
-            ),
-            (
-                management_slot_name()?,
-                management_slot(owner, incarnation)?,
-            ),
-        ]),
+        slots: BTreeMap::from([(
+            configuration_slot_name()?,
+            configuration_slot(configuration)?,
+        )]),
         roots: BTreeMap::from([(MV_DOCUMENT_OWNER.into(), versions.binding.identity())]),
     })
 }
@@ -271,7 +263,7 @@ pub fn configuration_slot(
     value: &ConfigurationDocument,
 ) -> Result<ConnectorSlotValue, MvDocumentError> {
     Ok(ConnectorSlotValue {
-        format: format("configuration", 1)?,
+        format: format("configuration", CONFIGURATION_FORMAT_VERSION)?,
         content: Bytes::from(encode_configuration(value)?.into_bytes()),
     })
 }
@@ -349,8 +341,6 @@ pub fn decode_management_slot(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MvKeyedObservedCurrentDocuments {
     pub management_target: ManagedMvTarget,
-    pub deployment_owner: DeploymentOwner,
-    pub process_incarnation: ProcessIncarnation,
     pub view: KeyedDocumentView,
     pub definition: DefinitionDocument,
     pub interpretation: InterpretationDocument,
@@ -441,8 +431,6 @@ impl MvKeyedObservedCurrentDocuments {
             publication_revision: self.publication_revision,
             publication_output_version: self.publication_snapshot.map(|_| metadata_version),
             configuration_revision: self.configuration_revision,
-            deployment_owner: self.deployment_owner.clone(),
-            process_incarnation: self.process_incarnation.clone(),
         }
     }
 
@@ -606,7 +594,7 @@ pub fn never_published(view: &KeyedDocumentView) -> bool {
 fn decode_keyed_binding_documents(
     view: &KeyedDocumentView,
     binding_id: DocumentIdentity,
-    configuration_content: &[u8],
+    configuration_content: Option<&[u8]>,
 ) -> Result<(DefinitionDocument, InterpretationDocument, MvKeyedVersions), MvDocumentError> {
     let envelope = inspect_binding(view, binding_id)?;
     envelope.require_current()?;
@@ -647,6 +635,77 @@ fn decode_keyed_binding_documents(
     Ok((definition, interpretation, versions))
 }
 
+/// Exact deletion identity established independently of the local Accelerator.
+pub(crate) struct NamedMvDropDocuments {
+    pub target: ManagedMvTarget,
+    pub root_binding: DocumentIdentity,
+    pub definition_revision: DocumentRevision,
+    pub interpretation_revision: DocumentRevision,
+}
+
+pub(crate) fn named_drop_identity(
+    view: &KeyedDocumentView,
+    catalog: CatalogHandle,
+) -> Result<NamedMvDropDocuments, MvDocumentError> {
+    if view.metadata_version.snapshot_id() != view.current_snapshot
+        || catalog.catalog_name() != &view.table.instance_id
+        || view.owner.instance_id != view.table.instance_id
+    {
+        return contract("MV DROP keyed catalog or current metadata scope mismatch");
+    }
+    let root = view.roots.get(MV_DOCUMENT_OWNER).ok_or_else(|| {
+        ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            "The named table is not an identified materialized view",
+        )
+    })?;
+    if root.dangling {
+        return contract("MV binding root is dangling");
+    }
+    let envelope = inspect_binding(view, root.identity)?;
+    let definition_revision = revision(envelope.definition.identity());
+    match envelope.generation {
+        super::binding_envelope::BindingGeneration::Retired => prove_retired_nonaggregate_drop(
+            envelope.definition.content(),
+            envelope.interpretation.content(),
+            envelope.binding.content(),
+            definition_revision,
+            &view.object_id,
+        )?,
+        super::binding_envelope::BindingGeneration::Current => {
+            let (_, interpretation, _) = decode_keyed_binding_documents(view, root.identity, None)?;
+            if interpretation.is_aggregate() {
+                let current_configuration = format("configuration", CONFIGURATION_FORMAT_VERSION)?;
+                let new_empty_shell = !view.retired_mv_management_slot
+                    && view.before_first_data_publication
+                    && view.current_snapshot.is_none()
+                    && view
+                        .slots
+                        .get(&configuration_slot_name()?)
+                        .is_some_and(|slot| {
+                            slot.value.format == current_configuration
+                                && decode_configuration(&slot.value.content).is_ok()
+                        });
+                if !new_empty_shell {
+                    return Err(ConnectorError::new(
+                        ConnectorErrorKind::Unsupported,
+                        "MV DROP cannot manage an existing aggregate materialized view",
+                    )
+                    .into());
+                }
+            }
+        }
+    }
+    let target = ManagedMvTarget::try_new(catalog, view.table.clone(), view.object_id.clone())
+        .map_err(|error| MvDocumentError::Contract(error.to_string()))?;
+    Ok(NamedMvDropDocuments {
+        target,
+        root_binding: envelope.binding.identity(),
+        definition_revision,
+        interpretation_revision: revision(envelope.interpretation.identity()),
+    })
+}
+
 /// Exact root facts used solely for deletion of an already observed target.
 /// The body of a retired binding is deliberately never decoded by this path.
 pub(crate) struct MvKeyedDropDocuments {
@@ -656,7 +715,6 @@ pub(crate) struct MvKeyedDropDocuments {
     pub root_binding: DocumentIdentity,
     pub definition_revision: DocumentRevision,
     pub interpretation_revision: DocumentRevision,
-    pub configuration_revision: DocumentRevision,
     pub(crate) retired: bool,
     pub(crate) management_slot_digest: DocumentIdentity,
     pub(crate) configuration_slot_digest: DocumentIdentity,
@@ -704,7 +762,7 @@ pub(crate) fn decode_keyed_drop_documents(
         .slots
         .get(&configuration_name)
         .ok_or_else(|| MvDocumentError::Contract("missing MV configuration slot".into()))?;
-    if configuration.value.format != format("configuration", 1)? {
+    if configuration.value.format != format("configuration", CONFIGURATION_FORMAT_VERSION)? {
         return contract("unsupported MV configuration slot format");
     }
     let configuration_document = decode_configuration(&configuration.value.content)?;
@@ -721,9 +779,6 @@ pub(crate) fn decode_keyed_drop_documents(
         root_binding: envelope.binding.identity(),
         definition_revision: revision(envelope.definition.identity()),
         interpretation_revision: revision(envelope.interpretation.identity()),
-        configuration_revision: DocumentRevision::from_canonical_bytes(
-            &configuration.value.content,
-        ),
         retired: envelope.generation == super::binding_envelope::BindingGeneration::Retired,
         management_slot_digest: management.value.digest(&management_name, management.writer),
         configuration_slot_digest: configuration
@@ -734,9 +789,35 @@ pub(crate) fn decode_keyed_drop_documents(
     })
 }
 
+fn require_current_configuration_slot(
+    view: &KeyedDocumentView,
+) -> Result<&ConnectorObservedSlot, MvDocumentError> {
+    if view.retired_mv_management_slot || view.slots.contains_key(&management_slot_name()?) {
+        return Err(KeyedDocumentReadError::LegacyFormat {
+            key: "novarocks.storage~management".into(),
+        }
+        .into());
+    }
+    let slot = view
+        .slots
+        .get(&configuration_slot_name()?)
+        .ok_or_else(|| MvDocumentError::Contract("missing MV configuration slot".into()))?;
+    if slot.value.format == format("configuration", 1)? {
+        return Err(KeyedDocumentReadError::LegacyFormat {
+            key: "novarocks.mv~configuration/v1".into(),
+        }
+        .into());
+    }
+    if slot.value.format != format("configuration", CONFIGURATION_FORMAT_VERSION)? {
+        return contract("unsupported MV configuration slot format");
+    }
+    Ok(slot)
+}
+
 /// Ordinary direct reads only need the known format gate over the original
 /// Current envelopes. They do not decode the definition or publication data.
 pub fn require_readable_keyed_format(view: &KeyedDocumentView) -> Result<(), MvDocumentError> {
+    require_current_configuration_slot(view)?;
     let records = current_publication_records(view.current_snapshot, &view.current_records)?;
     let binding = match records.publication {
         Some(record) => record.binding,
@@ -900,7 +981,7 @@ pub fn resolve_historical_keyed_publication(
             MvDocumentError::Contract("Pending target has no configuration slot".into())
         })?;
     let (definition, interpretation, versions) =
-        decode_keyed_binding_documents(&full.current, binding, &configuration.value.content)?;
+        decode_keyed_binding_documents(&full.current, binding, Some(&configuration.value.content))?;
     let publication = decode_publication_payload(
         &original.payload,
         versions.definition_revision(),
@@ -936,21 +1017,10 @@ pub fn resolve_current_keyed_documents(
     {
         return contract("keyed view catalog owner mismatch");
     }
-    let slot = view
-        .slots
-        .get(&management_slot_name()?)
-        .ok_or_else(|| MvDocumentError::Contract("missing MV management slot".into()))?;
-    let (owner, incarnation) = decode_management_slot(&slot.value)?;
+    let c = require_current_configuration_slot(&view)?;
     let management_target =
         ManagedMvTarget::try_new(catalog, view.table.clone(), view.object_id.clone())
             .map_err(|e| MvDocumentError::Contract(e.to_string()))?;
-    let c = view
-        .slots
-        .get(&configuration_slot_name()?)
-        .ok_or_else(|| MvDocumentError::Contract("missing MV configuration slot".into()))?;
-    if c.value.format != format("configuration", 1)? {
-        return contract("unsupported MV configuration slot format");
-    }
     let configuration = decode_configuration(&c.value.content)?;
     let configuration_revision = DocumentRevision::from_canonical_bytes(&c.value.content);
     let records = current_publication_records(view.current_snapshot, &view.current_records)?;
@@ -969,7 +1039,7 @@ pub fn resolve_current_keyed_documents(
             })?,
     };
     let (definition, interpretation, versions) =
-        decode_keyed_binding_documents(&view, binding_id, &c.value.content)?;
+        decode_keyed_binding_documents(&view, binding_id, Some(&c.value.content))?;
     let publication = record
         .map(|r| {
             decode_publication_payload(
@@ -994,8 +1064,6 @@ pub fn resolve_current_keyed_documents(
     )?;
     Ok(MvKeyedObservedCurrentDocuments {
         management_target,
-        deployment_owner: owner,
-        process_incarnation: incarnation,
         view,
         definition,
         interpretation,
@@ -1375,24 +1443,13 @@ fn keyed_view_from_fixture(
         table.instance_id.clone(),
         CatalogVersion::from_bytes([1; 32]),
     );
-    let owner = DeploymentOwner::parse("deployment").unwrap();
-    let incarnation = ProcessIncarnation::parse("process").unwrap();
-    let slots = BTreeMap::from([
-        (
-            configuration_slot_name().unwrap(),
-            ConnectorObservedSlot {
-                value: configuration_slot(&f.configuration).unwrap(),
-                writer: snapshot,
-            },
-        ),
-        (
-            management_slot_name().unwrap(),
-            ConnectorObservedSlot {
-                value: management_slot(&owner, &incarnation).unwrap(),
-                writer: snapshot,
-            },
-        ),
-    ]);
+    let slots = BTreeMap::from([(
+        configuration_slot_name().unwrap(),
+        ConnectorObservedSlot {
+            value: configuration_slot(&f.configuration).unwrap(),
+            writer: snapshot,
+        },
+    )]);
     let view = KeyedDocumentView {
         owner: ConnectorProviderBindingKey {
             instance_id: table.instance_id.clone(),
@@ -1426,7 +1483,7 @@ fn keyed_view_from_fixture(
             },
         )]),
         current_records: records,
-        management: None,
+        retired_mv_management_slot: false,
     };
     (catalog, view)
 }
@@ -1872,6 +1929,52 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn named_drop_uses_exact_binding_and_ignores_retired_slot_contents() {
+        use crate::persistence::test_support::{
+            observed_current_keyed, union_all_keyed_projection_fixture,
+        };
+
+        let facts = union_all_keyed_projection_fixture(
+            crate::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
+            None,
+            2,
+            2,
+            0,
+        )
+        .build()
+        .unwrap();
+        let catalog = CatalogHandle::new(
+            facts.source_revision().target.instance_id.clone(),
+            CatalogVersion::from_bytes([1; 32]),
+        );
+        let mut view = observed_current_keyed(&facts, catalog.clone()).view;
+        view.retired_mv_management_slot = true;
+        let legacy = view
+            .slots
+            .get_mut(&configuration_slot_name().unwrap())
+            .unwrap();
+        legacy.value.format = format("configuration", 1).unwrap();
+        legacy.value.content = bytes::Bytes::from_static(b"retired contents");
+        assert!(matches!(
+            resolve_current_keyed_documents(view.clone(), catalog.clone()),
+            Err(MvDocumentError::KeyedStorage(
+                KeyedDocumentReadError::LegacyFormat { .. }
+            ))
+        ));
+        let scoped = named_drop_identity(&view, catalog.clone()).unwrap();
+        assert_eq!(scoped.target.object_id(), &view.object_id);
+        assert_eq!(scoped.root_binding, view.roots[MV_DOCUMENT_OWNER].identity);
+        view.object_id =
+            ConnectorTableObjectId::try_new(bytes::Bytes::from_static(b"another-table")).unwrap();
+        assert!(named_drop_identity(&view, catalog.clone()).is_err());
+        view.roots.clear();
+        assert!(matches!(
+            named_drop_identity(&view, catalog),
+            Err(MvDocumentError::Connector(error)) if error.kind() == ConnectorErrorKind::Unsupported
+        ));
+    }
+
+    #[test]
     fn retired_root_grants_exact_drop_dependencies_without_decoding_retired_payloads() {
         let (catalog, mut view) = fixture(None, false);
         let definition = version("definition", 1, vec![], vec![8, 1, 0xff]).unwrap();
@@ -1903,6 +2006,18 @@ pub(crate) mod tests {
                 KeyedDocumentReadError::LegacyFormat { .. }
             ))
         ));
+        assert!(named_drop_identity(&view, catalog.clone()).is_err());
+        view.slots.insert(
+            management_slot_name().unwrap(),
+            ConnectorObservedSlot {
+                value: management_slot(
+                    &DeploymentOwner::parse("test-deployment").unwrap(),
+                    &ProcessIncarnation::parse("test-process").unwrap(),
+                )
+                .unwrap(),
+                writer: None,
+            },
+        );
         let drop = decode_keyed_drop_documents(&view, catalog.clone()).unwrap();
         assert!(drop.retired);
         assert!(

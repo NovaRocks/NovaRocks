@@ -188,7 +188,7 @@ fn build(shape: Shape) -> Result<Fragment, ValidationErrors> {
         root_output.push(verification.values()[0]);
     }
     let definition = builder
-        .define(root, content_ty, ExprKind::Value(data))
+        .define(root, content_ty, ExprKind::input(data))
         .unwrap();
     let expr = builder.root_definition(
         root,

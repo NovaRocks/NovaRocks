@@ -336,7 +336,7 @@ fn filter_conjunction_actual_nested_not_is_null_keeps_value_demand() {
     let f = fixture(
         "SELECT k FROM fixture.ndv_null_contract GROUP BY k HAVING approx_distinct(v) = 0 AND NOT (CAST(MAX(CAST(v AS DOUBLE)) AS INTEGER) IS NULL)",
     );
-    let input = batch(&f, &[0, 1, 0], &[None, Some(f64::NAN), Some(20200101.)]);
+    let input = batch(&f, &[0, 1, 0], &[None, Some(1.), Some(20200101.)]);
     assert_eq!(
         bits(
             &group(&f)

@@ -22,18 +22,12 @@ use novarocks_mv_application::{
         EffectIdentity, EffectResponsibility, EffectScope, ManagementAdmissionError,
         ManagementRequest,
     },
-    persistence::{
-        documents::MvDocumentError,
-        keyed_documents::{
-            keyed_configuration_slot_change, observe_current_keyed_documents_with_management_async,
-        },
-    },
+    persistence::documents::MvDocumentError,
 };
 use novarocks_spi::connector::{
     ConnectorControlResolver, ConnectorDocumentManagementAdmissionRequest,
     ConnectorDocumentManagementOperation, ConnectorInstanceId, ConnectorTableIdentity,
     ConnectorTableObjectCaptureRequest, ConnectorTableObjectSelector, ConnectorTableResolution,
-    KeyedMutation, KeyedMutationIntent,
 };
 
 impl ControlSource {
@@ -55,38 +49,15 @@ impl ControlSource {
                 format!("MV control activity admission: {error:?}"),
             ));
         }
-        let drop_entrance = if matches!(&self.request, MvControlRequest::Drop { .. }) {
-            let entrance = body
-                .input
-                .ports
-                .management_entrance()
-                .map_err(invalid)?
-                .clone();
-            entrance
-                .check_name_startup_grace()
-                .map_err(management_failure)?;
-            Some(entrance)
-        } else {
-            None
-        };
+        let entrance = body
+            .input
+            .ports
+            .management_entrance()
+            .map_err(invalid)?
+            .clone();
+        let dropping = matches!(&self.request, MvControlRequest::Drop { .. });
         let readiness = body.input.ports.readiness().clone();
         let ready = readiness.in_requests(self.requests.clone());
-        let loaded = ready
-            .load_ready(self.request.target())
-            .await
-            .map_err(|error| shared(SharedFailureCause::new(error)))?;
-        if loaded.is_none() && !matches!(self.request, MvControlRequest::Drop { .. }) {
-            if readiness.is_retired_mv(self.request.target()) {
-                return Err(connector(ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Unsupported,
-                    "Retired MV persistence format supports DROP only",
-                )));
-            }
-            return Err(invalid(format!(
-                "materialized view does not exist: {:?}",
-                self.target
-            )));
-        }
         let instance = ConnectorInstanceId::parse(
             self.target
                 .catalog()
@@ -99,8 +70,7 @@ impl ControlSource {
         )
         .map_err(connector)?;
         if let MvControlRequest::Alter { statement, .. } = &self.request
-            && let MvAlterAction::Storage { owner, .. }
-            | MvAlterAction::RefreshAndStorage { owner, .. } = &statement.action
+            && let MvAlterAction::Storage { owner, .. } = &statement.action
             && (owner.instance_id != planning.binding().descriptor().instance_id
                 || owner.incarnation != planning.binding().incarnation())
         {
@@ -116,9 +86,9 @@ impl ControlSource {
             table: Arc::from(self.target.name()),
         };
         let name_catalog = planning.binding().catalog_handle().map_err(connector)?;
-        let unresolved_drop = drop_entrance
-            .as_ref()
-            .and_then(|entrance| entrance.unresolved_named_drop(name_catalog, &table));
+        let unresolved_drop = dropping
+            .then(|| entrance.unresolved_named_drop(name_catalog, &table))
+            .flatten();
         use crate::mv::domain::staged_create::CaptureFailure;
         let captured = self
             .capture
@@ -137,9 +107,8 @@ impl ControlSource {
             Ok(binding) => binding,
             Err(CaptureFailure::Provider(error))
                 if error.kind() == novarocks_spi::connector::ConnectorErrorKind::NotFound
-                    && drop_entrance.is_some() =>
+                    && dropping =>
             {
-                let entrance = drop_entrance.as_ref().expect("DROP admission is installed");
                 if let Some(effect) = unresolved_drop {
                     entrance.observe_named_drop_absence(name_catalog, &table, effect);
                 }
@@ -169,16 +138,6 @@ impl ControlSource {
         if binding.metadata.identity != table {
             return Err(invalid("MV provider bound a different control target"));
         }
-        if matches!(self.request, MvControlRequest::Drop { .. })
-            && loaded.as_ref().is_some_and(|loaded| {
-                loaded.projection.facts.source_revision().target_object_id != binding.object_id
-            })
-        {
-            return Err(MvProviderFailure::new(
-                MvProviderFailureKind::TargetReplaced,
-                "MV DROP target changed since its last Ready projection",
-            ));
-        }
         let documents = planning
             .derive_document_storage_lease()
             .map_err(connector)?;
@@ -190,30 +149,16 @@ impl ControlSource {
             body.context.clone(),
         );
         body.keyed_request = Some(request.clone());
-        let entrance = body
-            .input
-            .ports
-            .management_entrance()
-            .map_err(invalid)?
-            .clone();
         match &self.request {
-            MvControlRequest::Drop { statement, .. } => {
+            MvControlRequest::Drop { .. } => {
+                entrance.observe_named_replacement(name_catalog, &table, &binding.object_id);
                 entrance
                     .check_name_isolation(&table)
                     .map_err(management_failure)?;
-                let observe = |request| async {
-                    if loaded.is_none() {
-                        entrance
-                            .observe_retired_keyed_drop_async(&documents, request)
-                            .await
-                    } else {
-                        entrance
-                            .observe_keyed_drop_async(&documents, request)
-                            .await
-                            .map(|(observed, _)| observed)
-                    }
-                };
-                let first = observe(request.clone()).await.map_err(document)?;
+                let first = entrance
+                    .observe_named_drop(&documents, request.clone(), true)
+                    .await
+                    .map_err(document)?;
                 let cancellation = body.cancel.clone();
                 let mut waiting = Box::pin(
                     entrance
@@ -228,7 +173,10 @@ impl ControlSource {
                 if let Some(error) = &body.management_failure {
                     return Err(error.clone());
                 }
-                let second = observe(request).await.map_err(document)?;
+                let second = entrance
+                    .observe_named_drop(&documents, request, false)
+                    .await
+                    .map_err(document)?;
                 if !first.matches(&second) {
                     return Err(MvProviderFailure::new(
                         MvProviderFailureKind::TargetReplaced,
@@ -236,17 +184,8 @@ impl ControlSource {
                     ));
                 }
                 body.exact_management_target = Some(second.target().clone());
-                let mut prepared = Box::pin(async {
-                    if second.is_retired() {
-                        ready
-                            .prepare_retired_drop(self.request.target(), &second)
-                            .await
-                    } else {
-                        ready
-                            .prepare_drop(self.request.target(), statement.if_exists)
-                            .await
-                    }
-                });
+                let mut prepared =
+                    Box::pin(ready.prepare_named_drop(self.request.target(), &second));
                 let raw = prepared.as_mut().await;
                 match raw {
                     Ok(value) => body.drop_readiness = Some(value),
@@ -289,6 +228,13 @@ impl ControlSource {
             }
             MvControlRequest::Alter { statement, .. } => match &statement.action {
                 MvAlterAction::Storage { properties, .. } => {
+                    let observed = documents
+                        .observe_keyed_documents_async(request)
+                        .await
+                        .map_err(|error| document(error.into()))?;
+                    let current = novarocks_mv_application::persistence::keyed_documents::resolve_current_keyed_documents(
+                        observed, name_catalog.clone(),
+                    ).map_err(document)?;
                     if properties
                         .iter()
                         .any(|(name, _)| name.as_ref() == "partitioning")
@@ -297,113 +243,31 @@ impl ControlSource {
                             "MV partitioning requires its original data-producing step",
                         ));
                     }
+                    let dependencies =
+                        current.management_dependencies(planning.control_runtime_id());
+                    entrance.bind_named_current(&current, planning.control_runtime_id());
+                    let admission = ManagementRequest::try_new(
+                        name_catalog.clone(),
+                        table.clone(),
+                        Some(current.view.object_id.clone()),
+                        ConnectorDocumentManagementOperation::SingleTargetUpdate,
+                        Some(dependencies),
+                        EffectScope::CATALOG_COMMIT,
+                    )
+                    .map_err(management_failure)?;
+                    let cancellation = body.cancel.clone();
+                    body.management = Some(
+                        entrance
+                            .acquire_async(admission, self.cancelled_or_refused(cancellation))
+                            .await
+                            .map_err(management_failure)?,
+                    );
+                    self.check_business_refusal()?;
+                    body.exact_management_target = Some(current.management_target.clone());
                     body.operation = Some(ConnectorCatalogMutationOperation::SetTableProperties {
                         table,
                         properties: Arc::clone(properties),
-                    });
-                }
-                MvAlterAction::Refresh(changes)
-                | MvAlterAction::RefreshAndStorage { changes, .. } => {
-                    ready
-                        .candidate_reader()
-                        .observe_current_application_async(&documents, request.clone())
-                        .await
-                        .map_err(service_failure)?;
-                    let (initial, admission, _) = entrance
-                        .observe_keyed_admission_async(&documents, request.clone())
-                        .await
-                        .map_err(document)?;
-                    body.current_admission = Some(admission);
-                    let dependencies =
-                        initial.management_dependencies(planning.control_runtime_id());
-                    let cancellation = body.cancel.clone();
-                    let mut waiting = Box::pin(
-                        entrance.acquire_async(
-                            ManagementRequest::try_new(
-                                documents.catalog_handle().clone(),
-                                table.clone(),
-                                Some(binding.object_id.clone()),
-                                ConnectorDocumentManagementOperation::SingleTargetUpdate,
-                                Some(dependencies.clone()),
-                                EffectScope::CATALOG_COMMIT,
-                            )
-                            .map_err(invalid)?,
-                            self.cancelled_or_refused(cancellation),
-                        ),
-                    );
-                    match waiting.as_mut().await {
-                        Ok(lease) => body.management = Some(lease),
-                        Err(error) => body.management_failure = Some(invalid(error)),
-                    }
-                    drop(waiting);
-                    self.check_business_refusal()?;
-                    if let Some(error) = &body.management_failure {
-                        return Err(error.clone());
-                    }
-                    // Admission itself is not a publication and grants no cancellation bypass.
-                    let (observed, _) = observe_current_keyed_documents_with_management_async(
-                        &documents, request, &entrance,
-                    )
-                    .await
-                    .map_err(document)?;
-                    if observed.management_dependencies(planning.control_runtime_id())
-                        != dependencies
-                    {
-                        return Err(invalid(
-                            "MV definition, interpretation or publication changed during configuration admission",
-                        ));
-                    }
-                    if observed.deployment_owner != *entrance.owner()
-                        || observed.process_incarnation != *entrance.incarnation()
-                    {
-                        return Err(invalid(
-                            "MV configuration target is no longer owned by this process",
-                        ));
-                    }
-                    let desired = crate::mv::domain::flow::configuration_after_alter(
-                        &observed.configuration,
-                        changes,
-                    )
-                    .map_err(invalid)?;
-                    let configuration =
-                        crate::mv::domain::iceberg_refresh::configuration_document(desired)
-                            .map_err(invalid)?;
-                    body.exact_management_target = Some(observed.management_target.clone());
-                    let admission = documents
-                        .admit_management(
-                            ConnectorDocumentManagementAdmissionRequest::try_new(
-                                documents.owner().clone(),
-                                documents.catalog_handle().clone(),
-                                ConnectorMutationOperationId::from_bytes(
-                                    *self.operation.as_bytes(),
-                                ),
-                                table,
-                                Some(binding.object_id.clone()),
-                                ConnectorDocumentManagementOperation::SingleTargetUpdate,
-                                body.context.clone(),
-                            )
-                            .map_err(connector)?,
-                        )
-                        .map_err(connector)?;
-                    let change =
-                        keyed_configuration_slot_change(&configuration).map_err(document)?;
-                    let mutation = if let MvAlterAction::RefreshAndStorage { properties, .. } =
-                        &statement.action
-                    {
-                        KeyedMutation::SlotChangeWithTableProperties {
-                            change,
-                            properties: Arc::clone(properties),
-                        }
-                    } else {
-                        KeyedMutation::SlotChange(change)
-                    };
-                    body.operation = Some(ConnectorCatalogMutationOperation::KeyedDocuments {
-                        intent: KeyedMutationIntent {
-                            admission,
-                            expected_metadata: observed.view.metadata_version.clone(),
-                            expected_snapshot: observed.view.current_snapshot,
-                            mutation,
-                        },
+                        expected_mv: Some((current.view.object_id, current.view.metadata_version)),
                     });
                 }
             },
@@ -459,47 +323,7 @@ impl ControlSource {
                 }
                 _ => EffectDisposition::KnownUncommitted,
             };
-            let evidence = {
-                let o = self.call.receiving.observation();
-                match o.validated_outcome() {
-                    Some(Ok(ExternalMutationOutcome::CommitUnknown { evidence, .. })) => {
-                        Some(evidence.clone())
-                    }
-                    _ => None,
-                }
-            };
-            // Decode is fallible before consuming the unique management lease.
-            let evidence = if let Some(evidence) = evidence.filter(|_| {
-                matches!(
-                    body.operation,
-                    Some(ConnectorCatalogMutationOperation::KeyedDocuments { .. })
-                ) || self.call.input.get().is_some_and(|p| {
-                    matches!(
-                        p.operation,
-                        ConnectorCatalogMutationOperation::KeyedDocuments { .. }
-                    )
-                })
-            }) {
-                Some(
-                    body.documents
-                        .as_ref()
-                        .unwrap()
-                        .decode_keyed_slot_change_evidence(
-                            body.keyed_request.as_ref().unwrap().clone(),
-                            evidence,
-                        )
-                        .map_err(connector)?,
-                )
-            } else {
-                None
-            };
-            let result = if let Some(evidence) = evidence {
-                body.management
-                    .take()
-                    .unwrap()
-                    .record_slot_change_unknown(evidence)
-                    .map_err(invalid)
-            } else if matches!(self.request, MvControlRequest::Drop { .. }) {
+            let result = if matches!(self.request, MvControlRequest::Drop { .. }) {
                 body.management
                     .take()
                     .unwrap()
@@ -528,12 +352,4 @@ fn management_failure(error: ManagementAdmissionError) -> MvProviderFailure {
 }
 fn document(error: MvDocumentError) -> MvProviderFailure {
     projection_failure(error.into())
-}
-fn service_failure(error: QueryServiceError) -> MvProviderFailure {
-    let mut result = MvProviderFailure::new(MvProviderFailureKind::Unavailable, error.to_string())
-        .with_compile_control(error.compile_control_error());
-    if let Some(cause) = error.failure_cause() {
-        result = result.with_original_failure(cause.clone())
-    }
-    result
 }

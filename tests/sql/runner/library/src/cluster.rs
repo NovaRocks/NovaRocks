@@ -64,7 +64,6 @@ pub(crate) fn launch_server(
     catalog_snapshot: Option<
         &novarocks_cluster_harness::preconfigured_catalog::PreconfiguredCatalogSnapshot,
     >,
-    settle_fresh_private_catalog: bool,
 ) -> Result<Box<dyn TestClusterOwner>> {
     match mode {
         ClusterMode::AllInOne => {
@@ -79,22 +78,6 @@ pub(crate) fn launch_server(
             if let Some(snapshot) = catalog_snapshot {
                 config_overlay.fe =
                     Some(snapshot.apply_to_fe_config(config_overlay.fe.as_deref().unwrap_or(""))?);
-            }
-            if settle_fresh_private_catalog {
-                let mut frontend: toml::Table = toml::from_str(
-                    config_overlay
-                        .fe
-                        .as_deref()
-                        .context("private catalog snapshot is absent")?,
-                )?;
-                frontend
-                    .entry("standalone_server")
-                    .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-                    .as_table_mut()
-                    .context("private catalog FE config requires a standalone_server table")?
-                    .entry("iceberg_maintenance_tick_interval_ms")
-                    .or_insert(toml::Value::Integer(1000));
-                config_overlay.fe = Some(toml::to_string(&frontend)?);
             }
             let options = CrossProcessClusterOptions {
                 binary: discover_novarocks_binary(repo_root)?,
@@ -121,13 +104,6 @@ pub(crate) fn launch_server(
                 None,
                 budget.clone(),
             )?;
-            if settle_fresh_private_catalog {
-                // The newly created REST fixture owns all objects in its discovery domain.
-                // No original writer can have effects outstanding at the first FE launch.
-                cluster
-                    .declare_fe_mv_startup_effects_settled(budget.work_deadline())
-                    .context("settle the initial private SQL fixture catalog launch")?;
-            }
             Ok(Box::new(cluster))
         }
     }

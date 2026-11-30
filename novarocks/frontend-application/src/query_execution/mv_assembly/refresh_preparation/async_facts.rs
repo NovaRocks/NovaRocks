@@ -31,6 +31,7 @@ use novarocks_types::naming::TableIdentity;
 #[derive(Clone, Debug)]
 pub(crate) struct PreparationError(pub(crate) MvApplicationError);
 impl PreparationError {
+    #[cfg(test)]
     pub(crate) fn with_context(self, context: impl std::fmt::Display) -> Self {
         let mut error =
             MvApplicationError::new(self.0.kind(), format!("{context}: {}", self.0.message()))
@@ -41,6 +42,7 @@ impl PreparationError {
         }
         Self(error)
     }
+
     pub(crate) fn user(message: impl Into<String>) -> Self {
         Self(MvApplicationError::new(
             MvApplicationErrorKind::InvalidRequest,

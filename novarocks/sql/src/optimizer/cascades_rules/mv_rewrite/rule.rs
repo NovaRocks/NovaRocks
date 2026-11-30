@@ -1106,60 +1106,47 @@ mod tests {
     }
 
     fn ge(left: TypedExpr, v: i64) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op: BinOp::Ge,
-                right: novarocks_parser::ast::AstBox::new(int_lit(v)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        }
+        crate::common::binary_operator::test_operator(
+            BinOp::Ge,
+            left,
+            int_lit(v),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn eq(left: TypedExpr, right: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op: BinOp::Eq,
-                right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        }
+        crate::common::binary_operator::test_operator(
+            BinOp::Eq,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn gt(left: TypedExpr, v: i64) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op: BinOp::Gt,
-                right: novarocks_parser::ast::AstBox::new(int_lit(v)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        }
+        crate::common::binary_operator::test_operator(
+            BinOp::Gt,
+            left,
+            int_lit(v),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn lt(left: TypedExpr, v: i64) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op: BinOp::Lt,
-                right: novarocks_parser::ast::AstBox::new(int_lit(v)),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        }
+        crate::common::binary_operator::test_operator(
+            BinOp::Lt,
+            left,
+            int_lit(v),
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn or(left: TypedExpr, right: TypedExpr) -> TypedExpr {
         TypedExpr {
-            kind: ExprKind::BinaryOp {
+            kind: ExprKind::BooleanConnective {
                 left: novarocks_parser::ast::AstBox::new(left),
-                op: BinOp::Or,
+                op: crate::common::BooleanOp::Or,
                 right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
             value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
         }
@@ -1658,15 +1645,12 @@ mod tests {
             },
             value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
         };
-        let predicate = TypedExpr {
-            kind: ExprKind::BinaryOp {
-                op: BinOp::And,
-                left: novarocks_parser::ast::AstBox::new(ge(col_ref(&a), 10)),
-                right: novarocks_parser::ast::AstBox::new(effectful),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        };
+        let predicate = crate::common::binary_operator::test_operator(
+            crate::common::BooleanOp::And,
+            ge(col_ref(&a), 10),
+            effectful,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        );
         let query_plan = LogicalPlanNode::new(
             LogicalPlanKind::Aggregate(LogicalAggregateNode {
                 group_by: vec![col_ref(&a)],
@@ -2056,6 +2040,8 @@ mod tests {
 
     #[test]
     fn spj_query_on_spj_mv_injects_project_only_if_compensation_preserves_obligations() {
+        use novarocks_spi::connector::ConnectorCanonicalReadPoint;
+
         // SPJ MV: SELECT a, b, v FROM t WHERE a >= 0  (no aggregate).
         let mv_a = col(100, "a");
         let mv_b = col(101, "b");
@@ -2068,19 +2054,27 @@ mod tests {
             None,
         );
         let (mv, mv_scalars) = spjg_descriptor_for_test(&mv_plan);
+        let target_binding = crate::binding::SqlTableBindingId::new_for_test(88);
+        let mut target_table = iceberg_table("cat", "ns", "spj_mv", &["a", "b", "v"]);
+        let ScanSource::Sql(target_scan) = &mut target_table.source;
+        target_scan.binding = target_binding;
+        target_scan.kind = SqlScanKind::FrozenInputSet {
+            version: SqlTableVersionSelector::Snapshot(201),
+        };
         let candidate = MvRewriteCandidate {
             mv_name: "spj_mv".to_string(),
             output_targets: (0..mv.outputs.len()).collect(),
             mv,
             mv_scalars,
             target_database: "ns".to_string(),
-            target_table: iceberg_table("cat", "ns", "spj_mv", &["a", "b", "v"]),
+            target_table,
             target_stats_ref: stats_ref_for_test(701),
             selection: Some(
-                crate::compiler::SqlMvRewriteSelectionFacts::try_new(
+                crate::compiler::SqlMvRewriteSelectionFacts::try_new_for_target(
                     [7; 16],
                     [9; 32],
                     vec!["cat.ns.t".to_string()],
+                    "cat.ns.spj_mv".to_string(),
                 )
                 .unwrap(),
             ),
@@ -2130,6 +2124,26 @@ mod tests {
         let selection = scan.mv_rewritten_from.as_ref().unwrap();
         assert_eq!(selection.publication_id(), Some([7; 16]));
         assert_eq!(selection.definition_fingerprint(), Some([9; 32]));
+        let ScanSource::Sql(selected_scan) = &scan.table.source;
+        assert_eq!(selected_scan.binding, target_binding);
+        let SqlScanKind::FrozenInputSet {
+            version: SqlTableVersionSelector::Snapshot(selected_snapshot),
+        } = selected_scan.kind
+        else {
+            panic!("rewrite lost its exact target version");
+        };
+        let target = selection.publication_target().unwrap();
+        assert_eq!(target.table_fqn(), "cat.ns.spj_mv");
+        assert_eq!(
+            target.revision().object_identity().value().as_ref(),
+            b"test-target"
+        );
+        assert_eq!(
+            target.revision().canonical_read_point(),
+            Some(ConnectorCanonicalReadPoint::Snapshot(Some(
+                selected_snapshot
+            ))),
+        );
         assert_eq!(selection.input_mapping().len(), 1);
         assert_eq!(selection.input_mapping()[0].binding(), test_binding());
         assert_eq!(

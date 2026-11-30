@@ -486,6 +486,55 @@ pub(crate) fn position_mutation_base(
     )))
 }
 
+/// A ContentApply writer can share its physical base with an independent
+/// writer that adds its Pending marker on the same main. The application
+/// still validates its exact marker and the complete Current contract before
+/// dispatch. The position read itself pins the observed metadata object.
+pub(crate) fn mv_content_position_base(
+    metadata: &TableMetadata,
+    target_ref: &str,
+    snapshot_id: Option<i64>,
+) -> Result<novarocks_spi::connector::ConnectorWriteBaseVersion, ConnectorError> {
+    use crate::document_storage::keyed::{
+        envelope::decode_marker, keys::MARKER_PREFIX, view::MV_DOCUMENT_OWNER,
+    };
+    use serde_json::Value;
+    use sha2::{Digest, Sha256};
+
+    let corrupt = |error: serde_json::Error| {
+        ConnectorError::new(ConnectorErrorKind::CorruptData, error.to_string())
+    };
+    let mut value = crate::delete_semantics::canonical_metadata_value(metadata).map_err(corrupt)?;
+    let object = value.as_object_mut().ok_or_else(|| {
+        ConnectorError::new(
+            ConnectorErrorKind::CorruptData,
+            "Iceberg metadata is not an object",
+        )
+    })?;
+    object.remove("last-updated-ms");
+    object.remove("metadata-log");
+    if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
+        let prefix = format!("{MARKER_PREFIX}{MV_DOCUMENT_OWNER}~pending~");
+        properties.retain(|key, value| {
+            let pending = key.starts_with(&prefix)
+                && value.as_str().is_some_and(|value| {
+                    decode_marker(key, value).is_ok_and(|(_, marker)| {
+                        marker.format.owner() == MV_DOCUMENT_OWNER
+                            && marker.format.name() == "pending"
+                            && marker.format.version() == 1
+                    })
+                });
+            !pending
+        });
+    }
+    let digest = Sha256::digest(serde_json::to_vec(&value).map_err(corrupt)?);
+    let snapshot = snapshot_token(snapshot_id);
+    novarocks_spi::connector::ConnectorWriteBaseVersion::try_new(bytes::Bytes::from(format!(
+        "iceberg/mv-content-position-base/v1/{}/{target_ref}/{snapshot}/{digest:x}",
+        metadata.uuid(),
+    )))
+}
+
 pub(crate) fn position_mutation_read_schema(
     metadata: &TableMetadata,
     target_ref: &str,
@@ -714,6 +763,60 @@ mod tests {
         .build()
         .expect("metadata")
         .metadata
+    }
+
+    #[test]
+    fn content_publication_position_base_preserves_the_physical_snapshot_across_pending_addition() {
+        use crate::document_storage::keyed::{envelope::encode_marker, keys::marker_key};
+        use novarocks_spi::connector::{
+            ConnectorDocumentFormat, ConnectorMarkerKey, ConnectorMarkerValue,
+        };
+
+        let before = metadata(HashMap::from([("mv-fixture".into(), "current".into())]));
+        let key = ConnectorMarkerKey {
+            owner: "novarocks.mv".into(),
+            name: "pending".into(),
+            binding: "peer".into(),
+        };
+        let marker = ConnectorMarkerValue {
+            format: ConnectorDocumentFormat::try_new("novarocks.mv", "pending", 1).unwrap(),
+            content: bytes::Bytes::from_static(b"opaque application marker"),
+        };
+        let with_properties = |base: &TableMetadata, key: String, value: String| {
+            base.clone()
+                .into_builder(Some("memory://warehouse/db/previous.metadata.json".into()))
+                .set_properties(HashMap::from([(key, value)]))
+                .unwrap()
+                .build()
+                .unwrap()
+                .metadata
+        };
+        let peer = with_properties(
+            &before,
+            marker_key(&key),
+            encode_marker(&key, &marker).unwrap(),
+        );
+        let base = mv_content_position_base(&before, "main", None).unwrap();
+        assert_eq!(base, mv_content_position_base(&peer, "main", None).unwrap());
+        assert_ne!(
+            base,
+            mv_content_position_base(&peer, "main", Some(42)).unwrap()
+        );
+
+        let changed = with_properties(&peer, "mv-fixture".into(), "changed".into());
+        assert_ne!(
+            base,
+            mv_content_position_base(&changed, "main", None).unwrap()
+        );
+        let malformed = with_properties(&before, marker_key(&key), "malformed".into());
+        assert_ne!(
+            base,
+            mv_content_position_base(&malformed, "main", None).unwrap()
+        );
+        assert_ne!(
+            position_mutation_base(&before, Some("old"), "main", None).unwrap(),
+            position_mutation_base(&peer, Some("new"), "main", None).unwrap()
+        );
     }
 
     #[test]

@@ -36,7 +36,7 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east', 10);
 -- query 4
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};
-CREATE MATERIALIZED VIEW mv_conflict WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
+CREATE MATERIALIZED VIEW mv_conflict AS SELECT k, v FROM fact;
 
 -- query 5
 -- @skip_result_check=true

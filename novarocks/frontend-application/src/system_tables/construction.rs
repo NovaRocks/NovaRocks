@@ -637,15 +637,13 @@ mod tests {
     }
     #[test]
     fn typed_batches_keep_values_child_nullability_and_original_window_until_alias_exit() {
-        use arrow::array::{
-            Array, BooleanArray, Int64Array, ListArray, StringArray, TimestampMillisecondArray,
-        };
+        use arrow::array::{Array, Int64Array, ListArray, StringArray, TimestampMillisecondArray};
         let (_control, root, capacity, _positions) =
             crate::query_execution::internal_result_cpu::admitted_internal_fixture();
         let window = capacity.try_window_alias().unwrap();
         let mut staging = SystemTableCpuStaging::new(
             state_declaration(),
-            &[4, 5, 6, 7, 10, 11],
+            &[4, 5, 3, 6, 7, 8],
             root.owner.scope(),
             window.clone(),
             SqlCompileControl::unbounded(),
@@ -656,14 +654,14 @@ mod tests {
             SystemValueRef::Null,
             SystemValueRef::Null,
             SystemValueRef::Null,
-            SystemValueRef::Null,
-            SystemValueRef::Int64(60000),
-            SystemValueRef::Boolean(true),
             SystemValueRef::TimestampMillis(1234),
-            SystemValueRef::Null,
-            SystemValueRef::Null,
+            SystemValueRef::Int64(60000),
+            SystemValueRef::Utf8("MANAGEABLE"),
             SystemValueRef::Null,
             SystemValueRef::Utf8List(&names),
+            SystemValueRef::Null,
+            SystemValueRef::Null,
+            SystemValueRef::Null,
             SystemValueRef::Null,
         ];
         staging.stage_row(&values).unwrap();
@@ -681,13 +679,14 @@ mod tests {
                 .value(0),
             60000
         );
-        assert!(
+        assert_eq!(
             batch
                 .column(1)
                 .as_any()
-                .downcast_ref::<BooleanArray>()
+                .downcast_ref::<StringArray>()
                 .unwrap()
-                .value(0)
+                .value(0),
+            "MANAGEABLE"
         );
         assert_eq!(
             batch
@@ -725,7 +724,7 @@ mod tests {
         let window = capacity.try_window_alias().unwrap();
         let mut staging = SystemTableCpuStaging::new(
             state_declaration(),
-            &[10],
+            &[7],
             root.owner.scope(),
             window.clone(),
             SqlCompileControl::unbounded(),
@@ -733,10 +732,10 @@ mod tests {
         .unwrap();
         let mut values = [SystemValueRef::Null; 12];
         assert!(staging.stage_row(&values).is_err());
-        values[10] = SystemValueRef::Utf8("not an array");
+        values[7] = SystemValueRef::Utf8("not an array");
         assert!(staging.stage_row(&values).is_err());
         let names = vec!["x".into()];
-        values[10] = SystemValueRef::Utf8List(&names);
+        values[7] = SystemValueRef::Utf8List(&names);
         staging.stage_row(&values).unwrap();
         staging.column_bytes[0].1 = i32::MAX as usize;
         assert_eq!(staging.stage_row(&values).unwrap(), RowStage::FlushRequired);

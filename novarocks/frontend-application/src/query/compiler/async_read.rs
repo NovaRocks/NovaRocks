@@ -127,11 +127,25 @@ impl FrontendQueryCompiler {
             Ok(bindings) => Arc::new(bindings),
             Err(error) => return Ok(Err(FrontendQueryCompilerError::Engine(error))),
         };
+        #[cfg(novarocks_dev_controls)]
+        let rewrite = match &query {
+            ReadCompilerInput::Query(query) => rewrite_statement
+                .zip(self.mv_readiness.test_controls_owner())
+                .map(|(target, controls)| {
+                    Arc::new(crate::query_execution::completion_facts::ReadRewriteInput {
+                        controls,
+                        catalog: current_catalog.clone(),
+                        database: current_database.clone(),
+                        query: query.as_ref().clone(),
+                        target: Some(target),
+                        cancellation: execution.cancellation().clone(),
+                    })
+                }),
+            ReadCompilerInput::Show(_) => None,
+        };
         let install = (|| {
             let connector_context = connector_planning_context.request();
-            crate::query_execution::completion_facts::install_frontend_fact_source(
-                provider_source,
-                self.completion_fact_owners(),
+            let facts =
                 crate::query_execution::completion_facts::StatementFactScope::governed_read_io_in(
                     Arc::clone(&bindings),
                     connector_context.clone(),
@@ -150,7 +164,13 @@ impl FrontendQueryCompiler {
                     execution.cancellation().clone(),
                     Arc::clone(planning_cpu),
                 )
-                .with_query_observer_principal(principal),
+                .with_query_observer_principal(principal);
+            #[cfg(novarocks_dev_controls)]
+            let facts = facts.with_rewrite_observation(rewrite.clone());
+            crate::query_execution::completion_facts::install_frontend_fact_source(
+                provider_source,
+                self.completion_fact_owners(),
+                facts,
                 crate::query_execution::compiler::typed_connector_session()
                     .map_err(FrontendQueryCompilerError::Engine)?,
                 Arc::clone(execution.session_property_inputs()),
@@ -218,7 +238,6 @@ impl FrontendQueryCompiler {
             pipeline_dop,
             novarocks_sql::compiler::DEFAULT_COMPLETION_LIMITS,
         );
-        #[cfg(not(novarocks_dev_controls))]
         drop(query);
         let encoding_control = request.control().clone();
         planning_cpu.install_catalog_qualification_source(
@@ -231,17 +250,6 @@ impl FrontendQueryCompiler {
         if let Some(error) = provider_source.completed_error() {
             return Ok(Err(FrontendQueryCompilerError::from_completion(&error)));
         }
-        #[cfg(novarocks_dev_controls)]
-        let rewrite = self.mv_readiness.test_controls_owner().map(|controls| {
-            crate::query_execution::completion_facts::ReadRewriteInput {
-                controls,
-                catalog: current_catalog,
-                database: current_database,
-                query: *query,
-                target: rewrite_statement,
-                cancellation: execution.cancellation().clone(),
-            }
-        });
         if let Err(error) = provider_source.handoff_completed_in(
             planning_cpu,
             &mut Some(CompletedReadCpuInput::Encoding(Box::new(

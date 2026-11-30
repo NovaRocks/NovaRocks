@@ -12,8 +12,8 @@
 -- @sequential=true
 -- @order_sensitive=true
 -- @tags=mv,iceberg,rest,minio,lnp-3d,accelerator,package-isolation
--- A corrupt document package quarantines only its exact target. The state table keeps
--- a diagnostic row with UNAVAILABLE; a fault-free sweep restores it.
+-- A corrupt REST response fails an exact target observation. The other table
+-- remains usable and a later exact observation sees the original publication.
 
 -- query 1
 -- @skip_result_check=true
@@ -21,46 +21,45 @@ CREATE SCHEMA ice_rest.ns_${uuid0};
 CREATE TABLE ice_rest.ns_${uuid0}.z_source (k1 INT NOT NULL, v1 BIGINT) WITH (format_version = 3);
 INSERT INTO ice_rest.ns_${uuid0}.z_source VALUES ROW(1, 10);
 USE ice_rest.ns_${uuid0};
-CREATE MATERIALIZED VIEW a_mv WITH (primary_key = ARRAY['k1'], refresh_policy = 'INTERVAL', refresh_interval = '1h') AS SELECT k1, v1 FROM z_source;
+CREATE MATERIALIZED VIEW a_mv WITH (primary_key = ARRAY['k1']) AS SELECT k1, v1 FROM z_source;
 REFRESH MATERIALIZED VIEW a_mv;
 
 -- query 2
--- Bind the fault to this case's exact MV package; startup request order
--- does not determine which table reaches the proxy first.
--- @publication_catalog_fault=table-load,corrupt-package
--- @publication_catalog_fault_target=namespace=ns_${uuid0},table=a_mv
--- @publication_catalog_fault_timing=after-frontend-exit
 -- @restart_fe_after_step=true
 -- @skip_result_check=true
 SELECT 1;
 
 -- query 3
--- @skip_result_check=true
--- @result_contains=a_mv
--- @result_contains=UNAVAILABLE
-USE ice_rest.ns_${uuid0};
-SELECT name, manageability, manageability_reason FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
+-- @publication_catalog_fault=table-load,corrupt-package
+-- @publication_catalog_fault_target=namespace=ns_${uuid0},table=a_mv
+-- @expect_trino_error=REMOTE_TASK_ERROR,INTERNAL_ERROR
+-- @expect_error=[query.execution.dependency] pure compilation failed in its source domain
+SELECT name FROM system.runtime.materialized_view_states
+WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'a_mv';
 
 -- query 4
--- @restart_fe_after_step=true
 -- @skip_result_check=true
-SELECT 1;
+-- @result_rows_where=k1=1
+-- @result_rows_count=1
+-- @result_rows_expect=v1=10
+SELECT k1, v1 FROM ice_rest.ns_${uuid0}.z_source;
 
 -- query 5
 -- @skip_result_check=true
 -- @result_contains=a_mv
 USE ice_rest.ns_${uuid0};
-SELECT name, manageability, manageability_reason FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
+SELECT name, manageability FROM system.runtime.materialized_view_states
+WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'a_mv';
 
 -- query 6
 -- @skip_result_check=true
 -- @retry_count=40
 -- @retry_interval_ms=250
--- @result_rows_where=Property=UnsettledEffects
+-- @result_rows_where=name=a_mv
 -- @result_rows_count=1
--- @result_rows_expect=Value=0
--- @result_not_contains=AWAITING_EFFECT_SETTLEMENT
-CALL novarocks_mv_management_status('ice_rest', 'ns_${uuid0}', 'a_mv');
+-- @result_rows_expect=data_eligibility=SERVABLE
+SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'a_mv';
 
 -- query 7
 -- @skip_result_check=true

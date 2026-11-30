@@ -29,6 +29,9 @@ use crate::persistence::codec::PersistenceCodecError;
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Schema {
     DefinitionDocument,
+    RetiredDropDefinition,
+    RetiredDropInterpretation,
+    RetiredDropBinding,
     QuerySource,
     ResolutionContext,
     SourceFieldReference,
@@ -195,6 +198,27 @@ const fn repeated_set_message(number: u32, nested: Schema, key: CanonicalKey) ->
 }
 
 const DEFINITION: &[Field] = &[scalar(1), message(2, Schema::QuerySource), scalar(6)];
+const RETIRED_DROP_DEFINITION: &[Field] = &[
+    scalar(1),
+    message(2, Schema::QuerySource),
+    repeated_bytes(3),
+    repeated_bytes(4),
+    bytes(5),
+    scalar(6),
+    repeated_bytes(7),
+];
+const RETIRED_DROP_INTERPRETATION: &[Field] = &[
+    scalar(1),
+    bytes(2),
+    bytes(3),
+    repeated_bytes(4),
+    repeated_bytes(5),
+    message(6, Schema::ApplyKey),
+    repeated_bytes(7),
+    repeated_message(8, Schema::BranchInterpretation),
+    message(9, Schema::TargetBinding),
+];
+const RETIRED_DROP_BINDING: &[Field] = &[scalar(1), repeated_message(2, Schema::DataVersionFormat)];
 const QUERY: &[Field] = &[bytes(1), scalar(2), message(3, Schema::ResolutionContext)];
 const RESOLUTION: &[Field] = &[bytes(1), bytes(2)];
 const SOURCE_FIELD_REFERENCE: &[Field] = &[scalar(1), bytes(2)];
@@ -248,7 +272,7 @@ const TARGET: &[Field] = &[
 ];
 const TARGET_PARTITION_FIELD: &[Field] = &[bytes(1), bytes(2), scalar(3), scalar(4)];
 const PHYSICAL_FIELD: &[Field] = &[scalar(1), bytes(2), bytes(3), bytes(4), boolean(5)];
-const CONFIGURATION: &[Field] = &[scalar(1), scalar(2), boolean(3), scalar(4), scalar(5)];
+const CONFIGURATION: &[Field] = &[scalar(1), scalar(5)];
 
 const BINDING: &[Field] = &[
     scalar(1),
@@ -366,6 +390,9 @@ impl Schema {
     fn fields(self) -> &'static [Field] {
         match self {
             Self::DefinitionDocument => DEFINITION,
+            Self::RetiredDropDefinition => RETIRED_DROP_DEFINITION,
+            Self::RetiredDropInterpretation => RETIRED_DROP_INTERPRETATION,
+            Self::RetiredDropBinding => RETIRED_DROP_BINDING,
             Self::QuerySource => QUERY,
             Self::ResolutionContext => RESOLUTION,
             Self::SourceFieldReference => SOURCE_FIELD_REFERENCE,

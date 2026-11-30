@@ -29,7 +29,7 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east', 10);
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.mv_graph,publications=0,slot-changes=0
 USE ice_rest.ns_${uuid0};
-CREATE MATERIALIZED VIEW mv_graph WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
+CREATE MATERIALIZED VIEW mv_graph AS SELECT k, v FROM fact;
 
 -- query 6
 -- @tags=mv,iceberg,rest,minio,storage-contract,document-retention

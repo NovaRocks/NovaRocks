@@ -81,7 +81,7 @@ fn lower_provider_conjunction(
             break;
         }
         let Ok(occurrence) = u32::try_from(ordinal) else {
-            continue;
+            break;
         };
         let lowered = if delete_probe {
             lower_delete_predicate(scan, columns, predicate, work)?
@@ -89,7 +89,12 @@ fn lower_provider_conjunction(
             lower_provider_atom(scan, columns, predicate, row_mutation_match, work)?
         };
         let Some((column, domain, exact_eligible)) = lowered else {
-            continue;
+            if reads_predicate_value(predicate) {
+                continue;
+            }
+            // A pruning-only offer also removes rows before engine evaluation.
+            // Later offers cannot bypass an earlier unproved operation.
+            break;
         };
         if let Ok(summary) = TupleDomain::with_column_domains(BTreeMap::from([(column, domain)])) {
             predicates.push(
@@ -114,9 +119,9 @@ fn lower_delete_predicate(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Option<(u32, Domain, bool)>, super::SqlCompileError> {
     work.step()?;
-    let ExprKind::BinaryOp {
+    let ExprKind::BooleanConnective {
         left,
-        op: BinOp::Or,
+        op: crate::common::BooleanOp::Or,
         right,
         ..
     } = &unnest(predicate).kind
@@ -286,9 +291,11 @@ fn exact_atom(predicate: &TypedExpr) -> bool {
             && left.value_type.value_type().temporal() == right.value_type.value_type().temporal()
             && ((is_column(left) && is_literal(right)) || (is_literal(left) && is_column(right)));
     }
+    if let Some((probe, candidates)) = crate::common::binary_operator::typed_in_list(predicate) {
+        return is_column(probe) && candidates.iter().all(is_literal);
+    }
     match &predicate.kind {
         ExprKind::IsNull { expr, .. } => is_column(expr),
-        ExprKind::InList { expr, list, .. } => is_column(expr) && list.iter().all(is_literal),
         _ => false,
     }
 }
@@ -299,6 +306,19 @@ fn can_offer_atom(
     columns: &BTreeMap<ColumnId, ProviderPredicateColumn>,
 ) -> bool {
     let predicate = unnest(predicate);
+    if let Some((probe, candidates)) = crate::common::binary_operator::typed_in_list(predicate) {
+        return lower_column(scan, columns, probe).is_some()
+            && crate::common::binary_operator::permits_equality_substitution(
+                probe.value_type.data_type(),
+            )
+            && candidates.iter().all(|candidate| {
+                !candidate.value_type.nullable()
+                    && matches!(
+                        unnest(candidate).kind,
+                        ExprKind::Literal(_) | ExprKind::Constant(_)
+                    )
+            });
+    }
     let ExprKind::FunctionCall { binding, .. } = &predicate.kind else {
         return true;
     };
@@ -317,15 +337,9 @@ fn can_offer_atom(
     {
         return false;
     }
-    let is_literal = |expression: &TypedExpr| {
-        !expression.value_type.nullable()
-            && matches!(
-                expression.kind,
-                ExprKind::Literal(_) | ExprKind::Constant(_)
-            )
-    };
-    (lower_column(scan, columns, left).is_some() && is_literal(right))
-        || (is_literal(left) && lower_column(scan, columns, right).is_some())
+    // Literal admission below checks exact values and lossless conversions.
+    // A pruning-only offer remains eligible when that author can prove it.
+    lower_column(scan, columns, left).is_some() || lower_column(scan, columns, right).is_some()
 }
 
 /// Shared exact atom author. Each caller supplies its original column identity
@@ -359,6 +373,20 @@ pub(super) fn lower_atom_with_literal(
             comparison_domain(column.value_type, op, value)?,
         ));
     }
+    if let Some((probe, candidates)) = crate::common::binary_operator::typed_in_list(predicate) {
+        if !crate::common::binary_operator::permits_equality_substitution(
+            probe.value_type.data_type(),
+        ) {
+            return None;
+        }
+        let column = resolve_column(probe)?;
+        let values = candidates
+            .iter()
+            .map(|literal| lower_literal(literal, column.value_type))
+            .collect::<Option<Vec<_>>>()?;
+        let values = ValueSet::of_values(column.value_type, values).ok()?;
+        return Some((column.ordinal, Domain::new(values, false)));
+    }
     match &predicate.kind {
         ExprKind::IsNull { expr, negated } => {
             let column = resolve_column(expr)?;
@@ -370,19 +398,6 @@ pub(super) fn lower_atom_with_literal(
                     Domain::only_null(column.value_type)
                 },
             ))
-        }
-        ExprKind::InList {
-            expr,
-            list,
-            negated,
-        } if !negated && !list.is_empty() => {
-            let column = resolve_column(expr)?;
-            let values = list
-                .iter()
-                .map(|literal| lower_literal(literal, column.value_type))
-                .collect::<Option<Vec<_>>>()?;
-            let values = ValueSet::of_values(column.value_type, values).ok()?;
-            Some((column.ordinal, Domain::new(values, false)))
         }
         _ => None,
     }
@@ -465,14 +480,9 @@ fn comparison_domain(
         BinOp::Le => single_range(value_type, Bound::Unbounded, Bound::Inclusive(value))?,
         BinOp::Gt => single_range(value_type, Bound::Exclusive(value), Bound::Unbounded)?,
         BinOp::Ge => single_range(value_type, Bound::Inclusive(value), Bound::Unbounded)?,
-        BinOp::EqForNull
-        | BinOp::Add
-        | BinOp::Sub
-        | BinOp::Mul
-        | BinOp::Div
-        | BinOp::Mod
-        | BinOp::And
-        | BinOp::Or => return None,
+        BinOp::EqForNull | BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
+            return None;
+        }
     };
     Some(Domain::new(values, false))
 }
@@ -665,9 +675,7 @@ const fn reverse_comparison(op: BinOp) -> BinOp {
         | BinOp::Sub
         | BinOp::Mul
         | BinOp::Div
-        | BinOp::Mod
-        | BinOp::And
-        | BinOp::Or => op,
+        | BinOp::Mod => op,
     }
 }
 
@@ -676,6 +684,16 @@ fn unnest(mut expression: &TypedExpr) -> &TypedExpr {
         expression = inner;
     }
     expression
+}
+
+/// A directly bound input or literal needs no scalar operation. An unoffered
+/// predicate of this shape can precede a later offer without hiding a body
+/// invocation or row error.
+pub(super) fn reads_predicate_value(expression: &TypedExpr) -> bool {
+    matches!(
+        unnest(expression).kind,
+        ExprKind::ColumnRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_)
+    )
 }
 
 #[cfg(test)]
@@ -697,7 +715,6 @@ mod tests {
         .unwrap();
         let effects = ScalarEffectQuery {
             functions: Some(crate::functions::builtin_sql_function_catalog()),
-            allow_throw_exception: true,
             control: &control,
         };
         let result = lower_provider_predicates(scan, columns, false, &effects, &mut work).unwrap();
@@ -766,15 +783,12 @@ mod tests {
     }
 
     fn comparison(op: BinOp, left: TypedExpr, right: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op,
-                right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-        }
+        crate::common::binary_operator::test_operator(
+            op,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn scan(predicates: Vec<TypedExpr>) -> PlanScanNode {
@@ -854,6 +868,70 @@ mod tests {
         assert_eq!(offered[1].occurrence().get(), 2);
         assert_eq!(offered[0].constraint().summary().columns().count(), 1);
         assert!(offered[0].constraint().expression().is_constant_true());
+    }
+
+    #[test]
+    fn provider_offers_keep_the_original_scan_predicate_prefix() {
+        use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, TrinoCastMode};
+
+        let cast = |expr: TypedExpr, target: DataType| TypedExpr {
+            kind: ExprKind::Cast {
+                cast_mode: Some(TrinoCastMode::Explicit),
+                expr: novarocks_parser::ast::AstBox::new(expr),
+                target: target.clone(),
+                decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+            },
+            value_type: FunctionValueType::new(target, false),
+        };
+        let smallint = |value| TypedExpr {
+            value_type: FunctionValueType::new(DataType::Int16, false),
+            ..integer(value)
+        };
+        let checked = comparison(BinOp::Gt, cast(column_ref(), DataType::Int16), smallint(0));
+        for (qualifying, exact) in [
+            (comparison(BinOp::Gt, column_ref(), integer(10)), true),
+            (
+                comparison(BinOp::Lt, cast(smallint(10), DataType::Int32), column_ref()),
+                false,
+            ),
+        ] {
+            let unsafe_order = scan(vec![checked.clone(), qualifying.clone()]);
+            assert!(offered(&unsafe_order, &columns()).is_empty());
+
+            let safe_order = scan(vec![qualifying, checked.clone()]);
+            let needs = offered(&safe_order, &columns());
+            let [need] = needs.as_ref() else {
+                panic!("expected only the leading safe scan predicate")
+            };
+            assert_eq!(need.occurrence().get(), 0);
+            assert_eq!(need.exact_eligible(), exact);
+            let domain = need.constraint().summary().domain_for(&0).unwrap();
+            assert!(!domain.null_allowed());
+            let [range] = domain.values().ranges() else {
+                panic!("expected the same simple range in either operand orientation")
+            };
+            assert_eq!(range.low(), &Bound::Exclusive(ConnectorValue::Integer(10)));
+            assert_eq!(range.high(), &Bound::Unbounded);
+        }
+        let membership = crate::common::binary_operator::test_predicate(
+            novarocks_type_contract::OperatorFunction::InList,
+            vec![column_ref(), integer(1), integer(2)],
+        );
+        assert!(offered(&scan(vec![checked.clone(), membership.clone()]), &columns()).is_empty());
+        let needs = offered(&scan(vec![membership, checked]), &columns());
+        let [need] = needs.as_ref() else {
+            panic!("expected a single leading exact membership offer");
+        };
+        assert_eq!(need.occurrence().get(), 0);
+        assert!(need.exact_eligible());
+        assert!(
+            !need
+                .constraint()
+                .summary()
+                .domain_for(&0)
+                .unwrap()
+                .null_allowed()
+        );
     }
 
     #[test]
@@ -1055,14 +1133,15 @@ mod tests {
 
     #[test]
     fn negated_in_list_remains_an_engine_residual() {
-        let predicate = TypedExpr {
-            kind: ExprKind::InList {
-                expr: novarocks_parser::ast::AstBox::new(column_ref()),
-                list: (vec![integer(1), integer(2)]).into(),
-                negated: true,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        };
+        let predicate = crate::common::binary_operator::test_predicate(
+            novarocks_type_contract::OperatorFunction::BooleanNot,
+            vec![crate::common::binary_operator::test_predicate(
+                novarocks_type_contract::OperatorFunction::InList,
+                std::iter::once(column_ref())
+                    .chain(vec![integer(1), integer(2)])
+                    .collect(),
+            )],
+        );
 
         assert!(offered(&scan(vec![predicate]), &columns()).is_empty());
     }

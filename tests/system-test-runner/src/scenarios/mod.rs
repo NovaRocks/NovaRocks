@@ -27,8 +27,6 @@ mod memory_attribution;
 mod mv_recovery;
 mod mv_uea7;
 mod mv_uea7_documents;
-mod mv_uea7_handover;
-mod mv_uea7_incarnation;
 mod mv_uea7_storage;
 mod native_compatibility;
 mod native_create_hold;
@@ -110,12 +108,7 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(catalog_state::scenarios());
     scenarios.extend(catalog_publication::scenarios());
     scenarios.extend(mv_recovery::scenarios());
-    scenarios.extend(mv_uea7::scenarios());
     scenarios.extend(mv_uea7_documents::scenarios());
-    scenarios.push(Box::new(mv_uea7_handover::MvOwnerHandover::default()));
-    scenarios.push(Box::new(
-        mv_uea7_incarnation::MvIncarnationMismatch::default(),
-    ));
     scenarios.push(Box::new(mv_uea7_storage::MvStorageContract::default()));
     scenarios.extend(native_trust::scenarios());
     scenarios.extend(paimon::scenarios());

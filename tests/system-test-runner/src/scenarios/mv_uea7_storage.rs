@@ -17,9 +17,9 @@
 
 use super::mv_recovery::control_plan::{self, FeLaunchIntent};
 use super::mv_uea7::{
-    ManagedMvRestFixture, assert_rows, configure_mv_startup_settlement, execute,
-    full_refresh_orders, property, require_fresh_preconfigured_mv_catalog, require_property,
-    require_three_backends, select_catalog_and_namespace, status, wait_for_status_phase,
+    ManagedMvRestFixture, assert_rows, execute, full_refresh_orders, property,
+    require_preconfigured_catalog, require_property, require_three_backends,
+    select_catalog_and_namespace, status, wait_for_status_phase,
 };
 use super::mv_uea7::{mv_properties, mv_public_error, mv_text_lines};
 use crate::actors::sql::SqlSession;
@@ -63,8 +63,7 @@ impl Scenario for MvStorageContract {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (rest, mut launch) = ManagedMvRestFixture::start_recorded(scenario_root, CATALOG)?;
-        configure_mv_startup_settlement(&mut launch)?;
+        let (rest, launch) = ManagedMvRestFixture::start_recorded(scenario_root, CATALOG)?;
         let barrier_dir = scenario_root.join("mv-rewrite-final-barrier");
         fs::create_dir_all(&barrier_dir).context("create final MV rewrite barrier directory")?;
         let mut fixture = self
@@ -119,7 +118,7 @@ impl Scenario for MvStorageContract {
         };
 
         let mut conn = connect(context)?;
-        require_fresh_preconfigured_mv_catalog(context, &mut conn, CATALOG)?;
+        require_preconfigured_catalog(&mut conn, CATALOG, context.deadline())?;
         execute(
             context,
             &mut conn,
@@ -151,7 +150,7 @@ impl Scenario for MvStorageContract {
             context,
             &mut conn,
             "create document-managed Iceberg MV without publishing",
-            "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, SUM(v2) AS total FROM orders GROUP BY k1",
+            "CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, SUM(v2) AS total FROM orders GROUP BY k1",
         )?;
         context.action(
             "verify CREATE wrote table-level D/L/M/B and configuration without a snapshot or P",

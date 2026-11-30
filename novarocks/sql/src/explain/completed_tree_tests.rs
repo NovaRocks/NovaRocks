@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::test_constants::{self as checked, FragmentBuilder};
-use novarocks_expression_contract::{RootScope, UnaryOperator};
+use novarocks_expression_contract::RootScope;
 use novarocks_physical_plan::{
     OutputPort, PipelineDopDomain, PlanBuilder, PlanVersionId, ResultField, ResultPort,
     ResultValueDomain, ValueOrigin, ValueType,
@@ -346,8 +346,8 @@ fn deep_node_paths_render_and_the_expression_budget_still_applies() {
                     .add(
                         None,
                         ty.clone(),
-                        ExprKind::Unary {
-                            op: UnaryOperator::Not,
+                        ExprKind::IsNull {
+                            negated: true,
                             expr: expression,
                         },
                     )

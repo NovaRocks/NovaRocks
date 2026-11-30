@@ -18,8 +18,7 @@
 //! Immutable expression facts shared by local-program instances.
 use arrow::datatypes::DataType;
 use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
-    PureCompileControl, ValueTypeRef,
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueTypeRef,
 };
 use std::{fmt, sync::Arc};
 
@@ -46,6 +45,14 @@ pub enum StaticExprKind {
     /// A checked value retaining its complete field/type and pool ordinal.
     Constant(novarocks_functions::ConstantValue),
     Input,
+    LocalValue {
+        binder: novarocks_expression_contract::ExprId,
+    },
+    Let {
+        binder: novarocks_expression_contract::ExprId,
+        value: CompiledExprId,
+        body: CompiledExprId,
+    },
     /// A syntax-only wrapper. Its use identifies the guarded body edge.
     Lambda {
         body: CompiledExprId,
@@ -62,25 +69,6 @@ pub enum StaticExprKind {
         child: CompiledExprId,
         cast_mode: novarocks_type_contract::TrinoCastMode,
     },
-    /// Intrinsic arithmetic retaining its exact admitted semantic parameter.
-    PreparedArithmetic {
-        operator: novarocks_type_contract::ArithmeticOperator,
-        left: CompiledExprId,
-        right: CompiledExprId,
-        decimal_overflow_policy: DecimalOverflowPolicy,
-        allow_throw_exception: bool,
-    },
-    Eq(CompiledExprId, CompiledExprId),
-    /// Compiled null-safe equality owns a mandatory recipe.
-    PreparedNullSafeComparison {
-        left: CompiledExprId,
-        right: CompiledExprId,
-    },
-    Ne(CompiledExprId, CompiledExprId),
-    Lt(CompiledExprId, CompiledExprId),
-    Le(CompiledExprId, CompiledExprId),
-    Gt(CompiledExprId, CompiledExprId),
-    Ge(CompiledExprId, CompiledExprId),
     /// Ordered physical Boolean occurrences, without introducing binary
     /// intermediate definitions or changing the checked invocation graph.
     NaryAnd {
@@ -89,28 +77,8 @@ pub enum StaticExprKind {
     NaryOr {
         args: Vec<CompiledExprId>,
     },
-    /// One checked original Eager2 LIKE source; negative expansion is explicit.
-    PreparedLike {
-        text: CompiledExprId,
-        pattern: CompiledExprId,
-        negated: bool,
-    },
-    /// Three checked definitions, four distinct ordered invocation edges.
-    PreparedBetween {
-        plan: novarocks_type_contract::NativeBetweenPlan,
-        operand: CompiledExprId,
-        low: CompiledExprId,
-        high: CompiledExprId,
-    },
-    Not(CompiledExprId),
     IsNull(CompiledExprId),
     IsNotNull(CompiledExprId),
-    /// Checked ordered native IN with a mandatory per-use recipe.
-    PreparedInList {
-        child: CompiledExprId,
-        values: Vec<CompiledExprId>,
-        is_not_in: bool,
-    },
     Case {
         ieee_float_equality: bool,
         has_case_expr: bool,
@@ -125,94 +93,24 @@ pub enum StaticExprKind {
 }
 
 impl StaticExprKind {
-    /// Exact ordinary comparison identity and ordered source references.
-    /// Null-safe comparison has its own semantics and is excluded.
-    pub const fn ordinary_comparison(
-        &self,
-    ) -> Option<(
-        novarocks_functions::ComparisonOperator,
-        CompiledExprId,
-        CompiledExprId,
-    )> {
-        use novarocks_functions::ComparisonOperator;
-        let (operator, left, right) = match self {
-            Self::Eq(left, right) => (ComparisonOperator::Eq, *left, *right),
-            Self::Ne(left, right) => (ComparisonOperator::Ne, *left, *right),
-            Self::Lt(left, right) => (ComparisonOperator::Lt, *left, *right),
-            Self::Le(left, right) => (ComparisonOperator::Le, *left, *right),
-            Self::Gt(left, right) => (ComparisonOperator::Gt, *left, *right),
-            Self::Ge(left, right) => (ComparisonOperator::Ge, *left, *right),
-            _ => return None,
-        };
-        Some((operator, left, right))
-    }
-
-    pub const fn from_comparison(
-        operator: novarocks_functions::ComparisonOperator,
-        left: CompiledExprId,
-        right: CompiledExprId,
-    ) -> Self {
-        use novarocks_functions::ComparisonOperator;
-        match operator {
-            ComparisonOperator::Eq => Self::Eq(left, right),
-            ComparisonOperator::Ne => Self::Ne(left, right),
-            ComparisonOperator::Lt => Self::Lt(left, right),
-            ComparisonOperator::Le => Self::Le(left, right),
-            ComparisonOperator::Gt => Self::Gt(left, right),
-            ComparisonOperator::Ge => Self::Ge(left, right),
-        }
-    }
-
-    pub fn decimal_overflow_policy(&self) -> Option<DecimalOverflowPolicy> {
-        match self {
-            Self::PreparedArithmetic {
-                decimal_overflow_policy,
-                ..
-            } => Some(*decimal_overflow_policy),
-            _ => None,
-        }
-    }
     fn try_for_each_reference<E>(
         &self,
         mut visit: impl FnMut(CompiledExprId) -> Result<(), E>,
     ) -> Result<(), E> {
         match self {
-            Self::Constant(_) | Self::Input | Self::LambdaParameter { .. } => {}
+            Self::Constant(_)
+            | Self::Input
+            | Self::LocalValue { .. }
+            | Self::LambdaParameter { .. } => {}
             Self::Lambda { body: child }
             | Self::PreparedCast { child, .. }
-            | Self::Not(child)
             | Self::IsNull(child)
             | Self::IsNotNull(child) => visit(*child)?,
-            Self::PreparedLike {
-                text: a,
-                pattern: b,
-                ..
-            }
-            | Self::PreparedArithmetic {
-                left: a, right: b, ..
-            }
-            | Self::PreparedNullSafeComparison { left: a, right: b }
-            | Self::Eq(a, b)
-            | Self::Ne(a, b)
-            | Self::Lt(a, b)
-            | Self::Le(a, b)
-            | Self::Gt(a, b)
-            | Self::Ge(a, b) => {
+            Self::Let {
+                value: a, body: b, ..
+            } => {
                 visit(*a)?;
                 visit(*b)?;
-            }
-            Self::PreparedBetween {
-                operand, low, high, ..
-            } => {
-                visit(*operand)?;
-                visit(*low)?;
-                visit(*high)?;
-            }
-            Self::PreparedInList { child, values, .. } => {
-                visit(*child)?;
-                for id in values {
-                    visit(*id)?;
-                }
             }
             Self::NaryAnd { args: children }
             | Self::NaryOr { args: children }
@@ -317,8 +215,18 @@ impl ImmutableExpressions {
         nodes: Vec<StaticExprNode>,
         control: &dyn PureCompileControl,
     ) -> Result<Self, ExpressionsCompileError> {
+        Self::try_new_for_lowering(nodes, &[], control)
+    }
+    pub(crate) fn try_new_for_lowering(
+        nodes: Vec<StaticExprNode>,
+        source_positions: &[Option<u32>],
+        control: &dyn PureCompileControl,
+    ) -> Result<Self, ExpressionsCompileError> {
+        if !source_positions.is_empty() && source_positions.len() != nodes.len() {
+            return Err(StaticExpressionError::InvalidReference.into());
+        }
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
-        let result = Self::try_new_core(nodes, |operation| match operation {
+        let result = Self::try_new_core(nodes, source_positions, |operation| match operation {
             ExpressionObservation::Step => work.step().map_err(ExpressionsCompileError::Control),
             ExpressionObservation::OpaqueBoundary => {
                 work.flush().map_err(ExpressionsCompileError::Control)
@@ -332,6 +240,7 @@ impl ImmutableExpressions {
     }
     fn try_new_core<E: From<StaticExpressionError>>(
         nodes: Vec<StaticExprNode>,
+        source_positions: &[Option<u32>],
         mut observe: impl FnMut(ExpressionObservation) -> Result<(), E>,
     ) -> Result<Self, E> {
         let too_many = nodes.len() > MAX_STATIC_EXPRESSIONS;
@@ -352,7 +261,14 @@ impl ImmutableExpressions {
             node.kind.try_for_each_reference(|child| -> Result<(), E> {
                 let valid = child.index() < index;
                 if valid {
-                    depth = depth.max(depths[child.index()] + 1);
+                    let shared_position = source_positions
+                        .get(index)
+                        .copied()
+                        .flatten()
+                        .is_some_and(|position| {
+                            source_positions.get(child.index()) == Some(&Some(position))
+                        });
+                    depth = depth.max(depths[child.index()] + usize::from(!shared_position));
                 }
                 observe(ExpressionObservation::Step)?;
                 if !valid {

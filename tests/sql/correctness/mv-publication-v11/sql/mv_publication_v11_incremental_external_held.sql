@@ -36,7 +36,7 @@ SELECT 'cold', -n, sha512(to_utf8(CAST(n AS VARCHAR))),
 FROM TABLE(sequence(1, 196608)) AS cold(n);
 INSERT INTO ice_rest.ns_${uuid0}.fact (k, v) VALUES ROW('east', 10);
 USE ice_rest.ns_${uuid0};
-CREATE MATERIALIZED VIEW target_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact WHERE v > 0;
+CREATE MATERIALIZED VIEW target_mv AS SELECT k, v FROM fact WHERE v > 0;
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 2

@@ -56,8 +56,6 @@ use novarocks_workload_control::{
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_attempt_protocol::config::TaskUpdateRetryPolicy;
 use novarocks_catalog_application::CatalogAttachmentRepository;
-use novarocks_mv_application::maintenance::MaintenanceCoordinatorConfig;
-use novarocks_mv_application::scheduler::MvSchedulerConfig;
 use novarocks_native_trust::{NativeProcessIdentity, NativeTrust};
 use novarocks_spi::connector::ConnectorControlRoleBindingFactory;
 use novarocks_state_store_api::{StateStore, StateStoreProviderId};
@@ -880,11 +878,6 @@ pub struct FrontendApplicationHost {
     topology: Option<Arc<ClusterBackendService>>,
     optimizer_query_mem_limit_bytes: u64,
     statement_clock: StatementClock,
-    mv_scheduler_config: MvSchedulerConfig,
-    mv_maintenance_config: MaintenanceCoordinatorConfig,
-    mv_remote_effect_policy: novarocks_mv_application::management::RemoteEffectPolicy,
-    mv_management_audit: Option<Arc<dyn novarocks_mv_application::management::ManagementAuditSink>>,
-    mv_startup_isolation: Option<crate::mv::startup_isolation_file::StartupIsolationSource>,
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
     static_plan_carrier: crate::query_execution::package_freeze::CompiledPackageCarrier,
@@ -988,17 +981,6 @@ impl Default for StatementClock {
 }
 
 impl StatementClock {
-    #[cfg(test)]
-    pub(crate) fn with_test_sample(
-        default_zone: novarocks_type_contract::TimeZoneKey,
-        sample: impl Fn() -> std::time::SystemTime + Send + Sync + 'static,
-    ) -> Self {
-        Self {
-            default_zone,
-            sample: Arc::new(sample),
-        }
-    }
-
     pub(crate) fn capture(
         &self,
     ) -> Result<
@@ -1095,11 +1077,6 @@ pub struct FrontendExecutionConfig {
     required_constant_interpreter: Arc<crate::RequiredConstantInterpreter>,
     session_properties:
         Arc<novarocks_query_application::sql::session::registry::SessionPropertyRegistry>,
-    mv_scheduler: MvSchedulerConfig,
-    mv_maintenance: MaintenanceCoordinatorConfig,
-    mv_remote_effect_policy: novarocks_mv_application::management::RemoteEffectPolicy,
-    mv_management_audit: Option<Arc<dyn novarocks_mv_application::management::ManagementAuditSink>>,
-    mv_startup_isolation: Option<crate::mv::startup_isolation_file::StartupIsolationSource>,
     /// Cost budget frozen from `[runtime]` and handed to statement admission.
     ///
     /// SQL costing only ever sees the value admission froze; it never consults
@@ -1174,12 +1151,6 @@ impl FrontendExecutionConfig {
             static_plan_carrier,
             required_constant_interpreter,
             session_properties,
-            mv_scheduler: MvSchedulerConfig::default(),
-            mv_maintenance: MaintenanceCoordinatorConfig::default(),
-            mv_remote_effect_policy:
-                novarocks_mv_application::management::RemoteEffectPolicy::default(),
-            mv_management_audit: None,
-            mv_startup_isolation: None,
             optimizer_query_mem_limit_bytes: DEFAULT_OPTIMIZER_QUERY_MEM_LIMIT_BYTES,
             statement_clock: StatementClock::default(),
             query_control_timeouts: FrontendQueryControlTimeouts::default(),
@@ -1347,34 +1318,6 @@ impl FrontendExecutionConfig {
 
     pub(crate) fn optimizer_query_mem_limit_bytes(&self) -> u64 {
         self.optimizer_query_mem_limit_bytes
-    }
-
-    pub fn with_mv_scheduler_config(mut self, config: MvSchedulerConfig) -> Self {
-        self.mv_scheduler = config;
-        self
-    }
-
-    pub fn with_mv_maintenance_config(mut self, config: MaintenanceCoordinatorConfig) -> Self {
-        self.mv_maintenance = config;
-        self
-    }
-
-    /// The deployment's own claims about MV management continuation.
-    ///
-    /// Both are absent by default, and absence is the conservative answer: no
-    /// remote-effect guarantee means a lost outcome waits for an operator, and
-    /// no audit sink means the operator's declaration is refused rather than
-    /// applied unrecorded.
-    pub fn with_mv_management(
-        mut self,
-        remote_effect_policy: novarocks_mv_application::management::RemoteEffectPolicy,
-        audit_sink: Option<Arc<dyn novarocks_mv_application::management::ManagementAuditSink>>,
-        startup_isolation: Option<crate::mv::startup_isolation_file::StartupIsolationSource>,
-    ) -> Self {
-        self.mv_remote_effect_policy = remote_effect_policy;
-        self.mv_management_audit = audit_sink;
-        self.mv_startup_isolation = startup_isolation;
-        self
     }
 
     pub fn with_catalog_materialization_config(
@@ -1642,11 +1585,6 @@ impl FrontendApplicationHost {
             topology: None,
             optimizer_query_mem_limit_bytes: execution.optimizer_query_mem_limit_bytes(),
             statement_clock: execution.statement_clock.clone(),
-            mv_scheduler_config: execution.mv_scheduler.clone(),
-            mv_maintenance_config: execution.mv_maintenance.clone(),
-            mv_remote_effect_policy: execution.mv_remote_effect_policy.clone(),
-            mv_management_audit: execution.mv_management_audit.clone(),
-            mv_startup_isolation: execution.mv_startup_isolation.clone(),
             function_catalog: execution.function_catalog(),
             constant_policy: execution.constant_policy,
             static_plan_carrier: execution.static_plan_carrier,
@@ -2204,32 +2142,6 @@ impl FrontendApplicationHost {
                 "frontend MV repository was already transferred or was never installed",
             )
         })
-    }
-
-    pub(crate) fn mv_scheduler_config(&self) -> MvSchedulerConfig {
-        self.mv_scheduler_config.clone()
-    }
-
-    pub(crate) fn mv_maintenance_config(&self) -> MaintenanceCoordinatorConfig {
-        self.mv_maintenance_config.clone()
-    }
-
-    pub(crate) fn mv_remote_effect_policy(
-        &self,
-    ) -> novarocks_mv_application::management::RemoteEffectPolicy {
-        self.mv_remote_effect_policy.clone()
-    }
-
-    pub(crate) fn mv_management_audit_sink(
-        &self,
-    ) -> Option<Arc<dyn novarocks_mv_application::management::ManagementAuditSink>> {
-        self.mv_management_audit.clone()
-    }
-
-    pub(crate) fn mv_startup_isolation(
-        &self,
-    ) -> Option<crate::mv::startup_isolation_file::StartupIsolationSource> {
-        self.mv_startup_isolation.clone()
     }
 
     pub fn state_store(&self) -> Option<Arc<dyn StateStore>> {

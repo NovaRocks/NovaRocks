@@ -135,10 +135,10 @@ fn events(
     let content = ValueId::new(0);
     let position = ValueId::new(1);
     let visible = builder
-        .add(None, ty(input, 0), ExprKind::Value(content))
+        .add(None, ty(input, 0), ExprKind::input(content))
         .unwrap();
     let position_input = builder
-        .add(None, ty(input, 2), ExprKind::Value(position))
+        .add(None, ty(input, 2), ExprKind::input(position))
         .unwrap();
     let visible_root = builder
         .root(visible, EvaluationDemand::Value, scope)

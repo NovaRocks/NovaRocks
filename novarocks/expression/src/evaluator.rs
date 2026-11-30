@@ -24,7 +24,7 @@
 
 use input_source::FrameInput;
 
-use crate::{ComparisonSite, CompiledExprSet, StaticExprKind};
+use crate::{CompiledExprSet, StaticExprKind};
 use arrow::{
     array::{ArrayRef, UInt64Array, new_empty_array, new_null_array},
     compute::{TakeOptions, take},
@@ -415,109 +415,44 @@ impl CompiledExpressionInstance {
                     | StaticExprKind::Input
                     | StaticExprKind::Lambda { .. }
                     | StaticExprKind::LambdaParameter { .. }
+                    | StaticExprKind::LocalValue { .. }
+                    | StaticExprKind::Let { .. }
                     | StaticExprKind::NaryAnd { .. }
                     | StaticExprKind::NaryOr { .. }
-                    | StaticExprKind::Not(_)
                     | StaticExprKind::IsNull(_)
                     | StaticExprKind::IsNotNull(_)
                     | StaticExprKind::Case { .. }
-                    | StaticExprKind::PreparedCast { .. }
-                    | StaticExprKind::PreparedBetween { .. }
-                    | StaticExprKind::PreparedLike { .. }
-                    | StaticExprKind::PreparedInList { .. }
-                    | StaticExprKind::PreparedArithmetic { .. }
-                    | StaticExprKind::PreparedNullSafeComparison { .. }
-                    | StaticExprKind::Eq(..)
-                    | StaticExprKind::Ne(..)
-                    | StaticExprKind::Lt(..)
-                    | StaticExprKind::Le(..)
-                    | StaticExprKind::Gt(..)
-                    | StaticExprKind::Ge(..) => {
-                        let mut summary =
-                            if matches!(node.kind(), StaticExprKind::PreparedArithmetic { .. }) {
-                                program
+                    | StaticExprKind::PreparedCast { .. } => {
+                        let mut summary = if let ControlShape::Case {
+                            simple: true, arms, ..
+                        } = invocation.control
+                        {
+                            let mut own = novarocks_type_contract::ExpressionEffects::PURE_VALUE;
+                            for arm in 0..arms {
+                                work.step()?;
+                                let recipe = program
                                     .recipes()
-                                    .arithmetic(occurrence)
+                                    .case_comparison(occurrence, arm)
                                     .ok_or_else(|| {
-                                        invalid("missing mandatory arithmetic effect recipe")
-                                    })?
-                                    .own_effects(invocation.context)
-                            } else if matches!(node.kind(), StaticExprKind::PreparedLike { .. }) {
-                                program
-                                    .recipes()
-                                    .native_like(occurrence)
-                                    .ok_or_else(|| invalid("missing mandatory LIKE effect recipe"))?
-                                    .own_effects(invocation.context)
-                            } else if matches!(node.kind(), StaticExprKind::PreparedInList { .. }) {
-                                program
-                                    .recipes()
-                                    .native_inlist(occurrence)
-                                    .ok_or_else(|| invalid("missing mandatory IN effect recipe"))?
-                                    .own_effects(invocation.context)
-                            } else if let ControlShape::Case {
-                                simple: true, arms, ..
-                            } = invocation.control
-                            {
-                                let mut own =
-                                    novarocks_type_contract::ExpressionEffects::PURE_VALUE;
-                                for arm in 0..arms {
-                                    work.step()?;
-                                    let recipe = program
-                                        .recipes()
-                                        .case_comparison(occurrence, arm)
-                                        .ok_or_else(|| {
-                                            invalid("missing mandatory CASE WHEN effect recipe")
-                                        })?;
-                                    if let crate::primitives::PreparedNodeComparison::Composite(
-                                        recipe,
-                                    ) = recipe
-                                    {
-                                        own.may_raise_row_error |= recipe.may_raise_row_error();
-                                    }
-                                }
-                                ScopedExpressionEffects::primitive(invocation.context, own)
-                            } else if let StaticExprKind::PreparedBetween { plan, .. } = node.kind()
-                            {
-                                let lower = program
-                                    .recipes()
-                                    .comparison(ComparisonSite::BetweenLower(occurrence))
-                                    .ok_or_else(|| {
-                                        invalid("missing mandatory BETWEEN lower effect recipe")
+                                        invalid("missing mandatory CASE WHEN effect recipe")
                                     })?;
-                                let upper = program
-                                    .recipes()
-                                    .comparison(ComparisonSite::BetweenUpper(occurrence))
-                                    .ok_or_else(|| {
-                                        invalid("missing mandatory BETWEEN upper effect recipe")
-                                    })?;
-                                if lower.operator() != plan.lower()
-                                    || upper.operator() != plan.upper()
+                                if let crate::primitives::PreparedNodeComparison::Composite(
+                                    recipe,
+                                ) = recipe
                                 {
-                                    return Err(invalid(
-                                        "BETWEEN comparison effects differ from original expansion",
-                                    ));
+                                    own.may_raise_row_error |= recipe.may_raise_row_error();
                                 }
-                                lower.own_effects(invocation.context)
-                            } else if matches!(node.kind(), StaticExprKind::PreparedCast { .. }) {
-                                program
-                                    .recipes()
-                                    .cast(occurrence)
-                                    .ok_or_else(|| invalid("missing mandatory cast effect recipe"))?
-                                    .own_effects(invocation.context)
-                            } else if matches!(
-                                node.kind(),
-                                StaticExprKind::PreparedNullSafeComparison { .. }
-                            ) {
-                                program
-                                    .recipes()
-                                    .null_safe_comparison(occurrence)
-                                    .ok_or_else(|| {
-                                        invalid("missing mandatory null-safe effect recipe")
-                                    })?
-                                    .own_effects(invocation.context)
-                            } else {
-                                ScopedExpressionEffects::pure_value(invocation.context)
-                            };
+                            }
+                            ScopedExpressionEffects::primitive(invocation.context, own)
+                        } else if matches!(node.kind(), StaticExprKind::PreparedCast { .. }) {
+                            program
+                                .recipes()
+                                .cast(occurrence)
+                                .ok_or_else(|| invalid("missing mandatory cast effect recipe"))?
+                                .own_effects(invocation.context)
+                        } else {
+                            ScopedExpressionEffects::pure_value(invocation.context)
+                        };
                         for (ordinal, child) in invocation.arguments.iter().enumerate() {
                             let child = *effects.get(child).ok_or_else(|| {
                                 invalid("missing prepared ordered operand effects")
@@ -546,8 +481,12 @@ impl CompiledExpressionInstance {
                 StaticExprKind::Constant(_)
                 | StaticExprKind::Input
                 | StaticExprKind::LambdaParameter { .. }
+                | StaticExprKind::LocalValue { .. }
                     if invocation.control == ControlShape::Eager
                         && invocation.arguments.is_empty() => {}
+                StaticExprKind::Let { .. }
+                    if invocation.control == ControlShape::Let
+                        && invocation.arguments.len() == 2 => {}
                 StaticExprKind::Lambda { .. }
                     if invocation.control == ControlShape::LambdaBody
                         && invocation.arguments.len() == 1 => {}
@@ -558,56 +497,13 @@ impl CompiledExpressionInstance {
                         } else {
                             ControlShape::Disjunction
                         }) => {}
-                StaticExprKind::Not(_)
-                | StaticExprKind::IsNull(_)
-                | StaticExprKind::IsNotNull(_)
+                StaticExprKind::IsNull(_) | StaticExprKind::IsNotNull(_)
                     if invocation.control == ControlShape::Eager
                         && invocation.arguments.len() == 1 => {}
                 StaticExprKind::PreparedCast { .. }
                     if invocation.control == ControlShape::Eager
                         && invocation.arguments.len() == 1
                         && program.recipes().cast(occurrence).is_some() => {}
-                StaticExprKind::PreparedInList {
-                    values, is_not_in, ..
-                } if invocation.control
-                    == (ControlShape::Membership {
-                        negated: *is_not_in,
-                    })
-                    && invocation.arguments.len() == values.len() + 1
-                    && program.recipes().native_inlist(occurrence).is_some() => {}
-                StaticExprKind::PreparedLike { .. }
-                    if invocation.control == ControlShape::Eager
-                        && invocation.arguments.len() == 2
-                        && program.recipes().native_like(occurrence).is_some() => {}
-                StaticExprKind::PreparedBetween { plan, .. }
-                    if invocation.control
-                        == (ControlShape::Between {
-                            negated: plan.negated(),
-                        })
-                        && invocation.arguments.len() == 4
-                        && program
-                            .recipes()
-                            .comparison(ComparisonSite::BetweenLower(occurrence))
-                            .is_some()
-                        && program
-                            .recipes()
-                            .comparison(ComparisonSite::BetweenUpper(occurrence))
-                            .is_some() => {}
-                StaticExprKind::PreparedArithmetic { .. }
-                    if invocation.control == ControlShape::Eager
-                        && invocation.arguments.len() == 2
-                        && program.recipes().arithmetic(occurrence).is_some() => {}
-                StaticExprKind::PreparedNullSafeComparison { .. }
-                    if invocation.control == ControlShape::Eager
-                        && invocation.arguments.len() == 2
-                        && program.recipes().null_safe_comparison(occurrence).is_some() => {}
-                kind if kind.ordinary_comparison().is_some()
-                    && invocation.control == ControlShape::Eager
-                    && invocation.arguments.len() == 2
-                    && program
-                        .recipes()
-                        .comparison(ComparisonSite::Binary(occurrence))
-                        .is_some() => {}
                 StaticExprKind::Case { .. }
                     if matches!(invocation.control, ControlShape::Case { .. })
                         && guarded::supports_result(node.data_type()) => {}
@@ -827,7 +723,6 @@ impl CompiledExpressionInstance {
             &mut self.instances,
             &mut self.json_constants,
             self.allocator.as_ref(),
-            &self.effects,
             work,
         )?;
         let root = self
@@ -899,7 +794,11 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
         work.step()?;
     }
     let mut inherited = BTreeMap::<usize, RowDataError>::new();
-    for child in children {
+    let effects = prepared.contract().effects();
+    // Ordered arguments arrive on the leaf's already narrowed selection.
+    let arguments_already_screened =
+        effects.argument_control == novarocks_type_contract::ArgumentControl::OrderedNull;
+    for (position, child) in children.iter().enumerate() {
         for error in child.errors() {
             let ordinal = error.selected_ordinal();
             blocked[ordinal] = true;
@@ -907,7 +806,7 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
             inherited.entry(ordinal).or_insert_with(|| error.clone());
             work.step()?;
         }
-        if prepared.contract().effects().null_behavior == FunctionNullBehavior::Strict {
+        if !arguments_already_screened && effects.null_behavior.rejects_null_at(position) {
             if let Value::Mapped(value) = child.uncontinued() {
                 for (ordinal, blocked) in blocked.iter_mut().enumerate() {
                     *blocked |= value.is_null(ordinal, work)?;
@@ -1186,8 +1085,13 @@ fn admit_call_protocol(
             call.call_contract().effects().null_behavior == FunctionNullBehavior::ControlDefined
                 && guarded::supports_result(result)
         }
-        (ControlShape::OrderedNull, PreparedPureKernel::Scalar(_))
-        | (ControlShape::OrderedRegexp, PreparedPureKernel::OrderedRegexp(_))
+        (ControlShape::CandidateGroup, PreparedPureKernel::Membership(_)) => {
+            call.call_contract().effects().null_behavior == FunctionNullBehavior::ControlDefined
+        }
+        (ControlShape::OrderedNull, PreparedPureKernel::Scalar(_)) => {
+            call.call_contract().effects().null_behavior != FunctionNullBehavior::ControlDefined
+        }
+        (ControlShape::OrderedRegexp, PreparedPureKernel::OrderedRegexp(_))
         | (ControlShape::NullIf, PreparedPureKernel::NullIf(_)) => {
             call.call_contract().effects().null_behavior == FunctionNullBehavior::ControlDefined
                 && guarded::supports_result(result)

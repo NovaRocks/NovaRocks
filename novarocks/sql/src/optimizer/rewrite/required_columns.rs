@@ -215,15 +215,21 @@ fn collect_scalar_column_id_refs_inner(
                 out.insert(*column_id);
             }
         }
-        ScalarNode::LambdaParamRef { .. } | ScalarNode::Literal(_) | ScalarNode::Constant(_) => {}
-        ScalarNode::BinaryOp { left, right, .. } => {
+        ScalarNode::LocalValue(_)
+        | ScalarNode::LambdaParamRef { .. }
+        | ScalarNode::Literal(_)
+        | ScalarNode::Constant(_) => {}
+        ScalarNode::BooleanConnective { left, right, .. }
+        | ScalarNode::Let {
+            initializer: left,
+            body: right,
+            ..
+        } => {
             collect_scalar_column_id_refs_inner(arena, *left, out);
             collect_scalar_column_id_refs_inner(arena, *right, out);
         }
-        ScalarNode::UnaryOp { child, .. }
-        | ScalarNode::Cast { child, .. }
+        ScalarNode::Cast { child, .. }
         | ScalarNode::IsNull { child, .. }
-        | ScalarNode::IsTruthValue { child, .. }
         | ScalarNode::Nested(child) => collect_scalar_column_id_refs_inner(arena, *child, out),
         ScalarNode::FunctionCall { args, .. } => {
             for arg in args {
@@ -248,23 +254,6 @@ fn collect_scalar_column_id_refs_inner(
             for item in order_by {
                 collect_scalar_column_id_refs_inner(arena, item.expr, out);
             }
-        }
-        ScalarNode::InList { child, list, .. } => {
-            collect_scalar_column_id_refs_inner(arena, *child, out);
-            for item in list {
-                collect_scalar_column_id_refs_inner(arena, *item, out);
-            }
-        }
-        ScalarNode::Between {
-            child, low, high, ..
-        } => {
-            collect_scalar_column_id_refs_inner(arena, *child, out);
-            collect_scalar_column_id_refs_inner(arena, *low, out);
-            collect_scalar_column_id_refs_inner(arena, *high, out);
-        }
-        ScalarNode::Like { child, pattern, .. } => {
-            collect_scalar_column_id_refs_inner(arena, *child, out);
-            collect_scalar_column_id_refs_inner(arena, *pattern, out);
         }
         ScalarNode::Case {
             operand,
@@ -1010,26 +999,15 @@ mod tests {
     fn binop_scalar(
         arena: &mut ScalarArena,
         left: crate::optimizer::scalar::ScalarId,
-        op: BinOp,
+        op: impl Into<crate::common::binary_operator::TestOperator>,
         right: crate::optimizer::scalar::ScalarId,
     ) -> crate::optimizer::scalar::ScalarId {
-        let left_typed = crate::planner::optimizer_bridge::scalar::materialize(arena, left);
-        let right_typed = crate::planner::optimizer_bridge::scalar::materialize(arena, right);
-        let expr = crate::analysis::TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left_typed),
-                op,
-                right: novarocks_parser::ast::AstBox::new(right_typed),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-        };
-        crate::planner::optimizer_bridge::scalar::intern_typed(
-            arena,
-            &expr,
-            crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
+        arena.test_intern_operator(
+            op,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
         )
-        .unwrap()
     }
 
     fn make_scan_with_ids(

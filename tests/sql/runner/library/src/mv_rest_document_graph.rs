@@ -482,7 +482,7 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
             == wire::Format {
                 owner: "novarocks.mv".into(),
                 name: "configuration".into(),
-                version: 1
+                version: 2
             },
         "wrong C format"
     );
@@ -490,20 +490,12 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
         !configuration.content.is_empty(),
         "empty configuration payload"
     );
-    let management = properties
-        .slots
-        .get("novarocks.storage~management")
-        .context("MV lacks management slot")?;
     ensure!(
-        management.format
-            == wire::Format {
-                owner: "novarocks.mv".into(),
-                name: "management".into(),
-                version: 1
-            },
-        "wrong management slot format"
+        !properties
+            .slots
+            .contains_key("novarocks.storage~management"),
+        "new MV unexpectedly has a retired management slot"
     );
-    wire::management(&management.content)?;
     let snapshots = metadata["snapshots"]
         .as_array()
         .context("REST metadata lacks snapshots")?;
@@ -728,9 +720,7 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
                     && parent["manifest-list"] != snapshot["manifest-list"]
                     && summary_number(&parent["summary"], "total-records")?
                         == summary_number(&snapshot["summary"], "total-records")?
-                    && [configuration, management]
-                        .iter()
-                        .all(|slot| slot.writer != Some(id)),
+                    && [configuration].iter().all(|slot| slot.writer != Some(id)),
                 "external replace must rewrite a published parent without changing records or slots"
             );
             external_replaces += 1;
@@ -741,9 +731,7 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
             slot_ids.insert(id);
             if Some(id) == current {
                 ensure!(
-                    [configuration, management]
-                        .iter()
-                        .any(|slot| slot.writer == Some(id)),
+                    [configuration].iter().any(|slot| slot.writer == Some(id)),
                     "current slot snapshot has no exact slot writer"
                 );
             }
@@ -833,10 +821,8 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
     }
     if expectation.slot_changes > 0 {
         ensure!(
-            [configuration, management]
-                .iter()
-                .any(|slot| slot.writer.is_some()),
-            "slot snapshots exist but both slots have initial writer"
+            [configuration].iter().any(|slot| slot.writer.is_some()),
+            "slot snapshots exist but configuration has initial writer"
         );
     }
     ensure!(
@@ -848,7 +834,7 @@ fn verify_graph(response: &Value, expectation: &GraphExpectation<'_>) -> Result<
         !expectation.interpretation_changes || interpretations.len() == 2,
         "repartition did not retain two resolvable L versions"
     );
-    for slot in [configuration, management] {
+    for slot in [configuration] {
         if let Some(writer) = slot.writer
             && let Some(snapshot) = by_id.get(&writer)
         {

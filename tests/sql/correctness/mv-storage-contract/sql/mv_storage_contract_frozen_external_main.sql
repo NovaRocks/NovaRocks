@@ -28,7 +28,7 @@ CREATE SCHEMA ice_rest.ns_${uuid0};
 CREATE TABLE ice_rest.ns_${uuid0}.fact (k VARCHAR, v BIGINT) WITH (format_version = 3);
 INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east', 10);
 USE ice_rest.ns_${uuid0};
-CREATE MATERIALIZED VIEW target_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
+CREATE MATERIALIZED VIEW target_mv AS SELECT k, v FROM fact;
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 2

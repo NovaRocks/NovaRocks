@@ -80,7 +80,7 @@ impl UnpivotConstant {
     }
 }
 pub(crate) use crate::common::{
-    BinOp, JoinKind, LambdaParam, OutputColumn, UnOp, WindowBound, WindowFrame, WindowFrameType,
+    BinOp, JoinKind, LambdaParam, OutputColumn, WindowBound, WindowFrame, WindowFrameType,
 };
 use crate::planner::table::TableDef;
 
@@ -606,6 +606,10 @@ pub(crate) fn test_window_binding(
     )
 }
 
+/// Statement-local lexical address. It never names a relational input or port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LocalBindingId(pub(crate) u32);
+
 #[derive(Clone, Debug)]
 pub enum ExprKind {
     /// Resolved column reference.
@@ -614,21 +618,28 @@ pub enum ExprKind {
         qualifier: Option<String>,
         column: String,
     },
+    /// A value computed once before the scoped body.
+    Let {
+        binding: LocalBindingId,
+        initializer: AstBox<TypedExpr>,
+        body: AstBox<TypedExpr>,
+    },
+    LocalValue(LocalBindingId),
     /// Resolved lambda parameter reference.
-    LambdaParamRef { name: String, slot_id: i32 },
+    LambdaParamRef {
+        name: String,
+        slot_id: i32,
+    },
     /// Literal value.
     Literal(LiteralValue),
     /// Materialized values keep their original Field, pool and selected ordinal.
     Constant(novarocks_functions::ConstantValue),
-    /// Binary operation (arithmetic, comparison, logical).
-    BinaryOp {
+    /// Ordered Boolean connective.
+    BooleanConnective {
         left: AstBox<TypedExpr>,
-        op: BinOp,
+        op: crate::common::BooleanOp,
         right: AstBox<TypedExpr>,
-        decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
     },
-    /// Unary operation.
-    UnaryOp { op: UnOp, expr: AstBox<TypedExpr> },
     /// Scalar function call (non-aggregate).
     FunctionCall {
         name: String,
@@ -674,37 +685,12 @@ pub enum ExprKind {
         expr: AstBox<TypedExpr>,
         negated: bool,
     },
-    /// [NOT] IN (list).
-    InList {
-        expr: AstBox<TypedExpr>,
-        list: AstVec<TypedExpr>,
-        negated: bool,
-    },
-    /// [NOT] BETWEEN low AND high.
-    Between {
-        expr: AstBox<TypedExpr>,
-        low: AstBox<TypedExpr>,
-        high: AstBox<TypedExpr>,
-        negated: bool,
-    },
-    /// [NOT] LIKE pattern.
-    Like {
-        expr: AstBox<TypedExpr>,
-        pattern: AstBox<TypedExpr>,
-        negated: bool,
-    },
     /// CASE [operand] WHEN ... THEN ... [ELSE ...] END.
     Case {
         ieee_float_equality: bool,
         operand: Option<AstBox<TypedExpr>>,
         when_then: AstVec<(TypedExpr, TypedExpr)>,
         else_expr: Option<AstBox<TypedExpr>>,
-    },
-    /// IS [NOT] TRUE / IS [NOT] FALSE.
-    IsTruthValue {
-        expr: AstBox<TypedExpr>,
-        value: bool,
-        negated: bool,
     },
     /// Parenthesized expression (preserved for display fidelity).
     Nested(AstBox<TypedExpr>),
@@ -785,6 +771,13 @@ pub(crate) struct RelationMarkSpec {
     pub predicate: TypedExpr,
 }
 
+/// The original bindings for both materialized keys and their equality.
+#[derive(Clone, Debug)]
+pub(crate) struct JsonMarkKeyBindings {
+    pub keys: [crate::binding::SqlFunctionBinding; 2],
+    pub equality: crate::binding::SqlFunctionBinding,
+}
+
 /// A clause-owned scalar subquery or value-form mark probe.
 /// The planner emits `LogicalPlanKind::Apply` for scalar results and a
 /// null-aware mark join for `mark_probe`. The inner query is
@@ -799,7 +792,7 @@ pub(crate) struct ApplyScalarSpec {
     /// JSON value-form IN uses the same clause insertion points, with a mark join.
     pub mark_probe: Option<TypedExpr>,
     /// Exact hidden-call selection for the materialized probe and RHS values.
-    pub mark_key_bindings: Option<[crate::binding::SqlFunctionBinding; 2]>,
+    pub mark_key_bindings: Option<JsonMarkKeyBindings>,
     /// A materialized probe and an ordinary typed predicate over actual pairs.
     pub relation_mark: Option<RelationMarkSpec>,
     /// Placeholder id this spec replaced (matches the original SubqueryInfo.id).

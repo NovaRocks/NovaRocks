@@ -280,14 +280,33 @@ async fn properties(
         .observe_preparation_async(
             async {
                 ensure_owner(provider, &table.instance_id)?;
-                let loaded = provider
-                    .runtime()
-                    .load_table_original_for_request_async(
-                        &table.namespace,
-                        &table.table,
-                        &request.context,
-                    )
-                    .await?;
+                let runtime = provider.runtime();
+                let loaded = if matches!(
+                    &request.operation,
+                    SetTableProperties {
+                        expected_mv: Some(_),
+                        ..
+                    }
+                ) {
+                    // MV storage properties use the same exact current version
+                    // as admission. That proof only needs the referenced snapshots.
+                    runtime
+                        .observe_table_original_for_request_with_snapshots_async(
+                            &table.namespace,
+                            &table.table,
+                            &request.context,
+                            crate::catalog::SnapshotLoading::Refs,
+                        )
+                        .await?
+                } else {
+                    runtime
+                        .load_table_original_for_request_async(
+                            &table.namespace,
+                            &table.table,
+                            &request.context,
+                        )
+                        .await?
+                };
                 let OriginalTable::Physical(loaded) =
                     original.retain_table(OriginalTable::Physical(loaded))
                 else {
@@ -306,7 +325,12 @@ async fn properties(
                         *authority,
                         expected_committed_partitioning.as_ref(),
                     )?,
-                    SetTableProperties { properties, .. } => {
+                    SetTableProperties {
+                        properties,
+                        expected_mv,
+                        ..
+                    } => {
+                        validate_mv_property_target(&loaded.table, expected_mv.as_ref())?;
                         prepare_set_table_properties(metadata, properties, &request.context)?
                     }
                     _ => unreachable!("properties preparation requires a property operation"),
@@ -390,7 +414,23 @@ async fn properties(
             .control_state()
             .invalidate_table_cache(&table.namespace, &table.table);
     }
-    Ok(outcome)
+    Ok(match (&request.operation, outcome) {
+        (
+            SetTableProperties {
+                expected_mv: Some(_),
+                ..
+            },
+            Outcome::CommitUnknown { evidence, failure },
+        ) => Outcome::CommitUnknown {
+            evidence,
+            failure: crate::commit::commit_failure::original_commit_failure(
+                crate::commit::model::CommitOperation::AlterMaterializedViewProperties,
+                crate::commit::commit_failure::CommitFailureKind::Unknown,
+                failure,
+            ),
+        },
+        (_, outcome) => outcome,
+    })
 }
 
 async fn drop_table(

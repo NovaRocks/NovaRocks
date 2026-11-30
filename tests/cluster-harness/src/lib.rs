@@ -2842,18 +2842,6 @@ pub trait TestClusterOwner: Send {
         Ok(None)
     }
 
-    /// Read-only exact launch/grant binding for a predeclared finite MV action.
-    fn mv_scheduler_outcome_binding(
-        &self,
-        _grant_id: &str,
-        _catalog: &str,
-        _namespace: &str,
-        _mv: &str,
-        _directory: &Path,
-    ) -> Result<novarocks_failpoint::target_binding::RoleProcessReceipt> {
-        bail!("finite MV scheduler observation requires an authenticated role session")
-    }
-
     fn role_launch_progress(
         &self,
         _role: RoleSlot,
@@ -3284,6 +3272,14 @@ const FE_STATE_STORE_FILE_NAME: &str = "frontend-state.sqlite";
 /// `-wal` would let a replacement store replay already-committed records.
 const FE_STATE_STORE_FILE_SUFFIXES: [&str; 3] = ["", "-wal", "-shm"];
 
+/// Exact offline observations of the SQLite database and its sidecars.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct FeStateStoreFiles {
+    pub main_bytes: Option<u64>,
+    pub wal_bytes: Option<u64>,
+    pub shared_memory_bytes: Option<u64>,
+}
+
 /// Render the per-process TOML config for cross-process mode.
 ///
 /// `be_index` is used when `role == Be` to select which BE's ports to use.
@@ -3344,15 +3340,6 @@ pub fn render_cross_process_config(
                 "trino_port".to_string(),
                 Value::Integer(i64::from(runtime.fe_trino_port)),
             );
-            // An operator declaration is refused where there is nowhere to
-            // record it, so a frontend that a test may issue one to needs a
-            // sink. The path is relative, which the server resolves against
-            // this process's own log directory, so each run writes its own.
-            let mv_management = table_mut(root, "mv_management");
-            mv_management.insert(
-                "audit_log".to_string(),
-                Value::String("mv-management-audit.log".to_string()),
-            );
         }
         ClusterProcessRole::Be => {
             if let Some(standalone_server) = root
@@ -3390,9 +3377,6 @@ pub fn render_cross_process_config(
     if role == ClusterProcessRole::Be {
         root.remove("state_store");
         root.remove("catalog_source");
-        // A backend owns no management authority, so it has no declaration to
-        // record and no business holding the sink.
-        root.remove("mv_management");
     }
 
     project_connector_credentials_for_role(root, role);
@@ -3802,7 +3786,7 @@ pub struct CrossProcessCluster {
     expected_eligible_backend_count: usize,
     be_config_paths: Vec<PathBuf>,
     fe_config_path: PathBuf,
-    mv_startup_grace: MvStartupGrace,
+    fe_server_info_log: Option<PathBuf>,
     be_processes: Vec<ManagedProcess>,
     fe_process: ManagedProcess,
     be_log_history: Vec<String>,
@@ -3817,214 +3801,6 @@ pub struct CrossProcessCluster {
     role_sessions_joined: bool,
     unconfirmed_role_launch: bool,
     fixture_budget: Option<fixture_run::RunBudget>,
-}
-
-/// The declaration belongs to the test fixture that owns all previous FE
-/// launches. Scenarios that hold a remote effect across restart settle it
-/// themselves before calling `declare_fe_mv_startup_effects_settled`.
-struct MvStartupGrace {
-    deployment: String,
-    evidence_file: PathBuf,
-    frontend_info_log: PathBuf,
-    launch_nonce: String,
-    prior_incarnations: BTreeSet<String>,
-    automatic: bool,
-}
-
-struct MvStartupObservation<'a> {
-    state: &'a str,
-    incarnation: &'a str,
-    prior_incarnations: &'a str,
-    end_reason: &'a str,
-}
-
-impl<'a> MvStartupObservation<'a> {
-    fn parse(line: &'a str) -> Option<Self> {
-        let marker = novarocks_failpoint::observation_marker::MV_NAME_STARTUP_GRACE;
-        if !line.split_whitespace().any(|word| word == marker) {
-            return None;
-        }
-        let field = |key: &str| {
-            line.split_whitespace().find_map(|word| {
-                let (name, value) = word.split_once('=')?;
-                (name == key).then(|| value.trim_matches('"'))
-            })
-        };
-        Some(Self {
-            state: field("state")?,
-            incarnation: field("incarnation")?,
-            prior_incarnations: field("prior_incarnations")?,
-            end_reason: field("end_reason")?,
-        })
-    }
-}
-
-impl MvStartupGrace {
-    fn new(
-        deployment: String,
-        runtime_dir: &Path,
-        environment: &mut BTreeMap<String, String>,
-    ) -> Result<Self> {
-        let runtime_dir = runtime_dir
-            .canonicalize()
-            .context("resolve FE runtime directory")?;
-        let log_dir = PathBuf::from(
-            environment
-                .entry("NOVAROCKS_LOG_DIR".into())
-                .or_insert_with(|| {
-                    runtime_dir
-                        .join("fe-server-log")
-                        .to_string_lossy()
-                        .into_owned()
-                })
-                .as_str(),
-        );
-        let basename = environment
-            .entry("NOVAROCKS_LOG_BASENAME".into())
-            .or_insert_with(|| "novarocks".into());
-        Ok(Self {
-            deployment,
-            evidence_file: runtime_dir.join("mv-startup-isolation.toml"),
-            frontend_info_log: log_dir.join(format!("{basename}.INFO")),
-            launch_nonce: next_fragment_failure_token(0),
-            prior_incarnations: BTreeSet::new(),
-            automatic: true,
-        })
-    }
-
-    fn configure_launch(&self, rendered: &str, automatic_restart: bool) -> Result<String> {
-        let mut config: Value = rendered.parse().context("parse rendered FE config")?;
-        let root = config
-            .as_table_mut()
-            .context("rendered FE config is not a table")?;
-        let mv_management = table_mut(root, "mv_management");
-        let isolation = table_mut(mv_management, "startup_isolation");
-        isolation.insert(
-            "evidence_file".into(),
-            Value::String(self.evidence_file.to_string_lossy().into_owned()),
-        );
-        isolation.insert(
-            "launch_nonce".into(),
-            Value::String(self.launch_nonce.clone()),
-        );
-        if automatic_restart {
-            // The fixture proves settlement after restart. The successor must
-            // have time to read the declaration inside the restart deadline.
-            table_mut(root, "standalone_server")
-                .entry("iceberg_maintenance_tick_interval_ms")
-                .or_insert(Value::Integer(1000));
-        }
-        toml::to_string(&config).context("serialize FE startup isolation config")
-    }
-
-    fn current_log(&self) -> Result<String> {
-        match fs::read_to_string(&self.frontend_info_log) {
-            Ok(log) => Ok(log),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-            Err(error) => Err(error)
-                .with_context(|| format!("read FE log {}", self.frontend_info_log.display())),
-        }
-    }
-
-    fn prepare_successor(&mut self, config_path: &Path) -> Result<()> {
-        let log = self.current_log()?;
-        if let Some(prior) = log.lines().rev().find_map(MvStartupObservation::parse) {
-            self.prior_incarnations.insert(prior.incarnation.to_owned());
-        }
-        match fs::remove_file(&self.evidence_file) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error).context("remove previous FE isolation declaration"),
-        }
-        self.launch_nonce = next_fragment_failure_token(0);
-        let rendered = fs::read_to_string(config_path).context("read retiring FE config")?;
-        fs::write(
-            config_path,
-            self.configure_launch(&rendered, self.automatic)?,
-        )
-        .context("write successor FE startup isolation config")
-    }
-
-    fn publish(&self, observation: &MvStartupObservation<'_>) -> Result<()> {
-        #[derive(serde::Serialize)]
-        struct Declaration<'a> {
-            deployment: &'a str,
-            for_incarnation: &'a str,
-            nonce: &'a str,
-            isolated_incarnations: BTreeSet<&'a str>,
-            all_other_incarnations_settled: bool,
-            isolated_at_unix_ms: u64,
-            source: &'a str,
-        }
-        let mut isolated_incarnations = self
-            .prior_incarnations
-            .iter()
-            .map(String::as_str)
-            .collect::<BTreeSet<_>>();
-        isolated_incarnations.extend(
-            observation
-                .prior_incarnations
-                .split(',')
-                .filter(|id| !id.is_empty()),
-        );
-        ensure!(
-            !isolated_incarnations.contains(observation.incarnation),
-            "FE startup observation includes this launch in the prior incarnations"
-        );
-        let declaration = Declaration {
-            deployment: &self.deployment,
-            for_incarnation: observation.incarnation,
-            nonce: &self.launch_nonce,
-            isolated_incarnations,
-            all_other_incarnations_settled: true,
-            isolated_at_unix_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)?
-                .as_millis()
-                .try_into()?,
-            source: "test fixture settled effects of retired FE launches",
-        };
-        let parent = self
-            .evidence_file
-            .parent()
-            .context("FE evidence path has no parent")?;
-        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-        temporary.write_all(toml::to_string(&declaration)?.as_bytes())?;
-        temporary
-            .persist(&self.evidence_file)
-            .context("publish FE startup isolation declaration")?;
-        Ok(())
-    }
-
-    fn finish(&self, process: &ManagedProcess, deadline: Instant) -> Result<()> {
-        let mut declared = false;
-        loop {
-            ensure!(
-                process.is_running()?,
-                "FE exited before completing MV startup grace"
-            );
-            let log = self.current_log()?;
-            if let Some(observation) = log.lines().rev().find_map(MvStartupObservation::parse)
-                && !self.prior_incarnations.contains(observation.incarnation)
-            {
-                match (observation.state, observation.end_reason) {
-                    ("active", _) if !declared => {
-                        self.publish(&observation)?;
-                        declared = true;
-                    }
-                    ("ended", "declaration") if declared || self.evidence_file.is_file() => {
-                        return Ok(());
-                    }
-                    ("ended", "no_restart_evidence") if !declared => return Ok(()),
-                    ("ended", reason) => bail!("FE MV startup grace ended unexpectedly: {reason}"),
-                    _ => {}
-                }
-            }
-            thread::sleep(
-                remaining_until(deadline, "FE MV startup grace")?
-                    .min(RESOURCE_CONVERGENCE_POLL_INTERVAL),
-            );
-        }
-    }
 }
 
 /// Final role build captures outlive successful runtime cleanup. This is a
@@ -4353,11 +4129,23 @@ impl CrossProcessCluster {
         runtime_dir.retain_on_failure = true;
         let native_trust_fixture =
             PreparedNativeTrustFixture::prepare(native_trust_fixture, runtime_dir.path())?;
-        let mv_startup_grace = MvStartupGrace::new(
-            native_trust_fixture.fixture.deployment_id.clone(),
-            runtime_dir.path(),
-            &mut fe_environment,
-        )?;
+        let fe_server_info_log = (launch_profile == LaunchProfile::FaultScenario).then(|| {
+            let log_dir = fe_environment
+                .entry("NOVAROCKS_LOG_DIR".into())
+                .or_insert_with(|| {
+                    runtime_dir
+                        .path()
+                        .join("fe-server-log")
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .clone();
+            let basename = fe_environment
+                .get("NOVAROCKS_LOG_BASENAME")
+                .map(String::as_str)
+                .unwrap_or("novarocks");
+            PathBuf::from(log_dir).join(format!("{basename}.INFO"))
+        });
         fe_environment.insert(
             SYSTEM_NATIVE_TRUST_SECRET_ENV.to_string(),
             native_trust_fixture.shared_secret.clone(),
@@ -4488,8 +4276,7 @@ impl CrossProcessCluster {
 
         // Write FE config.
         let fe_config_path = runtime_dir.path().join("fe.toml");
-        let rendered_fe_config =
-            mv_startup_grace.configure_launch(&render(ClusterProcessRole::Fe, 0)?, false)?;
+        let rendered_fe_config = render(ClusterProcessRole::Fe, 0)?;
         fs::write(&fe_config_path, &rendered_fe_config)
             .with_context(|| format!("write {}", fe_config_path.display()))?;
         let effective_launch_config_evidence =
@@ -4748,7 +4535,7 @@ impl CrossProcessCluster {
             expected_eligible_backend_count,
             be_config_paths,
             fe_config_path,
-            mv_startup_grace,
+            fe_server_info_log,
             be_processes,
             fe_process,
             be_log_history: vec![String::new(); cluster_size],
@@ -5134,6 +4921,32 @@ impl CrossProcessCluster {
         self.runtime_dir.join(FE_STATE_STORE_FILE_NAME)
     }
 
+    /// Observe the original store only after its FE process was reaped.
+    pub fn stopped_fe_state_store_files(&self) -> Result<FeStateStoreFiles> {
+        ensure!(
+            self.fe_process.cleanup_settled(),
+            "FE exit must be observed before inspecting its offline state store"
+        );
+        require_local_fe_state_store(&self.runtime_dir, &self.fe_config_path)?;
+        observe_fe_state_store(&self.runtime_dir)
+    }
+
+    /// Destroy an observed nonempty store after this launch's FE has exited.
+    /// The caller still owns the normal restart and its evidence.
+    pub fn remove_stopped_fe_state_store(&self) -> Result<FeStateStoreFiles> {
+        let before = self.stopped_fe_state_store_files()?;
+        ensure!(
+            before.main_bytes.is_some_and(|bytes| bytes > 0),
+            "offline wipe requires an existing nonempty FE SQLite database"
+        );
+        remove_fe_state_store(&self.runtime_dir, &self.fe_config_path)?;
+        ensure!(
+            self.stopped_fe_state_store_files()? == FeStateStoreFiles::default(),
+            "FE SQLite database or sidecars survived offline wipe"
+        );
+        Ok(before)
+    }
+
     /// Restart the FE against a brand-new empty durable store, using this
     /// handle's startup timeout.
     pub fn wipe_fe_state_store_and_restart(&mut self) -> Result<()> {
@@ -5426,15 +5239,15 @@ impl CrossProcessCluster {
 
 impl CrossProcessCluster {
     pub fn fe_server_info_log(&self) -> Result<String> {
-        self.mv_startup_grace.current_log()
-    }
-
-    pub fn defer_fe_mv_startup_isolation(&mut self) {
-        self.mv_startup_grace.automatic = false;
-    }
-
-    pub fn declare_fe_mv_startup_effects_settled(&self, deadline: Instant) -> Result<()> {
-        self.mv_startup_grace.finish(&self.fe_process, deadline)
+        let path = self
+            .fe_server_info_log
+            .as_ref()
+            .context("the launch profile does not capture FE server file logs")?;
+        match fs::read_to_string(path) {
+            Ok(log) => Ok(log),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(error) => Err(error).with_context(|| format!("read FE log {}", path.display())),
+        }
     }
 
     fn restart_frontend_until(
@@ -5472,8 +5285,6 @@ impl CrossProcessCluster {
             after_exit()
                 .context("after the original frontend exit, before its successor launch")?;
         }
-        self.mv_startup_grace
-            .prepare_successor(&self.fe_config_path)?;
         let marker = &format!(
             "{} role=fe trino_port=",
             novarocks_failpoint::observation_marker::READY
@@ -5543,9 +5354,6 @@ impl CrossProcessCluster {
             &mut self.be_processes,
         )
         .context("cross-process backend topology barrier after FE restart")?;
-        if self.mv_startup_grace.automatic {
-            self.declare_fe_mv_startup_effects_settled(deadline)?;
-        }
         Ok(())
     }
 }
@@ -5558,20 +5366,6 @@ impl TestClusterOwner for CrossProcessCluster {
     fn actual_build_information_evidence(&self) -> Result<Option<serde_json::Value>> {
         self.build_information_evidence().map(Some)
     }
-    fn mv_scheduler_outcome_binding(
-        &self,
-        grant_id: &str,
-        catalog: &str,
-        namespace: &str,
-        mv: &str,
-        directory: &Path,
-    ) -> Result<novarocks_failpoint::target_binding::RoleProcessReceipt> {
-        self.test_sessions
-            .as_ref()
-            .context("MV scheduler observation requires the current FE role session")?
-            .mv_scheduler_outcome_binding(grant_id, catalog, namespace, mv, directory)
-    }
-
     fn role_launch_progress(
         &self,
         role: RoleSlot,
@@ -7206,28 +7000,7 @@ fn is_bind_conflict(stderr: &str) -> bool {
 /// this can never reach outside the launch it was handed. A file that is
 /// already absent is already destroyed and is not an error.
 fn remove_fe_state_store(runtime_dir: &Path, fe_config_path: &Path) -> Result<Vec<PathBuf>> {
-    // A wipe that destroys nothing is indistinguishable from a wipe that
-    // worked, so a caller asserting "the FE lost every durable record" would
-    // pass while the records were still there. Only the SQLite provider keeps
-    // its store in this directory; refuse rather than quietly no-op if the
-    // launched FE owns its durable state somewhere this function cannot reach.
-    let rendered = fs::read_to_string(fe_config_path)
-        .with_context(|| format!("read {}", fe_config_path.display()))?;
-    let parsed = rendered
-        .parse::<Value>()
-        .with_context(|| format!("parse {}", fe_config_path.display()))?;
-    let provider = parsed
-        .get("state_store")
-        .and_then(|section| section.get("provider"))
-        .and_then(Value::as_str);
-    if provider != Some("sqlite") {
-        bail!(
-            "cannot destroy the FE durable state store: {} declares [state_store] provider {:?}, \
-             but only \"sqlite\" keeps its store under the launch runtime directory",
-            fe_config_path.display(),
-            provider
-        );
-    }
+    require_local_fe_state_store(runtime_dir, fe_config_path)?;
     let mut removed = Vec::new();
     for suffix in FE_STATE_STORE_FILE_SUFFIXES {
         let path = runtime_dir.join(format!("{FE_STATE_STORE_FILE_NAME}{suffix}"));
@@ -7242,6 +7015,65 @@ fn remove_fe_state_store(runtime_dir: &Path, fe_config_path: &Path) -> Result<Ve
         }
     }
     Ok(removed)
+}
+
+fn require_local_fe_state_store(runtime_dir: &Path, fe_config_path: &Path) -> Result<()> {
+    // A wipe that destroys nothing is indistinguishable from a wipe that
+    // worked, so a caller asserting "the FE lost every durable record" would
+    // pass while the records were still there. Only the SQLite provider keeps
+    // its store in this directory; refuse rather than quietly no-op if the
+    // launched FE owns its durable state somewhere this function cannot reach.
+    let rendered = fs::read_to_string(fe_config_path)
+        .with_context(|| format!("read {}", fe_config_path.display()))?;
+    let parsed = rendered
+        .parse::<Value>()
+        .with_context(|| format!("parse {}", fe_config_path.display()))?;
+    let state_store = parsed.get("state_store").and_then(Value::as_table);
+    let provider = state_store
+        .and_then(|section| section.get("provider"))
+        .and_then(Value::as_str);
+    if provider != Some("sqlite") {
+        bail!(
+            "cannot destroy the FE durable state store: {} declares [state_store] provider {:?}, \
+             but only \"sqlite\" keeps its store under the launch runtime directory",
+            fe_config_path.display(),
+            provider
+        );
+    }
+    let configured_path = state_store
+        .and_then(|section| section.get("path"))
+        .and_then(Value::as_str)
+        .map(Path::new);
+    ensure!(
+        configured_path == Some(runtime_dir.join(FE_STATE_STORE_FILE_NAME).as_path()),
+        "FE SQLite config {} does not name its launch-owned database",
+        fe_config_path.display()
+    );
+    Ok(())
+}
+
+fn observe_fe_state_store(runtime_dir: &Path) -> Result<FeStateStoreFiles> {
+    let [main, wal, shared_memory] = FE_STATE_STORE_FILE_SUFFIXES.map(|suffix| {
+        let path = runtime_dir.join(format!("{FE_STATE_STORE_FILE_NAME}{suffix}"));
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) => {
+                ensure!(
+                    metadata.is_file(),
+                    "FE SQLite file is not regular: {}",
+                    path.display()
+                );
+                Ok(Some(metadata.len()))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error)
+                .with_context(|| format!("observe offline FE SQLite file {}", path.display())),
+        }
+    });
+    Ok(FeStateStoreFiles {
+        main_bytes: main?,
+        wal_bytes: wal?,
+        shared_memory_bytes: shared_memory?,
+    })
 }
 
 fn create_runtime_dir(runtime_root: &Path) -> Result<PathBuf> {
@@ -7269,68 +7101,6 @@ fn table_mut<'a>(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn mv_startup_isolation_names_the_new_launch_and_all_observed_old_launches() {
-        let runtime = tempfile::tempdir().unwrap();
-        let mut environment = std::collections::BTreeMap::new();
-        let mut grace =
-            super::MvStartupGrace::new("test-deployment".into(), runtime.path(), &mut environment)
-                .unwrap();
-        let previous_nonce = grace.launch_nonce.clone();
-        let config_path = runtime.path().join("fe.toml");
-        std::fs::write(&config_path, grace.configure_launch("", false).unwrap()).unwrap();
-        let marker = novarocks_failpoint::observation_marker::MV_NAME_STARTUP_GRACE;
-        let old_log = format!(
-            "{marker} state=\"ended\" incarnation=\"previous\" prior_incarnations=\"\" discovery_complete=true end_reason=\"no_restart_evidence\"\n"
-        );
-        std::fs::create_dir_all(grace.frontend_info_log.parent().unwrap()).unwrap();
-        std::fs::write(&grace.frontend_info_log, old_log).unwrap();
-        std::fs::write(&grace.evidence_file, "stale declaration").unwrap();
-
-        grace.prepare_successor(&config_path).unwrap();
-        assert_ne!(previous_nonce, grace.launch_nonce);
-        assert!(!grace.evidence_file.exists());
-        let config: toml::Value = std::fs::read_to_string(&config_path)
-            .unwrap()
-            .parse()
-            .unwrap();
-        assert_eq!(
-            config["mv_management"]["startup_isolation"]["launch_nonce"].as_str(),
-            Some(grace.launch_nonce.as_str())
-        );
-        assert_eq!(
-            config["standalone_server"]["iceberg_maintenance_tick_interval_ms"].as_integer(),
-            Some(1000)
-        );
-        let active = format!(
-            "{marker} state=\"active\" incarnation=\"successor\" prior_incarnations=\"discovered,previous\" discovery_complete=false end_reason=\"\""
-        );
-        grace
-            .publish(&super::MvStartupObservation::parse(&active).unwrap())
-            .unwrap();
-        let evidence: toml::Value = std::fs::read_to_string(&grace.evidence_file)
-            .unwrap()
-            .parse()
-            .unwrap();
-        assert_eq!(evidence["for_incarnation"].as_str(), Some("successor"));
-        assert_eq!(
-            evidence["nonce"].as_str(),
-            Some(grace.launch_nonce.as_str())
-        );
-        assert_eq!(
-            evidence["all_other_incarnations_settled"].as_bool(),
-            Some(true)
-        );
-        let prior = evidence["isolated_incarnations"].as_array().unwrap();
-        assert_eq!(
-            prior
-                .iter()
-                .map(|value| value.as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["discovered", "previous"]
-        );
-    }
-
     #[test]
     fn actual_role_build_output_survives_successful_runtime_removal() {
         let runtime = tempfile::tempdir().unwrap();
@@ -9821,8 +9591,20 @@ mode = "dynamic-state-store"
             fs::write(path, b"x").expect("create fixture file");
         }
         let fe_config = dir.join("fe.toml");
-        fs::write(&fe_config, "[state_store]\nprovider = \"sqlite\"\n")
-            .expect("write sqlite FE config");
+        let path_literal = Value::String(store.to_string_lossy().into_owned());
+        fs::write(
+            &fe_config,
+            format!("[state_store]\nprovider = \"sqlite\"\npath = {path_literal}\n"),
+        )
+        .expect("write sqlite FE config");
+        assert_eq!(
+            observe_fe_state_store(&dir).expect("observe offline file sizes"),
+            FeStateStoreFiles {
+                main_bytes: Some(1),
+                wal_bytes: Some(1),
+                shared_memory_bytes: Some(1),
+            }
+        );
 
         let removed = remove_fe_state_store(&dir, &fe_config).expect("remove FE state store");
         assert_eq!(
@@ -9833,6 +9615,10 @@ mode = "dynamic-state-store"
         assert!(!store.exists(), "main database must be gone");
         assert!(!wal.exists(), "WAL journal must be gone");
         assert!(!shm.exists(), "shared-memory index must be gone");
+        assert_eq!(
+            observe_fe_state_store(&dir).expect("observe after wipe"),
+            FeStateStoreFiles::default()
+        );
         assert!(
             unrelated.exists(),
             "wiping the durable store must not remove unrelated runtime artifacts"

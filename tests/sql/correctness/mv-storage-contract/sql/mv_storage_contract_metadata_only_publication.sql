@@ -45,7 +45,7 @@ INSERT INTO ice_rest.ns_${uuid0}.fact (k, v) VALUES ROW('east', 10), ROW('discar
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.mv_filtered,publications=0,slot-changes=0
 USE ice_rest.ns_${uuid0};
-CREATE MATERIALIZED VIEW mv_filtered WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact WHERE v > 0;
+CREATE MATERIALIZED VIEW mv_filtered AS SELECT k, v FROM fact WHERE v > 0;
 
 -- query 6
 -- @skip_result_check=true

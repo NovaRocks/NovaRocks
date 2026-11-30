@@ -24,7 +24,7 @@ use crate::mv::domain::{
     application::{MvApplicationError, MvApplicationErrorKind},
     refresh::target_binding::MvTargetBinding,
     staged_create::{
-        AdmittedMvDataPublication, CurrentProjectionMetadataCpu, CurrentProjectionRegistration,
+        AdmittedMvDataPublication, CurrentProjectionCapture, CurrentProjectionMetadataCpu,
         PublishedOutput, install_published_current_projection_async_in,
     },
 };
@@ -86,6 +86,7 @@ pub(super) type PhaseFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum StepPreparedKind {
     NoOp,
+    NoChange,
     MetadataOnly,
     Data,
 }
@@ -96,14 +97,7 @@ enum Phase {
     Precommit,
     Retire(novarocks_result_contract::DeleteVerificationCounts),
     Project,
-    Close(PendingRelease),
-}
-
-#[derive(Clone)]
-pub(super) enum PendingRelease {
-    None,
-    NotStarted,
-    Refused(Box<novarocks_spi::connector::LakePublicationTerminal>),
+    Close { settle_local_uncommitted: bool },
 }
 
 /// The Action owns this header before creating its first borrowed phase.
@@ -117,10 +111,9 @@ pub(super) struct StepSource {
     exit_unproven: StatementNativeHealthFailure,
     io: Arc<MvRefreshPreparationIo>,
     begin: Arc<WriteBeginReceiving>,
-    precommit_registration: CurrentProjectionRegistration,
-    project_registration: CurrentProjectionRegistration,
+    precommit_registration: CurrentProjectionCapture,
+    project_registration: CurrentProjectionCapture,
     retirement: novarocks_spi::connector::ConnectorCatalogMutationReceiving,
-    release_registration: CurrentProjectionRegistration,
     closed: AtomicBool,
 }
 struct Body {
@@ -260,6 +253,7 @@ impl StepSource {
             runtime.clone(),
             wake.clone(),
         );
+        let target_catalog = target.catalog.clone();
         let request = MvRefreshPreparationRequest {
             statement: statement.sql_refresh_statement(),
             target,
@@ -276,7 +270,7 @@ impl StepSource {
             optimizer_settings: execution.optimizer_settings().clone(),
             source: input.ports.clone(),
             session_properties,
-            current_catalog: input.current_catalog.clone(),
+            current_catalog: target_catalog,
             current_database: input.current_database.clone(),
             statement,
             connector_context: context.clone(),
@@ -342,10 +336,9 @@ impl StepSource {
                 Arc::new(Mutex::new(None)),
                 session_properties,
             ),
-            precommit_registration: CurrentProjectionRegistration::new(),
-            project_registration: CurrentProjectionRegistration::new(),
+            precommit_registration: CurrentProjectionCapture::new(),
+            project_registration: CurrentProjectionCapture::new(),
             retirement: Default::default(),
-            release_registration: CurrentProjectionRegistration::new(),
             closed: AtomicBool::new(false),
         }))
     }
@@ -405,8 +398,10 @@ impl StepSource {
     ) -> PhaseFuture {
         self.phase(Phase::Retire(counts))
     }
-    pub(super) fn close(self: &Arc<Self>, release: PendingRelease) -> PhaseFuture {
-        self.phase(Phase::Close(release))
+    pub(super) fn close(self: &Arc<Self>, settle_local_uncommitted: bool) -> PhaseFuture {
+        self.phase(Phase::Close {
+            settle_local_uncommitted,
+        })
     }
     pub(super) fn project(
         self: &Arc<Self>,
@@ -663,7 +658,7 @@ impl StepSource {
     }
     pub(super) fn external_effect_disposition(&self) -> Option<StatementExternalEffectDisposition> {
         let retirement = self.retirement.observation();
-        let mut result = match retirement.validated_outcome() {
+        match retirement.validated_outcome() {
             Some(Ok(ExternalMutationOutcome::KnownCommitted {
                 effect: ExternalMutationEffect::Applied,
                 ..
@@ -672,40 +667,7 @@ impl StepSource {
                 Some(StatementExternalEffectDisposition::CommitUnknown)
             }
             _ => None,
-        };
-        for registration in [
-            self.io.registration(),
-            &self.precommit_registration,
-            &self.project_registration,
-        ] {
-            let observation = registration.observation();
-            let fact = if observation.applied_receipt().is_some() {
-                Some(StatementExternalEffectDisposition::KnownCommitted)
-            } else {
-                match observation.validated_outcome() {
-                    Some(Ok(ExternalMutationOutcome::KnownCommitted {
-                        effect: ExternalMutationEffect::Applied,
-                        ..
-                    })) => Some(StatementExternalEffectDisposition::KnownCommitted),
-                    Some(Ok(ExternalMutationOutcome::KnownCommitted {
-                        effect: ExternalMutationEffect::NoOp,
-                        ..
-                    })) => None,
-                    Some(Ok(ExternalMutationOutcome::KnownUncommitted { .. })) => {
-                        Some(StatementExternalEffectDisposition::KnownUncommitted)
-                    }
-                    Some(Ok(ExternalMutationOutcome::CommitUnknown { .. })) => {
-                        Some(StatementExternalEffectDisposition::CommitUnknown)
-                    }
-                    _ if observation.dispatched() => {
-                        Some(StatementExternalEffectDisposition::CommitUnknown)
-                    }
-                    _ => None,
-                }
-            };
-            result = super::super::fold_effect(result, fact);
         }
-        result
     }
     fn retain_health(&self, health: StatementNativeHealthFailure) {
         let mut slot = self.health.lock().unwrap_or_else(|p| p.into_inner());
@@ -744,15 +706,11 @@ impl StepSource {
         let mut pending = false;
         pending |= self
             .precommit_registration
-            .poll_registration_closed(cx)
+            .poll_capture_closed(cx)
             .is_pending();
         pending |= self
             .project_registration
-            .poll_registration_closed(cx)
-            .is_pending();
-        pending |= self
-            .release_registration
-            .poll_registration_closed(cx)
+            .poll_capture_closed(cx)
             .is_pending();
         match self.io.poll_closed(cx) {
             Poll::Pending => pending = true,
@@ -774,7 +732,9 @@ impl StepSource {
             Phase::Precommit => body.precommit(self).await,
             Phase::Retire(counts) => body.retire(self, counts).await,
             Phase::Project => body.project(self).await,
-            Phase::Close(release) => body.close(self, release).await,
+            Phase::Close {
+                settle_local_uncommitted,
+            } => body.close(self, settle_local_uncommitted).await,
         }
     }
 }
@@ -824,35 +784,6 @@ impl Body {
                 },
             )));
         }
-        #[cfg(novarocks_dev_controls)]
-        if let super::super::MvCommandRequest::ScheduledRefresh { requested, .. } =
-            &self.input.request
-        {
-            // Dependency steps must not consume the requested target's one
-            // scheduler claim. The activity lease is already in this Body.
-            if requested == &self.preparation_input.request.target
-                && let Some(controls) = self.input.services.controls.as_ref()
-            {
-                match controls
-                    .scheduler_async(requested, &self.cancellation)
-                    .await
-                {
-                    Ok(true) => {
-                        return Err(domain_error(MvApplicationError::new(
-                            MvApplicationErrorKind::ShutdownCancelled,
-                            "MV scheduler barrier was cancelled",
-                        )));
-                    }
-                    Err(error) => {
-                        return Err(domain_error(MvApplicationError::new(
-                            MvApplicationErrorKind::Unavailable,
-                            error,
-                        )));
-                    }
-                    Ok(false) => {}
-                }
-            }
-        }
         // The outer Step installed this Source before this first child exists.
         let original = MvRefreshPreparationOriginal::for_refresh(
             self.preparation_input.clone(),
@@ -891,10 +822,6 @@ impl Body {
                 "MV preparation replaced its reserved attempt",
             ));
         }
-        if matches!(prepared.prepared.work, PreparedMvRefreshWork::NoOp) {
-            self.kind = Some(StepPreparedKind::NoOp);
-            return Ok(());
-        }
         match &prepared.prepared.work {
             PreparedMvRefreshWork::DataProducing { write, .. } => {
                 if write.operation_id() != self.attempt.write_operation_id()
@@ -915,7 +842,12 @@ impl Body {
                 }
             }
             PreparedMvRefreshWork::NoOp => {
-                unreachable!("NoOp returned before publication validation")
+                self.kind = Some(StepPreparedKind::NoOp);
+                return Ok(());
+            }
+            PreparedMvRefreshWork::NoChange => {
+                self.kind = Some(StepPreparedKind::NoChange);
+                return Ok(());
             }
         }
         self.product_target = Some(
@@ -965,7 +897,9 @@ impl Body {
                 self.admitted = Some(Arc::new(admitted));
                 self.kind = Some(StepPreparedKind::Data);
             }
-            PreparedMvRefreshWork::NoOp => unreachable!("NoOp returned before data admission"),
+            PreparedMvRefreshWork::NoOp | PreparedMvRefreshWork::NoChange => {
+                unreachable!("non-publishing refresh returned before data admission")
+            }
         }
         Ok(())
     }
@@ -1519,161 +1453,10 @@ impl Body {
             domain_error(domain)
         })
     }
-    async fn release_pending(
-        &self,
-        source: &StepSource,
-        release: PendingRelease,
-    ) -> Result<(), MvPhaseFailure> {
-        use crate::mv::domain::staged_create::{
-            CurrentProjectionServices, install_marked_current_projection_async_in, keyed_request,
-        };
-        use crate::query_execution::mv_assembly::refresh_preparation::binding_marker::write_binding_marker;
-        use novarocks_mv_application::persistence::{
-            keyed_documents::{
-                pending_release_after_recovery_refusal, pending_release_for_publication,
-            },
-            resolution::ApplicablePublication,
-        };
-        use novarocks_spi::connector::ConnectorOperationControl;
-
-        let (fence, planning, expected) = source
-            .io
-            .pending_fence()
-            .expect("release borrows the original Pending fence");
-        if fence.is_recovery() && matches!(release, PendingRelease::NotStarted) {
-            return Ok(());
-        }
-        let documents = planning
-            .derive_document_storage_lease()
-            .map_err(connector_error)?;
-        let readiness = self
-            .input
-            .ports
-            .readiness()
-            .in_requests(self.requests.clone());
-        let entrance = self.input.ports.management_entrance().map_err(service)?;
-        let context = self.context.clone().after_external_effect();
-        self.io
-            .check_existing_metadata_obligation_context(&self.root, &context)
-            .map_err(original_error)?;
-        let marker = fence.release();
-        let (release_key, release_value) = marker
-            .encode()
-            .map_err(|error| service(error.to_string()))?;
-        let mut recovering_release = false;
-        loop {
-            let reader = readiness.candidate_reader();
-            let observed = reader
-                .observe_current_application_async(
-                    &documents,
-                    keyed_request(
-                        &documents,
-                        expected.source_revision().target.clone(),
-                        expected.source_revision().target_object_id.clone(),
-                        context.clone(),
-                    ),
-                )
-                .await
-                .map_err(|error| phase_service(error.to_string()))?;
-            if observed.view.markers.get(&release_key) == Some(&release_value) {
-                return Ok(());
-            }
-            if !fence.is_present(&observed.view) {
-                return Ok(());
-            }
-            if fence.is_recovery() {
-                fence.verify(&observed).map_err(service)?;
-            } else if !matches!(
-                observed.applicable_publication(),
-                ApplicablePublication::Bound(publication) if publication == fence.publication()
-            ) {
-                return Ok(());
-            }
-            if let PendingRelease::Refused(terminal) = &release {
-                let intent = self
-                    .intent
-                    .as_ref()
-                    .ok_or_else(|| phase_service("MV release lost the refused publication"))?;
-                let authorized = if fence.is_recovery() {
-                    pending_release_after_recovery_refusal(
-                        &observed.view,
-                        intent,
-                        fence.publication(),
-                        terminal,
-                        fence.evidence(),
-                    )
-                } else {
-                    pending_release_for_publication(
-                        &observed.view,
-                        intent,
-                        fence.publication(),
-                        terminal,
-                    )
-                }
-                .map_err(|error| service(error.to_string()))?;
-                if authorized.is_none() {
-                    return Ok(());
-                }
-            }
-            context
-                .original_operation_control()
-                .check_active()
-                .map_err(connector_error)?;
-            match write_binding_marker(
-                &self.input.ports,
-                planning,
-                observed,
-                marker.clone(),
-                context.clone(),
-                tokio::time::sleep_until(tokio::time::Instant::from_std(context.deadline())),
-            )
-            .await
-            {
-                Ok(Some(committed)) => {
-                    let factory = CurrentProjectionMetadataCpu::existing_obligation(
-                        self.cpu.clone(),
-                        self.root.clone(),
-                        self.window.clone(),
-                        self.io.clone(),
-                        context.clone(),
-                        self.runtime.clone(),
-                        self.wake.clone(),
-                    );
-                    install_marked_current_projection_async_in(
-                        CurrentProjectionServices {
-                            entrance,
-                            readiness: &readiness,
-                            connector_control: self.input.ports.connector_control(),
-                            metadata_cpu: &factory,
-                            registration: &source.release_registration,
-                        },
-                        documents.catalog_handle().clone(),
-                        expected.clone(),
-                        committed,
-                        context.clone(),
-                    )
-                    .await
-                    .map_err(|error| phase_service(error.to_string()))?;
-                    return Ok(());
-                }
-                Ok(None) => return Ok(()),
-                Err(error)
-                    if error.kind() == MvApplicationErrorKind::CommitUnknown
-                        || (recovering_release
-                            && error.kind() == MvApplicationErrorKind::BindingInvalidated) =>
-                {
-                    recovering_release = true;
-                    tokio::task::yield_now().await;
-                }
-                Err(error) => return Err(domain_error(error)),
-            }
-        }
-    }
-
     async fn close(
         &mut self,
         source: &StepSource,
-        release: PendingRelease,
+        settle_local_uncommitted: bool,
     ) -> Result<(), MvPhaseFailure> {
         // The outer Step waits for Native and its publication Call first. These
         // are only this Source's concrete CPU, Provider and registration tails.
@@ -1696,28 +1479,26 @@ impl Body {
         // so the outer Step can now record its actual terminal disposition.
         let retired_precommit = self.precommit.take();
         drop(retired_precommit);
-        poll_fn(|cx| source.precommit_registration.poll_registration_closed(cx)).await;
-        poll_fn(|cx| source.project_registration.poll_registration_closed(cx)).await;
+        poll_fn(|cx| source.precommit_registration.poll_capture_closed(cx)).await;
+        poll_fn(|cx| source.project_registration.poll_capture_closed(cx)).await;
         poll_fn(|cx| source.io.poll_closed(cx))
             .await
             .map_err(|health| health_error(source, health))?;
-        if !matches!(release, PendingRelease::None) && source.io.pending_fence().is_some() {
-            if let Some(admitted) = self.admitted.take() {
-                let admitted = Arc::try_unwrap(admitted).map_err(|_| {
-                    phase_service("MV Pending release still borrows its original admission")
-                })?;
-                let result = admitted
-                    .record_terminal(EffectDisposition::KnownUncommitted)
-                    .map_err(service);
-                self.terminal_recorded =
-                    Some((EffectDisposition::KnownUncommitted, result.clone()));
-                result?;
-            }
-            if let Err(error) = self.release_pending(source, release).await {
-                tracing::warn!(reason = %error.service, "Exact MV Pending release remains unresolved");
-            }
+        // An unpublished local attempt does not settle the lake obligation:
+        // another deployment may already have dispatched its strict replay.
+        if settle_local_uncommitted
+            && source.io.pending_fence().is_some()
+            && let Some(admitted) = self.admitted.take()
+        {
+            let admitted = Arc::try_unwrap(admitted).map_err(|_| {
+                phase_service("MV terminal settlement still borrows its original admission")
+            })?;
+            let result = admitted
+                .record_terminal(EffectDisposition::KnownUncommitted)
+                .map_err(service);
+            self.terminal_recorded = Some((EffectDisposition::KnownUncommitted, result.clone()));
+            result?;
         }
-        poll_fn(|cx| source.release_registration.poll_registration_closed(cx)).await;
         source.closed.store(true, Ordering::Release);
         Ok(())
     }

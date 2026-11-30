@@ -503,7 +503,7 @@ impl MaintenanceEngine {
             )));
         }
         if plan.operation_kind() == novarocks_spi::connector::REWRITE_METADATA_LAYOUT_KIND {
-            crate::document_storage::keyed::view::management_marker(initial.table.metadata())
+            crate::document_storage::keyed::view::mv_binding_root(initial.table.metadata())
                 .map_err(crate::document_storage::observation::keyed_read_error)?;
         }
         let policy = RetryPolicy::from_properties(initial.table.metadata().properties())

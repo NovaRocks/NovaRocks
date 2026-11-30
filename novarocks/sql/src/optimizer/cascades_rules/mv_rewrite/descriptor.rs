@@ -910,26 +910,26 @@ pub(crate) fn substitute_scalar(
     }
     let original = arena.node(expr).clone();
     let rewritten = match original {
+        ScalarNode::Let {
+            binding,
+            initializer,
+            body,
+        } => ScalarNode::Let {
+            binding,
+            initializer: substitute_scalar(arena, initializer, defs, control)?,
+            body: substitute_scalar(arena, body, defs, control)?,
+        },
         ScalarNode::ColumnRef(_)
+        | ScalarNode::LocalValue(_)
         | ScalarNode::LambdaParamRef { .. }
         | ScalarNode::Literal(_)
         | ScalarNode::Constant(_) => {
             return Ok(expr);
         }
-        ScalarNode::BinaryOp {
-            op,
-            left,
-            right,
-            decimal_overflow_policy,
-        } => ScalarNode::BinaryOp {
+        ScalarNode::BooleanConnective { op, left, right } => ScalarNode::BooleanConnective {
             op,
             left: substitute_scalar(arena, left, defs, control)?,
             right: substitute_scalar(arena, right, defs, control)?,
-            decimal_overflow_policy,
-        },
-        ScalarNode::UnaryOp { op, child } => ScalarNode::UnaryOp {
-            op,
-            child: substitute_scalar(arena, child, defs, control)?,
         },
         ScalarNode::FunctionCall {
             name,
@@ -987,38 +987,6 @@ pub(crate) fn substitute_scalar(
             child: substitute_scalar(arena, child, defs, control)?,
             negated,
         },
-        ScalarNode::InList {
-            child,
-            list,
-            negated,
-        } => ScalarNode::InList {
-            child: substitute_scalar(arena, child, defs, control)?,
-            list: list
-                .into_iter()
-                .map(|item| substitute_scalar(arena, item, defs, control))
-                .collect::<Result<Vec<_>, crate::compiler::SqlCompileError>>()?,
-            negated,
-        },
-        ScalarNode::Between {
-            child,
-            low,
-            high,
-            negated,
-        } => ScalarNode::Between {
-            child: substitute_scalar(arena, child, defs, control)?,
-            low: substitute_scalar(arena, low, defs, control)?,
-            high: substitute_scalar(arena, high, defs, control)?,
-            negated,
-        },
-        ScalarNode::Like {
-            child,
-            pattern,
-            negated,
-        } => ScalarNode::Like {
-            child: substitute_scalar(arena, child, defs, control)?,
-            pattern: substitute_scalar(arena, pattern, defs, control)?,
-            negated,
-        },
         ScalarNode::Case {
             ieee_float_equality,
             operand,
@@ -1041,15 +1009,6 @@ pub(crate) fn substitute_scalar(
             else_expr: else_expr
                 .map(|item| substitute_scalar(arena, item, defs, control))
                 .transpose()?,
-        },
-        ScalarNode::IsTruthValue {
-            child,
-            value,
-            negated,
-        } => ScalarNode::IsTruthValue {
-            child: substitute_scalar(arena, child, defs, control)?,
-            value,
-            negated,
         },
         ScalarNode::Nested(inner) => {
             ScalarNode::Nested(substitute_scalar(arena, inner, defs, control)?)
@@ -1104,31 +1063,25 @@ pub(crate) fn substitute_scalar(
 fn scalar_children(node: &ScalarNode) -> Vec<ScalarId> {
     match node {
         ScalarNode::ColumnRef(_)
+        | ScalarNode::LocalValue(_)
         | ScalarNode::LambdaParamRef { .. }
         | ScalarNode::Literal(_)
         | ScalarNode::Constant(_) => {
             vec![]
         }
-        ScalarNode::BinaryOp { left, right, .. } => vec![*left, *right],
-        ScalarNode::UnaryOp { child, .. }
-        | ScalarNode::Cast { child, .. }
+        ScalarNode::BooleanConnective { left, right, .. }
+        | ScalarNode::Let {
+            initializer: left,
+            body: right,
+            ..
+        } => vec![*left, *right],
+        ScalarNode::Cast { child, .. }
         | ScalarNode::IsNull { child, .. }
-        | ScalarNode::Nested(child)
-        | ScalarNode::IsTruthValue { child, .. } => vec![*child],
+        | ScalarNode::Nested(child) => vec![*child],
         ScalarNode::FunctionCall { args, .. } | ScalarNode::AggregateCall { args, .. } => {
             args.clone()
         }
         ScalarNode::LambdaFunction { body, .. } | ScalarNode::Lambda { body, .. } => vec![*body],
-        ScalarNode::InList { child, list, .. } => {
-            let mut out = Vec::with_capacity(1 + list.len());
-            out.push(*child);
-            out.extend(list.iter().copied());
-            out
-        }
-        ScalarNode::Between {
-            child, low, high, ..
-        } => vec![*child, *low, *high],
-        ScalarNode::Like { child, pattern, .. } => vec![*child, *pattern],
         ScalarNode::Case {
             operand,
             when_then,
@@ -1209,15 +1162,12 @@ mod tests {
     }
 
     fn cmp(left: TypedExpr, op: crate::analysis::BinOp, right: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(left),
-                op,
-                right: novarocks_parser::ast::AstBox::new(right),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
-        }
+        crate::common::binary_operator::test_operator(
+            op,
+            left,
+            right,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     /// Simplest `ScanSource` to construct in unit tests. The descriptor logic
@@ -1325,30 +1275,23 @@ mod tests {
             ScalarNode::ColumnRef(ColumnId(2)),
             novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
         );
-        let eq = arena.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::Eq,
-                left: a_ref,
-                right: b_ref,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+        let eq = arena.test_intern_operator(
+            BinOp::Eq,
+            a_ref,
+            b_ref,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
         );
-        let gt = arena.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::Gt,
-                left: a_ref,
-                right: b_ref,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+        let gt = arena.test_intern_operator(
+            BinOp::Gt,
+            a_ref,
+            b_ref,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
         );
         let cond = arena.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::And,
+            ScalarNode::BooleanConnective {
+                op: crate::common::BooleanOp::And,
                 left: eq,
                 right: gt,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
             novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
         );
@@ -1387,14 +1330,11 @@ mod tests {
             ScalarNode::ColumnRef(ColumnId(3)),
             novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
         );
-        let cond = arena.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::Eq,
-                left: c_ref,
-                right: a_ref,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+        let cond = arena.test_intern_operator(
+            BinOp::Eq,
+            c_ref,
+            a_ref,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
         );
 
         let left_columns = HashSet::from([ColumnId(1), ColumnId(2)]);
@@ -1420,14 +1360,11 @@ mod tests {
             ScalarNode::ColumnRef(ColumnId(2)),
             novarocks_type_contract::FunctionValueType::new(DataType::Int64, true),
         );
-        let cond = arena.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::Eq,
-                left: a_ref,
-                right: b_ref,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            novarocks_type_contract::FunctionValueType::new(DataType::Boolean, true),
+        let cond = arena.test_intern_operator(
+            BinOp::Eq,
+            a_ref,
+            b_ref,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
         );
 
         let left_columns = HashSet::from([ColumnId(1), ColumnId(2)]);
@@ -1785,7 +1722,18 @@ mod tests {
                 None,
             )
         };
-        let plan = filter(guard(3), filter(cmp(guard(1), BinOp::And, guard(2)), scan));
+        let plan = filter(
+            guard(3),
+            filter(
+                crate::common::binary_operator::test_operator(
+                    crate::common::BooleanOp::And,
+                    guard(1),
+                    guard(2),
+                    novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                ),
+                scan,
+            ),
+        );
         let control = crate::optimizer::test_optimizer_control();
         let expected = |arena: &mut ScalarArena| {
             (0..=3)

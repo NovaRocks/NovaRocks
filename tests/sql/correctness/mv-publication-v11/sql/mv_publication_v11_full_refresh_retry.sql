@@ -36,7 +36,7 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east', 10);
 -- query 4
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};
-CREATE MATERIALIZED VIEW target_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
+CREATE MATERIALIZED VIEW target_mv AS SELECT k, v FROM fact;
 
 -- query 5
 -- @skip_result_check=true
@@ -89,10 +89,12 @@ SPARK_SCALA
 "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-shell.sh" "$tmp_scala"
 
 -- query 9
--- An unpublished MV with the first slot snapshot still requires a full build.
+-- Publish a real parent before testing fixed-main refusal.
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW refusal_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
-ALTER MATERIALIZED VIEW refusal_mv SET PROPERTIES refresh_paused = false;
+CREATE MATERIALIZED VIEW refusal_mv AS SELECT k, v FROM fact;
+REFRESH MATERIALIZED VIEW refusal_mv;
+INSERT INTO fact VALUES ROW('north', 30);
+SET SESSION "ice_rest".incremental_refresh_enabled = false;
 
 -- query 10
 -- @result_contains=MV_RETRY_LIMIT_SET
@@ -150,7 +152,7 @@ print("MV_OCC_FIXED")
 
 -- query 14
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW repartition_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
+CREATE MATERIALIZED VIEW repartition_mv AS SELECT k, v FROM fact;
 REFRESH MATERIALIZED VIEW repartition_mv;
 
 -- query 15

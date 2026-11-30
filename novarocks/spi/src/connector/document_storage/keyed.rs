@@ -17,8 +17,8 @@
 
 //! Inline document vocabulary. Applications own payloads; providers own storage.
 
+use super::ConnectorDocumentFormat;
 use super::document::invalid;
-use super::{ConnectorDocumentFormat, ConnectorManagedObjectMarker};
 use crate::connector::{
     ConnectorCommittedVersion, ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey,
     ConnectorTableIdentity, ConnectorTableObjectId, DdlPropertyChange,
@@ -502,7 +502,7 @@ pub struct KeyedDocumentView {
     pub versions: BTreeMap<DocumentIdentity, ConnectorDocumentVersion>,
     pub roots: BTreeMap<String, KeyedDocumentRoot>,
     pub current_records: Vec<ConnectorSnapshotRecord>,
-    pub management: Option<ConnectorManagedObjectMarker>,
+    pub retired_mv_management_slot: bool,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeyedSnapshotObservation {

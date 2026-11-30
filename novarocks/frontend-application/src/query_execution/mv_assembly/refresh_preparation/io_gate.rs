@@ -43,10 +43,8 @@ use super::captured_sources::CapturedRefreshSources;
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
 use crate::mv::domain::refresh::pending_fence::PendingFence;
 use crate::mv::domain::staged_create::{
-    AdmittedMvPublication, CurrentProjectionRegistration, CurrentProjectionServices,
-    CurrentRenewal, MvPublicationAdmissionReceiving,
+    AdmittedMvPublication, CurrentProjectionCapture, MvPublicationAdmissionReceiving,
 };
-use novarocks_mv_application::engine_properties::MvRefreshPropertyChanges;
 use novarocks_mv_application::management::ManagementDependencySet;
 use novarocks_mv_application::persistence::keyed_documents::{
     MvKeyedDocumentProjection, MvKeyedObservedCurrentDocuments, StoredKeyedMvProjection,
@@ -64,23 +62,13 @@ use novarocks_spi::connector::read_stack::{
     reason = "The complete request stays in the original Arc-owned gate slot and its single loan, then moves into the existing boxed operation; inline variants avoid another request allocation."
 )]
 enum Request {
-    RefreshGraph {
-        readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
-    },
-    RebuildReadOnly {
+    InstallNamedCurrent {
         source: IcebergMvCorePorts,
-        planning_pin: ConnectorControlPlanningPin,
-        catalog: novarocks_spi::connector::CatalogHandle,
-        target: novarocks_mv_application::product::MvTarget,
-        table: ConnectorTableIdentity,
-        object: novarocks_spi::connector::ConnectorTableObjectId,
+        observed: Box<crate::mv::domain::lake_rebuild::NamedCurrent>,
+        mutation_planning: Option<ConnectorControlPlanningPin>,
         context: ConnectorRequestContext,
     },
     LoadReady {
-        source: IcebergMvCorePorts,
-        target: novarocks_sql::planning::mv::SqlMvTarget,
-    },
-    LoadRenewalBase {
         source: IcebergMvCorePorts,
         target: novarocks_sql::planning::mv::SqlMvTarget,
     },
@@ -101,27 +89,14 @@ enum Request {
         marker: novarocks_mv_application::persistence::codec::Marker,
         context: ConnectorRequestContext,
     },
-    CloseMismatch {
-        source: IcebergMvCorePorts,
-        documents: ConnectorDocumentStorage,
-        request: KeyedDocumentObservationRequest,
-    },
     Admit {
         source: IcebergMvCorePorts,
         planning_pin: ConnectorControlPlanningPin,
         projection: StoredKeyedMvProjection,
         management_dependencies: ManagementDependencySet,
         id: novarocks_spi::connector::LakePublicationId,
-        configuration: Option<MvRefreshPropertyChanges>,
         context: ConnectorRequestContext,
     },
-    InstallCurrent {
-        source: IcebergMvCorePorts,
-        catalog: novarocks_spi::connector::CatalogHandle,
-        renewal: CurrentRenewal,
-        context: ConnectorRequestContext,
-    },
-
     ContentStatistics {
         planning_pin: ConnectorControlPlanningPin,
         request: StatisticsReadRequest,
@@ -151,12 +126,8 @@ enum Request {
     },
 }
 enum Response {
-    RefreshGraph(
-        Result<crate::mv::domain::dependency::refresh::MvRefreshGraphFacts, MvApplicationError>,
-    ),
-    RebuildReadOnly(Result<(), MvApplicationError>),
+    InstallNamedCurrent(Result<StoredKeyedMvProjection, MvApplicationError>),
     LoadReady(Box<Result<Option<LoadedKeyedMvProjection>, MvApplicationError>>),
-    LoadRenewalBase(Box<Result<Option<(LoadedKeyedMvProjection, bool)>, MvApplicationError>>),
     ObserveCurrent(Box<Result<MvKeyedObservedCurrentDocuments, MvApplicationError>>),
     ObserveFull(
         Box<
@@ -166,10 +137,8 @@ enum Response {
             >,
         >,
     ),
-    CloseMismatch(Result<bool, MvApplicationError>),
     WriteBindingMarker(Result<(), MvApplicationError>),
     Admit(Result<(), MvApplicationError>),
-    InstallCurrent(Result<(), MvApplicationError>),
     ContentStatistics(Result<StatisticsEvidence, ConnectorError>),
     MetadataReady,
     ViewMetadataReady,
@@ -287,8 +256,8 @@ pub(crate) struct MvRefreshPreparationIo {
     services: Arc<MvRefreshPreparationServices>,
     original: ConnectorOriginalResultScope,
     admission: Arc<MvPublicationAdmissionReceiving>,
-    registration: Arc<CurrentProjectionRegistration>,
-    marker_registration: OnceLock<Arc<CurrentProjectionRegistration>>,
+    registration: Arc<CurrentProjectionCapture>,
+    marker_registration: OnceLock<Arc<CurrentProjectionCapture>>,
     metadata_result: Mutex<Option<Result<ConnectorTablePreparation, ConnectorError>>>,
     view_result:
         Mutex<Option<Result<novarocks_spi::connector::ConnectorViewPreparation, ConnectorError>>>,
@@ -336,7 +305,7 @@ impl MvRefreshPreparationIo {
             services: Arc::new(services),
             original,
             admission: Arc::new(MvPublicationAdmissionReceiving::new()),
-            registration: Arc::new(CurrentProjectionRegistration::new()),
+            registration: Arc::new(CurrentProjectionCapture::new()),
             marker_registration: OnceLock::new(),
             metadata_result: Mutex::new(None),
             view_result: Mutex::new(None),
@@ -366,19 +335,6 @@ impl MvRefreshPreparationIo {
             self.source_window_control = Some(SourceWindowControl { controls, target });
         }
         Ok(self)
-    }
-
-    pub(crate) async fn refresh_graph(
-        &self,
-        readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
-    ) -> Result<crate::mv::domain::dependency::refresh::MvRefreshGraphFacts, MvApplicationError>
-    {
-        let Response::RefreshGraph(result) =
-            self.exchange(Request::RefreshGraph { readiness }).await
-        else {
-            panic!("original MV gate returned another response to refresh graph");
-        };
-        result
     }
 
     pub(crate) fn retain_pending_fence(
@@ -483,7 +439,6 @@ impl MvRefreshPreparationIo {
             let source_window_control = self.source_window_control.clone();
             let original = self.original.clone();
             let admission = Arc::clone(&self.admission);
-            let registration = Arc::clone(&self.registration);
             let original_gate = Arc::downgrade(self);
             let current_metadata_cpu = Arc::clone(&self.current_metadata_cpu);
             let operation: Operation = Box::pin(async move {
@@ -512,28 +467,51 @@ impl MvRefreshPreparationIo {
                         };
                         Response::ContentStatistics(result)
                     }
-                    Request::RefreshGraph { readiness } => {
-                        let view = readiness.in_requests(Arc::clone(&services.requests));
-                        Response::RefreshGraph(
-                            crate::mv::domain::dependency::refresh::capture_refresh_graph(&view)
-                                .await
-                                .map_err(repository_error),
-                        )
-                    }
-                    Request::RebuildReadOnly {
+                    Request::InstallNamedCurrent {
                         source,
-                        planning_pin,
-                        catalog,
-                        target,
-                        table,
-                        object,
+                        observed,
+                        mutation_planning,
                         context,
                     } => {
-                        let view = source
-                            .readiness()
-                            .in_requests(Arc::clone(&services.requests));
-                        Response::RebuildReadOnly(crate::mv::domain::lake_rebuild::rebuild_one_lake_package_if_missing_verified_original(
-                            &view,&planning_pin,catalog,target,table,object,context).await.map_err(projection_error))
+                        let result = async {
+                            let current = &observed.0;
+                            let mutation = if let Some(planning) = mutation_planning {
+                                let entrance =
+                                    source.management_entrance().map_err(contract_error)?;
+                                let documents = planning
+                                    .derive_document_storage_lease()
+                                    .map_err(provider_error)?;
+                                let request = crate::mv::domain::staged_create::keyed_request(
+                                    &documents,
+                                    current.view.table.clone(),
+                                    current.view.object_id.clone(),
+                                    context.clone(),
+                                );
+                                entrance
+                                    .reconcile_named_publications(current, &documents, request)
+                                    .await
+                                    .map_err(provider_error)?;
+                                Some((entrance, planning.control_runtime_id()))
+                            } else {
+                                None
+                            };
+                            let ready = source
+                                .readiness()
+                                .in_requests(Arc::clone(&services.requests));
+                            let projection = ready
+                                .observe_named_current_and_install(
+                                    crate::mv::domain::lake_rebuild::NamedCurrent(current.clone()),
+                                    context,
+                                )
+                                .await
+                                .map_err(projection_error)?;
+                            if let Some((entrance, runtime_id)) = mutation {
+                                entrance.bind_named_current(current, runtime_id);
+                            }
+                            Ok(projection)
+                        }
+                        .await;
+                        Response::InstallNamedCurrent(result)
                     }
                     Request::LoadReady { source, target } => {
                         let view = source
@@ -541,16 +519,6 @@ impl MvRefreshPreparationIo {
                             .in_requests(Arc::clone(&services.requests));
                         Response::LoadReady(Box::new(
                             view.load_ready(&target).await.map_err(repository_error),
-                        ))
-                    }
-                    Request::LoadRenewalBase { source, target } => {
-                        let view = source
-                            .readiness()
-                            .in_requests(Arc::clone(&services.requests));
-                        Response::LoadRenewalBase(Box::new(
-                            view.load_renewal_base(&target)
-                                .await
-                                .map_err(repository_error),
                         ))
                     }
                     Request::ObserveCurrent {
@@ -600,10 +568,10 @@ impl MvRefreshPreparationIo {
                                 let gate = original_gate
                                     .upgrade()
                                     .expect("original MV gate outlives marker settlement");
-                                let marker_registration =
-                                    Arc::clone(gate.marker_registration.get_or_init(|| {
-                                        Arc::new(CurrentProjectionRegistration::new())
-                                    }));
+                                let marker_registration = Arc::clone(
+                                    gate.marker_registration
+                                        .get_or_init(|| Arc::new(CurrentProjectionCapture::new())),
+                                );
                                 drop(gate);
                                 let readiness = source
                                     .readiness()
@@ -647,29 +615,12 @@ impl MvRefreshPreparationIo {
                         };
                         Response::WriteBindingMarker(result)
                     }
-                    Request::CloseMismatch {
-                        source,
-                        documents,
-                        request,
-                    } => {
-                        let result = match source.management_entrance() {
-                            Ok(entrance) => entrance
-                                .close_on_keyed_current_management_mismatch_async(
-                                    &documents, request,
-                                )
-                                .await
-                                .map_err(document_error),
-                            Err(error) => Err(contract_error(error)),
-                        };
-                        Response::CloseMismatch(result)
-                    }
                     Request::Admit {
                         source,
                         planning_pin,
                         projection,
                         management_dependencies,
                         id,
-                        configuration,
                         context,
                     } => {
                         let result = match source.management_entrance() {
@@ -680,7 +631,6 @@ impl MvRefreshPreparationIo {
                                     &projection,
                                     management_dependencies,
                                     id,
-                                    configuration.as_ref(),
                                     &context,
                                     async {
                                         let _ = services.cancellation.cancelled().await;
@@ -692,34 +642,6 @@ impl MvRefreshPreparationIo {
                             Err(error) => Err(contract_error(error)),
                         };
                         Response::Admit(result)
-                    }
-                    Request::InstallCurrent {
-                        source,
-                        catalog,
-                        renewal,
-                        context,
-                    } => {
-                        let view = source
-                            .readiness()
-                            .in_requests(Arc::clone(&services.requests));
-                        let result = match source.management_entrance() {
-                            Ok(entrance) => crate::mv::domain::staged_create::renew_admitted_current_projection_async_in(
-                                CurrentProjectionServices {
-                                    entrance,
-                                    readiness: &view,
-                                    connector_control: source.connector_control(),
-                                    metadata_cpu: &current_metadata_cpu,
-                                    registration: &registration,
-                                },
-                                catalog,
-                                renewal,
-                                context,
-                            )
-                            .await
-                            .map_err(projection_error),
-                            Err(error) => Err(contract_error(error)),
-                        };
-                        Response::InstallCurrent(result)
                     }
                     Request::CompleteTableObservation {
                         planning_pin,
@@ -963,35 +885,27 @@ impl MvRefreshPreparationIo {
         }
     }
 
-    pub(crate) async fn rebuild_read_only(
+    pub(crate) async fn install_named_current(
         &self,
         source: &IcebergMvCorePorts,
-        planning_pin: ConnectorControlPlanningPin,
-        catalog: novarocks_spi::connector::CatalogHandle,
-        target: novarocks_mv_application::product::MvTarget,
-        table: ConnectorTableIdentity,
-        object: novarocks_spi::connector::ConnectorTableObjectId,
+        observed: MvKeyedObservedCurrentDocuments,
+        mutation_planning: Option<&ConnectorControlPlanningPin>,
         context: ConnectorRequestContext,
-    ) -> Result<(), MvApplicationError> {
-        let Response::RebuildReadOnly(result) = self
-            .exchange(Request::RebuildReadOnly {
+    ) -> Result<StoredKeyedMvProjection, MvApplicationError> {
+        match self
+            .exchange(Request::InstallNamedCurrent {
                 source: source.clone(),
-                planning_pin,
-                catalog,
-                target,
-                table,
-                object,
+                observed: Box::new(crate::mv::domain::lake_rebuild::NamedCurrent(observed)),
+                mutation_planning: mutation_planning.cloned(),
                 context,
             })
             .await
-        else {
-            panic!("MV read-only installation response changed kind")
-        };
-        result
+        {
+            Response::InstallNamedCurrent(result) => result,
+            _ => panic!("named MV Current installation response changed kind"),
+        }
     }
-    pub(crate) fn registration(&self) -> &CurrentProjectionRegistration {
-        &self.registration
-    }
+
     pub(crate) async fn load_ready(
         &self,
         source: &IcebergMvCorePorts,
@@ -1008,23 +922,6 @@ impl MvRefreshPreparationIo {
         };
         *result
     }
-    pub(crate) async fn load_renewal_base(
-        &self,
-        source: &IcebergMvCorePorts,
-        target: novarocks_sql::planning::mv::SqlMvTarget,
-    ) -> Result<Option<(LoadedKeyedMvProjection, bool)>, MvApplicationError> {
-        let Response::LoadRenewalBase(result) = self
-            .exchange(Request::LoadRenewalBase {
-                source: source.clone(),
-                target,
-            })
-            .await
-        else {
-            panic!("MV Current renewal base response changed kind")
-        };
-        *result
-    }
-
     pub(crate) async fn definition(
         &self,
         source: &IcebergMvCorePorts,
@@ -1087,24 +984,6 @@ impl MvRefreshPreparationIo {
             )
             .map_err(document_error)
     }
-    pub(crate) async fn close_mismatch(
-        &self,
-        source: &IcebergMvCorePorts,
-        documents: &ConnectorDocumentStorage,
-        request: KeyedDocumentObservationRequest,
-    ) -> Result<bool, MvApplicationError> {
-        let Response::CloseMismatch(result) = self
-            .exchange(Request::CloseMismatch {
-                source: source.clone(),
-                documents: documents.clone(),
-                request,
-            })
-            .await
-        else {
-            panic!("MV management response changed kind")
-        };
-        result
-    }
     pub(crate) async fn admit(
         &self,
         source: &IcebergMvCorePorts,
@@ -1112,7 +991,6 @@ impl MvRefreshPreparationIo {
         projection: &StoredKeyedMvProjection,
         recovery_management_dependencies: Option<ManagementDependencySet>,
         id: novarocks_spi::connector::LakePublicationId,
-        configuration: Option<&MvRefreshPropertyChanges>,
         context: &ConnectorRequestContext,
     ) -> Result<AdmittedMvPublication, MvApplicationError> {
         let Response::Admit(result) = self
@@ -1126,7 +1004,6 @@ impl MvRefreshPreparationIo {
                         .management_dependencies(planning_pin.control_runtime_id())
                 }),
                 id,
-                configuration: configuration.cloned(),
                 context: context.clone(),
             })
             .await
@@ -1138,27 +1015,6 @@ impl MvRefreshPreparationIo {
         self.admission.take_admitted_in(&mut result)?;
         Ok(result.expect("successful MV admission installs the original planning_pin"))
     }
-    pub(crate) async fn install_current(
-        &self,
-        source: &IcebergMvCorePorts,
-        catalog: novarocks_spi::connector::CatalogHandle,
-        renewal: CurrentRenewal,
-        context: ConnectorRequestContext,
-    ) -> Result<(), MvApplicationError> {
-        let Response::InstallCurrent(result) = self
-            .exchange(Request::InstallCurrent {
-                source: source.clone(),
-                catalog,
-                renewal,
-                context,
-            })
-            .await
-        else {
-            panic!("MV Current installation response changed kind")
-        };
-        result
-    }
-
     pub(crate) fn has_request(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         matches!(
@@ -1462,7 +1318,7 @@ fn projection_error(
     }
     result
 }
-fn document_error(
+pub(crate) fn document_error(
     error: novarocks_mv_application::persistence::documents::MvDocumentError,
 ) -> MvApplicationError {
     query_error(crate::mv::domain::readiness::document_application_error(
@@ -1589,7 +1445,7 @@ impl MvRefreshPreparationIo {
         drop(retained);
         for registration in self.current_registrations() {
             let _ = registration.poll_progress(cx);
-            if registration.poll_registration_closed(cx).is_pending() {
+            if registration.poll_capture_closed(cx).is_pending() {
                 return Poll::Pending;
             }
             if let Some(health) = registration.local_health_failure() {
@@ -1601,7 +1457,7 @@ impl MvRefreshPreparationIo {
         Poll::Ready(Ok(()))
     }
 
-    fn current_registrations(&self) -> impl Iterator<Item = &CurrentProjectionRegistration> {
+    fn current_registrations(&self) -> impl Iterator<Item = &CurrentProjectionCapture> {
         std::iter::once(self.registration.as_ref())
             .chain(self.marker_registration.get().map(Arc::as_ref))
     }

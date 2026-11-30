@@ -50,7 +50,6 @@ pub(crate) fn expression_can_share_evaluation(
     // new catalog selection remains conservative until optimizer admission.
     let query = super::scalar_effects::ScalarEffectQuery {
         functions: None,
-        allow_throw_exception: true,
         control,
     };
     Ok(query.typed(expr)?.can_share())
@@ -104,6 +103,23 @@ fn typed_expr_semantically_eq_with(
                 slot_id: right_slot,
             },
         ) => left_slot == right_slot && left_name.eq_ignore_ascii_case(right_name),
+        (ExprKind::LocalValue(left), ExprKind::LocalValue(right)) => left == right,
+        (
+            ExprKind::Let {
+                binding: a,
+                initializer: left_init,
+                body: left_body,
+            },
+            ExprKind::Let {
+                binding: b,
+                initializer: right_init,
+                body: right_body,
+            },
+        ) => {
+            a == b
+                && typed_expr_semantically_eq_with(left_init, right_init, work)?
+                && typed_expr_semantically_eq_with(left_body, right_body, work)?
+        }
         (ExprKind::Literal(left), ExprKind::Literal(right)) => left == right,
         (ExprKind::Constant(left_value), ExprKind::Constant(right_value)) => {
             for (declared, source) in [
@@ -123,34 +139,21 @@ fn typed_expr_semantically_eq_with(
             left_value.equals_observed(right_value, CompilePhase::LowerProgram, work.control())?
         }
         (
-            ExprKind::BinaryOp {
+            ExprKind::BooleanConnective {
                 left: left_left,
                 op: left_op,
                 right: left_right,
-                decimal_overflow_policy: left_policy,
             },
-            ExprKind::BinaryOp {
+            ExprKind::BooleanConnective {
                 left: right_left,
                 op: right_op,
                 right: right_right,
-                decimal_overflow_policy: right_policy,
             },
         ) => {
-            left_policy == right_policy
-                && left_op == right_op
+            left_op == right_op
                 && typed_expr_semantically_eq_with(left_left, right_left, work)?
                 && typed_expr_semantically_eq_with(left_right, right_right, work)?
         }
-        (
-            ExprKind::UnaryOp {
-                op: left_op,
-                expr: left_expr,
-            },
-            ExprKind::UnaryOp {
-                op: right_op,
-                expr: right_expr,
-            },
-        ) => left_op == right_op && typed_expr_semantically_eq_with(left_expr, right_expr, work)?,
         (
             ExprKind::FunctionCall {
                 name: left_name,
@@ -259,57 +262,6 @@ fn typed_expr_semantically_eq_with(
                 && typed_expr_semantically_eq_with(left_expr, right_expr, work)?
         }
         (
-            ExprKind::InList {
-                expr: left_expr,
-                list: left_list,
-                negated: left_negated,
-            },
-            ExprKind::InList {
-                expr: right_expr,
-                list: right_list,
-                negated: right_negated,
-            },
-        ) => {
-            left_negated == right_negated
-                && typed_expr_semantically_eq_with(left_expr, right_expr, work)?
-                && typed_expr_slices_semantically_eq_with(left_list, right_list, work)?
-        }
-        (
-            ExprKind::Between {
-                expr: left_expr,
-                low: left_low,
-                high: left_high,
-                negated: left_negated,
-            },
-            ExprKind::Between {
-                expr: right_expr,
-                low: right_low,
-                high: right_high,
-                negated: right_negated,
-            },
-        ) => {
-            left_negated == right_negated
-                && typed_expr_semantically_eq_with(left_expr, right_expr, work)?
-                && typed_expr_semantically_eq_with(left_low, right_low, work)?
-                && typed_expr_semantically_eq_with(left_high, right_high, work)?
-        }
-        (
-            ExprKind::Like {
-                expr: left_expr,
-                pattern: left_pattern,
-                negated: left_negated,
-            },
-            ExprKind::Like {
-                expr: right_expr,
-                pattern: right_pattern,
-                negated: right_negated,
-            },
-        ) => {
-            left_negated == right_negated
-                && typed_expr_semantically_eq_with(left_expr, right_expr, work)?
-                && typed_expr_semantically_eq_with(left_pattern, right_pattern, work)?
-        }
-        (
             ExprKind::Case {
                 ieee_float_equality: left_ieee,
                 operand: left_operand,
@@ -345,22 +297,6 @@ fn typed_expr_semantically_eq_with(
                     right_else.as_deref(),
                     work,
                 )?
-        }
-        (
-            ExprKind::IsTruthValue {
-                expr: left_expr,
-                value: left_value,
-                negated: left_negated,
-            },
-            ExprKind::IsTruthValue {
-                expr: right_expr,
-                value: right_value,
-                negated: right_negated,
-            },
-        ) => {
-            left_value == right_value
-                && left_negated == right_negated
-                && typed_expr_semantically_eq_with(left_expr, right_expr, work)?
         }
         (ExprKind::Nested(left), ExprKind::Nested(right)) => {
             typed_expr_semantically_eq_with(left, right, work)?

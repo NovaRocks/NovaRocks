@@ -438,7 +438,7 @@ fn packages_with_content(
         .add_root(
             root,
             source_type,
-            ExprKind::Value(source_value),
+            ExprKind::input(source_value),
             RootScope::Port(0),
         )
         .unwrap();

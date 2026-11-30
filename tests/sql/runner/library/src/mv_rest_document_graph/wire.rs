@@ -1069,22 +1069,6 @@ pub(super) fn assert_decimal_mapping(
     Ok(())
 }
 
-pub(super) fn management(raw: &[u8]) -> Result<[String; 3]> {
-    let mut c = Cursor::new(raw);
-    let mut result = Vec::new();
-    for _ in 0..3 {
-        let n = u32::from_be_bytes(c.take(4)?.try_into()?) as usize;
-        let value = std::str::from_utf8(c.take(n)?)?;
-        ensure!(
-            !value.is_empty() && value.is_ascii(),
-            "invalid management string"
-        );
-        result.push(value.to_string());
-    }
-    c.done()?;
-    ensure!(result[0] == "materialized-view", "wrong managed kind");
-    Ok(result.try_into().expect("three management fields"))
-}
 #[derive(Debug)]
 pub(super) struct Publication {
     pub id: [u8; 16],

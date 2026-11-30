@@ -465,8 +465,6 @@ mod dml;
 
 mod current;
 
-mod inventory_store;
-
 #[tokio::test]
 async fn actual_root_deadline_does_not_release_a_held_snapshot_listing() {
     for class in [ResultWindowClass::Client, ResultWindowClass::Local] {

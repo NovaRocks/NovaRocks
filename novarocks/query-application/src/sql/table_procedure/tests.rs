@@ -33,6 +33,43 @@ impl DdlPropertyConstantPort for UnreachedEvaluation {
         panic!("argument shape must be refused before evaluating its value")
     }
 }
+
+#[test]
+fn rebuild_binds_only_for_iceberg_materialized_views_without_arguments() {
+    use novarocks_parser::ast::TrinoStatement;
+    use novarocks_parser::parser::parse_statement;
+
+    let provider = ConnectorProviderId::parse("iceberg").unwrap();
+    let control = SqlCompileControl::unbounded();
+    let bind = |sql: &str| {
+        let TrinoStatement::MaterializedViewExecute(statement) = parse_statement(sql).unwrap()
+        else {
+            panic!("MV procedure syntax");
+        };
+        bind_materialized_view_execute(sql, &statement, &provider, "ice", &control)
+    };
+    let TrinoStatement::TableExecute(table) =
+        parse_statement("ALTER TABLE ice.db.t EXECUTE rebuild").unwrap()
+    else {
+        panic!("table procedure syntax");
+    };
+    assert!(declared_table_procedure_kind(&table.procedure_name).is_none());
+    assert_eq!(
+        bind("ALTER MATERIALIZED VIEW ice.db.mv EXECUTE rebuild").unwrap(),
+        TableProcedureKind::Rebuild
+    );
+    assert!(bind("ALTER MATERIALIZED VIEW ice.db.mv EXECUTE rebuild(1)").is_err());
+    assert!(bind("ALTER MATERIALIZED VIEW ice.db.mv EXECUTE rebuild WHERE x > 1").is_err());
+    assert_eq!(
+        bind("ALTER MATERIALIZED VIEW ice.db.mv EXECUTE optimize")
+            .unwrap_err()
+            .user_error()
+            .unwrap()
+            .code(),
+        NOT_FOUND.code
+    );
+}
+
 #[test]
 fn table_procedure_argument_shape_preserves_pin_error_identities() {
     let provider = ConnectorProviderId::parse("iceberg").unwrap();

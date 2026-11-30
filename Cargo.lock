@@ -3269,6 +3269,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-config-value"
+version = "0.1.0"
+
+[[package]]
 name = "novarocks-connector-contract"
 version = "0.1.0"
 dependencies = [
@@ -3603,7 +3607,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-stream",
- "toml",
  "tonic",
  "tower 0.5.2",
  "tracing",
@@ -3796,10 +3799,8 @@ dependencies = [
  "novarocks-state-store-api",
  "novarocks-state-store-runtime",
  "novarocks-state-store-testkit",
- "novarocks-table-maintenance",
  "novarocks-type-contract",
  "novarocks-types",
- "novarocks-user-error",
  "prost 0.13.5",
  "prost-build",
  "protoc-bin-vendored",
@@ -3808,7 +3809,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tokio",
- "tracing",
  "uuid",
 ]
 
@@ -4075,6 +4075,7 @@ dependencies = [
  "libc",
  "novarocks-attempt-protocol",
  "novarocks-catalog-application",
+ "novarocks-config-value",
  "novarocks-connector-contract",
  "novarocks-connector-iceberg",
  "novarocks-connector-iceberg-functions",
@@ -4129,6 +4130,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "futures",
+ "novarocks-config-value",
  "novarocks-connector-contract",
  "novarocks-control-runtime",
  "novarocks-failure-contract",
@@ -4362,7 +4364,6 @@ dependencies = [
  "novarocks-plan-codec",
  "novarocks-proto-codec",
  "novarocks-proto-models",
- "novarocks-query-application",
  "novarocks-result-contract",
  "novarocks-secret",
  "novarocks-spi",

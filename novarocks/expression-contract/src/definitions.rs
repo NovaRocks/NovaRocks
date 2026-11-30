@@ -19,7 +19,7 @@ use crate::{ExprId, ValueId, ValueType};
 use arrow_schema::DataType;
 use novarocks_type_contract::{
     FunctionArgumentEvaluation, FunctionArgumentTypes, FunctionFailureBehavior, FunctionId,
-    FunctionKind, FunctionOverloadId, FunctionVolatility, SemanticParameterRef,
+    FunctionKind, FunctionOverloadId, FunctionVolatility,
 };
 use std::fmt;
 
@@ -105,80 +105,23 @@ impl BoundFunction {
     }
 }
 
+/// A checked value address. Local bindings identify their Let definition in
+/// this unit and never enter a physical input port's namespace.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum UnaryOperator {
-    Not,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BinaryOperator {
-    Add,
-    Subtract,
-    Multiply,
-    Divide,
-    Modulo,
-    Eq,
-    EqForNull,
-    NotEq,
-    Lt,
-    LtEq,
-    Gt,
-    GtEq,
-}
-
-impl BinaryOperator {
-    /// Borrow the original neutral arithmetic identity. This mapping does not
-    /// authorize a type profile or supply primitive effects.
-    pub const fn arithmetic_operator(self) -> Option<novarocks_type_contract::ArithmeticOperator> {
-        use novarocks_type_contract::ArithmeticOperator as A;
-        Some(match self {
-            Self::Add => A::Add,
-            Self::Subtract => A::Subtract,
-            Self::Multiply => A::Multiply,
-            Self::Divide => A::Divide,
-            Self::Modulo => A::Modulo,
-            _ => return None,
-        })
-    }
-
-    /// Borrow the original ordinary comparison identity. NULL-safe equality
-    /// has its own owner and deliberately supplies no ordinary operator here.
-    pub const fn comparison_operator(self) -> Option<novarocks_type_contract::ComparisonOperator> {
-        use novarocks_type_contract::ComparisonOperator as C;
-        Some(match self {
-            Self::Eq => C::Eq,
-            Self::NotEq => C::Ne,
-            Self::Lt => C::Lt,
-            Self::LtEq => C::Le,
-            Self::Gt => C::Gt,
-            Self::GtEq => C::Ge,
-            _ => return None,
-        })
-    }
+pub enum ValueAddress {
+    Input(ValueId),
+    Local(ExprId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExprKind {
-    Value(ValueId),
+    Value(ValueAddress),
     LambdaParameter {
         lambda: ExprId,
         ordinal: u32,
     },
     /// Exact address in the sole immutable plan/package checked pool table.
     Constant(crate::ConstantReference),
-    Unary {
-        op: UnaryOperator,
-        expr: ExprId,
-    },
-    Binary {
-        left: ExprId,
-        op: BinaryOperator,
-        right: ExprId,
-        decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
-        /// Required for arithmetic; absent for comparisons and bitwise operators.
-        /// The value is supplied by the plan's immutable parameter table.
-        allow_throw_exception: Option<SemanticParameterRef>,
-    },
     /// SQL `AND` over an ordered argument list.
     ///
     /// Boolean connectives are n-ary rather than binary so that the number of
@@ -187,13 +130,17 @@ pub enum ExprKind {
     /// and the depth bound exists to stop pathological nesting rather than to
     /// cap how many conditions a user may write.
     ///
-    /// The list preserves source occurrences. A pure Boolean region may be
-    /// scheduled using exact effect facts and buffer row data errors. Value
-    /// demand is decided by FALSE; TruthOnly demand is decided by FALSE or
-    /// NULL. Observable state/effects and strong conditional domains constrain
-    /// movement independently of Boolean associativity.
+    /// The list preserves source occurrences. A demanded row error ends
+    /// evaluation for that row. Value demand is decided by FALSE; TruthOnly
+    /// demand is decided by FALSE or NULL. Reordering requires proof that it
+    /// preserves row demand, failures and observable effects.
     Conjunction {
         args: Box<[ExprId]>,
+    },
+    /// Evaluate `value` once and expose it only while evaluating `body`.
+    Let {
+        value: ExprId,
+        body: ExprId,
     },
     /// SQL `OR` over an ordered argument list. Mirrors [`ExprKind::Conjunction`],
     /// stopping at the first `true`.
@@ -217,37 +164,28 @@ pub enum ExprKind {
         expr: ExprId,
         negated: bool,
     },
-    InList {
-        expr: ExprId,
-        list: Box<[ExprId]>,
-        negated: bool,
-    },
-    Between {
-        expr: ExprId,
-        low: ExprId,
-        high: ExprId,
-        negated: bool,
-    },
-    Like {
-        expr: ExprId,
-        pattern: ExprId,
-        negated: bool,
-    },
     Case {
-        /// Use ordinary IEEE equality for the original floating comparison domain.
+        /// A subject matches its typed labels by ordinary equality. Float32
+        /// and Float64 use the IEEE equality of the selected comparison.
         ieee_float_equality: bool,
         operand: Option<ExprId>,
         when_then: Box<[(ExprId, ExprId)]>,
         else_expr: Option<ExprId>,
     },
-    IsTruthValue {
-        expr: ExprId,
-        value: bool,
-        negated: bool,
-    },
 }
 
 impl ExprKind {
+    pub const fn input(value: ValueId) -> Self {
+        Self::Value(ValueAddress::Input(value))
+    }
+
+    pub const fn input_value(&self) -> Option<ValueId> {
+        match self {
+            Self::Value(ValueAddress::Input(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
     /// Intrinsic invocation topology from the original definition vocabulary.
     /// Function calls deliberately return None: their exact installed owner
     /// supplies control, independently of legacy binding metadata. This proves
@@ -262,6 +200,7 @@ impl ExprKind {
         use novarocks_type_contract::ControlShape;
         Ok(match self {
             ExprKind::Conjunction { .. } => Some(ControlShape::Conjunction),
+            ExprKind::Let { .. } => Some(ControlShape::Let),
             ExprKind::Disjunction { .. } => Some(ControlShape::Disjunction),
             ExprKind::Case {
                 operand,
@@ -275,61 +214,22 @@ impl ExprKind {
                 })?,
                 has_else: else_expr.is_some(),
             }),
-            ExprKind::Between { negated, .. } => Some(ControlShape::Between { negated: *negated }),
-            ExprKind::InList { negated, .. } => {
-                Some(ControlShape::Membership { negated: *negated })
-            }
             ExprKind::Lambda { .. } => Some(ControlShape::LambdaBody),
             ExprKind::FunctionCall { .. } => None,
             ExprKind::Value(_)
             | ExprKind::LambdaParameter { .. }
             | ExprKind::Constant(_)
-            | ExprKind::Unary { .. }
-            | ExprKind::Binary { .. }
             | ExprKind::Cast { .. }
-            | ExprKind::IsNull { .. }
-            | ExprKind::Like { .. }
-            | ExprKind::IsTruthValue { .. } => Some(ControlShape::Eager),
+            | ExprKind::IsNull { .. } => Some(ControlShape::Eager),
         })
     }
 
-    /// Original ordered evaluation occurrences. A definition edge is not a
-    /// memoized invocation: BETWEEN reads its operand in both comparisons.
+    /// Original ordered evaluation occurrences.
     pub fn invocation_references_observed<E>(
         &self,
-        mut visit: impl FnMut(ExprId) -> Result<(), E>,
+        visit: impl FnMut(ExprId) -> Result<(), E>,
     ) -> Result<(), E> {
-        if let Self::Between {
-            expr,
-            low,
-            high,
-            negated,
-        } = self
-        {
-            for role in novarocks_type_contract::NativeBetweenPlan::new(*negated).sources() {
-                visit(match role {
-                    novarocks_type_contract::BetweenSourceRole::Operand => *expr,
-                    novarocks_type_contract::BetweenSourceRole::Lower => *low,
-                    novarocks_type_contract::BetweenSourceRole::Upper => *high,
-                })?;
-            }
-            Ok(())
-        } else {
-            self.expression_references_observed(visit)
-        }
-    }
-
-    /// Actual primitive parameter consumers, independent of function-call
-    /// occurrence environments and legacy binding migration fields.
-    pub fn intrinsic_parameter_references(&self) -> impl Iterator<Item = &SemanticParameterRef> {
-        match self {
-            Self::Binary {
-                allow_throw_exception,
-                ..
-            } => allow_throw_exception.as_ref(),
-            _ => None,
-        }
-        .into_iter()
+        self.expression_references_observed(visit)
     }
 
     /// Visit actual ordered children without copying the DAG edge table.
@@ -341,13 +241,11 @@ impl ExprKind {
     ) -> Result<(), E> {
         match self {
             Self::Value(_) | Self::LambdaParameter { .. } | Self::Constant(_) => {}
-            Self::Unary { expr, .. }
-            | Self::Cast { expr, .. }
-            | Self::IsNull { expr, .. }
-            | Self::IsTruthValue { expr, .. } => visit(*expr)?,
-            Self::Binary { left, right, .. } => {
-                visit(*left)?;
-                visit(*right)?;
+            Self::Cast { expr, .. } | Self::IsNull { expr, .. } => visit(*expr)?,
+
+            Self::Let { value, body } => {
+                visit(*value)?;
+                visit(*body)?;
             }
             Self::Conjunction { args }
             | Self::Disjunction { args }
@@ -357,23 +255,6 @@ impl ExprKind {
                 }
             }
             Self::Lambda { body, .. } => visit(*body)?,
-            Self::InList { expr, list, .. } => {
-                visit(*expr)?;
-                for id in list {
-                    visit(*id)?;
-                }
-            }
-            Self::Between {
-                expr, low, high, ..
-            } => {
-                visit(*expr)?;
-                visit(*low)?;
-                visit(*high)?;
-            }
-            Self::Like { expr, pattern, .. } => {
-                visit(*expr)?;
-                visit(*pattern)?;
-            }
             Self::Case {
                 operand,
                 when_then,

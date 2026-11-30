@@ -25,7 +25,7 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east', 10);
 -- query 5
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};
-CREATE MATERIALIZED VIEW cleanup_mv WITH (partitioning = ARRAY['bucket(k, 4)'], refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
+CREATE MATERIALIZED VIEW cleanup_mv WITH (partitioning = ARRAY['bucket(k, 4)']) AS SELECT k, v FROM fact;
 REFRESH MATERIALIZED VIEW cleanup_mv;
 INSERT INTO fact VALUES ROW('west', 20);
 -- Populate a fixed three-publication FULL history for the expiry exercise.
@@ -93,7 +93,8 @@ SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_
 
 -- query 8
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.cleanup_mv,publications=2,slot-changes=0,table-commits=5
+-- @expect_update_count=0
+-- @mv_rest_document_graph=ns_${uuid0}.cleanup_mv,publications=1,slot-changes=0,table-commits=4
 REFRESH MATERIALIZED VIEW cleanup_mv;
 
 -- query 9
@@ -103,7 +104,7 @@ SELECT k, v FROM cleanup_mv ORDER BY k;
 -- The second MV will have no current P after an external data rewrite. The action
 -- must replace at least one file and advance main.
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW rewrite_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
+CREATE MATERIALIZED VIEW rewrite_mv AS SELECT k, v FROM fact;
 REFRESH MATERIALIZED VIEW rewrite_mv;
 INSERT INTO fact VALUES ROW('north', 30);
 SET SESSION "ice_rest".incremental_refresh_enabled = false;

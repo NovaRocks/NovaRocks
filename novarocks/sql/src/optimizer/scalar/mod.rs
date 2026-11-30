@@ -35,7 +35,7 @@ use std::hash::{Hash, Hasher};
 use arrow::datatypes::DataType;
 
 use crate::column_id::ColumnId;
-use crate::common::{BinOp, LambdaParam, LiteralValue, UnOp, WindowFrame};
+use crate::common::{LambdaParam, LiteralValue, WindowFrame};
 use crate::functions::FunctionVolatility;
 use novarocks_type_contract::FunctionValueType;
 
@@ -90,6 +90,13 @@ pub(crate) struct SortKey {
 #[derive(Clone, Debug)]
 pub(crate) enum ScalarNode {
     ColumnRef(ColumnId),
+    Let {
+        binding: crate::analysis::LocalBindingId,
+        initializer: ScalarId,
+        body: ScalarId,
+    },
+    LocalValue(crate::analysis::LocalBindingId),
+
     LambdaParamRef {
         name: String,
         slot_id: i32,
@@ -97,15 +104,10 @@ pub(crate) enum ScalarNode {
     Literal(HashableLiteral),
     /// A materialized value retains its checked owner; syntax is never rebuilt.
     Constant(novarocks_functions::ConstantValue),
-    BinaryOp {
-        op: BinOp,
+    BooleanConnective {
+        op: crate::common::BooleanOp,
         left: ScalarId,
         right: ScalarId,
-        decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
-    },
-    UnaryOp {
-        op: UnOp,
-        child: ScalarId,
     },
     FunctionCall {
         name: String,
@@ -139,32 +141,11 @@ pub(crate) enum ScalarNode {
         child: ScalarId,
         negated: bool,
     },
-    InList {
-        child: ScalarId,
-        list: Vec<ScalarId>,
-        negated: bool,
-    },
-    Between {
-        child: ScalarId,
-        low: ScalarId,
-        high: ScalarId,
-        negated: bool,
-    },
-    Like {
-        child: ScalarId,
-        pattern: ScalarId,
-        negated: bool,
-    },
     Case {
         ieee_float_equality: bool,
         operand: Option<ScalarId>,
         when_then: Vec<(ScalarId, ScalarId)>,
         else_expr: Option<ScalarId>,
-    },
-    IsTruthValue {
-        child: ScalarId,
-        value: bool,
-        negated: bool,
     },
     Nested(ScalarId),
     WindowCall {
@@ -255,7 +236,6 @@ impl ScalarArena {
             arena
                 .bind_effect_environment(
                     crate::functions::test_function_catalog_snapshot(),
-                    true,
                     crate::optimizer::test_optimizer_control(),
                 )
                 .expect("test scalar effect environment");
@@ -299,19 +279,37 @@ impl ScalarArena {
             .expect("explicit test scalar interning control")
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_intern_operator(
+        &mut self,
+        op: impl Into<crate::common::binary_operator::TestOperator>,
+        left: ScalarId,
+        right: ScalarId,
+        policy: novarocks_type_contract::DecimalOverflowPolicy,
+    ) -> ScalarId {
+        use crate::planner::optimizer_bridge::scalar::{intern_typed, materialize};
+
+        let left = materialize(self, left);
+        let right = materialize(self, right);
+        let expression = crate::common::binary_operator::test_operator(op, left, right, policy);
+        intern_typed(
+            self,
+            &expression,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap()
+    }
+
     /// Canonicalize only directly read values. Composed operands retain their
     /// original evaluation order: Boolean algebra alone does not prove that
     /// swapping required-error or conditional work is valid. The leaf proof
     /// is constant work and does not rescan an ever-growing expression tree.
     fn normalize(&self, node: ScalarNode) -> ScalarNode {
-        if let ScalarNode::BinaryOp {
-            op,
-            left,
-            right,
-            decimal_overflow_policy,
-        } = node
-        {
-            let commutative = matches!(op, BinOp::And | BinOp::Or | BinOp::Eq);
+        if let ScalarNode::BooleanConnective { op, left, right } = node {
+            let commutative = matches!(
+                op,
+                crate::common::BooleanOp::And | crate::common::BooleanOp::Or
+            );
             let direct_value = |id: ScalarId| {
                 self.nodes.get(id.0 as usize).is_some_and(|node| {
                     matches!(
@@ -321,19 +319,13 @@ impl ScalarArena {
                 })
             };
             if commutative && left.0 > right.0 && direct_value(left) && direct_value(right) {
-                return ScalarNode::BinaryOp {
+                return ScalarNode::BooleanConnective {
                     op,
                     left: right,
                     right: left,
-                    decimal_overflow_policy,
                 };
             }
-            return ScalarNode::BinaryOp {
-                op,
-                left,
-                right,
-                decimal_overflow_policy,
-            };
+            return ScalarNode::BooleanConnective { op, left, right };
         }
         node
     }
@@ -484,6 +476,29 @@ pub(in crate::optimizer) fn resolve_function_binding(
             )
         })
         .map_err(crate::compiler::SqlCompileError::from)
+}
+
+pub(crate) fn intern_scalar_operator(
+    catalog: &dyn crate::compiler::SqlFunctionCatalog,
+    arena: &mut ScalarArena,
+    operator: novarocks_type_contract::OperatorFunction,
+    operands: [ScalarId; 2],
+    policy: novarocks_type_contract::DecimalOverflowPolicy,
+    control: &dyn novarocks_type_contract::PureCompileControl,
+) -> Result<ScalarId, crate::compiler::SqlCompileError> {
+    use crate::planner::optimizer_bridge::scalar::{intern_typed, materialize};
+
+    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
+    let operands = operands.map(|operand| materialize(arena, operand));
+    let operator = crate::analyzer::type_optimizer_operator(
+        catalog,
+        operator,
+        operands,
+        policy,
+        arena.constant_policy(),
+        control,
+    )?;
+    intern_typed(arena, &operator, control)
 }
 
 pub(crate) fn function_argument(
@@ -772,23 +787,17 @@ mod tests {
             ScalarNode::Literal(HashableLiteral(LiteralValue::Int(7))),
             FunctionValueType::new(int(), false),
         );
-        let add1 = a.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::Add,
-                left: c,
-                right: lit,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            FunctionValueType::new(int(), false),
+        let add1 = a.test_intern_operator(
+            BinOp::Add,
+            c,
+            lit,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
         );
-        let add2 = a.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::Add,
-                left: c,
-                right: lit,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            FunctionValueType::new(int(), false),
+        let add2 = a.test_intern_operator(
+            BinOp::Add,
+            c,
+            lit,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
         );
         assert_eq!(
             add1, add2,
@@ -859,42 +868,34 @@ mod tests {
         );
         let b = DataType::Boolean;
         let xy = a.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::And,
+            ScalarNode::BooleanConnective {
+                op: crate::common::BooleanOp::And,
                 left: x,
                 right: y,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
             FunctionValueType::new(b.clone(), false),
         );
         let yx = a.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::And,
+            ScalarNode::BooleanConnective {
+                op: crate::common::BooleanOp::And,
                 left: y,
                 right: x,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             },
             FunctionValueType::new(b.clone(), false),
         );
         assert_eq!(xy, yx, "AND must be commutative-normalized to one id");
 
-        let sub_xy = a.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::Sub,
-                left: x,
-                right: y,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            FunctionValueType::new(int(), false),
+        let sub_xy = a.test_intern_operator(
+            BinOp::Sub,
+            x,
+            y,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
         );
-        let sub_yx = a.intern(
-            ScalarNode::BinaryOp {
-                op: BinOp::Sub,
-                left: y,
-                right: x,
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            FunctionValueType::new(int(), false),
+        let sub_yx = a.test_intern_operator(
+            BinOp::Sub,
+            y,
+            x,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
         );
         assert_ne!(sub_xy, sub_yx, "Sub must NOT be normalized");
     }
@@ -904,8 +905,8 @@ mod tests {
 mod bridge_tests {
     use super::*;
     use crate::analysis::{
-        BinOp, ExprKind, LambdaParam, LiteralValue, ProjectItem, SortItem, TypedExpr, UnOp,
-        WindowBound, WindowFrame, WindowFrameType,
+        BinOp, ExprKind, LambdaParam, LiteralValue, ProjectItem, SortItem, TypedExpr, WindowBound,
+        WindowFrame, WindowFrameType,
     };
     use crate::column_id::ColumnId;
     use crate::planner::optimizer_bridge::scalar::{
@@ -939,15 +940,12 @@ mod bridge_tests {
     }
 
     fn eq(l: TypedExpr, r: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::BinaryOp {
-                left: novarocks_parser::ast::AstBox::new(l),
-                op: BinOp::Eq,
-                right: novarocks_parser::ast::AstBox::new(r),
-                decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Boolean, false),
-        }
+        crate::common::binary_operator::test_operator(
+            BinOp::Eq,
+            l,
+            r,
+            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+        )
     }
 
     fn typed(kind: ExprKind, data_type: DataType, nullable: bool) -> TypedExpr {
@@ -1442,17 +1440,14 @@ mod bridge_tests {
         let lambda_function = typed(
             ExprKind::LambdaFunction {
                 params: vec![lambda_param],
-                body: novarocks_parser::ast::AstBox::new(typed(
-                    ExprKind::BinaryOp {
-                        left: novarocks_parser::ast::AstBox::new(lambda_param_ref.clone()),
-                        op: BinOp::Add,
-                        right: novarocks_parser::ast::AstBox::new(lit_int(1)),
-                        decimal_overflow_policy:
-                            novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
-                    },
-                    DataType::Int64,
-                    false,
-                )),
+                body: novarocks_parser::ast::AstBox::new(
+                    crate::common::binary_operator::test_operator(
+                        BinOp::Add,
+                        lambda_param_ref.clone(),
+                        lit_int(1),
+                        novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
+                    ),
+                ),
             },
             DataType::Int64,
             false,
@@ -1460,21 +1455,19 @@ mod bridge_tests {
         let lambda = typed(
             ExprKind::Lambda {
                 params: vec!["y".to_string()],
-                body: novarocks_parser::ast::AstBox::new(typed(
-                    ExprKind::UnaryOp {
-                        op: UnOp::Not,
-                        expr: novarocks_parser::ast::AstBox::new(typed(
+                body: novarocks_parser::ast::AstBox::new(
+                    crate::common::binary_operator::test_predicate(
+                        novarocks_type_contract::OperatorFunction::BooleanNot,
+                        vec![typed(
                             ExprKind::LambdaParamRef {
                                 name: "y".to_string(),
                                 slot_id: 11,
                             },
-                            DataType::Int64,
+                            DataType::Boolean,
                             false,
-                        )),
-                    },
-                    DataType::Int64,
-                    false,
-                )),
+                        )],
+                    ),
+                ),
             },
             DataType::Int64,
             false,
@@ -1500,14 +1493,12 @@ mod bridge_tests {
                 DataType::Boolean,
                 false,
             ),
-            typed(
-                ExprKind::InList {
-                    expr: novarocks_parser::ast::AstBox::new(col(3, DataType::Int64)),
-                    list: (vec![lit_int(7), lit_int(8)]).into(),
-                    negated: true,
-                },
-                DataType::Boolean,
-                false,
+            crate::common::binary_operator::test_predicate(
+                novarocks_type_contract::OperatorFunction::BooleanNot,
+                vec![crate::common::binary_operator::test_predicate(
+                    novarocks_type_contract::OperatorFunction::InList,
+                    vec![col(3, DataType::Int64), lit_int(7), lit_int(8)],
+                )],
             ),
             typed(
                 ExprKind::Case {
@@ -1541,44 +1532,33 @@ mod bridge_tests {
                 true,
             ),
             typed(
-                ExprKind::Nested(novarocks_parser::ast::AstBox::new(typed(
-                    ExprKind::UnaryOp {
-                        op: UnOp::Not,
-                        expr: novarocks_parser::ast::AstBox::new(lit_bool(false)),
-                    },
-                    DataType::Boolean,
-                    false,
-                ))),
+                ExprKind::Nested(novarocks_parser::ast::AstBox::new(
+                    crate::common::binary_operator::test_predicate(
+                        novarocks_type_contract::OperatorFunction::BooleanNot,
+                        vec![lit_bool(false)],
+                    ),
+                )),
                 DataType::Boolean,
                 false,
             ),
-            typed(
-                ExprKind::Between {
-                    expr: novarocks_parser::ast::AstBox::new(col(7, DataType::Int64)),
-                    low: novarocks_parser::ast::AstBox::new(lit_int(3)),
-                    high: novarocks_parser::ast::AstBox::new(lit_int(9)),
-                    negated: false,
-                },
-                DataType::Boolean,
-                false,
+            crate::common::binary_operator::test_inclusive_range(
+                col(7, DataType::Int64),
+                lit_int(3),
+                lit_int(9),
             ),
-            typed(
-                ExprKind::Like {
-                    expr: novarocks_parser::ast::AstBox::new(col(8, DataType::Utf8)),
-                    pattern: novarocks_parser::ast::AstBox::new(lit_string("ab%")),
-                    negated: true,
-                },
-                DataType::Boolean,
-                false,
+            crate::common::binary_operator::test_predicate(
+                novarocks_type_contract::OperatorFunction::BooleanNot,
+                vec![crate::common::binary_operator::test_predicate(
+                    novarocks_type_contract::OperatorFunction::Like,
+                    vec![col(8, DataType::Utf8), lit_string("ab%")],
+                )],
             ),
-            typed(
-                ExprKind::IsTruthValue {
-                    expr: novarocks_parser::ast::AstBox::new(lit_bool(true)),
-                    value: true,
-                    negated: true,
-                },
-                DataType::Boolean,
-                false,
+            crate::common::binary_operator::test_predicate(
+                novarocks_type_contract::OperatorFunction::BooleanNot,
+                vec![crate::common::binary_operator::test_predicate(
+                    novarocks_type_contract::OperatorFunction::Identical,
+                    vec![lit_bool(true), lit_bool(true)],
+                )],
             ),
             lambda_function,
             lambda,
@@ -1654,15 +1634,7 @@ mod overflow_policy_tests {
         );
         let mut ids = Vec::new();
         for policy in [OutputNull, ReportError] {
-            ids.push(arena.intern(
-                ScalarNode::BinaryOp {
-                    op: BinOp::Add,
-                    left: child,
-                    right: child,
-                    decimal_overflow_policy: policy,
-                },
-                FunctionValueType::new(DataType::Decimal128(38, 0), true),
-            ));
+            ids.push(arena.test_intern_operator(crate::common::BinOp::Add, child, child, policy));
             ids.push(arena.intern(
                 ScalarNode::Cast {
                     cast_mode: None,
@@ -1687,22 +1659,16 @@ mod overflow_policy_tests {
                 id
             );
             let expected = match arena.node(id) {
-                ScalarNode::BinaryOp {
-                    decimal_overflow_policy,
-                    ..
-                }
-                | ScalarNode::Cast {
+                ScalarNode::FunctionCall { binding, .. } => binding.decimal_overflow_policy(),
+                ScalarNode::Cast {
                     decimal_overflow_policy,
                     ..
                 } => *decimal_overflow_policy,
                 _ => panic!("arithmetic or cast"),
             };
             let actual = match typed.kind {
-                ExprKind::BinaryOp {
-                    decimal_overflow_policy,
-                    ..
-                }
-                | ExprKind::Cast {
+                ExprKind::FunctionCall { binding, .. } => binding.decimal_overflow_policy(),
+                ExprKind::Cast {
                     decimal_overflow_policy,
                     ..
                 } => decimal_overflow_policy,

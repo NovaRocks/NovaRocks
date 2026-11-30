@@ -28,7 +28,7 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east', 10), ROW('east', 10), R
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=0,slot-changes=0,table-commits=1
 USE ice_rest.ns_${uuid0};
-CREATE MATERIALIZED VIEW target_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
+CREATE MATERIALIZED VIEW target_mv AS SELECT k, v FROM fact;
 
 -- query 6
 -- @skip_result_check=true
