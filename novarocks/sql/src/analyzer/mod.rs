@@ -94,6 +94,7 @@ pub mod iceberg_metadata;
 mod iceberg_metadata_partitions_tests;
 pub mod iceberg_ref;
 pub(crate) mod mv_lineage;
+mod mv_sketch_accuracy;
 
 use arrow::datatypes::DataType;
 use novarocks_parser::ast;
@@ -774,11 +775,19 @@ impl GroupingSyntax {
 pub(crate) enum QueryAnalysisPurpose {
     Ordinary,
     MaterializedViewDefinition,
+    PrivateAggregateMaintenance,
 }
 
 impl QueryAnalysisPurpose {
     fn is_mv_definition(self) -> bool {
         matches!(self, Self::MaterializedViewDefinition)
+    }
+
+    fn materializes_mv_sketch_accuracy(self) -> bool {
+        matches!(
+            self,
+            Self::MaterializedViewDefinition | Self::PrivateAggregateMaintenance
+        )
     }
 }
 

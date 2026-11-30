@@ -55,6 +55,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(MvExternallyTriggeredRefresh::default()),
         Box::new(MvConcurrentExternalRefresh::default()),
         Box::new(private_aggregate::AggregateConformance::empty_scope()),
+        Box::new(private_aggregate::AggregateConformance::join_empty_scope()),
         Box::new(private_aggregate::AggregateConformance::present_scope()),
         Box::new(private_aggregate::AggregateConformance::avg()),
         Box::new(private_aggregate::AggregateConformance::extrema()),

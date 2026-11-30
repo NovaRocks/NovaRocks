@@ -752,3 +752,201 @@ fn private_append_sketch_checks_one_exact_window_and_keeps_original_hidden_route
     assert_eq!((checked_signs, delta, merged), (1, 1, 1));
     optimize(analyzed);
 }
+
+fn resolved_sketch_layout(
+    query: &ast::Query,
+    catalog: &Catalog,
+    control: &SqlCompileControl,
+) -> Result<SqlMvAggregateStateTableLayout, SqlCompileError> {
+    let admitted = crate::analyzer::analyze_mv_definition(
+        query,
+        catalog,
+        "db",
+        crate::functions::builtin_sql_function_catalog(),
+        crate::constant::test_constant_policy(),
+        control,
+    )?;
+    let input = SqlResolvedMvRefreshInput::from_admitted_definition(admitted, query.span)?;
+    assert!(
+        input
+            .refresh_property(control)
+            .unwrap_err()
+            .to_string()
+            .contains("Iceberg IMV requires an installed persistent state author")
+    );
+    input
+        .aggregate_state_table_layout(
+            crate::sql_mode::SqlMode::default().decimal_overflow_policy(),
+        )?
+        .ok_or_else(|| invalid("expected the test's original sketch layout"))
+}
+
+#[test]
+fn explicit_trino_sketch_replays_the_exact_original_double_literal() {
+    use crate::analysis::QueryBody;
+    use novarocks_functions::AggregateMaintenanceEncoding;
+    let query = novarocks_parser::parser::parse_query(
+        "SELECT k, approx_distinct(value, DOUBLE '0.023') AS n FROM ice.db.fact GROUP BY k",
+    )
+    .unwrap();
+    let mut catalog = Catalog { state: Vec::new() };
+    let control = SqlCompileControl::unbounded();
+    let (ordinary, _, _) = crate::analyzer::analyze(&query, &catalog, "db").unwrap();
+    let QueryBody::Select(select) = &ordinary.body else {
+        unreachable!();
+    };
+    let ExprKind::AggregateCall { args, .. } = &select.projection[1].expr.kind else {
+        unreachable!();
+    };
+    assert!(matches!(args[1].kind, ExprKind::Cast { .. }));
+
+    let layout = resolved_sketch_layout(&query, &catalog, &control).unwrap();
+    let rebound = resolved_sketch_layout(&query, &catalog, &control).unwrap();
+    assert_eq!(layout, rebound);
+    let call = &layout.relations[0].calls[0];
+    let exact = call.sketch_accuracy.as_ref().unwrap();
+    assert_eq!(
+        exact.value.try_f64_bits().unwrap(),
+        Some(0.023_f64.to_bits())
+    );
+    assert!(!exact.value_type.nullable());
+    assert!(call.contract.input().unwrap().nullable());
+    assert!(matches!(
+        call.contract.components()[0].encoding,
+        AggregateMaintenanceEncoding::Sketch {
+            precision: 11,
+            hash_identity: "trino-xxhash64-type-recipe-v2",
+        }
+    ));
+    let [state] = call.columns.as_slice() else {
+        unreachable!()
+    };
+    assert_eq!(
+        layout.state_columns[*state].value_type,
+        FunctionValueType::new(DataType::Binary, false)
+    );
+    let other = novarocks_parser::parser::parse_query(
+        "SELECT k, approx_distinct(value, DOUBLE '0.024') AS n FROM ice.db.fact GROUP BY k",
+    )
+    .unwrap();
+    let other_layout = resolved_sketch_layout(&other, &catalog, &control).unwrap();
+    assert_eq!(call.contract, other_layout.relations[0].calls[0].contract);
+    assert_ne!(
+        call.sketch_accuracy,
+        other_layout.relations[0].calls[0].sketch_accuracy
+    );
+
+    catalog.state = layout
+        .state_columns
+        .iter()
+        .map(|decl| {
+            field(
+                &decl.ddl.name,
+                decl.value_type.data_type().clone(),
+                decl.value_type.nullable(),
+            )
+        })
+        .collect();
+    let catalog = SqlPlannerTableSnapshot::new(&catalog);
+    let prepare = |query| {
+        let artifact = prepare_private_aggregate_state_build(
+            query,
+            &SqlMvSnapshotPin::default().with_captured_sources(),
+            &layout,
+            Some("ice"),
+            "db",
+        )
+        .unwrap();
+        super::super::analyze_private_aggregate_producer(
+            artifact.physical,
+            artifact.private_aggregate.unwrap(),
+            context(&catalog),
+        )
+    };
+    optimize(prepare(&query).unwrap());
+    let error = prepare(&other).err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("private sketch accuracy differs from its rebound definition")
+    );
+
+    let cold = prepare_private_aggregate_result_projection(
+        &query,
+        &TableIdentity::new("ice", "db", "state"),
+        701,
+        &rebound,
+    )
+    .unwrap();
+    optimize(
+        super::super::analyze_private_aggregate_producer(
+            cold.physical,
+            cold.private_aggregate.unwrap(),
+            context(&catalog),
+        )
+        .unwrap(),
+    );
+}
+
+#[test]
+fn explicit_trino_sketch_refuses_dynamic_null_bad_cast_and_illegal_error_layouts() {
+    let catalog = Catalog { state: Vec::new() };
+    let control = SqlCompileControl::unbounded();
+    for accuracy in [
+        "CAST(k AS DOUBLE)",
+        "CAST(NULL AS DOUBLE)",
+        "DOUBLE 'invalid'",
+        "DOUBLE '0.5'",
+        "DOUBLE 'NaN'",
+    ] {
+        let query = novarocks_parser::parser::parse_query(&format!(
+            "SELECT k, approx_distinct(value, {accuracy}) AS n FROM ice.db.fact GROUP BY k"
+        ))
+        .unwrap();
+        // All five remain analyzable ordinary row expressions, but none can
+        // freeze the exact private sketch precision.
+        assert!(resolved_sketch_layout(&query, &catalog, &control).is_err());
+    }
+}
+
+#[test]
+fn default_and_explicit_trino_sketch_keep_separate_ordinary_identities() {
+    use novarocks_functions::AggregateMaintenanceEncoding;
+    let catalog = Catalog { state: Vec::new() };
+    let control = SqlCompileControl::unbounded();
+    for (args, expected_overload, bits, precision) in [
+        ("value", "default-hll-v1", None, 11),
+        (
+            "value, 2.3E-2",
+            "explicit-error-hll-v1",
+            Some(0.023_f64.to_bits()),
+            11,
+        ),
+        (
+            "value, DOUBLE '0.01'",
+            "explicit-error-hll-v1",
+            Some(0.01_f64.to_bits()),
+            14,
+        ),
+    ] {
+        let query = novarocks_parser::parser::parse_query(&format!(
+            "SELECT k, approx_distinct({args}) AS n FROM ice.db.fact GROUP BY k"
+        ))
+        .unwrap();
+        let layout = resolved_sketch_layout(&query, &catalog, &control).unwrap();
+        let call = &layout.relations[0].calls[0];
+        assert_eq!(
+            call.ordinary.overload.as_str(),
+            format!("builtin.aggregate/approx_distinct/{expected_overload}"),
+        );
+        assert_eq!(
+            call.sketch_accuracy
+                .as_ref()
+                .and_then(|accuracy| accuracy.value.try_f64_bits().unwrap()),
+            bits,
+        );
+        assert!(matches!(call.contract.components()[0].encoding,
+            AggregateMaintenanceEncoding::Sketch { precision: observed, .. } if observed == precision
+        ));
+    }
+}

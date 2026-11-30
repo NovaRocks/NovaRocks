@@ -105,6 +105,26 @@ pub(crate) enum PrivateAggregateComputation {
     },
 }
 
+impl PrivateAggregateComputation {
+    pub(super) fn analysis_purpose(&self) -> crate::analyzer::QueryAnalysisPurpose {
+        use crate::analyzer::QueryAnalysisPurpose;
+        let layout = match self {
+            Self::Build { layout } | Self::PartitionReplace { layout, .. } => layout,
+            _ => return QueryAnalysisPurpose::Ordinary,
+        };
+        if layout
+            .relations
+            .iter()
+            .flat_map(|relation| &relation.calls)
+            .any(|call| call.sketch_accuracy.is_some())
+        {
+            QueryAnalysisPurpose::PrivateAggregateMaintenance
+        } else {
+            QueryAnalysisPurpose::Ordinary
+        }
+    }
+}
+
 pub(crate) struct StateWindow {
     pub(super) table: TableIdentity,
     pub(super) from: i64,

@@ -22,9 +22,9 @@ const RIGHT: &str = "aggregate_race_join_r";
 const RESULT: &str = "aggregate_race_join_mv";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
-struct SourcePair {
-    left: i64,
-    right: i64,
+pub(in crate::scenarios::mv_recovery) struct SourcePair {
+    pub(in crate::scenarios::mv_recovery) left: i64,
+    pub(in crate::scenarios::mv_recovery) right: i64,
 }
 
 pub(super) fn verify(
@@ -86,7 +86,7 @@ pub(super) fn verify(
     let right_uuid = right0["table-uuid"]
         .as_str()
         .context("R has no table UUID")?;
-    require_source_ids(&bound, [left_uuid, right_uuid])?;
+    require_source_ids(&bound, [LEFT, RIGHT], [left_uuid, right_uuid])?;
     verify_bag(context, primary, s0, (1, 10))?;
 
     let c_offset = b.offset()?;
@@ -161,7 +161,7 @@ pub(super) fn verify(
         right: r1,
     };
     let (c_t, c_inputs, c_bound) = publication_inputs(&c_result, c_s)?;
-    require_source_ids(&c_bound, [left_uuid, right_uuid])?;
+    require_source_ids(&c_bound, [LEFT, RIGHT], [left_uuid, right_uuid])?;
     ensure!(c_inputs == c_to && c_t == t5 && snapshot_parent(&c_result, c_s)? == original_s);
     ensure!(count_commits(&c_trace, &state, RetainedMvCommit::AggregateState) == 0);
     ensure!(load_metadata(context, rest, "ns", &state)? == leading);
@@ -190,7 +190,7 @@ pub(super) fn verify(
         right: r1,
     };
     let (p_t, p_inputs, final_bound) = publication_inputs(&final_result, final_s)?;
-    require_source_ids(&final_bound, [left_uuid, right_uuid])?;
+    require_source_ids(&final_bound, [LEFT, RIGHT], [left_uuid, right_uuid])?;
     ensure!(
         snapshot_parent(&final_result, final_s)? == c_s
             && snapshot_parent(&latest, t7)? == t6
@@ -328,13 +328,14 @@ fn verify_bag(
     Ok(())
 }
 
-struct BoundOccurrence {
+#[derive(Debug, Eq, PartialEq)]
+pub(in crate::scenarios::mv_recovery) struct BoundOccurrence {
     ordinal: Vec<u8>,
     name: String,
     object: Vec<u8>,
 }
 
-fn publication_inputs(
+pub(in crate::scenarios::mv_recovery) fn publication_inputs(
     metadata: &Value,
     id: i64,
 ) -> Result<(i64, SourcePair, [BoundOccurrence; 2])> {
@@ -387,7 +388,11 @@ fn publication_inputs(
     ))
 }
 
-fn require_source_ids(bound: &[BoundOccurrence; 2], uuids: [&str; 2]) -> Result<()> {
+pub(in crate::scenarios::mv_recovery) fn require_source_ids(
+    bound: &[BoundOccurrence; 2],
+    names: [&str; 2],
+    uuids: [&str; 2],
+) -> Result<()> {
     let mut canonical = b"NRMVFCT1".to_vec();
     for part in ["iceberg", "connector-table-object-id"] {
         canonical.extend_from_slice(&u16::try_from(part.len())?.to_be_bytes());
@@ -395,7 +400,7 @@ fn require_source_ids(bound: &[BoundOccurrence; 2], uuids: [&str; 2]) -> Result<
     }
     canonical.extend_from_slice(&1u16.to_be_bytes());
     canonical.extend_from_slice(&36u16.to_be_bytes());
-    for ((occurrence, name), uuid) in bound.iter().zip([LEFT, RIGHT]).zip(uuids) {
+    for ((occurrence, name), uuid) in bound.iter().zip(names).zip(uuids) {
         ensure!(
             occurrence.name == name
                 && occurrence.object.strip_prefix(canonical.as_slice()) == Some(uuid.as_bytes()),
@@ -405,7 +410,7 @@ fn require_source_ids(bound: &[BoundOccurrence; 2], uuids: [&str; 2]) -> Result<
     Ok(())
 }
 
-fn state_inputs(
+pub(in crate::scenarios::mv_recovery) fn state_inputs(
     metadata: &Value,
     id: i64,
     bound: &[BoundOccurrence; 2],
@@ -424,6 +429,24 @@ fn state_inputs(
         endpoint_vector(field(&fields, 7)?, bound)?,
         endpoint_vector(field(&fields, 8)?, bound)?,
     ))
+}
+
+pub(in crate::scenarios::mv_recovery) fn initial_state_inputs(
+    metadata: &Value,
+    id: i64,
+    bound: &[BoundOccurrence; 2],
+) -> Result<SourcePair> {
+    let state = record(
+        summary(metadata, id)?[STATE_RECORD]
+            .as_str()
+            .context("missing initial T state record")?,
+    )?;
+    let fields = proto_fields(&state.payload)?;
+    ensure!(
+        fields.iter().all(|(tag, _)| *tag != 7),
+        "initial T must not claim a prior source vector"
+    );
+    endpoint_vector(field(&fields, 8)?, bound)
 }
 
 fn endpoint_vector(value: &[u8], bound: &[BoundOccurrence; 2]) -> Result<SourcePair> {

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-mod join_vector;
+pub(super) mod join_vector;
 mod partition_isolation;
 pub(super) mod rewrite_oracle;
 

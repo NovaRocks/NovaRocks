@@ -987,17 +987,31 @@ impl SplitAssignmentDriver {
             source.finished = true;
             if delivery.all_recipients_accepted
                 && let Some(coverage) = delivery.coverage
-                && let Some(receipts) = &self.receipts
             {
                 match coverage {
                     PendingCoverage::Provider(pruning) => {
-                        receipts.record_provider(EnumerationReceipt {
-                            execution: self.execution_id,
-                            scan: delivery.scan,
-                            pruning,
-                        })
+                        if let Some(receipts) = &self.receipts {
+                            receipts.record_provider(EnumerationReceipt {
+                                execution: self.execution_id,
+                                scan: delivery.scan,
+                                pruning,
+                            });
+                        }
                     }
-                    PendingCoverage::EmptyScope(proof) => receipts.record_empty_scope(proof)?,
+                    PendingCoverage::EmptyScope(proof) => {
+                        if let Some(receipts) = &self.receipts {
+                            receipts.record_empty_scope(proof)?;
+                        }
+                        let query = self.execution_id.query_id();
+                        let attempt = self.execution_id.attempt_id();
+                        tracing::info!(
+                            marker = novarocks_failpoint::observation_marker::MV_AGGREGATE_SCOPE_SCAN_EMPTY_ACKNOWLEDGED,
+                            execution_id = %format_args!("{}:{}:{}", query.high(), query.low(), attempt.get()),
+                            fragment_id = delivery.scan.fragment_id,
+                            plan_node_id = delivery.scan.plan_node_id,
+                            "every original task acknowledged the authorized empty scan"
+                        );
+                    }
                 }
             }
         }

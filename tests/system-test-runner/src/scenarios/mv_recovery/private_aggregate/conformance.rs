@@ -20,6 +20,7 @@ use super::*;
 #[derive(Clone, Copy)]
 enum ConformanceCase {
     EmptyScope,
+    JoinEmptyScope,
     PresentScope,
     Avg,
     Extrema,
@@ -39,6 +40,10 @@ pub(in crate::scenarios::mv_recovery) struct AggregateConformance {
 impl AggregateConformance {
     pub(in crate::scenarios::mv_recovery) fn empty_scope() -> Self {
         Self::new(ConformanceCase::EmptyScope)
+    }
+
+    pub(in crate::scenarios::mv_recovery) fn join_empty_scope() -> Self {
+        Self::new(ConformanceCase::JoinEmptyScope)
     }
 
     pub(in crate::scenarios::mv_recovery) fn present_scope() -> Self {
@@ -65,6 +70,9 @@ impl Scenario for AggregateConformance {
     fn name(&self) -> &'static str {
         match self.case {
             ConformanceCase::EmptyScope => "mv/private-aggregate-conformance/empty-repair-scope",
+            ConformanceCase::JoinEmptyScope => {
+                "mv/private-aggregate-conformance/join-empty-repair-scope"
+            }
             ConformanceCase::PresentScope => {
                 "mv/private-aggregate-conformance/present-repair-scope"
             }
@@ -74,7 +82,12 @@ impl Scenario for AggregateConformance {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("mv_recovery", self.name(), false, false)
+        crate::scenarios::declarations::for_module(
+            "mv_recovery",
+            self.name(),
+            matches!(self.case, ConformanceCase::JoinEmptyScope),
+            false,
+        )
     }
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
@@ -123,6 +136,9 @@ impl Scenario for AggregateConformance {
         match self.case {
             ConformanceCase::EmptyScope => {
                 distinct_all_null::verify(context, conn, rest, &proxy, objects)
+            }
+            ConformanceCase::JoinEmptyScope => {
+                join_empty_scope::verify(context, conn, rest, &proxy, objects)
             }
             ConformanceCase::PresentScope => {
                 distinct_present::verify(context, conn, rest, &proxy, objects)

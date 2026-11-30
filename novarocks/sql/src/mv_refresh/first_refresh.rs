@@ -959,7 +959,8 @@ fn analyze_private_aggregate_producer(
     context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
 ) -> Result<crate::compiler::SqlAnalyzedQuery, crate::compiler::SqlCompileError> {
     let control = context.control.clone();
-    let mut analyzed = analyze_original_private_aggregate_input(physical, context)?;
+    let mut analyzed =
+        analyze_private_aggregate_input(physical, context, private.analysis_purpose())?;
     analyzed.rewrite_private_aggregate_state(private, &control)?;
     Ok(analyzed)
 }
@@ -967,6 +968,14 @@ fn analyze_private_aggregate_producer(
 fn analyze_original_private_aggregate_input(
     physical: MvFirstRefreshPhysicalQuery,
     context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+) -> Result<crate::compiler::SqlAnalyzedQuery, crate::compiler::SqlCompileError> {
+    analyze_private_aggregate_input(physical, context, QueryAnalysisPurpose::Ordinary)
+}
+
+fn analyze_private_aggregate_input(
+    physical: MvFirstRefreshPhysicalQuery,
+    context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+    purpose: QueryAnalysisPurpose,
 ) -> Result<crate::compiler::SqlAnalyzedQuery, crate::compiler::SqlCompileError> {
     let request = crate::compiler::SqlAnalyzeRequest::new(
         crate::compiler::SqlStatementInput::parsed_query(physical.query),
@@ -985,7 +994,7 @@ fn analyze_original_private_aggregate_input(
         context.constant_policy,
         context.control,
     )
-    .with_analysis_purpose(QueryAnalysisPurpose::Ordinary);
+    .with_analysis_purpose(purpose);
     crate::compiler::SqlCompiler::analyze(request)?.into_pending()
 }
 
@@ -1020,6 +1029,10 @@ pub fn analyze_mv_first_refresh_connector_write(
     };
     let settings = context.optimizer_settings.clone();
     let control = context.control.clone();
+    let purpose = artifact.private_aggregate.as_ref().map_or(
+        QueryAnalysisPurpose::Ordinary,
+        private_aggregate::PrivateAggregateComputation::analysis_purpose,
+    );
     let request = crate::compiler::SqlAnalyzeRequest::new(
         crate::compiler::SqlStatementInput::parsed_query(artifact.physical.query),
         crate::compiler::SqlCompileIntent::IcebergWrite { root_distribution },
@@ -1037,7 +1050,7 @@ pub fn analyze_mv_first_refresh_connector_write(
         context.constant_policy,
         context.control,
     )
-    .with_analysis_purpose(QueryAnalysisPurpose::Ordinary);
+    .with_analysis_purpose(purpose);
     let mut analyzed = crate::compiler::SqlCompiler::analyze(request)?.into_pending()?;
     if let Some(sources) = artifact.partition_sources {
         bind_mv_partition_sources(&mut analyzed, &sources, &control)?;
