@@ -20,6 +20,7 @@
 -- Data-producing writes reject Variant even when the table has no rows.
 -- query 1
 -- @skip_result_check=true
+CREATE SCHEMA IF NOT EXISTS ice_rest.${case_db};
 DROP TABLE IF EXISTS ${case_db}.s_v3_variant_mut ;
 CREATE TABLE ${case_db}.s_v3_variant_mut (id BIGINT, new_id BIGINT) WITH (format_version = 3);
 INSERT INTO ${case_db}.s_v3_variant_mut VALUES ROW(3,30);
@@ -92,3 +93,4 @@ VALUES ROW(4,'us',CAST(JSON '{"a":4}' AS VARIANT));
 DROP TABLE ice_rest.${case_db}.t_v3_variant_mut ;
 DROP TABLE ${case_db}.s_v3_variant_mut ;
 DROP TABLE ice_rest.${case_db}.t_v3_variant_part_mut ;
+DROP SCHEMA ice_rest.${case_db};

@@ -21,6 +21,7 @@
 
 -- query 1
 -- @skip_result_check=true
+CREATE SCHEMA IF NOT EXISTS ice_rest.${case_db};
 
 -- query 2
 -- @result_contains=IRU9_EMPTY_INT_OK
@@ -122,3 +123,4 @@ SELECT id, CAST(v['b'] AS VARCHAR) AS string_value FROM source_values WHERE id <
 -- query 10
 -- @skip_result_check=true
 DROP TABLE ice_rest.${case_db}.t_variant_get ;
+DROP SCHEMA ice_rest.${case_db};

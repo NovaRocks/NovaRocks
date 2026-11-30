@@ -57,9 +57,9 @@ preserve the original empty-snapshot DML boundary. `unchanged` understands the
 explicit `absent` snapshot fact.
 
 The migrated cases declare the published REST catalog through
-`fixture_case_catalogs` and use the runner-owned `${case_db}` namespace for the
-Java-authored targets. `variant_mutations` also uses the suite's ordinary
-Hadoop catalog for its MERGE source.
+`fixture_case_catalogs` and create the REST namespace using the runner's
+`${case_db}` identifier before the Java fixture publishes its tables.
+`variant_mutations` uses the suite's Hadoop catalog for its MERGE source.
 
 The encoding-conformance scenario creates both Java layouts inside its owned
 REST scope. It captures the file and snapshot identity, consumes the complete

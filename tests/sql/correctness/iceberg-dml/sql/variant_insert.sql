@@ -19,6 +19,7 @@
 -- Variant writes fail before staging; scalar expressions retain their value domains.
 -- query 1
 -- @skip_result_check=true
+CREATE SCHEMA IF NOT EXISTS ice_rest.${case_db};
 
 -- query 2
 -- @result_contains=IRU9_EMPTY_INT_OK
@@ -56,3 +57,4 @@ SELECT COUNT(*) AS remaining_rows FROM ice_rest.${case_db}.t_v3_variant;
 -- query 7
 -- @skip_result_check=true
 DROP TABLE ice_rest.${case_db}.t_v3_variant ;
+DROP SCHEMA ice_rest.${case_db};
