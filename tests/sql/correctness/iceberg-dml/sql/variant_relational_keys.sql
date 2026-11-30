@@ -27,8 +27,8 @@ SET SESSION pipeline_dop = 3;
 WITH source AS (
   SELECT id, CASE id WHEN 1 THEN CAST(1 AS VARIANT)
                      WHEN 2 THEN CAST(DECIMAL '1.0' AS VARIANT)
-                     WHEN 3 THEN CAST(nan() AS VARIANT)
-                     WHEN 4 THEN CAST(nan() AS VARIANT)
+                     WHEN 3 THEN CAST(CAST('NaN' AS DOUBLE) AS VARIANT)
+                     WHEN 4 THEN CAST(CAST('NaN' AS DOUBLE) AS VARIANT)
                      WHEN 5 THEN CAST(NULL AS VARIANT)
                      ELSE CAST(JSON 'null' AS VARIANT) END AS v
   FROM ${case_db}.t_variant_relational_keys
@@ -40,8 +40,8 @@ SELECT count(*) AS group_size FROM source GROUP BY v ORDER BY group_size;
 WITH source AS (
   SELECT id, g, CASE id WHEN 1 THEN CAST(1 AS VARIANT)
                         WHEN 2 THEN CAST(DECIMAL '1.0' AS VARIANT)
-                        WHEN 3 THEN CAST(nan() AS VARIANT)
-                        WHEN 4 THEN CAST(nan() AS VARIANT)
+                        WHEN 3 THEN CAST(CAST('NaN' AS DOUBLE) AS VARIANT)
+                        WHEN 4 THEN CAST(CAST('NaN' AS DOUBLE) AS VARIANT)
                         WHEN 5 THEN CAST(NULL AS VARIANT)
                         ELSE CAST(JSON 'null' AS VARIANT) END AS v
   FROM ${case_db}.t_variant_relational_keys
@@ -53,8 +53,8 @@ FROM source GROUP BY g ORDER BY g;
 WITH source AS (
   SELECT id, CASE id WHEN 1 THEN CAST(1 AS VARIANT)
                      WHEN 2 THEN CAST(DECIMAL '1.0' AS VARIANT)
-                     WHEN 3 THEN CAST(nan() AS VARIANT)
-                     WHEN 4 THEN CAST(nan() AS VARIANT)
+                     WHEN 3 THEN CAST(CAST('NaN' AS DOUBLE) AS VARIANT)
+                     WHEN 4 THEN CAST(CAST('NaN' AS DOUBLE) AS VARIANT)
                      WHEN 5 THEN CAST(NULL AS VARIANT)
                      ELSE CAST(JSON 'null' AS VARIANT) END AS v
   FROM ${case_db}.t_variant_relational_keys
@@ -69,14 +69,14 @@ FROM source;
 WITH source AS (
   SELECT id, CASE id WHEN 1 THEN CAST(1 AS VARIANT)
                      WHEN 2 THEN CAST(DECIMAL '1.0' AS VARIANT)
-                     WHEN 3 THEN CAST(nan() AS VARIANT)
-                     WHEN 4 THEN CAST(nan() AS VARIANT)
+                     WHEN 3 THEN CAST(CAST('NaN' AS DOUBLE) AS VARIANT)
+                     WHEN 4 THEN CAST(CAST('NaN' AS DOUBLE) AS VARIANT)
                      WHEN 5 THEN CAST(NULL AS VARIANT)
                      ELSE CAST(JSON 'null' AS VARIANT) END AS v
   FROM ${case_db}.t_variant_relational_keys
 ), targets AS (
   SELECT id, CASE id WHEN 1 THEN CAST(DECIMAL '1.00' AS VARIANT)
-                     ELSE CAST(nan() AS VARIANT) END AS v
+                     ELSE CAST(CAST('NaN' AS DOUBLE) AS VARIANT) END AS v
   FROM ${case_db}.t_variant_relational_keys WHERE id <= 2
 )
 SELECT s.id, t.id AS right_id FROM source s FULL OUTER JOIN targets t ON s.v = t.v
@@ -86,24 +86,24 @@ ORDER BY s.id NULLS LAST, t.id NULLS LAST;
 WITH source AS (
   SELECT id, CASE id WHEN 1 THEN CAST(1 AS VARIANT)
                      WHEN 2 THEN CAST(DECIMAL '1.0' AS VARIANT)
-                     WHEN 3 THEN CAST(nan() AS VARIANT)
-                     WHEN 4 THEN CAST(nan() AS VARIANT)
+                     WHEN 3 THEN CAST(CAST('NaN' AS DOUBLE) AS VARIANT)
+                     WHEN 4 THEN CAST(CAST('NaN' AS DOUBLE) AS VARIANT)
                      WHEN 5 THEN CAST(NULL AS VARIANT)
                      ELSE CAST(JSON 'null' AS VARIANT) END AS v
   FROM ${case_db}.t_variant_relational_keys
 )
 SELECT id,
-       v IN (SELECT k FROM (VALUES (CAST(1 AS VARIANT)),(CAST(nan() AS VARIANT)),(CAST(NULL AS VARIANT))) AS t(k)) AS marked,
-       v NOT IN (SELECT CAST(nan() AS VARIANT)) AS inverted,
+       v IN (SELECT k FROM (VALUES (CAST(1 AS VARIANT)),(CAST(CAST('NaN' AS DOUBLE) AS VARIANT)),(CAST(NULL AS VARIANT))) AS t(k)) AS marked,
+       v NOT IN (SELECT CAST(CAST('NaN' AS DOUBLE) AS VARIANT)) AS inverted,
        v IN (SELECT CAST(NULL AS VARIANT) WHERE false) AS empty_mark
 FROM source ORDER BY id;
 
 -- query 7
-SELECT ARRAY[CAST(nan() AS VARIANT)] IN (
+SELECT ARRAY[CAST(CAST('NaN' AS DOUBLE) AS VARIANT)] IN (
          SELECT ARRAY[CAST(NULL AS VARIANT)]) AS uncertain,
-       ARRAY[CAST(nan() AS VARIANT)] NOT IN (
+       ARRAY[CAST(CAST('NaN' AS DOUBLE) AS VARIANT)] NOT IN (
          SELECT ARRAY[CAST(NULL AS VARIANT)]) AS inverted,
-       ARRAY[CAST(nan() AS VARIANT), CAST(2 AS VARIANT)] IN (
+       ARRAY[CAST(CAST('NaN' AS DOUBLE) AS VARIANT), CAST(2 AS VARIANT)] IN (
          SELECT ARRAY[CAST(NULL AS VARIANT), CAST(1 AS VARIANT)]) AS unequal,
        ARRAY[CAST(1 AS VARIANT)] IN (
          SELECT v FROM (VALUES (ARRAY[CAST(NULL AS VARIANT)]), (ARRAY[CAST(1 AS VARIANT)])) AS t(v)
@@ -111,7 +111,7 @@ SELECT ARRAY[CAST(nan() AS VARIANT)] IN (
 
 -- query 8
 WITH occurrence_keys AS (
-  SELECT CASE WHEN n > 0 THEN CAST(nan() AS VARIANT) ELSE CAST(id AS VARIANT) END AS v
+  SELECT CASE WHEN n > 0 THEN CAST(CAST('NaN' AS DOUBLE) AS VARIANT) ELSE CAST(id AS VARIANT) END AS v
   FROM ${case_db}.t_variant_relational_keys
   CROSS JOIN UNNEST(sequence(1, 32)) AS items(n)
   WHERE id = 3
@@ -125,7 +125,7 @@ SELECT count(*) AS independent_groups FROM (SELECT v FROM occurrence_keys GROUP 
 -- @result_contains=HASH EXCHANGE
 -- @result_contains=algorithm=novarocks.native-variant-grouping.v1
 EXPLAIN ANALYZE VERBOSE WITH occurrence_keys AS (
-  SELECT CASE WHEN n > 0 THEN CAST(nan() AS VARIANT) ELSE CAST(id AS VARIANT) END AS v
+  SELECT CASE WHEN n > 0 THEN CAST(CAST('NaN' AS DOUBLE) AS VARIANT) ELSE CAST(id AS VARIANT) END AS v
   FROM ${case_db}.t_variant_relational_keys
   CROSS JOIN UNNEST(sequence(1, 32)) AS items(n)
   WHERE id = 3
@@ -136,8 +136,8 @@ SELECT count(*) AS independent_groups FROM (SELECT v FROM occurrence_keys GROUP 
 WITH source AS (
   SELECT id, g, CASE id WHEN 1 THEN CAST(1 AS VARIANT)
                         WHEN 2 THEN CAST(DECIMAL '1.0' AS VARIANT)
-                        WHEN 3 THEN CAST(nan() AS VARIANT)
-                        WHEN 4 THEN CAST(nan() AS VARIANT)
+                        WHEN 3 THEN CAST(CAST('NaN' AS DOUBLE) AS VARIANT)
+                        WHEN 4 THEN CAST(CAST('NaN' AS DOUBLE) AS VARIANT)
                         WHEN 5 THEN CAST(NULL AS VARIANT)
                         ELSE CAST(JSON 'null' AS VARIANT) END AS v
   FROM ${case_db}.t_variant_relational_keys

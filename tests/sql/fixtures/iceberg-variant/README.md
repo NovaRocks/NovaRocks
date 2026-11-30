@@ -56,11 +56,10 @@ The fixed shell result markers report the Java fixture assertions. These facts
 preserve the original empty-snapshot DML boundary. `unchanged` understands the
 explicit `absent` snapshot fact.
 
-Each migrated case creates its own explicit REST catalog alias with the same
-generated endpoint, warehouse and credential binding as this Java fixture. The
-suite's shared init and ordinary Hadoop catalog remain unchanged; in particular,
-`variant_mutations` keeps its ordinary MERGE source in the original catalog and
-uses full REST names only for its Java-authored Variant targets.
+The migrated cases declare the published REST catalog through
+`fixture_case_catalogs` and use the runner-owned `${case_db}` namespace for the
+Java-authored targets. `variant_mutations` also uses the suite's ordinary
+Hadoop catalog for its MERGE source.
 
 The encoding-conformance scenario creates both Java layouts inside its owned
 REST scope. It captures the file and snapshot identity, consumes the complete
