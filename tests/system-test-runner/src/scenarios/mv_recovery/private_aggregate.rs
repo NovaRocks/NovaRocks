@@ -107,6 +107,9 @@ fn with_successor<T>(
             )?;
             run(context, &peer, &mut sql, &proxy, &objects)
         })();
+        if run_result.is_err() {
+            peer.retain_runtime_artifacts();
+        }
         control_plan::with_cleanup(run_result, peer.shutdown())
     })();
     let cleanup = control_plan::with_cleanup(catalog.shutdown(), objects.shutdown().map(|_| ()));

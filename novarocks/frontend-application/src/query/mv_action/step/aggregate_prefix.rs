@@ -48,8 +48,8 @@ use crate::{
             domain_cpu::DomainCpuCustody,
         },
         logical_execution::{
-            InitialComputationReservation, LogicalExecutionLauncher, PreparedLogicalComputation,
-            SplitCoverageReceiving,
+            InitialComputationCredentials, InitialComputationReservation, LogicalExecutionLauncher,
+            PreparedLogicalComputation,
         },
         maintenance::io_admission::MetadataIoAdmission,
         mv_assembly::aggregate_prefix::{AggregatePrefixBasis, PreparedAggregatePrefixAssembly},
@@ -147,7 +147,8 @@ pub(in crate::query::mv_action) struct AggregatePrefixComputation {
     ready: Option<AggregatePrefixVerification>,
     tail: Option<StatementNativeTail>,
     health: Option<StatementNativeHealthFailure>,
-    coverage: Arc<SplitCoverageReceiving>,
+    // Retain the original credential owner and its split coverage through Native exit.
+    credentials: Arc<InitialComputationCredentials>,
 }
 
 impl AggregatePrefixComputation {
@@ -160,7 +161,8 @@ impl AggregatePrefixComputation {
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
     ) -> Result<Self, QueryServiceError> {
-        let coverage = initial.credentials().require_split_coverage();
+        let credentials = initial.credentials();
+        credentials.require_split_coverage();
         let mut statement = StatementComputation::new(
             root,
             initial,
@@ -174,7 +176,7 @@ impl AggregatePrefixComputation {
             ready: None,
             tail: None,
             health: None,
-            coverage,
+            credentials,
         })
     }
 
@@ -232,7 +234,11 @@ impl AggregatePrefixComputation {
                 Poll::Pending
             }
             Poll::Ready(Ok(())) => {
-                if !self.coverage.complete() {
+                if !self
+                    .credentials
+                    .split_coverage()
+                    .is_some_and(|coverage| coverage.complete())
+                {
                     return Poll::Ready(Err(QueryServiceError::new(
                         QueryServiceErrorKind::Internal,
                         "Aggregate MV prefix verification has incomplete split coverage",

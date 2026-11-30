@@ -87,6 +87,8 @@ enum Request {
         storage: novarocks_spi::connector::ConnectorTableObjectId,
         published: Option<i64>,
     },
+    #[cfg(novarocks_dev_controls)]
+    AggregateStateObservedBarrier,
     WriteBindingMarker {
         source: IcebergMvCorePorts,
         planning: ConnectorControlPlanningPin,
@@ -151,6 +153,8 @@ enum Response {
             >,
         >,
     ),
+    #[cfg(novarocks_dev_controls)]
+    AggregateStateObservedBarrier(Result<(), MvApplicationError>),
     WriteBindingMarker(Result<(), MvApplicationError>),
     Admit(Result<(), MvApplicationError>),
     ContentStatistics(Result<StatisticsEvidence, ConnectorError>),
@@ -353,23 +357,15 @@ impl MvRefreshPreparationIo {
 
     #[cfg(novarocks_dev_controls)]
     pub(crate) async fn aggregate_state_observed(&self) -> Result<(), MvApplicationError> {
-        if let Some(control) = &self.source_window_control {
-            control
-                .controls
-                .recovery_async(
-                    control
-                        .target
-                        .catalog
-                        .as_deref()
-                        .expect("resolved MV control target"),
-                    &control.target.database,
-                    &control.target.name,
-                    "aggregate-state-observed",
-                )
-                .await
-                .map_err(|error| MvApplicationError::new(MvApplicationErrorKind::Engine, error))?;
+        if self.source_window_control.is_none() {
+            return Ok(());
         }
-        Ok(())
+        let Response::AggregateStateObservedBarrier(result) =
+            self.exchange(Request::AggregateStateObservedBarrier).await
+        else {
+            panic!("MV aggregate state observation barrier response changed kind");
+        };
+        result
     }
 
     pub(crate) fn retain_pending_fence(
@@ -585,6 +581,31 @@ impl MvRefreshPreparationIo {
                             .observe_aggregate_state(request, &storage, published)
                             .await,
                     )),
+                    #[cfg(novarocks_dev_controls)]
+                    Request::AggregateStateObservedBarrier => {
+                        // The original driver polls the test barrier after the
+                        // reader turn's worker and forwarder have joined.
+                        let control = source_window_control.as_ref().expect(
+                            "MV aggregate state observation requires its original test control",
+                        );
+                        let result = control
+                            .controls
+                            .recovery_async(
+                                control
+                                    .target
+                                    .catalog
+                                    .as_deref()
+                                    .expect("resolved MV control target"),
+                                &control.target.database,
+                                &control.target.name,
+                                "aggregate-state-observed",
+                            )
+                            .await
+                            .map_err(|error| {
+                                MvApplicationError::new(MvApplicationErrorKind::Engine, error)
+                            });
+                        Response::AggregateStateObservedBarrier(result)
+                    }
                     Request::WriteBindingMarker {
                         source,
                         planning,
