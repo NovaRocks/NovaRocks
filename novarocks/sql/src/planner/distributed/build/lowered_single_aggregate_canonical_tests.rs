@@ -511,10 +511,9 @@ fn emitted_row_min_refusal_keeps_the_selected_overload_before_publication() {
         vec![],
         values(vec![input], vec![]),
     );
-    let result = authored(&plan, &Control::default());
-    let error = result
-        .err()
-        .expect("ROW MIN cannot publish a physical plan");
+    let Err(error) = authored(&plan, &Control::default()) else {
+        panic!("ROW MIN cannot publish a physical plan");
+    };
     assert!(
         matches!(
             &error,

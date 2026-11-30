@@ -626,9 +626,9 @@ fn state_compat_nested_drift_and_nominal_drift_still_refuse_original_state_domai
     for final_type in [nested_type(false, "original"), nested_type(true, "foreign")] {
         let mut source = typed_chain("any_value", nested_type(true, "original"), false);
         replace_final_logical_source(&mut source, "any_value", final_type);
-        let error = authored(&source, &Control::default())
-            .err()
-            .expect("nested field drift cannot borrow the producer's state");
+        let Err(error) = authored(&source, &Control::default()) else {
+            panic!("nested field drift cannot borrow the producer's state");
+        };
         assert!(
             matches!(
                 &error,

@@ -115,10 +115,6 @@ fn is_hashable_pk_type(source_type: &ProviderSourceType) -> bool {
 /// lease, and the catalog-application admission gate are all frozen into it
 /// before analysis starts. This adapter contributes MV SELECT preparation and
 /// analysis only; it never acquires catalog or connector authority itself.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Original MV analysis inputs and frozen execution seal"
-)]
 pub fn analyze_mv_select_with_provider(
     current_catalog: Option<&str>,
     provider: &dyn novarocks_sql::planning::catalog::PlannerTableProvider,
@@ -144,10 +140,6 @@ pub fn analyze_mv_select_with_provider(
 
 /// Pure analysis against the caller's already captured catalog. No lookup can
 /// obtain live Provider metadata while this author runs on the closed CPU.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Original MV analysis inputs and frozen execution seal"
-)]
 pub(crate) fn analyze_mv_select_with_captured_catalog(
     current_catalog: Option<&str>,
     catalog: &dyn novarocks_sql::compiler::SqlCatalogSnapshot,
