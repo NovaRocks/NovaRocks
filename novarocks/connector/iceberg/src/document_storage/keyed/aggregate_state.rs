@@ -18,12 +18,12 @@
 use bytes::{BufMut, BytesMut};
 use novarocks_spi::connector::{
     AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_LATEST_SLOT, AGGREGATE_STATE_LAYOUT_NAME,
-    AGGREGATE_STATE_RECORD_NAME, ConnectorAggregateStateHead, ConnectorAggregateStateHistory,
-    ConnectorAggregateStateObservation, ConnectorAggregateStateSnapshot, ConnectorDocumentFormat,
-    ConnectorError, ConnectorErrorKind, ConnectorObservedSlot, ConnectorOperationControl,
-    ConnectorSlotName, ConnectorSlotValue, ConnectorSnapshotRecord,
-    ConnectorTableObjectBindingFailure, ConnectorTableObjectId, DocumentIdentity,
-    KeyedDocumentReadError, KeyedDocumentView, aggregate_state_storage_owner,
+    AGGREGATE_STATE_OWNER_SLOT, AGGREGATE_STATE_RECORD_NAME, ConnectorAggregateStateHead,
+    ConnectorAggregateStateHistory, ConnectorAggregateStateObservation,
+    ConnectorAggregateStateSnapshot, ConnectorDocumentFormat, ConnectorError, ConnectorErrorKind,
+    ConnectorObservedSlot, ConnectorOperationControl, ConnectorSlotName, ConnectorSlotValue,
+    ConnectorSnapshotRecord, ConnectorTableObjectBindingFailure, ConnectorTableObjectId,
+    DocumentIdentity, KeyedDocumentReadError, KeyedDocumentView, aggregate_state_storage_owner,
 };
 use std::collections::BTreeMap;
 
@@ -64,6 +64,39 @@ pub(crate) fn validate_owner(
         ));
     }
     Ok(())
+}
+
+/// Derive the private read projection from the actual managed owner slot.
+/// A similarly named relation without this provider-authored fact stays SQL.
+pub(crate) fn read_storage_owner(
+    metadata: &TableMetadata,
+) -> Result<Option<uuid::Uuid>, ConnectorError> {
+    let name =
+        ConnectorSlotName::try_new(AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT)?;
+    let key = super::keys::slot_key(&name);
+    let Some(value) = metadata.properties().get(&key) else {
+        return Ok(None);
+    };
+    let slot = super::envelope::decode_slot(&key, value)?;
+    let object = aggregate_state_storage_owner(&BTreeMap::from([slot]))?
+        .ok_or_else(|| corrupt("Iceberg private read lost its original state ownership slot"))?;
+    let owner = std::str::from_utf8(object.as_bytes())
+        .map_err(|_| corrupt("Iceberg private read has a malformed storage owner"))?;
+    let owner = parse_read_storage_owner(owner)?;
+    if metadata.format_version() != FormatVersion::V3 || owner == metadata.uuid() {
+        return Err(corrupt("Iceberg private read has invalid state ownership"));
+    }
+    Ok(Some(owner))
+}
+
+/// The same canonical Iceberg table UUID representation used by object IDs.
+pub(crate) fn parse_read_storage_owner(value: &str) -> Result<uuid::Uuid, ConnectorError> {
+    let uuid = uuid::Uuid::parse_str(value)
+        .map_err(|_| corrupt("Iceberg private read has a malformed storage owner UUID"))?;
+    if uuid.hyphenated().to_string() != value {
+        return Err(corrupt("Iceberg private read owner UUID is not canonical"));
+    }
+    Ok(uuid)
 }
 
 /// The snapshot record has the same payload and layout identity as the latest

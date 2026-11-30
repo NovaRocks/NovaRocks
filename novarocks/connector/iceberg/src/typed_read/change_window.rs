@@ -546,6 +546,7 @@ pub struct IcebergChangeWindowHandleParams {
 pub struct IcebergChangeWindowHandle {
     schema_table_name: SchemaTableName,
     table_schema_json: Arc<str>,
+    aggregate_state_owner: Option<uuid::Uuid>,
     columns: Vec<IcebergColumnHandle>,
     name_mapping_json: Option<Arc<str>>,
     from_snapshot_id_exclusive: i64,
@@ -615,6 +616,7 @@ impl IcebergChangeWindowHandle {
         Ok(Self {
             schema_table_name,
             table_schema_json: Arc::from(table_schema_json.as_str()),
+            aggregate_state_owner: None,
             columns,
             name_mapping_json: name_mapping_json.map(|value| Arc::from(value.as_str())),
             from_snapshot_id_exclusive,
@@ -715,8 +717,26 @@ impl IcebergChangeWindowHandle {
         Ok(spec)
     }
 
+    pub(crate) const fn aggregate_state_owner(&self) -> Option<uuid::Uuid> {
+        self.aggregate_state_owner
+    }
+
+    pub(crate) fn with_aggregate_state_owner(
+        mut self,
+        owner: Option<uuid::Uuid>,
+    ) -> Result<Self, ConnectorError> {
+        if owner == Some(self.to_read_domain.endpoint().table_uuid()) {
+            return Err(invalid(
+                "Iceberg aggregate state change read has invalid ownership",
+            ));
+        }
+        self.aggregate_state_owner = owner;
+        Ok(self)
+    }
+
     pub fn to_proto(&self) -> dto::IcebergChangeWindowHandle {
         dto::IcebergChangeWindowHandle {
+            aggregate_state_owner_uuid: self.aggregate_state_owner.map(|owner| owner.to_string()),
             schema_table_name: Some(dto::SchemaTableName {
                 schema_name: self.schema_table_name.schema_name().to_string(),
                 table_name: self.schema_table_name.table_name().to_string(),
@@ -771,6 +791,12 @@ impl IcebergChangeWindowHandle {
             )?,
             partition_spec_jsons: raw.partition_spec_jsons.clone(),
         })?
+        .with_aggregate_state_owner(
+            raw.aggregate_state_owner_uuid
+                .as_deref()
+                .map(crate::document_storage::keyed::aggregate_state::parse_read_storage_owner)
+                .transpose()?,
+        )?
         .with_nominal_declarations(
             raw.nominal_declarations
                 .iter()

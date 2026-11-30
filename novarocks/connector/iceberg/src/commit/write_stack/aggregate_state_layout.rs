@@ -141,21 +141,12 @@ pub(crate) fn prepare(
     }
 
     let prepared = IcebergPreparedRepartition::for_state_layout(change, prospective)?;
+    let prospective = prepared.prospective_metadata();
+    validate_state_component_types(prospective, replacements, context)?;
     let fields = crate::catalog_control::staged_create::prepared_document_field_bindings(
-        prepared.prospective_metadata(),
+        prospective,
         context,
     )?;
-    for replacement in replacements {
-        let updated = fields
-            .iter()
-            .find(|field| field.name() == replacement.column.name.as_ref())
-            .and_then(|field| field.storage_declaration());
-        if !updated.is_some_and(|declaration| declaration.read_type == replacement.value_type) {
-            return Err(invalid(
-                "Iceberg cannot preserve the exact requested state component type",
-            ));
-        }
-    }
     let committed = prepared.committed().clone();
     let payload = ConnectorProcessLocalPayload::new(
         declaration.admission().owner().clone(),
@@ -166,6 +157,43 @@ pub(crate) fn prepare(
         }),
     );
     ConnectorPreparedAggregateStateLayout::try_new(declaration, fields, committed, payload)
+}
+
+fn validate_state_component_types(
+    metadata: &TableMetadata,
+    replacements: &[ConnectorAggregateStateFieldReplacement],
+    context: &ConnectorRequestContext,
+) -> Result<(), ConnectorError> {
+    if replacements.is_empty() {
+        return Ok(());
+    }
+    // A layout names durable state. The ordinary SQL read projection exposes
+    // a plain Fixed field as VARBINARY and does not carry its storage width.
+    let storage = crate::metadata::with_pure_schema_creation(context, |creation| {
+        crate::schema_mapping::catalog_value::table(
+            metadata,
+            metadata.current_schema(),
+            &[],
+            creation,
+        )
+        .map_err(crate::metadata::metadata_creation_error)
+    })?;
+    for replacement in replacements {
+        let updated = storage
+            .schema()
+            .fields()
+            .iter()
+            .zip(storage.bindings())
+            .find_map(|(field, binding)| {
+                (field.name() == replacement.column.name.as_ref()).then_some(binding)
+            });
+        if !updated.is_some_and(|binding| binding.value_type() == &replacement.value_type) {
+            return Err(invalid(
+                "Iceberg cannot preserve the exact requested state component type",
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn admit(

@@ -1850,10 +1850,14 @@ pub(crate) fn build_table_metadata(
         &metadata.uuid().to_string(),
         projected_snapshot,
     )?;
+    let data_projection = crate::typed_read::runtime::IcebergReadProjection::for_state_owner(
+        crate::document_storage::keyed::aggregate_state::read_storage_owner(metadata)?,
+    );
     let read_projection = if payload.metadata_table_type.is_none()
         && crate::schema_mapping::typed_value::contains_sql_read_projection(
             definition_schema.as_struct().fields(),
             &nominal_document.nominals,
+            data_projection,
             creation,
         )? {
         Some(crate::schema_mapping::catalog_value::table_read_projection(
@@ -1861,6 +1865,7 @@ pub(crate) fn build_table_metadata(
             &definition_schema,
             &payload.metadata_columns,
             mutation_metadata.as_ref(),
+            data_projection,
             creation,
         )?)
     } else {
