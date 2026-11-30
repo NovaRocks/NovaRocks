@@ -1812,9 +1812,8 @@ impl SqlCompileOutput {
     }
 }
 
-/// A supported physical shape which requires decoupled retained output before
-/// it can run with bounded receivers. This is a SQL planning capability fact,
-/// not cancellation, malformed input, or an encoder-authored failure.
+/// A bounded data wait cycle that the planner cannot break with eligible
+/// retained CTE branches. This is a SQL planning capability fact.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StructuralWaitCycle {
     detail: Box<str>,

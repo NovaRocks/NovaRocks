@@ -340,7 +340,9 @@ fn cte_consume_preserves_aliases_and_repeated_producer_occurrences() {
 }
 
 #[test]
-fn cte_self_join_rejects_the_data_wait_cycle_before_publication() {
+fn cte_self_join_retains_the_exact_probe_for_either_build_side() {
+    use novarocks_physical_plan::CteDeliveryMode;
+
     for build_side in [
         PhysicalHashJoinBuildSide::Left,
         PhysicalHashJoinBuildSide::Right,
@@ -369,22 +371,34 @@ fn cte_self_join_rejects_the_data_wait_cycle_before_publication() {
             branch(&right, "right_cte"),
             vec![left.clone(), right.clone()],
         );
-        let error = finish_for_test(&cte_anchor(cte_id, produce, join)).unwrap_err();
-        let ContractLoweringError::UnsupportedWaitCycle(cause) = &error else {
-            panic!("shared producer must be rejected for its data wait cycle: {error}");
+        let plan = finish_for_test(&cte_anchor(cte_id, produce, join)).unwrap();
+        let root = &plan.fragments()[&ROOT_FRAGMENT_ID];
+        let (join, frozen_build_side) = root
+            .nodes()
+            .values()
+            .find_map(|node| match node.kind {
+                NodeKind::HashJoin { build_side, .. } => Some((node, build_side)),
+                _ => None,
+            })
+            .expect("one frozen hash join");
+        let expected_build_side = match build_side {
+            PhysicalHashJoinBuildSide::Left => novarocks_physical_plan::JoinSide::Left,
+            PhysicalHashJoinBuildSide::Right => novarocks_physical_plan::JoinSide::Right,
         };
-        assert!(cause.to_string().contains("decoupled retained output (B4)"));
-        let expected = cause.clone();
-        let crate::compiler::SqlCompileError::CompilationSource(source) = error.into() else {
-            panic!("the planning capability must retain its original source");
+        assert_eq!(frozen_build_side, expected_build_side);
+        let mode_at = |side: novarocks_physical_plan::JoinSide| {
+            let input = join.inputs[side.input_ordinal() as usize];
+            plan.edges()
+                .values()
+                .find(|edge| {
+                    edge.destination.fragment == ROOT_FRAGMENT_ID && edge.destination.node == input
+                })
+                .and_then(|edge| edge.kind.cte_delivery_mode())
         };
+        assert_eq!(mode_at(frozen_build_side), Some(CteDeliveryMode::Coupled));
         assert_eq!(
-            source.downcast_ref::<crate::compiler::StructuralWaitCycle>(),
-            Some(&expected)
-        );
-        assert_eq!(
-            novarocks_failure_contract::FailureProjection::failure_fact(&source).reason(),
-            novarocks_failure_contract::sql_reason::STRUCTURAL_WAIT_CYCLE
+            mode_at(frozen_build_side.opposite()),
+            Some(CteDeliveryMode::Retained)
         );
     }
 }

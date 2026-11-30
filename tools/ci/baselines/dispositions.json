@@ -142,16 +142,6 @@
       "expires": "2026-12-15"
     },
     {
-      "unit": "sql-case:cte/cte_multi_alias",
-      "failure": {
-        "class": "error_code",
-        "code": "UnsupportedCompiledShape"
-      },
-      "reason": "Native baseline f4bd895533 reaches UnsupportedCompiledShape at step 2. Independent declared-schema SQL replays identify StructuralWaitCycle (domain 11, reason 14) for the shared-input shapes in steps 2 through 4. Restore their progress and verify the complete original native case and cleanup.",
-      "owner": "UEA-5E B4c",
-      "expires": "2026-12-15"
-    },
-    {
       "unit": "sql-case:cte/cte_recursive",
       "failure": {
         "class": "error_code",
@@ -692,16 +682,6 @@
       "expires": "2026-12-15"
     },
     {
-      "unit": "sql-case:optimizer/oq1c_cte_receive_column_remap",
-      "failure": {
-        "class": "error_code",
-        "code": "UnsupportedCompiledShape"
-      },
-      "reason": "Native baseline f4bd895533 reaches UnsupportedCompiledShape at the first shared-input join (step 5). Independent declared-schema SQL replay with absent statistics identifies StructuralWaitCycle (domain 11, reason 14). Restore progress for the shared input and verify the full original result, EXPLAIN oracles and cleanup.",
-      "owner": "UEA-5E B4c",
-      "expires": "2026-12-15"
-    },
-    {
       "unit": "sql-case:optimizer/variant_path_pushdown",
       "failure": {
         "class": "error_code",
@@ -718,16 +698,6 @@
         "code": "UnsupportedCompiledShape"
       },
       "reason": "The historical B3 full-case run reaches step 32 and reports StructuralWaitCycle (domain 11, reason 14) before BE execution. Its record retains 80 required, 30 executed passing and 50 unexecuted suffix oracles. Evidence: B3 plan v5 P08/P10 and p13-rf-multicolumns-original-source-diagnostic-evidence-01/sql.results.jsonl. Native baseline f4bd895533 and the B4b candidate fail earlier at step 1, statement 5, when the setup assigns bigint sequence output to varchar. This entry does not cover that analysis error. B4c owns the historical shared-input suffix. Remove only after the complete native case and cleanup pass.",
-      "owner": "UEA-5E B4c",
-      "expires": "2026-12-15"
-    },
-    {
-      "unit": "sql-case:runtime-filter/runtime_filter_partition_crash",
-      "failure": {
-        "class": "error_code",
-        "code": "UnsupportedCompiledShape"
-      },
-      "reason": "Native baseline f4bd895533 reaches UnsupportedCompiledShape at step 1. Independent replay of the all-inline query over the same SQL compiler identifies StructuralWaitCycle (domain 11, reason 14) for its shared input. Restore progress and verify the complete original native query and cleanup.",
       "owner": "UEA-5E B4c",
       "expires": "2026-12-15"
     },

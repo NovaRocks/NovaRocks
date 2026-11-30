@@ -15,9 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 use arrow::datatypes::{DataType, Field};
-use novarocks_physical_plan::{Distribution, Edge, EdgeKind, NodeKind, StagePlacementPolicy};
-use novarocks_sql::compiler::{SqlCompileError, SqlCompileProgressError, StructuralWaitCycle};
-use novarocks_sql_testkit::{sql_source_with_declared_fields, try_sql_source_with_declared_fields};
+use novarocks_physical_plan::{
+    CteDeliveryMode, Distribution, Edge, EdgeKind, NodeKind, StagePlacementPolicy,
+};
+use novarocks_sql_testkit::sql_source_with_declared_fields;
 
 fn fixture_fields() -> [Field; 1] {
     [Field::new("k", DataType::Int64, false)]
@@ -179,16 +180,18 @@ fn an_independent_join_can_broadcast_a_reused_small_cte_directly() {
 }
 
 #[test]
-fn a_shared_cte_self_join_has_a_structural_wait_cycle() {
-    let error = try_sql_source_with_declared_fields(
+fn a_shared_cte_self_join_uses_one_retained_edge() {
+    let compiled = sql_source_with_declared_fields(
         "WITH c AS (SELECT k FROM t) SELECT l.k FROM c AS l JOIN c AS r ON l.k = r.k",
         &fixture_fields(),
-    )
-    .unwrap_err();
-    let SqlCompileProgressError::Compile(SqlCompileError::CompilationSource(cause)) = error else {
-        panic!("expected a typed structural wait cycle: {error:?}");
-    };
-    assert!(cause.downcast_ref::<StructuralWaitCycle>().is_some());
+    );
+    let plan = compiled.plan();
+    let modes: Vec<_> = cte_edges(plan)
+        .map(|edge| edge.kind.cte_delivery_mode().expect("CTE delivery"))
+        .collect();
+    assert_eq!(modes.len(), 2);
+    assert!(modes.contains(&CteDeliveryMode::Coupled));
+    assert!(modes.contains(&CteDeliveryMode::Retained));
 }
 
 #[test]
