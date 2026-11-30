@@ -1113,6 +1113,10 @@ mod tests {
         assert_eq!(
             codes,
             vec![
+                "sql.analyze.json_path_syntax",
+                "sql.analyze.invalid_json_path",
+                "sql.analyze.duplicate_parameter_name",
+                "sql.analyze.unsupported_subquery",
                 "sql.analyze.unknown_table",
                 "sql.analyze.unknown_catalog",
                 "sql.analyze.unknown_schema",
