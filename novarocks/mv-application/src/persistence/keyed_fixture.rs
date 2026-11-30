@@ -117,14 +117,6 @@ impl KeyedProjectionFixture {
             .into_values()
             .next()
             .unwrap();
-        view.slots
-            .get_mut(&management_slot_name().map_err(|e| e.to_string())?)
-            .unwrap()
-            .value = management_slot(
-            &crate::management::DeploymentOwner::parse("test-deployment").unwrap(),
-            &crate::management::ProcessIncarnation::parse("test-process").unwrap(),
-        )
-        .map_err(|e| e.to_string())?;
         if let Some(p) = self.publication.as_mut() {
             p.definition_revision = versions.definition_revision();
             p.interpretation_revision = versions.interpretation_revision();
@@ -177,10 +169,6 @@ pub fn observed_current_keyed(
         .into_values()
         .next()
         .unwrap();
-    view.slots
-        .get_mut(&management_slot_name().unwrap())
-        .unwrap()
-        .value = management_slot(&source.deployment_owner, &source.process_incarnation).unwrap();
     view.current_records = facts
         .publication()
         .map(|p| {

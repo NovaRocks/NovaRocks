@@ -58,7 +58,7 @@ USE mvsc_${uuid0}.ns_${uuid0};
 -- The source is empty at CREATE and still empty at the first refresh.
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.readings_total,publications=0,slot-changes=0
-CREATE MATERIALIZED VIEW readings_total WITH (refresh_policy = 'MANUAL') AS SELECT sensor, SUM(value) AS total FROM readings GROUP BY sensor;
+CREATE MATERIALIZED VIEW readings_total AS SELECT sensor, SUM(value) AS total FROM readings GROUP BY sensor;
 
 -- query 7
 -- @skip_result_check=true
@@ -92,7 +92,7 @@ SELECT sensor, total FROM readings_total ORDER BY sensor;
 -- AVG stores its state and shows its value; the two are not the same columns.
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.readings_avg,publications=0,slot-changes=0
-CREATE MATERIALIZED VIEW readings_avg WITH (refresh_policy = 'MANUAL') AS SELECT sensor, AVG(value) AS mean FROM readings GROUP BY sensor;
+CREATE MATERIALIZED VIEW readings_avg AS SELECT sensor, AVG(value) AS mean FROM readings GROUP BY sensor;
 
 -- query 14
 -- @skip_result_check=true

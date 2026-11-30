@@ -154,26 +154,26 @@ fn definition_interpretation_configuration_round_trip_with_exact_references() {
 
 #[test]
 fn wire_preflight_rejects_tag_order_nonminimal_varints_and_illegal_bool() {
-    // All values are otherwise a complete MANUAL configuration.
-    let noncanonical_tags = [0x18, 0x00, 0x08, 0x01, 0x10, 0x01];
+    // The staleness field follows the configuration format version.
+    let noncanonical_tags = [0x28, 0x01, 0x08, 0x02];
     let error = decode_configuration(&noncanonical_tags)
         .expect_err("descending field tags must fail before prost decode");
     assert!(error.to_string().contains("canonical tag order"));
 
     // Field-one tag 8 is encoded with an unnecessary continuation byte.
-    let nonminimal_tag = [0x88, 0x00, 0x01, 0x10, 0x01, 0x18, 0x00];
+    let nonminimal_tag = [0x88, 0x00, 0x02];
     let error = decode_configuration(&nonminimal_tag)
         .expect_err("nonminimal field tag must fail before prost decode");
     assert!(error.to_string().contains("non-minimal varint"));
 
-    // Version 1 is encoded as 0x81 0x00 instead of its one-byte form.
-    let nonminimal_value = [0x08, 0x81, 0x00, 0x10, 0x01, 0x18, 0x00];
+    // Version 2 is encoded as 0x82 0x00 instead of its one-byte form.
+    let nonminimal_value = [0x08, 0x82, 0x00];
     let error = decode_configuration(&nonminimal_value)
         .expect_err("nonminimal scalar must fail before prost decode");
     assert!(error.to_string().contains("non-minimal varint"));
 
-    let illegal_bool = [0x08, 0x01, 0x10, 0x01, 0x18, 0x02];
-    let error = decode_configuration(&illegal_bool)
+    let illegal_bool = [0x20, 0x02];
+    let error = wire::preflight(&illegal_bool, wire::Schema::OutputBinding)
         .expect_err("boolean values outside zero and one must fail before prost decode");
     assert!(error.to_string().contains("illegal value 2"));
 }
@@ -480,37 +480,14 @@ fn strict_wire_rejects_unknown_duplicate_missing_and_unknown_enum() {
         Err(PersistenceCodecError::MalformedWire(_))
     ));
 
-    let missing_paused = super::proto::ConfigurationDocument {
-        format_version: Some(MV_PERSISTENCE_FORMAT_VERSION),
-        refresh_policy: Some(1),
-        paused: None,
-        refresh_interval_ms: None,
-        max_staleness_ms: None,
-    }
-    .encode_to_vec();
+    let legacy_schedule_fields = [0x08, 0x01, 0x10, 0x01, 0x18, 0x00];
     assert!(matches!(
-        decode_configuration(&missing_paused),
-        Err(PersistenceCodecError::MissingField("configuration.paused"))
-    ));
-
-    let unknown_enum = super::proto::ConfigurationDocument {
-        format_version: Some(MV_PERSISTENCE_FORMAT_VERSION),
-        refresh_policy: Some(99),
-        paused: Some(false),
-        refresh_interval_ms: None,
-        max_staleness_ms: None,
-    }
-    .encode_to_vec();
-    assert!(matches!(
-        decode_configuration(&unknown_enum),
-        Err(PersistenceCodecError::UnknownEnum { .. })
+        decode_configuration(&legacy_schedule_fields),
+        Err(PersistenceCodecError::MalformedWire(_))
     ));
 
     let unknown_version = super::proto::ConfigurationDocument {
         format_version: Some(99),
-        refresh_policy: Some(1),
-        paused: Some(false),
-        refresh_interval_ms: None,
         max_staleness_ms: None,
     }
     .encode_to_vec();

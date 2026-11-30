@@ -33,7 +33,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -55,6 +58,7 @@ pub struct PublicationCatalogFixture {
     next_fault: Arc<Mutex<NextFaultState>>,
     mutations: Arc<Mutex<BTreeMap<(String, String), MutationCounts>>>,
     traffic: Arc<Mutex<TrafficCounters>>,
+    request_recording: Arc<Mutex<Option<CatalogRequestRecording>>>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     stopped: tokio::sync::watch::Sender<bool>,
     thread: Option<JoinHandle<()>>,
@@ -67,6 +71,7 @@ pub struct FixtureControl {
     next_fault: Arc<Mutex<NextFaultState>>,
     mutations: Arc<Mutex<BTreeMap<(String, String), MutationCounts>>>,
     traffic: Arc<Mutex<TrafficCounters>>,
+    request_recording: Arc<Mutex<Option<CatalogRequestRecording>>>,
 }
 
 pub struct FixtureFaultGuard {
@@ -100,7 +105,67 @@ struct AppState {
     next_fault_sequence: Arc<AtomicU64>,
     mutations: Arc<Mutex<BTreeMap<(String, String), MutationCounts>>>,
     traffic: Arc<Mutex<TrafficCounters>>,
+    request_recording: Arc<Mutex<Option<CatalogRequestRecording>>>,
     retained_requests: Option<Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>>,
+}
+
+/// An observation at the deployment's own proxy listener. Use separate
+/// listeners and files when two deployments share the real catalog.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CatalogRequestObservation {
+    pub request_id: u64,
+    pub unix_nanos: Option<u64>,
+    #[serde(flatten)]
+    pub event: CatalogRequestEvent,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "phase", rename_all = "kebab-case")]
+pub enum CatalogRequestEvent {
+    Received {
+        method: String,
+        path: String,
+        action: Option<PublicationAction>,
+        mv_commit: Option<MvCommitObservation>,
+    },
+    Forwarded,
+    DownstreamResponse {
+        status: u16,
+    },
+}
+
+/// Wire conditions and marker keys for a recognized MV commit. Raw payloads,
+/// query parameters and headers are never included in the recording.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct MvCommitObservation {
+    pub kinds: Vec<RetainedMvCommit>,
+    pub expected_table_uuid: Option<String>,
+    pub expected_main_snapshot: Option<i64>,
+    pub set_marker_keys: Vec<String>,
+    pub removed_marker_keys: Vec<String>,
+}
+
+struct CatalogRequestRecording {
+    path: PathBuf,
+    file: File,
+    next_request_id: u64,
+    failure: Option<String>,
+}
+
+impl CatalogRequestRecording {
+    fn append(&mut self, observation: &CatalogRequestObservation) {
+        if self.failure.is_none()
+            && let Err(error) = serde_json::to_writer(&mut self.file, observation)
+                .context("encode publication REST request observation")
+                .and_then(|()| {
+                    self.file
+                        .write_all(b"\n")
+                        .context("terminate publication REST observation")
+                })
+        {
+            self.failure = Some(format!("{error:#}"));
+        }
+    }
 }
 
 /// Cumulative traffic forwarded to the real REST Catalog. Fixture control
@@ -306,6 +371,7 @@ impl PublicationCatalogFixture {
         let next_fault = Arc::new(Mutex::new(NextFaultState::default()));
         let mutations = Arc::new(Mutex::new(BTreeMap::new()));
         let traffic = Arc::new(Mutex::new(TrafficCounters::default()));
+        let request_recording = Arc::new(Mutex::new(None));
         let (stopped, stopped_rx) = tokio::sync::watch::channel(false);
         let state = AppState {
             stopped: stopped_rx,
@@ -315,6 +381,7 @@ impl PublicationCatalogFixture {
             next_fault_sequence: Arc::new(AtomicU64::new(1)),
             mutations: Arc::clone(&mutations),
             traffic: Arc::clone(&traffic),
+            request_recording: Arc::clone(&request_recording),
             retained_requests: Some(Arc::new(Mutex::new(Vec::new()))),
         };
         let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel();
@@ -365,6 +432,7 @@ impl PublicationCatalogFixture {
             next_fault,
             mutations,
             traffic,
+            request_recording,
             shutdown: Some(shutdown),
             stopped,
             thread: Some(thread),
@@ -418,11 +486,66 @@ impl PublicationCatalogFixture {
             next_fault: Arc::clone(&self.next_fault),
             mutations: Arc::clone(&self.mutations),
             traffic: Arc::clone(&self.traffic),
+            request_recording: Arc::clone(&self.request_recording),
         })
     }
 }
 
 impl FixtureControl {
+    /// Start recording on a fresh artifact path before giving this listener
+    /// to a cluster. The file remains available after fixture shutdown.
+    pub fn begin_request_recording(&self, path: &Path) -> Result<()> {
+        let mut recording = self
+            .request_recording
+            .lock()
+            .expect("publication REST recording mutex");
+        anyhow::ensure!(
+            recording.is_none(),
+            "publication REST request recording already started"
+        );
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .with_context(|| {
+                format!(
+                    "create publication REST observation file {}",
+                    path.display()
+                )
+            })?;
+        *recording = Some(CatalogRequestRecording {
+            path: path.to_owned(),
+            file,
+            next_request_id: 1,
+            failure: None,
+        });
+        Ok(())
+    }
+
+    /// Read a consistent prefix while requests may still be held in flight.
+    pub fn request_observations(&self) -> Result<Vec<CatalogRequestObservation>> {
+        let recording = self
+            .request_recording
+            .lock()
+            .expect("publication REST recording mutex");
+        let recording = recording
+            .as_ref()
+            .context("publication REST request recording is not enabled")?;
+        if let Some(failure) = &recording.failure {
+            anyhow::bail!("publication REST observation write failed: {failure}");
+        }
+        let file = File::open(&recording.path).with_context(|| {
+            format!(
+                "read publication REST observations {}",
+                recording.path.display()
+            )
+        })?;
+        BufReader::new(file)
+            .lines()
+            .map(|line| Ok(serde_json::from_str(&line?)?))
+            .collect()
+    }
+
     pub fn traffic_snapshot(&self) -> TrafficCounters {
         self.traffic.lock().expect("catalog traffic mutex").clone()
     }
@@ -767,6 +890,7 @@ pub async fn serve(config: FixtureConfig) -> Result<()> {
         next_fault_sequence: Arc::new(AtomicU64::new(1)),
         mutations: Arc::new(Mutex::new(BTreeMap::new())),
         traffic: Arc::new(Mutex::new(TrafficCounters::default())),
+        request_recording: Arc::new(Mutex::new(None)),
         retained_requests: None,
     };
     axum::serve(listener, router(state))
@@ -808,6 +932,7 @@ async fn arm_next_fault(
             request.fault,
             PublicationFault::BeforeDispatchForbidden
                 | PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+                | PublicationFault::BeforeRequirementCheckHoldForConcurrentShell
                 | PublicationFault::AfterCommitBeforeResponse
                 | PublicationFault::AfterCommitBeforeResponseHideTableLoad
                 | PublicationFault::AfterCommitHoldForFrontendKill
@@ -816,11 +941,14 @@ async fn arm_next_fault(
         exact_effect_supported
     } else if lost_response {
         table_commit
-    } else if retain_through_exit {
+    } else if retain_through_exit || request.fault == PublicationFault::AfterCommitBeforeResponse {
         request.action == PublicationAction::CatalogMutation
     } else {
         request.action == PublicationAction::TableLoad
-            && request.fault == PublicationFault::CorruptPackage
+            && matches!(
+                request.fault,
+                PublicationFault::CorruptPackage | PublicationFault::BeforeDispatchForbidden
+            )
     };
     if (retain_through_exit && state.retained_requests.is_none())
         || (exact_effect && !exact_effect_supported)
@@ -915,6 +1043,7 @@ async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
         Err(error) => return temporary_failure(error.to_string()),
     };
     let action = standard_catalog_action(&parts.method, parts.uri.path(), &bytes);
+    let request_id = record_catalog_request(&state, &parts, &bytes, action, entered_unix_nanos);
     if let Some(action) = action {
         match observe_scoped_lost_response(&state, action, parts.uri.path()) {
             Ok(true) => {
@@ -1014,7 +1143,8 @@ async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
                 _ = armed.release.notified() => {},
                 _ = stopped.changed() => {},
             }
-            let response = forward_request(&state, parts, bytes, mutation_target, fault).await;
+            let response =
+                forward_request(&state, parts, bytes, mutation_target, fault, request_id).await;
             record_fault_event(&state, &armed, "retained-request-exited");
             let _ = result.send(response);
         });
@@ -1026,7 +1156,7 @@ async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
             .await
             .unwrap_or_else(|_| temporary_failure("retained publication request did not return"));
     }
-    forward_request(&state, parts, bytes, mutation_target, fault).await
+    forward_request(&state, parts, bytes, mutation_target, fault, request_id).await
 }
 
 async fn forward_request(
@@ -1035,6 +1165,7 @@ async fn forward_request(
     bytes: Bytes,
     mutation_target: Option<(TargetMutationAction, String, String)>,
     fault: Option<ArmedNextFault>,
+    request_id: Option<u64>,
 ) -> Response {
     if *state.stopped.borrow() {
         return temporary_failure("publication fixture stopped before forwarding");
@@ -1048,8 +1179,15 @@ async fn forward_request(
     let method = parts.method.clone();
     let request_body_bytes = bytes.len() as u64;
     let forwarded_at = Instant::now();
-    let (response, response_body_bytes) =
-        proxy_request(state, parts.method, parts.uri, parts.headers, bytes).await;
+    let (response, response_body_bytes) = proxy_request(
+        state,
+        parts.method,
+        parts.uri,
+        parts.headers,
+        bytes,
+        request_id,
+    )
+    .await;
     if let Some((TargetMutationAction::TableCommit, namespace, table)) = mutation_target.as_ref() {
         let mut mutations = state.mutations.lock().expect("publication mutation mutex");
         let counts = mutations
@@ -1437,19 +1575,24 @@ fn take_matching_fault(
 }
 
 fn is_retained_mv_commit(body: &[u8], kind: RetainedMvCommit) -> bool {
-    let Ok(request) = serde_json::from_slice::<Value>(body) else {
-        return false;
-    };
-    let guarded = request["requirements"]
-        .as_array()
-        .is_some_and(|requirements| {
-            requirements.iter().any(|requirement| {
-                requirement["type"] == "assert-ref-snapshot-id"
-                    && requirement["ref"] == "main"
-                    && requirement["snapshot-id"].is_i64()
-            })
-        });
-    let Some(updates) = request["updates"].as_array().filter(|_| guarded) else {
+    serde_json::from_slice(body).is_ok_and(|request| {
+        expected_main_requirement(&request).is_some_and(Value::is_i64)
+            && matches_mv_commit_updates(&request, kind)
+    })
+}
+
+fn expected_main_requirement(request: &Value) -> Option<&Value> {
+    request["requirements"]
+        .as_array()?
+        .iter()
+        .find(|requirement| {
+            requirement["type"] == "assert-ref-snapshot-id" && requirement["ref"] == "main"
+        })?
+        .get("snapshot-id")
+}
+
+fn matches_mv_commit_updates(request: &Value, kind: RetainedMvCommit) -> bool {
+    let Some(updates) = request["updates"].as_array() else {
         return false;
     };
     let marker_prefix = match kind {
@@ -1465,11 +1608,12 @@ fn is_retained_mv_commit(body: &[u8], kind: RetainedMvCommit) -> bool {
             && update["updates"].as_object().is_some_and(|properties|
                 properties.keys().any(|key| key.starts_with(prefix))));
     }
-    let Some(main) = updates.iter().find_map(|update| {
-        (update["action"] == "set-snapshot-ref" && update["ref-name"] == "main")
-            .then(|| update["snapshot-id"].as_i64())
-            .flatten()
-    }) else {
+    let Some(main) = updates
+        .iter()
+        .rev()
+        .find(|update| update["action"] == "set-snapshot-ref" && update["ref-name"] == "main")
+        .and_then(|update| update["snapshot-id"].as_i64())
+    else {
         return false;
     };
     const SLOT_CHANGE: &str = "novarocks.document.slot-change.v1";
@@ -1502,6 +1646,108 @@ fn is_retained_mv_commit(body: &[u8], kind: RetainedMvCommit) -> bool {
             && update["snapshot"]["snapshot-id"].as_i64() == Some(main)
             && update["snapshot"]["summary"][SLOT_CHANGE] != "true"
             && update["snapshot"]["summary"].get(key).is_some()
+    })
+}
+
+fn record_catalog_request(
+    state: &AppState,
+    parts: &axum::http::request::Parts,
+    body: &[u8],
+    action: Option<PublicationAction>,
+    entered_unix_nanos: Option<u64>,
+) -> Option<u64> {
+    let mut recording = state
+        .request_recording
+        .lock()
+        .expect("publication REST recording mutex");
+    let recording = recording.as_mut()?;
+    let request_id = recording.next_request_id;
+    recording.next_request_id += 1;
+    let mv_commit = if action == Some(PublicationAction::TableCommit) {
+        observe_mv_commit(body)
+    } else {
+        None
+    };
+    recording.append(&CatalogRequestObservation {
+        request_id,
+        unix_nanos: entered_unix_nanos,
+        event: CatalogRequestEvent::Received {
+            method: parts.method.as_str().to_owned(),
+            path: parts.uri.path().to_owned(),
+            action,
+            mv_commit,
+        },
+    });
+    Some(request_id)
+}
+
+fn record_catalog_event(state: &AppState, request_id: Option<u64>, event: CatalogRequestEvent) {
+    if let Some(request_id) = request_id {
+        let mut recording = state
+            .request_recording
+            .lock()
+            .expect("publication REST recording mutex");
+        recording
+            .as_mut()
+            .expect("original publication REST recording remains active")
+            .append(&CatalogRequestObservation {
+                request_id,
+                unix_nanos: observed_unix_nanos(),
+                event,
+            });
+    }
+}
+
+fn observe_mv_commit(body: &[u8]) -> Option<MvCommitObservation> {
+    let request: Value = serde_json::from_slice(body).ok()?;
+    let expected_main = expected_main_requirement(&request)?;
+    if !expected_main.is_i64() && !expected_main.is_null() {
+        return None;
+    }
+    let kinds = [
+        RetainedMvCommit::PendingMarker,
+        RetainedMvCommit::PendingReleased,
+        RetainedMvCommit::ManagementSlot,
+        RetainedMvCommit::Publication,
+        RetainedMvCommit::Retirement,
+    ]
+    .into_iter()
+    .filter(|kind| matches_mv_commit_updates(&request, *kind))
+    .collect::<Vec<_>>();
+    if kinds.is_empty() {
+        return None;
+    }
+    let requirements = request["requirements"].as_array()?;
+    let updates = request["updates"].as_array()?;
+    let expected_table_uuid = requirements
+        .iter()
+        .find(|requirement| requirement["type"] == "assert-table-uuid")
+        .and_then(|requirement| requirement["uuid"].as_str())
+        .map(str::to_owned);
+    const MARKER_PREFIX: &str = "novarocks.doc.v2.mark.novarocks.mv~";
+    let set_marker_keys = updates
+        .iter()
+        .filter(|update| update["action"] == "set-properties")
+        .filter_map(|update| update["updates"].as_object())
+        .flat_map(|properties| properties.keys())
+        .filter(|key| key.starts_with(MARKER_PREFIX))
+        .cloned()
+        .collect();
+    let removed_marker_keys = updates
+        .iter()
+        .filter(|update| update["action"] == "remove-properties")
+        .filter_map(|update| update["removals"].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|key| key.starts_with(MARKER_PREFIX))
+        .map(str::to_owned)
+        .collect();
+    Some(MvCommitObservation {
+        kinds,
+        expected_table_uuid,
+        expected_main_snapshot: expected_main.as_i64(),
+        set_marker_keys,
+        removed_marker_keys,
     })
 }
 
@@ -1553,6 +1799,7 @@ async fn proxy_request(
     uri: axum::http::Uri,
     headers: HeaderMap,
     bytes: Bytes,
+    request_id: Option<u64>,
 ) -> (Response, u64) {
     let url = format!(
         "{}{}",
@@ -1574,6 +1821,7 @@ async fn proxy_request(
             0,
         );
     }
+    record_catalog_event(state, request_id, CatalogRequestEvent::Forwarded);
     let response = match tokio::select! {
         result = outbound.send() => result,
         _ = stopped.changed() => return (temporary_failure("publication fixture stopped before downstream headers"), 0),
@@ -1587,6 +1835,13 @@ async fn proxy_request(
         }
     };
     let status = response.status();
+    record_catalog_event(
+        state,
+        request_id,
+        CatalogRequestEvent::DownstreamResponse {
+            status: status.as_u16(),
+        },
+    );
     let headers = response.headers().clone();
     if headers
         .get(axum::http::header::CONTENT_LENGTH)
@@ -1779,16 +2034,18 @@ mod tests {
     #[test]
     fn retained_mv_effects_match_only_the_original_guarded_wire_shape() {
         let guard = json!({"type":"assert-ref-snapshot-id", "ref":"main", "snapshot-id":8});
+        let uuid = "01010101-0101-0101-0101-010101010101";
+        let uuid_guard = json!({"type":"assert-table-uuid", "uuid": uuid});
         let marker_commit = |kind: &str| {
             let key = format!("novarocks.doc.v2.mark.novarocks.mv~{kind}~original");
             json!({
-                "requirements":[guard.clone()],
+                "requirements":[uuid_guard.clone(), guard.clone()],
                 "updates":[{"action":"set-properties","updates":{(key):"opaque"}}]
             })
         };
         let snapshot_commit = |record: &str| {
             json!({
-                "requirements":[guard.clone()],
+                "requirements":[uuid_guard.clone(), guard.clone()],
                 "updates":[
                     {"action":"add-snapshot","snapshot":{"snapshot-id":9,"summary":{(record):"opaque"}}},
                     {"action":"set-snapshot-ref","ref-name":"main","snapshot-id":9}
@@ -1820,6 +2077,7 @@ mod tests {
             ),
         ];
         for (mut candidate, exact) in candidates {
+            let body = serde_json::to_vec(&candidate).unwrap();
             for kind in [
                 RetainedMvCommit::PendingMarker,
                 RetainedMvCommit::PendingReleased,
@@ -1827,17 +2085,46 @@ mod tests {
                 RetainedMvCommit::Publication,
                 RetainedMvCommit::Retirement,
             ] {
-                assert_eq!(
-                    is_retained_mv_commit(&serde_json::to_vec(&candidate).unwrap(), kind),
-                    kind == exact
-                );
+                assert_eq!(is_retained_mv_commit(&body, kind), kind == exact);
             }
+            let observed = observe_mv_commit(&body).unwrap();
+            assert_eq!(observed.kinds, vec![exact]);
+            assert_eq!(observed.expected_table_uuid.as_deref(), Some(uuid));
+            assert_eq!(observed.expected_main_snapshot, Some(8));
+            assert!(!serde_json::to_string(&observed).unwrap().contains("opaque"));
             candidate["requirements"] = json!([]);
-            assert!(!is_retained_mv_commit(
-                &serde_json::to_vec(&candidate).unwrap(),
-                exact
-            ));
+            let body = serde_json::to_vec(&candidate).unwrap();
+            assert!(!is_retained_mv_commit(&body, exact));
+            assert!(observe_mv_commit(&body).is_none());
         }
+        let mut first = snapshot_commit("novarocks.doc.v2.record.novarocks.mv~publication");
+        first["requirements"][1]["snapshot-id"] = Value::Null;
+        let marker_key = "novarocks.doc.v2.mark.novarocks.mv~pending~original";
+        first["updates"].as_array_mut().unwrap().push(json!({
+            "action":"remove-properties",
+            "removals":[marker_key, "arbitrary-property"]
+        }));
+        let body = serde_json::to_vec(&first).unwrap();
+        let observed = observe_mv_commit(&body).unwrap();
+        assert_eq!(observed.kinds, vec![RetainedMvCommit::Publication]);
+        assert_eq!(observed.expected_main_snapshot, None);
+        assert_eq!(observed.removed_marker_keys, vec![marker_key]);
+        assert!(!is_retained_mv_commit(&body, RetainedMvCommit::Publication));
+
+        let mut full = snapshot_commit("novarocks.doc.v2.record.novarocks.mv~publication");
+        full["updates"].as_array_mut().unwrap().splice(
+            0..0,
+            [
+                json!({"action":"add-snapshot","snapshot":{"snapshot-id":10,"summary":{"novarocks.mv.full-refresh-stage.v1":"true"}}}),
+                json!({"action":"set-snapshot-ref","ref-name":"main","snapshot-id":10}),
+            ],
+        );
+        let body = serde_json::to_vec(&full).unwrap();
+        assert!(is_retained_mv_commit(&body, RetainedMvCommit::Publication));
+        assert_eq!(
+            observe_mv_commit(&body).unwrap().expected_main_snapshot,
+            Some(8)
+        );
     }
 
     #[test]
@@ -1863,6 +2150,7 @@ mod tests {
             next_fault_sequence: Arc::new(AtomicU64::new(1)),
             mutations: Arc::new(Mutex::new(BTreeMap::new())),
             traffic: Arc::new(Mutex::new(TrafficCounters::default())),
+            request_recording: Arc::new(Mutex::new(None)),
             retained_requests: None,
         };
         assert!(
@@ -2261,6 +2549,9 @@ mod tests {
         });
         let mut fixture = PublicationCatalogFixture::start(format!("http://{address}")).unwrap();
         let control = fixture.control().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let observations_path = directory.path().join("requests.jsonl");
+        control.begin_request_recording(&observations_path).unwrap();
         let guard = control.arm_next("table-load", "corrupt-package").unwrap();
         let client = reqwest::blocking::Client::builder()
             .no_proxy()
@@ -2316,6 +2607,69 @@ mod tests {
             assert!(!trace.contains(excluded));
         }
         assert_eq!(control.traffic_snapshot().requests, 2);
+        let deny = control
+            .arm_next_for_table(
+                "table-load",
+                "before-dispatch-forbidden",
+                "unrelated",
+                "denied",
+            )
+            .unwrap();
+        let denied = client
+            .get(format!(
+                "{}/v1/namespaces/unrelated/tables/denied",
+                fixture.uri()
+            ))
+            .send()
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        deny.finish().unwrap();
+        let observations = control.request_observations().unwrap();
+        assert_eq!(observations.len(), 7);
+        for (index, path) in [
+            "/v1/namespaces/ns_a/tables/a_mv",
+            "/v1/namespaces/ns_b/tables/z_source",
+            "/v1/namespaces/unrelated/tables/denied",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let offset = index * 3;
+            let request_id = index as u64 + 1;
+            let request = &observations[offset];
+            assert_eq!(request.request_id, request_id);
+            assert!(request.unix_nanos.is_some());
+            assert_eq!(
+                request.event,
+                CatalogRequestEvent::Received {
+                    method: "GET".into(),
+                    path: path.into(),
+                    action: Some(PublicationAction::TableLoad),
+                    mv_commit: None,
+                }
+            );
+            if index < 2 {
+                assert_eq!(observations[offset + 1].request_id, request_id);
+                assert_eq!(
+                    observations[offset + 1].event,
+                    CatalogRequestEvent::Forwarded
+                );
+                assert_eq!(observations[offset + 2].request_id, request_id);
+                assert_eq!(
+                    observations[offset + 2].event,
+                    CatalogRequestEvent::DownstreamResponse { status: 200 }
+                );
+            }
+        }
+        let recorded = std::fs::read_to_string(observations_path).unwrap();
+        for excluded in [
+            "query-secret",
+            "header-secret",
+            "authorization",
+            "credential",
+        ] {
+            assert!(!recorded.contains(excluded));
+        }
         fixture.shutdown().unwrap();
         downstream.join().unwrap();
     }

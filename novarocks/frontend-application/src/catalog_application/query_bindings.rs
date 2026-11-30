@@ -103,6 +103,12 @@ pub enum QueryTableBindingSelector {
         target_table_uuid: String,
         frozen_snapshot_id: Option<i64>,
     },
+    MvRewriteSnapshot {
+        generation: novarocks_spi::connector::ConnectorControlRuntimeId,
+        object: novarocks_spi::connector::ConnectorTableObjectId,
+        snapshot: i64,
+        metadata_version: [u8; 32],
+    },
 }
 
 impl QueryTableBindingKey {
@@ -216,6 +222,26 @@ impl QueryTableBindingKey {
         )
     }
 
+    pub(crate) fn mv_rewrite_snapshot(
+        table: &novarocks_spi::connector::ConnectorTableIdentity,
+        generation: novarocks_spi::connector::ConnectorControlRuntimeId,
+        object: novarocks_spi::connector::ConnectorTableObjectId,
+        snapshot: i64,
+        metadata_version: [u8; 32],
+    ) -> Self {
+        Self::new(
+            table.instance_id.as_str(),
+            &table.namespace,
+            &table.table,
+            QueryTableBindingSelector::MvRewriteSnapshot {
+                generation,
+                object,
+                snapshot,
+                metadata_version,
+            },
+        )
+    }
+
     fn new(
         catalog: &str,
         namespace: &str,
@@ -241,6 +267,11 @@ pub enum QueryTableBindingAdmission {
     Exact(ConnectorControlPlanningPin),
     /// The ordinary Current data read of a table observed by this statement.
     OriginalTableObservation(ConnectorControlPlanningPin, Option<String>),
+    /// One optional rewrite's exact publication output and read generation.
+    MvRewriteSnapshot(
+        ConnectorControlPlanningPin,
+        novarocks_spi::connector::ConnectorExactSemanticRevision,
+    ),
     /// One statement's signed mutation target scan and admitted base.
     RowMutationMatch(
         ConnectorControlPlanningPin,
@@ -265,6 +296,7 @@ impl QueryTableBindingAdmission {
         match self {
             Self::Exact(lease)
             | Self::OriginalTableObservation(lease, _)
+            | Self::MvRewriteSnapshot(lease, _)
             | Self::FrozenRead(lease)
             | Self::RowMutationMatch(lease, ..)
             | Self::RowMutationCurrent(lease, _) => Ok(lease.clone()),
@@ -719,6 +751,7 @@ impl QueryTableBindingStore {
             }
             if let QueryTableBindingAdmission::Exact(lease)
             | QueryTableBindingAdmission::OriginalTableObservation(lease, _)
+            | QueryTableBindingAdmission::MvRewriteSnapshot(lease, _)
             | QueryTableBindingAdmission::FrozenRead(lease)
             | QueryTableBindingAdmission::RowMutationMatch(lease, ..)
             | QueryTableBindingAdmission::RowMutationCurrent(lease, _) = &binding.admission
@@ -1559,6 +1592,70 @@ mod tests {
             Some(first_token),
         );
         assert!(second.binding(first_token).is_err());
+    }
+
+    #[test]
+    fn mv_rewrite_snapshot_keeps_the_same_name_current_binding_independent() {
+        use novarocks_spi::connector::{
+            ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorTableIdentity,
+            ConnectorTableObjectId,
+        };
+
+        let store = QueryTableBindingStore::try_new().expect("store");
+        let table = ConnectorTableIdentity {
+            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+            namespace: "analytics".into(),
+            table: "orders_mv".into(),
+        };
+        let original =
+            ConnectorTableObjectId::try_new(bytes::Bytes::from_static(b"original")).unwrap();
+        let replacement =
+            ConnectorTableObjectId::try_new(bytes::Bytes::from_static(b"replacement")).unwrap();
+        let generation = ConnectorControlRuntimeId::from_bytes([3; 16]);
+        let successor = ConnectorControlRuntimeId::from_bytes([4; 16]);
+        let current_key = QueryTableBindingKey::strict_base("ice", "analytics", "orders_mv");
+        let current = store
+            .resolve_or_insert(current_key.clone(), || Ok(local_binding()))
+            .unwrap();
+        let bind = |generation, object, snapshot, metadata_version| {
+            store
+                .resolve_or_insert(
+                    QueryTableBindingKey::mv_rewrite_snapshot(
+                        &table,
+                        generation,
+                        object,
+                        snapshot,
+                        metadata_version,
+                    ),
+                    || Ok(local_binding()),
+                )
+                .unwrap()
+        };
+        let selected = bind(generation, original.clone(), 42, [1; 32]);
+        let tokens = [
+            current,
+            selected,
+            bind(generation, original.clone(), 43, [1; 32]),
+            bind(generation, replacement, 42, [1; 32]),
+            bind(successor, original.clone(), 42, [1; 32]),
+            bind(generation, original.clone(), 42, [2; 32]),
+        ];
+        assert_eq!(
+            tokens
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            tokens.len()
+        );
+        assert_eq!(selected, bind(generation, original, 42, [1; 32]));
+        assert_eq!(
+            current,
+            store
+                .resolve_or_insert(current_key, || panic!(
+                    "Current must retain its own binding"
+                ))
+                .unwrap()
+        );
     }
 
     #[test]

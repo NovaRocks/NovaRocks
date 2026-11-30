@@ -16,7 +16,6 @@
 // under the License.
 
 use super::*;
-use crate::management::{DeploymentOwner, ProcessIncarnation};
 use crate::persistence::{
     keyed_documents::keyed_create_document_set,
     test_support::{MvDocumentFixture, fixture_type},
@@ -109,8 +108,6 @@ fn create(
         f.binding.clone(),
         f.mapping.clone(),
         target,
-        &DeploymentOwner::parse("owner").unwrap(),
-        &ProcessIncarnation::parse("process").unwrap(),
     )
 }
 #[test]

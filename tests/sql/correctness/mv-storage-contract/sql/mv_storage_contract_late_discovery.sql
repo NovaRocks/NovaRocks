@@ -56,7 +56,7 @@ USE mvsc_${uuid0}.ns_${uuid0};
 
 -- query 7
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW a_total WITH (refresh_policy = 'MANUAL') AS SELECT region, SUM(amount) AS total FROM orders GROUP BY region;
+CREATE MATERIALIZED VIEW a_total AS SELECT region, SUM(amount) AS total FROM orders GROUP BY region;
 
 -- query 8
 -- @skip_result_check=true
@@ -64,7 +64,7 @@ REFRESH MATERIALIZED VIEW a_total;
 
 -- query 9
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW z_count WITH (refresh_policy = 'MANUAL') AS SELECT region, COUNT(*) AS rows_in FROM orders GROUP BY region;
+CREATE MATERIALIZED VIEW z_count AS SELECT region, COUNT(*) AS rows_in FROM orders GROUP BY region;
 
 -- query 10
 -- @skip_result_check=true
@@ -122,8 +122,8 @@ SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'mvsc
 -- declaration below retires it, which is the same route any restarted target
 -- takes.
 -- @skip_result_check=true
--- @result_contains=AWAITING_EFFECT_SETTLEMENT
-CALL novarocks_mv_management_status('mvsc_${uuid0}', 'ns_${uuid0}', 'a_total');
+SELECT data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+WHERE catalog_name = 'mvsc_${uuid0}' AND schema_name = 'ns_${uuid0}' AND name = 'a_total';
 
 -- query 18
 SELECT region, rows_in

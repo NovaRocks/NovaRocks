@@ -38,7 +38,6 @@ use crate::publication::{
 };
 use crate::readiness::MvDropReadiness;
 use crate::repository::InitialMvRefreshConfiguration;
-use crate::scheduler::MvSchedulerConfig;
 use crate::state_store_repository::StateStoreMvRepository;
 use bytes::Bytes;
 use novarocks_query_application::persisted_query_definition::{
@@ -350,7 +349,6 @@ async fn repository() -> Arc<StateStoreMvRepository> {
 
 async fn service_with_refresh_readiness() -> MvKeyedProductService {
     MvKeyedProductService::new_with_keyed_management_continuation(
-        MvSchedulerConfig::default(),
         repository().await,
         Arc::<ProcessRuntime<MvTarget, LakePublicationId>>::default(),
         management(),
@@ -407,37 +405,11 @@ fn stopping_product_service_rejects_new_background_activity() {
     ));
 }
 
-#[test]
-fn product_service_retains_the_configured_scheduler_instance() {
-    let service = MvKeyedProductService::new(MvSchedulerConfig::new(true, 73, 2, 11, 99));
-
-    assert_eq!(service.scheduler_tick_interval_ms(), 73);
-    assert!(service.with_refresh_scheduler(|scheduler| scheduler.enabled()));
-    let target = MvTarget::from_parts(Some("ice"), "sales", "mv");
-    let projection = crate::persistence::keyed_documents::StoredKeyedMvProjection {
-        mv_id: 7,
-        facts: crate::persistence::test_support::sample_keyed_projection(target.clone(), Some(11)),
-    };
-    service.with_refresh_scheduler(|scheduler| {
-        scheduler.observe_projection(projection, 1_700_000_061_000);
-    });
-    let ready = service.with_refresh_scheduler(|scheduler| scheduler.take_ready());
-    assert_eq!(ready.len(), 1);
-    assert_eq!(ready[0].projection().mv_id, 7);
-    assert_eq!(ready[0].target(), &target);
-    assert!(
-        service
-            .with_refresh_scheduler(|scheduler| scheduler.take_ready())
-            .is_empty()
-    );
-}
-
 #[tokio::test]
 async fn serving_product_retains_the_exact_management_authority() {
     let management = management();
     let runtime = Arc::<ProcessRuntime<MvTarget, LakePublicationId>>::default();
     let service = MvKeyedProductService::new_with_keyed_management_continuation(
-        MvSchedulerConfig::default(),
         repository().await,
         Arc::clone(&runtime),
         Arc::clone(&management),
@@ -1002,8 +974,8 @@ async fn a_foreign_refresh_unwind_retains_the_received_fact_and_never_repolls_or
 }
 
 #[test]
-fn original_operations_and_service_share_the_same_fifo_and_scheduler() {
-    let service = MvKeyedProductService::new(MvSchedulerConfig::new(true, 73, 2, 11, 99));
+fn original_operations_and_service_share_the_same_fifo() {
+    let service = MvKeyedProductService::default();
     let original = service.original_operations();
     assert!(Arc::ptr_eq(&original, &service.original_operations()));
     let target = create_command().target;
@@ -1030,31 +1002,10 @@ fn original_operations_and_service_share_the_same_fifo_and_scheduler() {
             .unwrap()
             .expect("same FIFO source reaches the original borrower"),
     );
-
-    let projection = crate::persistence::keyed_documents::StoredKeyedMvProjection {
-        mv_id: 7,
-        facts: crate::persistence::test_support::sample_keyed_projection(target.clone(), Some(11)),
-    };
-    service.with_refresh_scheduler(|scheduler| {
-        scheduler.observe_projection(projection, 1_700_000_061_000)
-    });
-    let ready = original.with_refresh_scheduler(|scheduler| scheduler.take_ready());
-    assert_eq!(ready.len(), 1);
-    assert_eq!(ready[0].projection().mv_id, 7);
-    assert_eq!(ready[0].target(), &target);
-    assert!(
-        service
-            .with_refresh_scheduler(|scheduler| scheduler.take_ready())
-            .is_empty(),
-        "there is one scheduler, not a copied queue"
-    );
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn active_original_operations_do_not_retain_the_service_or_joined_runtime() {
-    use crate::process_runtime::{MvBackgroundJobs, MvBackgroundRuntime};
-    use std::time::{Duration, Instant};
-
+async fn active_original_operations_do_not_retain_the_service() {
     let service = Arc::new(service_with_refresh_readiness().await);
     let weak_service = Arc::downgrade(&service);
     let original = service.original_operations();
@@ -1070,67 +1021,11 @@ async fn active_original_operations_do_not_retain_the_service_or_joined_runtime(
         .acquire_foreground(target, MvActivityOwner::Create, || false)
         .unwrap();
 
-    let refresh_operations = original.clone();
-    let maintenance_operations = original.clone();
-    let (refresh_started, refresh_observed) = tokio::sync::oneshot::channel();
-    let (maintenance_started, maintenance_observed) = tokio::sync::oneshot::channel();
-    let mut refresh_started = Some(refresh_started);
-    let mut maintenance_started = Some(maintenance_started);
-    let runtime = MvBackgroundRuntime::start(
-        &tokio::runtime::Handle::current(),
-        crate::process_runtime::test_health_port(),
-        Duration::from_secs(60),
-        Duration::from_secs(60),
-        MvBackgroundJobs::new(
-            Box::new(move |_, _| {
-                let original = refresh_operations.clone();
-                let started = refresh_started.take();
-                Box::pin(async move {
-                    assert_eq!(
-                        original.scheduler_tick_interval_ms(),
-                        MvSchedulerConfig::default().tick_interval_ms()
-                    );
-                    if let Some(started) = started {
-                        let _ = started.send(());
-                    }
-                })
-            }),
-            Box::new(move |_| {
-                let original = maintenance_operations.clone();
-                let started = maintenance_started.take();
-                Box::pin(async move {
-                    assert!(original.keyed_readiness_service().is_some());
-                    if let Some(started) = started {
-                        let _ = started.send(());
-                    }
-                })
-            }),
-        ),
-    )
-    .unwrap();
-    service
-        .begin_background_start()
-        .unwrap()
-        .install(runtime)
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        refresh_observed.await.unwrap();
-        maintenance_observed.await.unwrap();
-    })
-    .await
-    .expect("both original runtime callbacks must actually run");
     service.begin_stopping();
     assert!(matches!(
         original.request_activity(create_command().target, MvActivityOwner::Drop),
         Err(MvActivityGateError::Stopping)
     ));
-    service
-        .shutdown_background_workers_until(Instant::now() + Duration::from_secs(5))
-        .await
-        .unwrap();
-    // A successful second start reservation proves the sole installed runtime
-    // was actually joined and retired, while its business source is still held.
-    drop(service.begin_background_start().unwrap());
     drop(service);
     assert!(
         weak_service.upgrade().is_none(),
@@ -1139,7 +1034,7 @@ async fn active_original_operations_do_not_retain_the_service_or_joined_runtime(
     assert!(weak_operations.upgrade().is_some());
     assert!(
         readiness.ensure_no_active_publications().is_err(),
-        "joining the workers did not end the original publication"
+        "dropping the service did not end the original publication"
     );
     drop(publication);
     readiness.ensure_no_active_publications().unwrap();

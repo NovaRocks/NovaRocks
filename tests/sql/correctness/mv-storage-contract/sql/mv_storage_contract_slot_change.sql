@@ -5,7 +5,7 @@
 -- to you under the Apache License, Version 2.0.
 --
 -- @sequential=true
--- @tags=mv,iceberg,rest,minio,storage-contract,slot-change,concurrency
+-- @tags=mv,iceberg,rest,minio,storage-contract,storage-properties,concurrency
 
 -- query 1
 -- @skip_result_check=true
@@ -26,55 +26,49 @@ INSERT INTO mvslot_${uuid0}.ns_${uuid0}.fact VALUES ROW('east', 10);
 -- query 5
 -- @skip_result_check=true
 USE mvslot_${uuid0}.ns_${uuid0};
-CREATE MATERIALIZED VIEW first_slot_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
+CREATE MATERIALIZED VIEW first_storage_mv AS SELECT k, v FROM fact;
 
 -- query 6
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.first_slot_mv,publications=0,slot-changes=1
-ALTER MATERIALIZED VIEW first_slot_mv SET PROPERTIES refresh_paused = true;
+-- @mv_rest_document_graph=ns_${uuid0}.first_storage_mv,publications=0,slot-changes=0,table-commits=2
+ALTER MATERIALIZED VIEW first_storage_mv SET PROPERTIES gc_enabled = false;
 
 -- query 7
--- @result_contains=SAME_VALUE_SLOT_BASELINE
+-- @result_contains=STORAGE_CONFIGURATION_BASELINE
 shell: set -eu
-curl --silent --show-error --fail '${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables/first_slot_mv' | python3 -c 'import json,sys; m=json.load(sys.stdin)["metadata"]; c=json.loads(m["properties"]["novarocks.doc.v2.slot.novarocks.mv~configuration"]); assert c["writer"]==m["current-snapshot-id"]; json.dump(c,open(sys.argv[1],"w")); print("SAME_VALUE_SLOT_BASELINE")' "${TMPDIR:-/tmp}/novarocks-slot-same-${uuid0}.json"
-
+curl --silent --show-error --fail '${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables/first_storage_mv' | python3 -c 'import json,sys; m=json.load(sys.stdin)["metadata"]; p=m["properties"]; assert p["gc.enabled"]=="false"; assert m.get("current-snapshot-id") in (None,-1); json.dump(p["novarocks.doc.v2.slot.novarocks.mv~configuration"],open(sys.argv[1],"w")); print("STORAGE_CONFIGURATION_BASELINE")' "${TMPDIR:-/tmp}/novarocks-slot-same-${uuid0}.json"
 
 -- query 8
--- Same-value PAUSE still advances main and the configuration writer.
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.first_slot_mv,publications=0,slot-changes=2
-ALTER MATERIALIZED VIEW first_slot_mv SET PROPERTIES refresh_paused = true;
+ALTER MATERIALIZED VIEW first_storage_mv SET PROPERTIES gc_enabled = false;
 
 -- query 9
--- @result_contains=SAME_VALUE_SLOT_ADVANCED
+-- @result_contains=STORAGE_CONFIGURATION_UNCHANGED
 shell: set -eu
-curl --silent --show-error --fail '${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables/first_slot_mv' | python3 -c 'import json,sys; m=json.load(sys.stdin)["metadata"]; old=json.load(open(sys.argv[1])); c=json.loads(m["properties"]["novarocks.doc.v2.slot.novarocks.mv~configuration"]); assert c["content"]==old["content"],"same-value PAUSE changed C content"; assert c["writer"]!=old["writer"] and c["writer"]==m["current-snapshot-id"],"same-value PAUSE did not advance writer"; print("SAME_VALUE_SLOT_ADVANCED")' "${TMPDIR:-/tmp}/novarocks-slot-same-${uuid0}.json"
+curl --silent --show-error --fail '${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables/first_storage_mv' | python3 -c 'import json,sys; m=json.load(sys.stdin)["metadata"]; p=m["properties"]; assert p["gc.enabled"]=="false"; assert m.get("current-snapshot-id") in (None,-1); assert p["novarocks.doc.v2.slot.novarocks.mv~configuration"]==json.load(open(sys.argv[1])); print("STORAGE_CONFIGURATION_UNCHANGED")' "${TMPDIR:-/tmp}/novarocks-slot-same-${uuid0}.json"
 rm -f "${TMPDIR:-/tmp}/novarocks-slot-same-${uuid0}.json"
-
 
 -- query 10
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.first_slot_mv,publications=0,slot-changes=3
-ALTER MATERIALIZED VIEW first_slot_mv SET PROPERTIES refresh_paused = false;
+ALTER MATERIALIZED VIEW first_storage_mv SET PROPERTIES gc_enabled = true;
 
 -- query 11
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.first_slot_mv,publications=1,slot-changes=3,full-refreshes=1
-REFRESH MATERIALIZED VIEW first_slot_mv;
+-- @mv_rest_document_graph=ns_${uuid0}.first_storage_mv,publications=1,slot-changes=0,full-refreshes=1,table-commits=5
+REFRESH MATERIALIZED VIEW first_storage_mv;
 
 -- query 12
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW conflict_slot_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
-REFRESH MATERIALIZED VIEW conflict_slot_mv;
+CREATE MATERIALIZED VIEW racing_storage_mv AS SELECT k, v FROM fact;
+REFRESH MATERIALIZED VIEW racing_storage_mv;
 
 -- query 13
--- Freeze the parent, the exact P frame, and the configuration writer.
--- Prepare a native zero-file external replacement that carries P and leaves C alone.
+-- Prepare a zero-file external main advance that carries the original P.
 -- @result_contains=SLOT_BEFORE_SAVED
 shell: set -eu
 rest="${NOVAROCKS_ICEBERG_REST_URI:?missing direct fixture endpoint}"
 base="${TMPDIR:-/tmp}/novarocks-slot-before-${uuid0}.json"
-curl --silent --show-error --fail "$rest/v1/namespaces/ns_${uuid0}/tables/conflict_slot_mv" \
+curl --silent --show-error --fail "$rest/v1/namespaces/ns_${uuid0}/tables/racing_storage_mv" \
   | python3 -c '
 import json
 import sys
@@ -112,21 +106,20 @@ print("SLOT_BEFORE_SAVED")
 ' "$base"
 
 -- query 14
--- The first main condition fails. The unchanged affected slot writer lets
--- ALTER construct a new request on the true current parent.
+-- Pause the metadata-only SET after preparation while the external main advances.
 -- @skip_result_check=true
 -- @publication_catalog_fault=table-commit,before-requirement-check-hold-for-concurrent-shell
--- @publication_catalog_concurrent_shell=base="${TMPDIR:-/tmp}/novarocks-slot-before-${uuid0}.json"; curl --silent --show-error --fail --request POST --header 'Content-Type: application/json' --data-binary "@$base.request" "${NOVAROCKS_ICEBERG_REST_URI:?missing direct fixture endpoint}/v1/namespaces/ns_${uuid0}/tables/conflict_slot_mv" > /dev/null
+-- @publication_catalog_concurrent_shell=base="${TMPDIR:-/tmp}/novarocks-slot-before-${uuid0}.json"; curl --silent --show-error --fail --request POST --header 'Content-Type: application/json' --data-binary "@$base.request" "${NOVAROCKS_ICEBERG_REST_URI:?missing direct fixture endpoint}/v1/namespaces/ns_${uuid0}/tables/racing_storage_mv" > /dev/null
 USE mvslot_${uuid0}.ns_${uuid0};
-ALTER MATERIALIZED VIEW conflict_slot_mv SET PROPERTIES refresh_paused = true;
+ALTER MATERIALIZED VIEW racing_storage_mv SET PROPERTIES gc_enabled = false;
 
 -- query 15
--- @result_contains=SLOT_CONFLICT_REBASED
+-- @result_contains=STORAGE_CHANGE_PRESERVED_EXTERNAL_MAIN
 shell: set -eu
 rest="${NOVAROCKS_ICEBERG_REST_URI:?missing direct fixture endpoint}"
 base="${TMPDIR:-/tmp}/novarocks-slot-before-${uuid0}.json"
 trap 'rm -f "$base" "$base.request"' EXIT
-curl --silent --show-error --fail "$rest/v1/namespaces/ns_${uuid0}/tables/conflict_slot_mv" \
+curl --silent --show-error --fail "$rest/v1/namespaces/ns_${uuid0}/tables/racing_storage_mv" \
   | python3 -c '
 import json
 import sys
@@ -137,59 +130,55 @@ external = old["external"]
 current = next(s for s in meta["snapshots"] if s["snapshot-id"] == meta["current-snapshot-id"])
 key = "novarocks.doc.v2.slot.novarocks.mv~configuration"
 slot = json.loads(meta["properties"][key])
-assert slot["writer"] == current["snapshot-id"] != old["slot"]["writer"]
-assert slot["content"] != old["slot"]["content"]
-assert current["parent-snapshot-id"] == external["snapshot-id"]
+assert slot == old["slot"]
+assert meta["properties"]["gc.enabled"] == "false"
+assert current["snapshot-id"] == external["snapshot-id"]
 assert current["summary"]["operation"] == "replace"
-assert len(meta["snapshots"]) == old["snapshots"] + 2
+assert len(meta["snapshots"]) == old["snapshots"] + 1
 prefix = "novarocks.doc.v2.record."
 assert {k: v for k, v in current["summary"].items() if k.startswith(prefix)} == {
     k: v for k, v in external["summary"].items() if k.startswith(prefix)}
-print("SLOT_CONFLICT_REBASED")
+print("STORAGE_CHANGE_PRESERVED_EXTERNAL_MAIN")
 ' "$base"
 
 -- query 16
 -- @skip_result_check=true
-DROP MATERIALIZED VIEW conflict_slot_mv;
-CREATE MATERIALIZED VIEW unknown_slot_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
-REFRESH MATERIALIZED VIEW unknown_slot_mv;
+DROP MATERIALIZED VIEW racing_storage_mv;
+CREATE MATERIALIZED VIEW unknown_storage_mv AS SELECT k, v FROM fact;
+REFRESH MATERIALIZED VIEW unknown_storage_mv;
 
 -- query 17
--- A same-value configuration write stays MANUAL and unpaused. Losing its
--- response must not freeze the subsequent refresh.
+-- Lose the response to a real property change while preserving the published data.
 -- @publication_catalog_fault=table-commit,after-commit-before-response
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 -- @expect_error=Failed to commit during alter materialized view: [CommitUnknown]
-ALTER MATERIALIZED VIEW unknown_slot_mv SET PROPERTIES refresh_policy = 'MANUAL';
+ALTER MATERIALIZED VIEW unknown_storage_mv SET PROPERTIES gc_enabled = false;
 
 -- query 18
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.unknown_slot_mv,publications=2,slot-changes=1,table-commits=4,full-refreshes=1
-REFRESH MATERIALIZED VIEW unknown_slot_mv;
+-- @expect_update_count=0
+-- @mv_rest_document_graph=ns_${uuid0}.unknown_storage_mv,publications=1,slot-changes=0,table-commits=3,full-refreshes=1
+REFRESH MATERIALIZED VIEW unknown_storage_mv;
 
 -- query 19
 -- @skip_result_check=true
--- @result_rows_where=Property=LatestSlotChangeConclusion
+-- @result_rows_where=name=unknown_storage_mv
 -- @result_rows_count=1
--- @result_rows_expect=Value=Committed
--- @result_not_contains=AWAITING_EFFECT_SETTLEMENT
-CALL novarocks_mv_management_status('mvslot_${uuid0}', 'ns_${uuid0}', 'unknown_slot_mv');
+-- @result_rows_expect=data_eligibility=SERVABLE
+SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+WHERE catalog_name = 'mvslot_${uuid0}' AND schema_name = 'ns_${uuid0}' AND name = 'unknown_storage_mv';
 
 -- query 20
--- @skip_result_check=true
--- @result_rows_where=Property=PendingSlotChanges
--- @result_rows_count=1
--- @result_rows_expect=Value=0
--- @result_not_contains=AWAITING_EFFECT_SETTLEMENT
-CALL novarocks_mv_management_status('mvslot_${uuid0}', 'ns_${uuid0}', 'unknown_slot_mv');
+-- @result_contains=gc_enabled = FALSE
+SHOW CREATE MATERIALIZED VIEW unknown_storage_mv;
 
 -- query 21
 -- @cleanup=true
 -- @skip_result_check=true
 USE mvslot_${uuid0}.ns_${uuid0};
-DROP MATERIALIZED VIEW IF EXISTS first_slot_mv;
-DROP MATERIALIZED VIEW IF EXISTS conflict_slot_mv;
-DROP MATERIALIZED VIEW IF EXISTS unknown_slot_mv;
+DROP MATERIALIZED VIEW IF EXISTS first_storage_mv;
+DROP MATERIALIZED VIEW IF EXISTS racing_storage_mv;
+DROP MATERIALIZED VIEW IF EXISTS unknown_storage_mv;
 DROP TABLE mvslot_${uuid0}.ns_${uuid0}.fact ;
 DROP SCHEMA mvslot_${uuid0}.ns_${uuid0};
 

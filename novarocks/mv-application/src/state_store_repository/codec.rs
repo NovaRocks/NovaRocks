@@ -18,7 +18,6 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use crate::management::{DeploymentOwner, ProcessIncarnation};
 use crate::persistence::identity::DocumentRevision;
 use crate::state_family::MV_ACCELERATOR_STATE_FAMILY;
 use apache_avro::{from_avro_datum, from_value, to_avro_datum, to_value};
@@ -38,7 +37,7 @@ use crate::persistence::definition::{
 };
 use crate::persistence::dependency::MV_ACCELERATOR_DEPENDENCY_SUBJECT;
 
-use super::catalog::schema_catalog;
+use super::catalog::{FIRST_SLOTLESS_PROJECTION_SCHEMA, schema_catalog};
 use super::key::{MvKeyKind, expected_record_kind};
 
 #[path = "codec_preflight.rs"]
@@ -173,8 +172,6 @@ struct MvAcceleratorSourceRevisionAvro {
     publication_revision: Option<String>,
     publication_output_version: Option<MvAcceleratorCommittedVersionRevisionAvro>,
     configuration_revision: String,
-    deployment_owner: String,
-    process_incarnation: String,
 }
 
 impl From<&MvAcceleratorCommittedVersionRevision> for MvAcceleratorCommittedVersionRevisionAvro {
@@ -213,8 +210,6 @@ impl From<&MvAcceleratorSourceRevision> for MvAcceleratorSourceRevisionAvro {
                 .map(|revision| hex::encode(revision.as_bytes())),
             publication_output_version: value.publication_output_version.as_ref().map(Into::into),
             configuration_revision: hex::encode(value.configuration_revision.as_bytes()),
-            deployment_owner: value.deployment_owner.as_str().to_string(),
-            process_incarnation: value.process_incarnation.as_str().to_string(),
         }
     }
 }
@@ -253,10 +248,6 @@ impl TryFrom<MvAcceleratorSourceRevisionAvro> for MvAcceleratorSourceRevision {
                 &value.configuration_revision,
                 "configuration revision",
             )?,
-            deployment_owner: DeploymentOwner::parse(&value.deployment_owner)
-                .map_err(|error| format!("decode MV Accelerator deployment owner: {error}"))?,
-            process_incarnation: ProcessIncarnation::parse(&value.process_incarnation)
-                .map_err(|error| format!("decode MV Accelerator process incarnation: {error}"))?,
         })
     }
 }
@@ -345,7 +336,7 @@ where
 {
     decode_record_checked(key, value, |kind, schema_id, payload| {
         if kind == MvRecordKind::Projection {
-            if !matches!(schema_id, 4..=7) {
+            if !matches!(schema_id, 4..=8) {
                 return Err("MV projection preflight requires a registered schema".into());
             }
             preflight::projection(payload, schema_id)?;
@@ -546,7 +537,7 @@ pub(super) fn decode_projection_row(
     let mut projection_schema = 0;
     let decoded: DecodedMvRecord<StoredMvProjectionAvro> =
         decode_record_checked(key, value, |kind, schema, payload| {
-            if kind != MvRecordKind::Projection || !matches!(schema, 4..=7) {
+            if kind != MvRecordKind::Projection || !matches!(schema, 4..=8) {
                 return Err("unsupported MV projection schema".into());
             }
             preflight::projection(payload, schema)?;
@@ -564,7 +555,7 @@ pub(super) fn decode_projection_row(
     {
         return Err("MV cache metadata version differs from its source revision".into());
     }
-    if projection_schema == 4 {
+    if projection_schema < FIRST_SLOTLESS_PROJECTION_SCHEMA {
         return Ok(DecodedMvRecord {
             operation_id: decoded.operation_id,
             value: ProjectionRow::Retired {
@@ -650,7 +641,7 @@ pub(super) fn decode_projection_row(
             .map(crate::persistence::keyed_documents::MvCurrentDataEligibility::parse)
             .transpose()?,
     };
-    if projection_schema >= 6 && facts.never_published.is_none() {
+    if facts.never_published.is_none() {
         return Err("keyed MV cache lacks its provider publication-history witness".into());
     }
     if facts.never_published()

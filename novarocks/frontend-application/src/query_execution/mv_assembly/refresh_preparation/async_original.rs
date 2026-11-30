@@ -61,14 +61,9 @@ pub(crate) struct MvCatalogCaptureOutput {
     pub(crate) catalog: SqlCapturedCatalog,
     pub(crate) bindings: Arc<QueryTableBindingStore>,
 }
-pub(crate) struct MvRefreshDependencyGraphInput {
-    pub(crate) readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
-    pub(crate) requested: novarocks_mv_application::dependency::MvDependencyObjectRef,
-}
 pub(crate) enum MvRefreshPreparationOutput {
     Create(Arc<crate::mv::domain::iceberg_refresh::IcebergMvCreatePlan>),
     Explain(Vec<String>),
-    DependencySteps(Vec<crate::mv::domain::dependency::refresh::MvRefreshDependencyStep>),
     Refresh(Box<super::pure_reader::MvRefreshPrepared>),
     WriteAnalysis(Box<super::super::activation_preparation::MvWriteAnalysisPrepared>),
 }
@@ -105,34 +100,6 @@ impl Drop for Loan<'_> {
     }
 }
 impl MvRefreshPreparationOriginal {
-    pub(crate) fn for_dependency_graph(
-        input: MvRefreshDependencyGraphInput,
-        io: Arc<MvRefreshPreparationIo>,
-    ) -> Arc<Self> {
-        let reader_io = Arc::clone(&io);
-        Arc::new(Self {
-            body: Mutex::new(Some(Body {
-                reader: Some(Box::pin(async move {
-                    let facts = reader_io.refresh_graph(input.readiness).await?;
-                    crate::mv::domain::dependency::refresh::finish_refresh_graph(
-                        facts,
-                        &input.requested,
-                    )
-                    .map(MvRefreshPreparationOutput::DependencySteps)
-                    .map_err(|message| {
-                        MvApplicationError::new(
-                            crate::mv::domain::application::MvApplicationErrorKind::InvalidRequest,
-                            message,
-                        )
-                    })
-                })),
-                result: None,
-                received: false,
-            })),
-            poisoned: AtomicBool::new(false),
-            io,
-        })
-    }
     #[cfg(test)]
     pub(crate) fn original_io_for_test(&self) -> &Arc<MvRefreshPreparationIo> {
         &self.io

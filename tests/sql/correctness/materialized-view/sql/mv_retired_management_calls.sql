@@ -15,4 +15,17 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
-DROP CATALOG IF EXISTS "iceberg_mv_scheduler_cat_${suite_uuid0}";
+-- @sequential=true
+-- @tags=mv,iceberg
+
+-- query 1
+-- @expect_trino_error=PROCEDURE_NOT_FOUND,USER_ERROR
+CALL novarocks_mv_management_status('retired_catalog', 'retired_schema', 'retired_mv');
+
+-- query 2
+-- @expect_trino_error=PROCEDURE_NOT_FOUND,USER_ERROR
+CALL novarocks_mv_resume_management('retired_catalog', 'retired_schema', 'retired_mv', 'retired_token');
+
+-- query 3
+-- @expect_trino_error=PROCEDURE_NOT_FOUND,USER_ERROR
+CALL novarocks_mv_set_owner('retired_catalog', 'retired_schema', 'retired_mv', 'retired_owner');

@@ -22,11 +22,14 @@ mod existing_obligation;
 pub(crate) use existing_obligation::ExistingMetadataObligation;
 
 use futures::task::AtomicWaker;
+use novarocks_query_application::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_resource_contract::SharedDependency;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorIoAdmissionPort, ConnectorIoCleanupFuture,
     ConnectorIoProgressSource, ConnectorIoRequest, ConnectorIoRequestSource,
-    ConnectorMetadataMaintenanceIoProfile, ConnectorPayloadRetentionGuard,
+    ConnectorMetadataMaintenanceIoProfile, ConnectorOriginalResultScope,
+    ConnectorPayloadRetentionGuard, ConnectorRequestContext, OriginalResultCheckClass,
+    OriginalResultCheckError,
 };
 use novarocks_workload_control::joint_admission::{
     AsyncActionAdmission, AsyncActionGrant, AsyncActionSource, JointLane, JointProposalSlotWait,
@@ -1384,19 +1387,59 @@ impl MetadataIoAdmission {
         Ok(body.first_ready)
     }
     /// Borrow the same positive Root payload; no computation position is retained.
-    pub(crate) fn root_capacity(
-        &self,
-    ) -> Result<
-        novarocks_query_application::admitted_query_context::QueryResultCapacityBinding,
-        WorkError,
-    > {
+    pub(crate) fn root_capacity(&self) -> Result<QueryResultCapacityBinding, WorkError> {
         let loan = self.loan_body().ok_or(WorkError::Conflict)?;
-        let body = loan.body.as_ref().ok_or(WorkError::NotReady)?;
+        Self::capacity_from_body(loan.body.as_ref().ok_or(WorkError::NotReady)?)
+    }
+
+    fn capacity_from_body(body: &Body) -> Result<QueryResultCapacityBinding, WorkError> {
         if body.unstarted_withdrawing || body.unstarted_withdrawn {
             return Err(WorkError::Released);
         }
-        novarocks_query_application::admitted_query_context::QueryResultCapacityBinding::from_internal_payload(
-            &body.root, &body.root, body.payload.as_ref().ok_or(WorkError::NotReady)?)
+        QueryResultCapacityBinding::from_internal_payload(
+            &body.root,
+            &body.root,
+            body.payload.as_ref().ok_or(WorkError::NotReady)?,
+        )
+    }
+
+    /// Prepare a split using one positive Root observation. A progress turn
+    /// may temporarily hold its body while the attempt is opening a source.
+    pub(crate) fn poll_split_preparation_scope(
+        &self,
+        context: &ConnectorRequestContext,
+        cx: &mut Context<'_>,
+    ) -> Poll<
+        Result<
+            (QueryResultCapacityBinding, ConnectorOriginalResultScope),
+            OriginalResultCheckError,
+        >,
+    > {
+        let admission =
+            |error| OriginalResultCheckError::new(OriginalResultCheckClass::Admission, error);
+        let capacity = {
+            let loan = match self.try_loan_body() {
+                Ok(loan) => loan,
+                Err(BodyLoanError::Borrowed) => {
+                    self.observe_body_return(cx);
+                    return Poll::Pending;
+                }
+                Err(BodyLoanError::Missing) => {
+                    return Poll::Ready(Err(admission(WorkError::Conflict)));
+                }
+            };
+            Self::capacity_from_body(
+                loan.body
+                    .as_ref()
+                    .ok_or_else(|| admission(WorkError::NotReady))?,
+            )
+            .map_err(admission)?
+        };
+        let original = super::rewrite_capture::scope_from_positive_capacity(
+            capacity.try_clone().map_err(admission)?,
+            context,
+        )?;
+        Poll::Ready(Ok((capacity, original)))
     }
 
     /// Borrow the same positive metadata Root and original operation control.
@@ -2269,7 +2312,13 @@ mod original_governor_tests {
             source.check_existing_metadata_obligation(&scope),
             Err(WorkError::NotReady)
         ));
-        let borrowed = loan(&source.original).unwrap();
+        let borrowed = source.try_loan_body().ok().unwrap();
+        let notified = Arc::new(OriginalWake(AtomicUsize::new(0)));
+        let waker = Waker::from(notified.clone());
+        assert!(matches!(
+            source.poll_split_preparation_scope(&context, &mut Context::from_waker(&waker)),
+            Poll::Pending
+        ));
         // The CPU creator is concurrent with the original progress turn;
         // it does not poll that turn or borrow its admission authority.
         let retained = std::thread::scope(|threads| {
@@ -2280,6 +2329,15 @@ mod original_governor_tests {
         });
         context.publication_obligation_started().unwrap();
         drop(borrowed);
+        assert_eq!(notified.0.load(Ordering::Relaxed), 1);
+        let Poll::Ready(Ok((capacity, original))) =
+            source.poll_split_preparation_scope(&context, &mut cx)
+        else {
+            panic!("split preparation must use the returned positive Root");
+        };
+        assert_eq!(capacity.scope().id(), scope.id());
+        assert!(original.check_active().is_ok());
+        drop((capacity, original));
         assert!(
             source.check_existing_metadata_obligation(&scope).is_ok(),
             "the original journal fact was not lost during the loan"

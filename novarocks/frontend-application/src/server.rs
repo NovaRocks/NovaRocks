@@ -123,7 +123,6 @@ struct FrontendRoleProducts {
     unified_statistics: Arc<crate::connector::UnifiedStatisticsResolver>,
     catalog_application: Arc<dyn novarocks_catalog_application::CatalogApplicationPort>,
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
-    constant_policy: novarocks_functions::ConstantValidation,
     connector_control: Arc<dyn novarocks_spi::connector::ConnectorControlRegistry>,
     typed_connector_control: Arc<novarocks_catalog_application::ConnectorControlHost>,
     query_control: novarocks_query_application::session_control::QueryControlService,
@@ -143,82 +142,25 @@ struct FrontendRoleProducts {
     mv_service: Arc<crate::mv::FrontendMvProductAdapter>,
     maintenance_ports: core_capabilities::MaintenanceCommandPorts,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-    /// Retained because the catalog publication set observes it weakly: this
-    /// is the reference that decides how long MV rediscovery reacts to newly
-    /// admitted catalogs, and it ends with the role graph.
-    _mv_catalog_admission: Arc<dyn crate::catalog_application::CatalogAdmissionObserver>,
     exchange_port: u16,
 }
 
 impl FrontendRoleProducts {
-    /// Starts the two product-owned background domains only after the complete
-    /// immutable role graph exists. SQL/session assembly never starts either
-    /// worker as a side effect.
-    fn start_background_workers(
-        &self,
-        sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    ) -> Result<(), FrontendApplicationError> {
-        self.mv_service
-            .start_background_workers(core_capabilities::mv_background_bindings(
-                core_capabilities::MvBackgroundPorts::new(
-                    Arc::clone(&self.function_catalog),
-                    Arc::clone(&self.catalog_service),
-                    Some(Arc::clone(&self.catalog_application)),
-                    Arc::clone(&self.connector_control),
-                    Arc::clone(&self.mv_readiness),
-                    Arc::clone(&self.mv_storage_observation),
-                    self.mv_product_service
-                        .management_entrance()
-                        .expect("serving MV product owns document-management authority"),
-                    self.constant_policy,
-                    Arc::clone(&self.view_service),
-                    self.system_relations.clone(),
-                    sealed_functions,
-                ),
-                self.mv_execution_services.clone(),
-            ))
-            .map_err(|error| {
-                FrontendApplicationError::server(format!(
-                    "start frontend MV background workers failed: {error}"
-                ))
-            })
-    }
-
-    async fn shutdown_background_workers_until(
-        &mut self,
-        deadline: Instant,
-    ) -> Result<(), FrontendApplicationError> {
-        let mut first_error = None;
+    async fn shutdown_until(&mut self, deadline: Instant) -> Result<(), FrontendApplicationError> {
         crate::application::trace_shutdown_stage("role_products_started");
         self.mv_product_service.begin_stopping();
-        crate::application::trace_shutdown_stage("mv_workers_join_started");
-        if let Err(error) = self
-            .mv_service
-            .shutdown_background_workers_until(deadline)
-            .await
-        {
-            first_error.get_or_insert_with(|| {
-                FrontendApplicationError::server(format!(
-                    "shutdown frontend MV background workers failed: {error}"
-                ))
-            });
-        }
-        crate::application::trace_shutdown_stage("mv_workers_join_returned");
         crate::application::trace_shutdown_stage("product_catalog_join_started");
-        if let Err(error) = self.catalog_runtime.shutdown_until(deadline).await {
-            first_error.get_or_insert_with(|| {
-                FrontendApplicationError::server(format!(
-                    "shutdown frontend catalog role runtime failed: {error}"
-                ))
-            });
-        }
+        let result = self.catalog_runtime.shutdown_until(deadline).await;
         crate::application::trace_shutdown_stage("product_catalog_join_returned");
-        first_error.map_or(Ok(()), Err)
+        result.map_err(|error| {
+            FrontendApplicationError::server(format!(
+                "shutdown frontend catalog role runtime failed: {error}"
+            ))
+        })
     }
 
-    fn request_background_stop_for_process_exit(&self) {
+    fn request_stop_for_process_exit(&self) {
         self.mv_product_service.begin_stopping();
-        self.mv_service.request_background_stop_for_process_exit();
         self.catalog_runtime.request_stop_for_process_exit();
     }
 }
@@ -336,31 +278,17 @@ async fn build_frontend_role_products(
     // The role composition root owns construction of the MV process product.
     // Frontend adapters receive only its already-created readiness service.
     use novarocks_mv_application::management::{
-        ManagementEntrance, ManagementTimestamp, SystemManagementClock,
+        DeploymentOwner, ManagementEntrance, ProcessIncarnation,
     };
-    let (seconds, nanos) = process
-        .as_uuid()
-        .get_timestamp()
-        .expect("Frontend process identity is minted at startup as UUIDv7")
-        .to_unix();
-    let mv_start_time =
-        ManagementTimestamp::from_unix_millis(seconds * 1000 + u64::from(nanos / 1_000_000));
-    let mv_effect_policy = host.mv_remote_effect_policy();
-    let mv_management_entrance = Arc::new(ManagementEntrance::new_starting(
-        novarocks_mv_application::management::DeploymentOwner::parse(host.native_deployment_id())
+    let mv_effect_policy = novarocks_mv_application::management::RemoteEffectPolicy::default();
+    let mv_management_entrance = Arc::new(ManagementEntrance::new(
+        DeploymentOwner::parse(host.native_deployment_id())
             .map_err(FrontendApplicationError::server)?,
-        novarocks_mv_application::management::ProcessIncarnation::parse(
-            uuid::Uuid::now_v7().to_string(),
-        )
-        .expect("UUIDv7 process incarnation is a valid management identity"),
-        mv_start_time,
-        mv_effect_policy.clone(),
-        Arc::new(SystemManagementClock),
+        ProcessIncarnation::parse(process.as_uuid().to_string())
+            .expect("Frontend process identity is UUIDv7"),
     ));
-    crate::mv::domain::startup_continuation::log_name_startup_transition(&mv_management_entrance);
     let mv_product_service = Arc::new(
         MvKeyedProductService::new_with_keyed_management_continuation(
-            host.mv_scheduler_config(),
             mv_repository,
             Arc::new(novarocks_mv_application::process_runtime::ProcessRuntime::default()),
             mv_management_entrance,
@@ -412,54 +340,9 @@ async fn build_frontend_role_products(
         crate::mv::FrontendMvProductAdapter::with_refresh_dependencies(
             Arc::clone(&mv_readiness),
             mv_activation,
-            role,
-            topology.clone(),
             Arc::clone(&mv_product_service),
-            host.mv_maintenance_config(),
-            crate::mv::MvRefreshRuntimeSettings {
-                optimizer_query_mem_limit_bytes: host.optimizer_query_mem_limit_bytes(),
-                statement_clock: host.statement_clock(),
-            },
-            host.workload_root_admission(),
-            host.mv_startup_isolation(),
         ),
     );
-    let mv_management_entrance_for_restore = mv_product_service
-        .management_entrance()
-        .expect("serving MV product owns document-management authority");
-    // Observe admission before sweeping what is already admitted, so a catalog
-    // converging between the two is rebuilt by the observer rather than missed
-    // by both. Rebuilding one twice is a re-observation, not a second effect.
-    let mv_catalog_admission: Arc<dyn crate::catalog_application::CatalogAdmissionObserver> =
-        Arc::new(crate::mv::startup_restore::FrontendMvCatalogAdmission::new(
-            Arc::clone(&connector_control),
-            Arc::clone(&catalog_application),
-            Arc::clone(&mv_readiness),
-            Arc::clone(&mv_management_entrance_for_restore),
-        ));
-    catalog_projection
-        .bind_admission_observer(&mv_catalog_admission)
-        .map_err(|error| FrontendApplicationError::server(error.to_string()))?;
-    let startup_restore = crate::mv::startup_restore::FrontendMvStartupRestore::new(
-        Arc::clone(&connector_control),
-        Arc::clone(&catalog_projection),
-        Arc::clone(&catalog_application),
-        Arc::clone(&mv_readiness),
-        Arc::clone(&mv_management_entrance_for_restore),
-    );
-    let catalog_at_sweep_start = host.serving_lifecycle().frontend_serving_snapshot().catalog;
-    crate::mv::domain::startup_restore::run_mv_startup_restore(&startup_restore)
-        .map_err(FrontendApplicationError::server)?;
-    let catalog_at_sweep_end = host.serving_lifecycle().frontend_serving_snapshot().catalog;
-    mv_management_entrance_for_restore.finish_startup_discovery(
-        catalog_at_sweep_start.bootstrap_complete
-            && catalog_at_sweep_start.counts.unavailable == 0
-            && catalog_at_sweep_start == catalog_at_sweep_end,
-    );
-    crate::mv::domain::startup_continuation::log_name_startup_transition(
-        &mv_management_entrance_for_restore,
-    );
-
     let maintenance_ports = core_capabilities::MaintenanceCommandPorts::new(
         Arc::clone(&function_catalog),
         Arc::clone(&catalog_service),
@@ -548,7 +431,6 @@ async fn build_frontend_role_products(
     let catalog_runtime = host.take_catalog_role_runtime()?;
     let mv_execution_services = crate::query::mv_action::MvExecutionServices {
         query_memory_budget_bytes: host.optimizer_query_mem_limit_bytes(),
-        client: host.logical_execution_client(),
         launcher: logical_execution_launcher.clone(),
         completion: crate::query_execution::completion_facts::CompletionFactOwners::new(
             catalog_service.clone(),
@@ -577,7 +459,6 @@ async fn build_frontend_role_products(
         unified_statistics,
         catalog_application,
         function_catalog,
-        constant_policy: host.constant_policy(),
         connector_control,
         typed_connector_control,
         query_control,
@@ -594,7 +475,6 @@ async fn build_frontend_role_products(
         mv_service,
         maintenance_ports,
         mv_storage_observation,
-        _mv_catalog_admission: mv_catalog_admission,
         exchange_port,
     })
 }
@@ -694,8 +574,6 @@ fn build_frontend_query_session_factory_from_role_products(
                 .mv_product_service
                 .management_entrance()
                 .expect("serving MV product owns document-management authority"),
-            products.mv_product_service.management_continuation(),
-            host.mv_management_audit_sink(),
             host.constant_policy(),
             Arc::clone(&view_service),
             products.system_relations.clone(),
@@ -807,7 +685,6 @@ async fn build_frontend_query_session_factory(
         None,
     )
     .await?;
-    products.start_background_workers(host.required_constant_interpreter().sealed_functions())?;
     let session_factory =
         build_frontend_query_session_factory_from_role_products(host, &products, None)?;
     Ok((session_factory, products))
@@ -820,7 +697,7 @@ async fn shutdown_frontend_role_products_to_convergence(
     attempt_timeout: Duration,
 ) -> Result<(), FrontendApplicationError> {
     let first_error = match products
-        .shutdown_background_workers_until(Instant::now() + attempt_timeout)
+        .shutdown_until(Instant::now() + attempt_timeout)
         .await
     {
         Ok(()) => {
@@ -832,10 +709,10 @@ async fn shutdown_frontend_role_products_to_convergence(
     tracing::warn!(
         error = %first_error,
         ?attempt_timeout,
-        "frontend role-product shutdown did not converge; retaining the exact MV owner for one final pass"
+        "frontend role-product shutdown did not converge; retaining the exact role product owner for one final pass"
     );
     match products
-        .shutdown_background_workers_until(Instant::now() + attempt_timeout)
+        .shutdown_until(Instant::now() + attempt_timeout)
         .await
     {
         Ok(()) => Err(first_error),
@@ -845,7 +722,7 @@ async fn shutdown_frontend_role_products_to_convergence(
                 ?attempt_timeout,
                 "frontend role products remained unconverged; committing the runner to process exit"
             );
-            products.request_background_stop_for_process_exit();
+            products.request_stop_for_process_exit();
             Err(first_error.with_cleanup_context(final_error))
         }
     }
@@ -1037,22 +914,6 @@ where
             return combine_server_and_shutdown(Err(error), stop_result);
         }
     };
-    if let Err(error) =
-        products.start_background_workers(host.required_constant_interpreter().sealed_functions())
-    {
-        let product_shutdown = shutdown_frontend_role_products_to_convergence(
-            &mut products,
-            config.frontend_cleanup_timeout,
-        )
-        .await;
-        let stop_result = report_server
-            .stop()
-            .map_err(FrontendApplicationError::server);
-        return combine_server_and_shutdown(
-            combine_server_and_shutdown(Err(error), product_shutdown),
-            stop_result,
-        );
-    }
     let runtime_metadata = Arc::new(crate::system_tables::FrontendRuntimeMetadata::new(
         host.frontend_process_id(),
         config.server_version.clone(),

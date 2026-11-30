@@ -29,7 +29,7 @@ CREATE SCHEMA mvfrozen_${uuid0}.ns_${uuid0};
 CREATE TABLE mvfrozen_${uuid0}.ns_${uuid0}.fact (k VARCHAR, v BIGINT) WITH (format_version = 3);
 INSERT INTO mvfrozen_${uuid0}.ns_${uuid0}.fact VALUES ROW('east', 10);
 USE mvfrozen_${uuid0}.ns_${uuid0};
-CREATE MATERIALIZED VIEW target_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
+CREATE MATERIALIZED VIEW target_mv AS SELECT k, v FROM fact;
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 2

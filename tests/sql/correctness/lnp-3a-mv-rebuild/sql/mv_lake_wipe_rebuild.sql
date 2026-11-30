@@ -18,16 +18,8 @@
 -- @sequential=true
 -- @order_sensitive=true
 -- @tags=mv,iceberg,rest,minio,lnp-3a,native-rebuild
--- This case is intentionally executed only as cross-process 1FE+3BE. It
--- proves that a published, paused, non-default async MV survives an
--- Accelerator wipe and later resumes with the same lake authority.
---
--- The wipe is the real one: this fixture's Accelerator is cleared and the
--- frontend is restarted, so everything below comes back through startup
--- rediscovery and the lake is the only source it can come from. That is also
--- why the paused state has to be read back rather than assumed -- it lives in
--- the view's own configuration document, and nothing local survives to
--- remember it.
+-- Verify the published rows and storage setting across a normal FE restart.
+-- Whole-Store recovery is exercised by the preconfigured native System fixture.
 
 -- query 1
 -- @skip_result_check=true
@@ -39,7 +31,7 @@ CREATE TABLE lnp3a_ice_${uuid0}.ns_${uuid0}.orders (
 ) WITH (format_version = 3);
 INSERT INTO lnp3a_ice_${uuid0}.ns_${uuid0}.orders VALUES ROW(1, 10), ROW(2, 20);
 USE lnp3a_ice_${uuid0}.ns_${uuid0};
-CREATE MATERIALIZED VIEW orders_mv WITH (primary_key = ARRAY['k1'], refresh_policy = 'INTERVAL', refresh_interval = '1s') AS SELECT k1, v1 FROM orders;
+CREATE MATERIALIZED VIEW orders_mv WITH (primary_key = ARRAY['k1']) AS SELECT k1, v1 FROM orders;
 REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 2
@@ -49,11 +41,10 @@ SELECT k1, v1 FROM orders_mv ORDER BY k1;
 
 -- query 3
 -- @skip_result_check=true
-ALTER MATERIALIZED VIEW orders_mv SET PROPERTIES refresh_paused = true;
+ALTER MATERIALIZED VIEW orders_mv SET PROPERTIES gc_enabled = false;
 
 -- query 4
--- Clear this fixture's Accelerator and restart the frontend.
--- @imv_accelerator_wipe_restart=orders_mv,catalog=lnp3a_ice_${uuid0}
+-- @restart_fe_after_step=true
 -- @skip_result_check=true
 SELECT 1;
 
@@ -77,8 +68,7 @@ INSERT INTO lnp3a_ice_${uuid0}.ns_${uuid0}.orders VALUES ROW(3, 30);
 shell: sleep 2
 
 -- query 9
--- The view is paused, and the restart did not un-pause it: the new row is not
--- picked up even though the schedule would otherwise have fired twice by now.
+-- The lake continues serving the prior publication until an explicit refresh.
 SELECT k1, v1 FROM orders_mv ORDER BY k1;
 
 -- query 10
@@ -89,7 +79,7 @@ EXPLAIN REFRESH MATERIALIZED VIEW lnp3a_ice_${uuid0}.ns_${uuid0}.orders_mv;
 -- query 11
 -- @skip_result_check=true
 USE lnp3a_ice_${uuid0}.ns_${uuid0};
-ALTER MATERIALIZED VIEW orders_mv SET PROPERTIES refresh_paused = false;
+REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 12
 -- @skip_result_check=true

@@ -20,14 +20,14 @@ use arrow::record_batch::RecordBatch;
 use async_trait::async_trait;
 use novarocks_mv_application::freshness::MvSourceObservation;
 use novarocks_mv_application::persistence::codec::{BindingOccurrence, PublicationInput};
-use novarocks_mv_application::readiness::{MvKeyedProjectionInventory, MvListedManageability};
+use novarocks_mv_application::readiness::MvListedManageability;
 use novarocks_query_application::system_tables::{SystemTableError, SystemTableSnapshot};
 use novarocks_query_application::view::LocalViewSnapshot;
 use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorRequestContext,
-    DiscoveredRelation, DiscoveryProjection, DiscoveryRelationKind,
+    ConnectorOperationControl, ConnectorRequestContext, DiscoveredRelation, DiscoveryProjection,
+    DiscoveryRelationKind,
 };
-use novarocks_sql::system_table::SystemTableDeclaration;
+use novarocks_sql::system_table::{SystemTableDeclaration, SystemTableKeyConstraint};
 use novarocks_type_contract::{CompileControlError, ValueTypeStorageLifetime};
 use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias, WorkError};
 use std::sync::Arc;
@@ -90,139 +90,24 @@ pub(crate) struct MaterializedViewFacts {
     pub schema: String,
     pub name: String,
     pub definition: String,
+    pub target_uuid: String,
     pub unavailable: bool,
     pub occurrences: Vec<BindingOccurrence>,
     pub publication: Option<Vec<PublicationInput>>,
     pub state: Option<MaterializedViewStateFacts>,
-    pub retired: Option<novarocks_mv_application::persistence::codec::ConfigurationDocument>,
+    pub retired: bool,
 }
 #[derive(Clone)]
 pub(crate) struct MaterializedViewStateFacts {
-    pub loaded: novarocks_mv_application::state_store_repository::keyed::LoadedKeyedMvProjection,
+    pub projection:
+        novarocks_mv_application::persistence::keyed_documents::MvKeyedDocumentProjection,
     pub manageability: MvListedManageability,
     pub phase: novarocks_mv_application::management::MvManagementPhase,
+    pub unsettled_effects: Option<i64>,
 }
 #[async_trait]
 pub(crate) trait MaterializedViewInventory: Send {
     async fn next(&mut self) -> Result<Option<MaterializedViewFacts>, SystemTableError>;
-}
-
-/// Thin adapter over the original listable inventory. Only one loaded
-/// projection is transformed at a time; the original inventory owns locators.
-pub(crate) struct ListableMaterializedViews {
-    inventory: MvKeyedProjectionInventory,
-    include_freshness: bool,
-    include_definition: bool,
-    management: Option<Arc<novarocks_mv_application::management::ManagementEntrance>>,
-    retired:
-        std::vec::IntoIter<novarocks_mv_application::persistence::keyed_documents::RetiredMvStatus>,
-}
-impl ListableMaterializedViews {
-    pub(crate) fn new(
-        inventory: MvKeyedProjectionInventory,
-        include_freshness: bool,
-        include_definition: bool,
-    ) -> Self {
-        Self {
-            inventory,
-            include_freshness,
-            include_definition,
-            management: None,
-            retired: Vec::new().into_iter(),
-        }
-    }
-    pub(crate) fn with_retired(
-        mut self,
-        retired: Vec<novarocks_mv_application::persistence::keyed_documents::RetiredMvStatus>,
-    ) -> Self {
-        self.retired = retired.into_iter();
-        self
-    }
-    pub(crate) fn with_state_facts(
-        mut self,
-        management: Arc<novarocks_mv_application::management::ManagementEntrance>,
-    ) -> Self {
-        self.management = Some(management);
-        self
-    }
-}
-#[async_trait]
-impl MaterializedViewInventory for ListableMaterializedViews {
-    async fn next(&mut self) -> Result<Option<MaterializedViewFacts>, SystemTableError> {
-        let listed = self
-            .inventory
-            .next_listable()
-            .await
-            .map_err(repository_error)?;
-        let Some(listed) = listed else {
-            return Ok(self.retired.next().map(|retired| {
-                let table = retired.target.table();
-                MaterializedViewFacts {
-                    catalog: table.instance_id.as_str().to_owned(),
-                    schema: table.namespace.to_string(),
-                    name: table.table.to_string(),
-                    definition: String::new(),
-                    unavailable: true,
-                    occurrences: Vec::new(),
-                    publication: None,
-                    state: None,
-                    retired: Some(retired.configuration),
-                }
-            }));
-        };
-        let facts = &listed.loaded.projection.facts;
-        let target = &facts.source_revision().target;
-        let unavailable = matches!(listed.manageability, MvListedManageability::Unavailable(_));
-        let phase = self
-            .management
-            .as_ref()
-            .map(|entrance| entrance.management_phase(target));
-        let mut output = MaterializedViewFacts {
-            catalog: target.instance_id.as_str().to_owned(),
-            schema: target.namespace.to_string(),
-            name: target.table.to_string(),
-            definition: if self.include_definition {
-                facts.definition().query.effective_sql.clone()
-            } else {
-                String::new()
-            },
-            unavailable,
-            occurrences: if self.include_freshness && !unavailable {
-                facts.binding().occurrences.clone()
-            } else {
-                vec![]
-            },
-            state: None,
-            retired: None,
-            publication: if self.include_freshness && !unavailable {
-                facts.publication().map(|p| p.inputs.clone())
-            } else {
-                None
-            },
-        };
-        if let Some(phase) = phase {
-            output.state = Some(MaterializedViewStateFacts {
-                loaded: listed.loaded,
-                manageability: listed.manageability,
-                phase,
-            });
-        }
-        Ok(Some(output))
-    }
-}
-pub(crate) fn repository_error(
-    error: novarocks_mv_application::repository::MvRepositoryError,
-) -> SystemTableError {
-    use novarocks_mv_application::repository::MvRepositoryErrorKind as K;
-    let kind = match error.kind() {
-        K::InvalidRequest => ConnectorErrorKind::InvalidRequest,
-        K::NotFound => ConnectorErrorKind::NotFound,
-        K::Conflict => ConnectorErrorKind::Unavailable,
-        K::Corruption => ConnectorErrorKind::CorruptData,
-        K::Unavailable => ConnectorErrorKind::Unavailable,
-        K::CommitUnknown => ConnectorErrorKind::Unavailable,
-    };
-    ConnectorError::from_domain(kind, error).into()
 }
 
 #[derive(Debug)]
@@ -369,15 +254,17 @@ pub(crate) trait StatementSystemTableSource: Send + Sync {
         &self,
         include_freshness: bool,
         include_definition: bool,
+        keys: &SystemTableKeyConstraint,
         context: &ConnectorRequestContext,
     ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError>;
     async fn materialized_view_states(
         &self,
+        keys: &SystemTableKeyConstraint,
         context: &ConnectorRequestContext,
     ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError>;
     async fn upstream_materialized_views(
         &self,
-        projection: &novarocks_mv_application::state_store_repository::keyed::LoadedKeyedMvProjection,
+        occurrences: &[BindingOccurrence],
         context: &ConnectorRequestContext,
     ) -> Result<Vec<String>, SystemTableError>;
     async fn current_sources(

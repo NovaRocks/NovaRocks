@@ -17,19 +17,22 @@
 
 use super::{
     envelope::{decode_marker, decode_slot, decode_version},
-    keys::{DocumentKey, corrupt, is_legacy_key, parse_key, slot_key, version_key},
+    keys::{DocumentKey, corrupt, is_legacy_key, parse_key, version_key},
     record::decode_record,
 };
 use crate::iceberg::spec::TableMetadata;
 use bytes::Bytes;
 use novarocks_spi::connector::{
     ConnectorCommittedVersion, ConnectorDocumentVersion, ConnectorError, ConnectorErrorKind,
-    ConnectorManagedObjectMarker, ConnectorMarkerKey, ConnectorMarkerValue, ConnectorObservedSlot,
-    ConnectorSlotName, ConnectorSnapshotRecord, DocumentIdentity, FullKeyedDocumentView,
-    FullObservationToken, KeyedDocumentObservationRequest, KeyedDocumentReadError,
-    KeyedDocumentRoot, KeyedDocumentView, KeyedSnapshotObservation, SnapshotFileTotals,
+    ConnectorMarkerKey, ConnectorMarkerValue, ConnectorObservedSlot, ConnectorSlotName,
+    ConnectorSnapshotRecord, DocumentIdentity, FullKeyedDocumentView, FullObservationToken,
+    KeyedDocumentObservationRequest, KeyedDocumentReadError, KeyedDocumentRoot, KeyedDocumentView,
+    KeyedSnapshotObservation, SnapshotFileTotals,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+pub(crate) const MV_DOCUMENT_OWNER: &str = "novarocks.mv";
+const RETIRED_MV_MANAGEMENT_KEY: &str = "novarocks.doc.v2.slot.novarocks.storage~management";
 
 /// Resolve semantic links without observing any historical snapshot. All IDs in
 /// the returned set have an available version; missing links and cycles fail.
@@ -106,6 +109,9 @@ pub(crate) fn parse_properties(
     let mut entries: Vec<_> = properties.iter().collect();
     entries.sort_by_key(|(key, _)| *key);
     for (key, value) in entries {
+        if key == RETIRED_MV_MANAGEMENT_KEY {
+            continue;
+        }
         match parse_key(key, false)? {
             Some(DocumentKey::Version(id)) => {
                 versions.insert(id, decode_version(key, value)?);
@@ -143,27 +149,65 @@ pub(crate) fn parse_properties(
     })
 }
 
-/// Validate current interpretation before granting a write or discovery result.
-/// A root may dangle, while the current records must always resolve exactly.
-pub(crate) fn management_marker(
+/// Recognize a managed MV from the reserved binding root and its exact
+/// document graph. A root for another application does not identify an MV.
+pub(crate) fn mv_binding_root(
     metadata: &TableMetadata,
-) -> Result<Option<ConnectorManagedObjectMarker>, KeyedDocumentReadError> {
+) -> Result<Option<DocumentIdentity>, KeyedDocumentReadError> {
     let properties = parse_properties(metadata.properties())?;
+    let mut current_publication = None;
     if let Some(snapshot) = metadata.current_snapshot() {
         for record in parse_snapshot_records(&snapshot.summary().additional_properties, true)? {
             reference_closure(&properties.versions, record.binding)?;
+            if record.owner == MV_DOCUMENT_OWNER && record.name == "publication" {
+                current_publication = record.binding;
+            }
         }
     }
-    let name = ConnectorSlotName {
-        owner: "novarocks.storage".into(),
-        name: "management".into(),
+    let Some(root) = properties.roots.get(MV_DOCUMENT_OWNER) else {
+        return Ok(None);
     };
-    properties
-        .slots
-        .get(&name)
-        .map(|slot| decode_management(&slot_key(&name), &slot.value.content))
-        .transpose()
-        .map_err(Into::into)
+    let key = super::keys::root_key(MV_DOCUMENT_OWNER);
+    let document = |identity, name| {
+        properties
+            .versions
+            .get(&identity)
+            .filter(|version| {
+                version.owner() == MV_DOCUMENT_OWNER
+                    && version.name() == name
+                    && version.format().owner() == MV_DOCUMENT_OWNER
+                    && version.format().name() == name
+            })
+            .ok_or_else(|| corrupt(&key, format!("invalid MV {name} document envelope")))
+    };
+    // A rollback can leave the table property pointing at an expired binding.
+    // Only the current snapshot's own complete publication can identify it.
+    let binding_identity = if root.dangling {
+        current_publication.ok_or_else(|| corrupt(&key, "MV binding root is dangling"))?
+    } else {
+        root.identity
+    };
+    let binding = document(binding_identity, "binding")?;
+    let reference = |name| {
+        binding
+            .references()
+            .get(name)
+            .copied()
+            .ok_or_else(|| corrupt(&key, format!("missing MV {name} reference")))
+    };
+    let definition = reference("definition")?;
+    document(definition, "definition")?;
+    let interpretation = document(reference("interpretation")?, "interpretation")?;
+    if interpretation.references().get("definition") != Some(&definition) {
+        return Err(corrupt(&key, "MV interpretation binds a different definition").into());
+    }
+    Ok(Some(binding_identity))
+}
+
+pub(crate) fn has_retired_mv_management_slot(metadata: &TableMetadata) -> bool {
+    metadata
+        .properties()
+        .contains_key(RETIRED_MV_MANAGEMENT_KEY)
 }
 
 pub(crate) fn project_view(
@@ -231,14 +275,6 @@ pub(crate) fn project_view(
         })
         .transpose()?
         .unwrap_or_default();
-    let management_name = ConnectorSlotName {
-        owner: "novarocks.storage".into(),
-        name: "management".into(),
-    };
-    let management = slots
-        .get(&management_name)
-        .map(|slot| decode_management(&slot_key(&management_name), &slot.value.content))
-        .transpose()?;
     Ok(KeyedDocumentView {
         owner: request.owner.clone(),
         table: request.target.clone(),
@@ -252,7 +288,7 @@ pub(crate) fn project_view(
         versions,
         roots,
         current_records,
-        management,
+        retired_mv_management_slot: has_retired_mv_management_slot(metadata),
     })
 }
 
@@ -356,31 +392,6 @@ pub(crate) fn project_full_view(
         diagnostics,
         token,
     })
-}
-
-pub(crate) fn decode_management(
-    key: &str,
-    mut content: &[u8],
-) -> Result<ConnectorManagedObjectMarker, ConnectorError> {
-    fn next<'a>(key: &str, content: &mut &'a [u8]) -> Result<&'a str, ConnectorError> {
-        let length_bytes = content
-            .get(..4)
-            .ok_or_else(|| corrupt(key, "truncated management length"))?;
-        let length = u32::from_be_bytes(length_bytes.try_into().expect("checked length")) as usize;
-        *content = &content[4..];
-        let value = content
-            .get(..length)
-            .ok_or_else(|| corrupt(key, "truncated management value"))?;
-        *content = &content[length..];
-        std::str::from_utf8(value).map_err(|e| corrupt(key, e))
-    }
-    let kind = next(key, &mut content)?;
-    let owner = next(key, &mut content)?;
-    let incarnation = next(key, &mut content)?;
-    if !content.is_empty() {
-        return Err(corrupt(key, "trailing management bytes"));
-    }
-    ConnectorManagedObjectMarker::try_new(kind, owner, incarnation).map_err(|e| corrupt(key, e))
 }
 
 /// Exact same-load metadata retained by a full token. Admission validates its

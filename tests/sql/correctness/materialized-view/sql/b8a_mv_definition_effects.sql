@@ -27,12 +27,12 @@ CREATE VIEW b8a_effect_view AS SELECT id, IF(false, random(), 0e0) AS v FROM b8a
 
 -- query 2
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-CREATE MATERIALIZED VIEW b8a_rejected_direct WITH (refresh_policy = 'MANUAL') AS
+CREATE MATERIALIZED VIEW b8a_rejected_direct AS
 SELECT id, IF(false, random(), 0e0) AS v FROM b8a_base;
 
 -- query 3
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-CREATE MATERIALIZED VIEW b8a_rejected_view WITH (refresh_policy = 'MANUAL') AS
+CREATE MATERIALIZED VIEW b8a_rejected_view AS
 SELECT id, v FROM b8a_effect_view;
 
 -- query 4
@@ -53,7 +53,7 @@ SELECT id, v FROM b8a_effect_view ORDER BY id;
 
 -- query 7
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW b8a_accepted WITH (refresh_policy = 'MANUAL') AS
+CREATE MATERIALIZED VIEW b8a_accepted AS
 SELECT id, IF(false, 42e0, 0e0) AS v FROM b8a_base;
 REFRESH MATERIALIZED VIEW b8a_accepted;
 

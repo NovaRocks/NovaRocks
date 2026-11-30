@@ -31,7 +31,10 @@ use novarocks_types::naming::normalize_identifier;
 pub(crate) fn is_materialized_view_documents(
     view: &novarocks_spi::connector::KeyedDocumentView,
 ) -> bool {
-    view.management.is_some()
+    view.retired_mv_management_slot
+        || view
+            .roots
+            .contains_key(novarocks_mv_application::persistence::keyed_documents::MV_DOCUMENT_OWNER)
         || view.slots.keys().any(|slot| slot.owner == "novarocks.mv")
         || view
             .versions
@@ -207,11 +210,10 @@ pub(crate) fn check_iceberg_mv_table_mutation(
         Err(novarocks_spi::connector::document_storage::KeyedDocumentReadError::LegacyFormat {
             key,
         }) => {
-            return if mutation == IcebergMvUserMutation::DropTable {
-                Ok(())
-            } else {
-                Err(format!("LegacyFormat: {key}; only DROP TABLE is supported").into())
-            };
+            return Err(format!(
+                "LegacyFormat: {key}; MV identity must be verified by DROP MATERIALIZED VIEW"
+            )
+            .into());
         }
         Err(error) => return Err(format!("observe MV mutation guard: {error}").into()),
     };
@@ -448,13 +450,17 @@ fn check_iceberg_mv_observation(
         Err(novarocks_spi::connector::document_storage::KeyedDocumentReadError::LegacyFormat {
             key,
         }) => {
-            return if mutation == IcebergMvUserMutation::DropTable {
-                Ok(())
-            } else {
-                Err(super::readiness::application_error(format!(
-                    "LegacyFormat: {key}; only DROP TABLE is supported"
-                )))
-            };
+            return Err(
+                novarocks_query_application::session_error::QueryServiceError::from_failure_cause(
+                    novarocks_failure_contract::SharedFailureCause::from_static_detail(
+                        ConnectorError::new(
+                            ConnectorErrorKind::Unsupported,
+                            format!("LegacyFormat: {key}"),
+                        ),
+                        "LegacyFormat: MV identity must be verified by DROP MATERIALIZED VIEW",
+                    ),
+                ),
+            );
         }
         Err(novarocks_spi::connector::document_storage::KeyedDocumentReadError::Invalid(error)) => {
             return Err(super::readiness::connector_application_error(error));

@@ -17,7 +17,6 @@
 
 use crate::connector::{ConnectorError, ConnectorErrorKind};
 use std::sync::Arc;
-pub(crate) const MAX_CONNECTOR_DOCUMENT_NAME_BYTES: usize = 128;
 pub(crate) const MAX_CONNECTOR_DOCUMENT_FORMAT_BYTES: usize = 128;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]

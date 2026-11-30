@@ -36,8 +36,6 @@ use crate::activity::{
 #[derive(Debug)]
 pub struct MvCurrentManagementAdmission {
     target: ManagedMvTarget,
-    owner: DeploymentOwner,
-    incarnation: ProcessIncarnation,
     metadata_version: ConnectorCommittedVersion,
     liveness: ManagementObservationLiveness,
 }
@@ -49,8 +47,6 @@ impl MvCurrentManagementAdmission {
     ) -> bool {
         self.liveness.is_open()
             && self.target == documents.management_target
-            && self.owner == documents.deployment_owner
-            && self.incarnation == documents.process_incarnation
             && self.metadata_version == documents.view.metadata_version
     }
 
@@ -64,8 +60,6 @@ impl MvCurrentManagementAdmission {
     ) -> Self {
         Self {
             target: documents.management_target.clone(),
-            owner: documents.deployment_owner.clone(),
-            incarnation: documents.process_incarnation.clone(),
             metadata_version: documents.view.metadata_version.clone(),
             liveness: ManagementObservationLiveness::new(),
         }
@@ -81,9 +75,8 @@ use super::{
     CreateIntent, CreateIntentResponsibility, DeploymentOwner, EffectDisposition, EffectIdentity,
     EffectResponsibility, EffectScope, ManagedMvTarget, ManagementClock, ManagementContinuation,
     ManagementObservationError, ManagementObservationPhase, ManagementObservationState,
-    ManagementTimestamp, NameStartupGrace, NameStartupGraceEnd, NameStartupGraceObservation,
-    ProcessIncarnation, RemoteEffectPolicy, StartupIsolationEvidence, SystemManagementClock,
-    UnsettledEffect,
+    ManagementTimestamp, NameStartupGrace, NameStartupGraceObservation, ProcessIncarnation,
+    RemoteEffectPolicy, StartupIsolationEvidence, SystemManagementClock, UnsettledEffect,
 };
 
 /// Fresh deletion-only preparation for an already installed exact target.
@@ -93,8 +86,7 @@ pub struct MvDropManagementObservation {
     target: ManagedMvTarget,
     dependencies: ManagementDependencySet,
     root_binding: novarocks_spi::connector::DocumentIdentity,
-    configuration_revision: crate::persistence::identity::DocumentRevision,
-    slots: DropSlotFence,
+    slots: Option<DropSlotFence>,
     retired: bool,
     metadata_version: ConnectorCommittedVersion,
 }
@@ -136,7 +128,6 @@ impl MvDropManagementObservation {
         self.target == other.target
             && self.dependencies == other.dependencies
             && self.root_binding == other.root_binding
-            && self.configuration_revision == other.configuration_revision
             && self.slots == other.slots
             && self.retired == other.retired
             && self.metadata_version == other.metadata_version
@@ -352,10 +343,12 @@ struct EntranceInner {
     activity: MvActivityGate,
     names: Mutex<NameLifecycle>,
     state: Mutex<HashMap<ConnectorTableIdentity, TargetAdmissionState>>,
+    retained_effects: Mutex<HashMap<ManagedMvTarget, HashMap<EffectIdentity, UnsettledEffect>>>,
     unbound_create: Mutex<HashMap<ConnectorTableIdentity, CreateIntentResponsibility>>,
 }
 
 struct TargetAdmissionState {
+    observed_by_name: bool,
     is_aggregate: bool,
     target: ManagedMvTarget,
     dependencies: ManagementDependencySet,
@@ -426,6 +419,7 @@ impl ManagementEntrance {
                 activity: MvActivityGate::new(),
                 names: Mutex::new(NameLifecycle::new(started_at, policy, clock)),
                 state: Mutex::new(HashMap::new()),
+                retained_effects: Mutex::new(HashMap::new()),
                 unbound_create: Mutex::new(HashMap::new()),
             }),
         }
@@ -509,13 +503,23 @@ impl ManagementEntrance {
         if states.get(table).is_some_and(|state| {
             state.target.catalog() == catalog && state.target.object_id() == &object_id
         }) {
-            let retired = states
+            let mut retired = states
                 .remove(table)
                 .expect("same exact admission under lock");
-            if let Some(observation) = retired.installed_observation {
-                observation.close();
-            }
+            retired.unsettled.remove(&observed_effect);
+            retain_retired_target(&self.inner, retired);
         }
+    }
+
+    /// A new UUID releases the old target's local name occupation while the
+    /// original DROP effect remains attributed to the old exact object.
+    pub fn observe_named_replacement(
+        &self,
+        catalog: &CatalogHandle,
+        table: &ConnectorTableIdentity,
+        object: &ConnectorTableObjectId,
+    ) {
+        lock(&self.inner.names).release_displaced_drop_name(catalog, table, object);
     }
 
     pub fn pending_slot_changes(&self, table: &ConnectorTableIdentity) -> usize {
@@ -663,14 +667,10 @@ impl ManagementEntrance {
         view: &novarocks_spi::connector::KeyedDocumentView,
         catalog: &CatalogHandle,
     ) -> Result<bool, crate::persistence::documents::MvDocumentError> {
-        use crate::persistence::{
-            documents::MvDocumentError,
-            keyed_documents::{decode_management_slot, management_slot_name},
+        use crate::persistence::keyed_documents::{decode_management_slot, management_slot_name};
+        let Some(slot) = view.slots.get(&management_slot_name()?) else {
+            return Ok(false);
         };
-        let slot = view
-            .slots
-            .get(&management_slot_name()?)
-            .ok_or_else(|| MvDocumentError::Contract("missing MV management slot".into()))?;
         let (owner, incarnation) = decode_management_slot(&slot.value)?;
         let mut states = lock(&self.inner.state);
         if let Some(current) = states.get_mut(&view.table)
@@ -687,6 +687,38 @@ impl ManagementEntrance {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Bind an exact named target for deletion after independently verifying its
+    /// definition and interpretation. No cached projection grants this authority.
+    pub async fn observe_named_drop(
+        &self,
+        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
+        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+        install: bool,
+    ) -> Result<MvDropManagementObservation, crate::persistence::documents::MvDocumentError> {
+        use crate::persistence::keyed_documents::named_drop_identity;
+
+        let view = lease.observe_keyed_documents_async(request.clone()).await?;
+        let observed = named_drop_identity(&view, request.catalog_handle)?;
+        let target = observed.target;
+        let dependencies = ManagementDependencySet::new(
+            *observed.definition_revision.as_bytes(),
+            *observed.interpretation_revision.as_bytes(),
+            None,
+            lease.control_runtime_id(),
+        );
+        if install {
+            self.install_named_target(target.clone(), dependencies.clone(), false);
+        }
+        Ok(MvDropManagementObservation {
+            target,
+            dependencies,
+            root_binding: observed.root_binding,
+            slots: None,
+            retired: view.retired_mv_management_slot,
+            metadata_version: view.metadata_version,
+        })
     }
 
     /// Observe only the strict current management/root facts needed to delete
@@ -824,6 +856,7 @@ impl ManagementEntrance {
         let current = state
             .entry(view.table.clone())
             .or_insert_with(|| TargetAdmissionState {
+                observed_by_name: false,
                 is_aggregate: true,
                 target: documents.target.clone(),
                 dependencies: dependencies.clone(),
@@ -853,8 +886,7 @@ impl ManagementEntrance {
             target: documents.target,
             dependencies,
             root_binding: documents.root_binding,
-            configuration_revision: documents.configuration_revision,
-            slots,
+            slots: Some(slots),
             retired: true,
             metadata_version: documents.metadata_version,
         })
@@ -957,11 +989,10 @@ impl ManagementEntrance {
                 target: documents.target,
                 dependencies: current.dependencies.clone(),
                 root_binding: documents.root_binding,
-                configuration_revision: documents.configuration_revision,
-                slots: DropSlotFence {
+                slots: Some(DropSlotFence {
                     management: documents.management_slot_digest,
                     configuration: documents.configuration_slot_digest,
-                },
+                }),
                 retired: documents.retired,
                 metadata_version: documents.metadata_version,
             },
@@ -1008,19 +1039,6 @@ impl ManagementEntrance {
                 "keyed observation cannot renew another target admission".into(),
             ));
         }
-        if documents.deployment_owner != self.inner.owner
-            || documents.process_incarnation != self.inner.incarnation
-        {
-            current.ready = false;
-            current.owner_mismatch = documents.deployment_owner != self.inner.owner;
-            current.incarnation_mismatch = documents.process_incarnation != self.inner.incarnation;
-            if let Some(installed) = &current.installed_observation {
-                installed.close();
-            }
-            return Err(MvDocumentError::Contract(
-                "keyed observation Current management names another owner or incarnation".into(),
-            ));
-        }
         if !current.ready
             || !current.unsettled.is_empty()
             || current.pending_committed_effect.is_some()
@@ -1041,8 +1059,6 @@ impl ManagementEntrance {
         current.dependencies = documents.management_dependencies(control);
         let admission = MvCurrentManagementAdmission {
             target: documents.management_target.clone(),
-            owner: documents.deployment_owner.clone(),
-            incarnation: documents.process_incarnation.clone(),
             metadata_version: documents.view.metadata_version.clone(),
             liveness,
         };
@@ -1131,19 +1147,6 @@ impl ManagementEntrance {
                 "keyed observation cannot renew another target admission".into(),
             ));
         }
-        if documents.deployment_owner != self.inner.owner
-            || documents.process_incarnation != self.inner.incarnation
-        {
-            current.ready = false;
-            current.owner_mismatch = documents.deployment_owner != self.inner.owner;
-            current.incarnation_mismatch = documents.process_incarnation != self.inner.incarnation;
-            if let Some(installed) = &current.installed_observation {
-                installed.close();
-            }
-            return Err(MvDocumentError::Contract(
-                "keyed observation Current management names another owner or incarnation".into(),
-            ));
-        }
         if !current.ready
             || !current.unsettled.is_empty()
             || current.pending_committed_effect.is_some()
@@ -1169,8 +1172,6 @@ impl ManagementEntrance {
         current.dependencies = documents.management_dependencies(control);
         let admission = MvCurrentManagementAdmission {
             target: documents.management_target.clone(),
-            owner: documents.deployment_owner.clone(),
-            incarnation: documents.process_incarnation.clone(),
             metadata_version: documents.view.metadata_version.clone(),
             liveness,
         };
@@ -1239,8 +1240,6 @@ impl ManagementEntrance {
         }
         let admission = MvCurrentManagementAdmission {
             target: observation.target().clone(),
-            owner: observation.local_owner().clone(),
-            incarnation: observation.local_incarnation().clone(),
             metadata_version: observation
                 .latest_metadata_version()
                 .cloned()
@@ -1259,6 +1258,7 @@ impl ManagementEntrance {
         state.insert(
             observation.target().table().clone(),
             TargetAdmissionState {
+                observed_by_name: false,
                 is_aggregate,
                 target: observation.target().clone(),
                 dependencies,
@@ -1276,6 +1276,58 @@ impl ManagementEntrance {
             },
         );
         Ok(admission)
+    }
+
+    pub fn bind_named_current(
+        &self,
+        current: &crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
+        control: ConnectorControlRuntimeId,
+    ) -> MvCurrentManagementAdmission {
+        let target = &current.management_target;
+        let liveness = self.install_named_target(
+            target.clone(),
+            current.management_dependencies(control),
+            current.interpretation.is_aggregate(),
+        );
+        MvCurrentManagementAdmission {
+            target: target.clone(),
+            metadata_version: current.view.metadata_version.clone(),
+            liveness,
+        }
+    }
+
+    fn install_named_target(
+        &self,
+        target: ManagedMvTarget,
+        dependencies: ManagementDependencySet,
+        is_aggregate: bool,
+    ) -> ManagementObservationLiveness {
+        let liveness = ManagementObservationLiveness::new();
+        let mut state = lock(&self.inner.state);
+        let previous = state.insert(
+            target.table().clone(),
+            TargetAdmissionState {
+                observed_by_name: true,
+                is_aggregate,
+                target,
+                dependencies,
+                unsettled: HashMap::new(),
+                pending_slot_changes: HashMap::new(),
+                latest_slot_change_conclusion: None,
+                pending_committed_effect: None,
+                pending_continuation: None,
+                pending_observation: None,
+                installed_observation: Some(liveness.clone()),
+                retired_drop_slots: None,
+                ready: true,
+                incarnation_mismatch: false,
+                owner_mismatch: false,
+            },
+        );
+        if let Some(previous) = previous {
+            retain_retired_target(&self.inner, previous);
+        }
+        liveness
     }
 
     /// Close normal writes before acquiring new current evidence. The returned
@@ -1417,6 +1469,7 @@ impl ManagementEntrance {
         states.insert(
             table,
             TargetAdmissionState {
+                observed_by_name: false,
                 is_aggregate: false,
                 target,
                 dependencies: ManagementDependencySet::new(
@@ -1506,6 +1559,7 @@ impl ManagementEntrance {
         state.insert(
             target.table().clone(),
             TargetAdmissionState {
+                observed_by_name: false,
                 is_aggregate: true,
                 target: target.clone(),
                 dependencies: ManagementDependencySet::new(
@@ -1629,8 +1683,8 @@ impl ManagementEntrance {
             .ok_or(ManagementAdmissionError::Cancelled)
     }
 
-    /// A successor CREATE may need to confirm the exact current name after
-    /// startup isolation settles previous process effects.
+    /// A local projection may outlive its public name. Keep the CREATE turn
+    /// while the original provider confirms name absence.
     pub async fn acquire_create_async(
         &self,
         request: ManagementRequest,
@@ -1657,18 +1711,16 @@ impl ManagementEntrance {
         };
         match validate_request_against_state(&self.inner, &admission.request) {
             Ok(()) => Ok(ManagementCreateAdmission::Ready(admission)),
-            Err(ManagementAdmissionError::TargetAlreadyExists)
-                if matches!(
-                    lock(&self.inner.names).state(),
-                    NameStartupGrace::Ended(
-                        NameStartupGraceEnd::Lifetime | NameStartupGraceEnd::Declaration
-                    )
-                ) =>
-            {
+            Err(
+                ManagementAdmissionError::TargetAlreadyExists
+                | ManagementAdmissionError::EffectUnsettled,
+            ) => {
                 let target = lock(&self.inner.state)
                     .get(&admission.request.table)
                     .filter(|state| {
-                        state.can_retire_after_startup_name_absence(&admission.request.catalog)
+                        state.observed_by_name
+                            || state
+                                .can_retire_after_startup_name_absence(&admission.request.catalog)
                     })
                     .map(|state| state.target.clone())
                     .ok_or(ManagementAdmissionError::TargetAlreadyExists)?;
@@ -1711,6 +1763,10 @@ impl ManagementEntrance {
         .acquire_waiting_async(cancelled)
         .await?
         .ok_or(ManagementAdmissionError::Cancelled)
+    }
+
+    pub(crate) fn has_active_activity(&self) -> bool {
+        self.inner.activity.has_active_activity()
     }
 
     pub fn begin_stopping(&self) {
@@ -1906,6 +1962,101 @@ impl ManagementEntrance {
         ))
     }
 
+    pub fn observed_unsettled_effect_count(&self, target: &ManagedMvTarget) -> Option<usize> {
+        let active = lock(&self.inner.state)
+            .get(target.table())
+            .filter(|state| &state.target == target)
+            .map(|state| state.unsettled.len());
+        let retained = lock(&self.inner.retained_effects)
+            .get(target)
+            .map(HashMap::len);
+        match (active, retained) {
+            (Some(active), Some(retained)) => Some(active.saturating_add(retained)),
+            (active, retained) => active.or(retained),
+        }
+    }
+
+    /// Recheck only this object's original publication dispatches. A terminal
+    /// provider proof retires the matching local responsibility even when a
+    /// newer statement is ready to work against Current.
+    pub async fn reconcile_named_publications(
+        &self,
+        observed: &crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
+        lease: &novarocks_spi::connector::ConnectorDocumentStorage,
+        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+    ) -> Result<(), novarocks_spi::connector::ConnectorError> {
+        use novarocks_spi::connector::{CommitConclusion, ConnectorErrorKind};
+        let target = &observed.management_target;
+        {
+            let mut state = lock(&self.inner.state);
+            if let Some(active) = state.get_mut(target.table())
+                && &active.target == target
+                && active.observed_by_name
+                && !active.unsettled.is_empty()
+            {
+                lock(&self.inner.retained_effects)
+                    .entry(target.clone())
+                    .or_default()
+                    .extend(std::mem::take(&mut active.unsettled));
+            }
+        }
+        let effects = lock(&self.inner.retained_effects)
+            .get(target)
+            .map(|effects| effects.values().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for effect in effects {
+            let Some(recovery) = effect.publication_recovery() else {
+                continue;
+            };
+            let concluded = if let Some((key, value)) = &recovery.marker {
+                // A consumed or changed marker is absence of positive evidence.
+                // The read must name the same catalog generation and object.
+                observed.view.markers.get(key) == Some(value)
+            } else {
+                let evidence = match &recovery.observation {
+                    Some(observation) => observation.evidence.clone(),
+                    None => {
+                        let Ok(retirement) = lease.decode_keyed_retirement_evidence(
+                            request.clone(),
+                            recovery.original.clone(),
+                        ) else {
+                            continue;
+                        };
+                        retirement
+                    }
+                };
+                match lease
+                    .resolve_keyed_commit_async(request.clone(), evidence)
+                    .await
+                {
+                    Ok(CommitConclusion::Committed(_) | CommitConclusion::NotCommitted(_)) => true,
+                    Ok(
+                        CommitConclusion::InvalidatedUndetermined | CommitConclusion::StillUnknown,
+                    ) => false,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            ConnectorErrorKind::Cancelled
+                                | ConnectorErrorKind::DeadlineExceeded
+                                | ConnectorErrorKind::Interrupted
+                                | ConnectorErrorKind::ResourceExhausted
+                        ) =>
+                    {
+                        return Err(error);
+                    }
+                    Err(_) => false,
+                }
+            };
+            if concluded
+                && let Some(retained) = lock(&self.inner.retained_effects).get_mut(target)
+                && retained.get(&effect.responsibility().identity()) == Some(&effect)
+            {
+                retained.remove(&effect.responsibility().identity());
+            }
+        }
+        Ok(())
+    }
+
     /// Snapshot unresolved responsibilities without removing their admission
     /// block. Only a completed readmission observation may replace the state.
     pub fn unsettled_effects(&self, table: &ConnectorTableIdentity) -> Vec<UnsettledEffect> {
@@ -2089,13 +2240,15 @@ impl ManagementCreateNameObservationObligation {
                 if current.target != self.target {
                     return Err(ManagementAdmissionError::TargetReplaced);
                 }
-                if !current.can_retire_after_startup_name_absence(self.target.catalog()) {
+                if !current.observed_by_name
+                    && !current.can_retire_after_startup_name_absence(self.target.catalog())
+                {
                     return Err(ManagementAdmissionError::ReadmissionIncomplete);
                 }
-                if let Some(observation) = &current.installed_observation {
-                    observation.close();
-                }
-                state.remove(self.target.table());
+                let retired = state
+                    .remove(self.target.table())
+                    .expect("same exact local target");
+                retain_retired_target(&entrance, retired);
             }
         }
         validate_request_against_state(&entrance, &self.admission.request)?;
@@ -2360,16 +2513,15 @@ impl ManagementEntranceObligation {
         {
             return Err(ManagementAdmissionError::InvalidEffect);
         }
-        if !self.exact_non_aggregate_target(responsibility)? {
-            record_unknown_effect_with_evidence(
-                &self.entrance,
-                responsibility.clone(),
-                Some(super::PublicationRecoveryEvidence {
-                    original: original.without_process_local_payload(),
-                    observation,
-                }),
-            )?;
-        }
+        record_unknown_effect_with_evidence(
+            &self.entrance,
+            responsibility.clone(),
+            Some(super::PublicationRecoveryEvidence {
+                original: original.without_process_local_payload(),
+                observation,
+                marker: None,
+            }),
+        )?;
         self.dispatched.take();
         self.activity.take();
         Ok(())
@@ -2380,6 +2532,8 @@ impl ManagementEntranceObligation {
     pub fn defer_content_marker_observation(
         mut self,
         original: &novarocks_spi::connector::ExternalMutationEvidence,
+        key: novarocks_spi::connector::ConnectorMarkerKey,
+        value: novarocks_spi::connector::ConnectorMarkerValue,
     ) -> Result<(), ManagementAdmissionError> {
         let Some(DispatchedEffect::Exact(responsibility)) = self.dispatched.as_ref() else {
             return Err(ManagementAdmissionError::EffectNotDispatched);
@@ -2392,6 +2546,15 @@ impl ManagementEntranceObligation {
         {
             return Err(ManagementAdmissionError::InvalidEffect);
         }
+        record_unknown_effect_with_evidence(
+            &self.entrance,
+            responsibility.clone(),
+            Some(super::PublicationRecoveryEvidence {
+                original: original.without_process_local_payload(),
+                observation: None,
+                marker: Some((key, value)),
+            }),
+        )?;
         self.dispatched.take();
         self.activity.take();
         Ok(())
@@ -2598,6 +2761,7 @@ fn record_committed(
     let table = responsibility.target().table().clone();
     let mut state = lock(&entrance.state);
     let target = state.entry(table).or_insert_with(|| TargetAdmissionState {
+        observed_by_name: false,
         is_aggregate: true,
         target: responsibility.target().clone(),
         dependencies: ManagementDependencySet::new(
@@ -2818,14 +2982,18 @@ fn record_unknown_drop(
     let original = entrance
         .upgrade()
         .ok_or(ManagementAdmissionError::EntranceDropped)?;
-    let non_aggregate = lock(&original.state)
+    let original_state = lock(&original.state);
+    let should_retain = original_state
         .get(responsibility.target().table())
-        .is_some_and(|state| state.target == *responsibility.target() && !state.is_aggregate);
-    if non_aggregate {
-        // The name holds the lost DROP independently of other management.
-        Ok(())
-    } else {
+        .is_some_and(|state| {
+            state.target == *responsibility.target()
+                && (state.is_aggregate || state.observed_by_name)
+        });
+    drop(original_state);
+    if should_retain {
         record_unknown_effect(entrance, responsibility)
+    } else {
+        Ok(())
     }
 }
 
@@ -2941,6 +3109,7 @@ fn record_unknown_effect_with_evidence(
     let table = responsibility.target().table().clone();
     let mut state = lock(&entrance.state);
     let target = state.entry(table).or_insert_with(|| TargetAdmissionState {
+        observed_by_name: false,
         is_aggregate: true,
         target: responsibility.target().clone(),
         dependencies: ManagementDependencySet::new(
@@ -2974,7 +3143,7 @@ fn record_unknown_effect_with_evidence(
     });
     target.pending_observation = None;
     target.installed_observation = None;
-    if target.is_aggregate {
+    if target.is_aggregate || target.observed_by_name {
         let super::EffectTerminalFact::CommitUnknown(mut unknown) = responsibility
             .clone()
             .record_terminal(EffectDisposition::CommitUnknown)
@@ -2988,6 +3157,18 @@ fn record_unknown_effect_with_evidence(
             .or_insert(unknown);
     }
     Ok(())
+}
+
+fn retain_retired_target(entrance: &EntranceInner, retired: TargetAdmissionState) {
+    if let Some(observation) = retired.installed_observation {
+        observation.close();
+    }
+    if !retired.unsettled.is_empty() {
+        lock(&entrance.retained_effects)
+            .entry(retired.target)
+            .or_default()
+            .extend(retired.unsettled);
+    }
 }
 
 fn matching_authorization(

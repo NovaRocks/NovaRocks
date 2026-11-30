@@ -82,20 +82,34 @@ impl IcebergObservedSourceReadFacts {
         namespace: &str,
         table: &str,
     ) -> Result<&'a Self, ConnectorError> {
+        let observed = Self::current(original, owner, namespace, table)?;
+        if observed.snapshots != crate::catalog::SnapshotLoading::All {
+            return Err(invalid(
+                "Iceberg row mutation requires the complete original current table observation",
+            ));
+        }
+        Ok(observed)
+    }
+
+    /// Current names and refs suffice to interpret the keyed documents
+    /// carried by the observed table and its main snapshot.
+    pub(crate) fn current<'a>(
+        original: &'a ConnectorProcessLocalPayload,
+        owner: &ConnectorProviderBindingKey,
+        namespace: &str,
+        table: &str,
+    ) -> Result<&'a Self, ConnectorError> {
         original.validate_owner(owner)?;
         let observed = original.value::<Self>(owner.instance_id.as_str())?;
         let ident = observed.access.identifier();
-        if observed.snapshots != crate::catalog::SnapshotLoading::All
-            || !matches!(
-                observed.projection,
-                crate::metadata::TableMetadataProjection::Current
-            )
-            || ident.namespace().to_url_string() != namespace
+        if !matches!(
+            observed.projection,
+            crate::metadata::TableMetadataProjection::Current
+        ) || ident.namespace().to_url_string() != namespace
             || ident.name() != table
         {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "Iceberg row mutation requires the complete original current table observation",
+            return Err(invalid(
+                "Iceberg Current observation belongs to another table or selector",
             ));
         }
         Ok(observed)

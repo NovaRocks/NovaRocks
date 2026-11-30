@@ -39,7 +39,7 @@ INSERT INTO lnp3d_repart_${uuid0}.ns_${uuid0}.orders VALUES
   ROW(2, 'west', 20),
   ROW(3, 'east', 30);
 USE lnp3d_repart_${uuid0}.ns_${uuid0};
-CREATE MATERIALIZED VIEW orders_mv WITH (partitioning = ARRAY['bucket(k1, 2)'], primary_key = ARRAY['k1'], refresh_policy = 'INTERVAL', refresh_interval = '1h') AS SELECT k1, region, v1 FROM orders;
+CREATE MATERIALIZED VIEW orders_mv WITH (partitioning = ARRAY['bucket(k1, 2)'], primary_key = ARRAY['k1']) AS SELECT k1, region, v1 FROM orders;
 REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 2
@@ -70,12 +70,11 @@ ORDER BY k1;
 -- @skip_result_check=true
 -- @retry_count=40
 -- @retry_interval_ms=250
--- @result_rows_where=Property=UnsettledEffects
+-- @result_rows_where=name=orders_mv
 -- @result_rows_count=1
--- @result_rows_expect=Value=0
--- @result_not_contains=AWAITING_EFFECT_SETTLEMENT
-CALL novarocks_mv_management_status(
-  'lnp3d_repart_${uuid0}', 'ns_${uuid0}', 'orders_mv');
+-- @result_rows_expect=data_eligibility=SERVABLE
+SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+WHERE catalog_name = 'lnp3d_repart_${uuid0}' AND schema_name = 'ns_${uuid0}' AND name = 'orders_mv';
 
 -- query 6
 -- @skip_result_check=true

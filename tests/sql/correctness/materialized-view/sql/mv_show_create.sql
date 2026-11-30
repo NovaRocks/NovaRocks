@@ -26,7 +26,7 @@ CREATE TABLE ${case_db}.show_create_base (
 ) WITH (format_version = 3);
 INSERT INTO ${case_db}.show_create_base VALUES ROW(1, 10);
 CREATE MATERIALIZED VIEW ${case_db}.show_create_mv
-WITH (partitioning = ARRAY['id'], refresh_policy = 'MANUAL', gc_enabled = false)
+WITH (partitioning = ARRAY['id'], gc_enabled = false)
 AS SELECT /* saved query body */ id,  value
 FROM ${case_db}.show_create_base;
 CREATE VIEW ${case_db}.show_create_view AS SELECT /* saved view body */ id
@@ -38,8 +38,8 @@ FROM ${case_db}.show_create_base;
 -- @result_contains=format_version = 3
 -- @result_contains=gc_enabled = FALSE
 -- @result_contains=partitioning = ARRAY['id']
--- @result_contains=refresh_policy = 'MANUAL'
--- @result_contains=refresh_paused = FALSE
+-- @result_not_contains=refresh_policy
+-- @result_not_contains=refresh_paused
 -- @result_contains=SELECT /* saved query body */ id,  value
 -- @result_not_contains=extra_properties
 SHOW CREATE MATERIALIZED VIEW ${case_db}.show_create_mv;

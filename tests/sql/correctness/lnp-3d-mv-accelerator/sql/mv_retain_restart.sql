@@ -14,9 +14,8 @@
 -- @tags=mv,iceberg,rest,minio,lnp-3d,accelerator,retain,cold-restart
 -- This is the retained-Accelerator counterpart to mv_wipe_restart.sql.  The
 -- runner restarts FE without deleting the MV Accelerator family, then reads
--- both SHOW metadata and the fully-qualified lake target.  A new refresh in
--- the replacement process may advance the same lake-backed MV after an
--- explicit declaration settles the old FE's possible effects.
+-- the requested lake inventory and the fully-qualified target. An explicit
+-- refresh in the replacement process advances the same target.
 
 -- query 1
 -- @skip_result_check=true
@@ -25,7 +24,7 @@ CREATE SCHEMA lnp3d_retain_${uuid0}.ns_${uuid0};
 CREATE TABLE lnp3d_retain_${uuid0}.ns_${uuid0}.orders (k1 INT NOT NULL, v1 BIGINT) WITH (format_version = 3);
 INSERT INTO lnp3d_retain_${uuid0}.ns_${uuid0}.orders VALUES ROW(1, 10), ROW(2, 20);
 USE lnp3d_retain_${uuid0}.ns_${uuid0};
-CREATE MATERIALIZED VIEW orders_mv WITH (primary_key = ARRAY['k1'], refresh_policy = 'INTERVAL', refresh_interval = '1h') AS SELECT k1, v1 FROM orders;
+CREATE MATERIALIZED VIEW orders_mv WITH (primary_key = ARRAY['k1']) AS SELECT k1, v1 FROM orders;
 
 -- query 2
 -- @skip_result_check=true
@@ -47,12 +46,14 @@ SELECT k1, v1 FROM orders_mv ORDER BY k1;
 SELECT 1;
 
 -- query 5
--- SHOW is served from the replacement FE's readiness-filtered Accelerator.
+-- The replacement FE requests the authorized lake inventory.
 -- @skip_result_check=true
--- @result_contains=orders_mv
--- @result_contains=INTERVAL
+-- @result_rows_where=name=orders_mv
+-- @result_rows_count=1
+-- @result_rows_expect=manageability=MANAGEABLE
 USE lnp3d_retain_${uuid0}.ns_${uuid0};
-SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'lnp3d_retain_${uuid0}' AND schema_name = 'ns_${uuid0}';
+SELECT name, manageability FROM system.runtime.materialized_view_states
+WHERE catalog_name = 'lnp3d_retain_${uuid0}' AND schema_name = 'ns_${uuid0}';
 
 -- query 6
 -- A fully-qualified target read avoids depending on the old session catalog
@@ -64,15 +65,16 @@ SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'lnp3
 SELECT k1, v1 FROM lnp3d_retain_${uuid0}.ns_${uuid0}.orders_mv ORDER BY k1;
 
 -- query 7
--- Retaining the Accelerator does not grant the new process management.
+-- The retained projection does not carry an unsettled effect into the new FE.
 -- @skip_result_check=true
 -- @retry_count=40
 -- @retry_interval_ms=250
--- @result_rows_where=Property=UnsettledEffects
+-- @result_rows_where=name=orders_mv
 -- @result_rows_count=1
--- @result_rows_expect=Value=0
--- @result_not_contains=AWAITING_EFFECT_SETTLEMENT
-CALL novarocks_mv_management_status('lnp3d_retain_${uuid0}', 'ns_${uuid0}', 'orders_mv');
+-- @result_rows_expect=data_eligibility=SERVABLE
+-- @result_rows_expect=unsettled_effects=NULL
+SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+WHERE catalog_name = 'lnp3d_retain_${uuid0}' AND schema_name = 'ns_${uuid0}' AND name = 'orders_mv';
 
 -- query 8
 -- @skip_result_check=true
@@ -80,7 +82,7 @@ CALL novarocks_mv_management_status('lnp3d_retain_${uuid0}', 'ns_${uuid0}', 'ord
 EXPLAIN REFRESH MATERIALIZED VIEW lnp3d_retain_${uuid0}.ns_${uuid0}.orders_mv;
 
 -- query 9
--- A new manual refresh belongs only to the new FE process after readmission.
+-- The explicit statement advances the target in the replacement FE.
 -- @skip_result_check=true
 INSERT INTO lnp3d_retain_${uuid0}.ns_${uuid0}.orders VALUES ROW(3, 30);
 USE lnp3d_retain_${uuid0}.ns_${uuid0};

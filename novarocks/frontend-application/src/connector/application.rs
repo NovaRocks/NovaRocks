@@ -21,10 +21,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorListNamespacesRequest,
-    ConnectorNamespaceIdentity, ConnectorReadReferenceFacts, ConnectorReadReferenceFactsRequest,
-    ConnectorRequestContext, ConnectorStopOwner, ConnectorTableIdentity, ConnectorTableRequest,
-    ConnectorTableResolution,
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorReadReferenceFacts,
+    ConnectorReadReferenceFactsRequest, ConnectorRequestContext, ConnectorStopOwner,
+    ConnectorTableIdentity, ConnectorTableRequest, ConnectorTableResolution,
 };
 
 struct QueryStopRelay {
@@ -411,26 +410,6 @@ pub(crate) fn context_for_planning_pin_typed(
     } else {
         Ok(context)
     }
-}
-
-/// Enumerate namespaces through an admission-frozen connector control lease.
-/// Ordering and duplicate handling stay application-owned so providers only
-/// expose their authoritative catalog facts. Pagination is a request granularity.
-pub fn metadata_list_namespaces_with_planning_pin(
-    binding: novarocks_spi::connector::ConnectorControlPlanningPin,
-    context: ConnectorRequestContext,
-) -> Result<Vec<ConnectorNamespaceIdentity>, String> {
-    let instance_id = binding.binding().descriptor().instance_id.clone();
-    let context = context_for_planning_pin(&binding, context)?;
-    binding
-        .binding()
-        .metadata()
-        .list_namespaces(ConnectorListNamespacesRequest {
-            instance_id,
-            page_size: novarocks_spi::connector::ConnectorListingPageSize::DEFAULT,
-            context,
-        })
-        .map_err(|error| error.to_string())
 }
 
 /// Read immutable branch/tag/snapshot facts using the original planning pin.

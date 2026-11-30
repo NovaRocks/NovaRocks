@@ -16,14 +16,12 @@
 // under the License.
 
 use super::*;
-use crate::mv::domain::staged_create::{CurrentRenewal, metadata_only_current_matches};
 use crate::query_execution::mv_assembly::refresh_preparation::async_facts::PreparationError as RefreshError;
 use crate::query_execution::mv_assembly::refresh_preparation::io_gate::MvRefreshPreparationIo;
 use novarocks_mv_application::persistence::identity::DocumentRevision;
 use novarocks_mv_application::persistence::rebuild_classification::{
     DefinitionAnalysisFailure, RebuildEvidence, ReplacementEvidence,
 };
-use novarocks_mv_application::persistence::resolution::ApplicablePublication;
 use novarocks_query_application::sql::session::registry::SessionPropertyInputs;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorProviderBindingKey,
@@ -195,6 +193,7 @@ async fn prepare_refresh_binding_candidate_with_replay(
         Some(&resolution.default_catalog),
         &resolution.default_namespace,
         &query,
+        Some(stored.facts.binding()),
         context,
     )
     .await?;
@@ -202,15 +201,11 @@ async fn prepare_refresh_binding_candidate_with_replay(
         .refresh_input
         .create_persistence_facts()
         .map_err(novarocks_sql::compiler::SqlCompileError::from)?;
-    let (upstream, _) = io
-        .refresh_graph(source.readiness().clone())
-        .await?
-        .into_parts();
     let observed = observe_mv_binding(
         source.storage_observation(),
         &sql,
         &bindings,
-        &upstream,
+        replay.is_none(),
         context.clone(),
     )?;
     let binding = observed.document.digests();
@@ -350,107 +345,58 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         .original_operation_control()
         .check_active()
         .map_err(RefreshError::from)?;
-    // A fresh Current can renew an open management entrance after metadata
-    // maintenance, a landed non-aggregate publication, or an unattributed
-    // content snapshot that has no unresolved verification obligation.
-    let (closed, observed_current) =
-        reobserve_current_management_before_refresh(io, source, &iceberg_target, connector_context)
-            .await?;
-    if closed {
-        return Err(RefreshError::user(
-            "MV Current marker names another process incarnation; management is closed",
-        ));
-    }
-    let mv_definition = io
-        .definition(source, &iceberg_target)
-        .await
-        .map_err(RefreshError::from)?;
     let target_binding = io
         .target_binding(source, &iceberg_target, connector_context)
         .await
         .map_err(RefreshError::from)?;
-    let strict_recovery = observed_current.as_ref().is_some_and(|current| {
-        !current.interpretation.is_aggregate() && current.eligibility().strict_recovery_required
-    });
-    if let Some(expected) = expected_replay {
-        use novarocks_mv_application::persistence::codec::RefreshPolicy;
-        let current = observed_current.as_ref().ok_or_else(|| {
-            RefreshError::user("MV strict retry lost its original managed Current")
-        })?;
-        if current.configuration.paused
-            || current.configuration.refresh_policy == RefreshPolicy::Manual
-        {
-            return Err(RefreshError::user(
-                "MV strict retry stopped by its refresh policy",
-            ));
-        }
-        if !strict_recovery || !expected.is_present(&current.view) {
-            return Err(RefreshError::user(
-                "MV strict retry no longer has its original Pending",
-            ));
-        }
+    let observed_current = crate::mv::domain::lake_rebuild::current_from_named_table(
+        target_binding.planning_pin(),
+        target_binding.metadata(),
+        connector_context.clone(),
+    )
+    .map_err(crate::query_execution::mv_assembly::refresh_preparation::io_gate::document_error)?;
+    let strict_recovery = !observed_current.interpretation.is_aggregate()
+        && observed_current.eligibility().strict_recovery_required;
+    if let Some(expected) = expected_replay
+        && (!strict_recovery || !expected.is_present(&observed_current.view))
+    {
+        return Err(RefreshError::user(
+            "MV strict retry no longer has its original Pending",
+        ));
     }
-    let unattributed_full = observed_current
-        .as_ref()
-        .is_some_and(|current| current.requires_unattributed_full_refresh());
+    let unattributed_full = observed_current.requires_unattributed_full_refresh();
     let explicit_rebuild = stmt.is_explicit_rebuild();
+    let mv_definition = io
+        .install_named_current(
+            source,
+            observed_current.clone(),
+            Some(target_binding.planning_pin()),
+            connector_context.clone(),
+        )
+        .await
+        .map_err(RefreshError::from)?;
     if !explicit_rebuild
-        && observed_current.as_ref().is_some_and(|current| {
-            !current.interpretation.is_aggregate()
-                && current.eligibility().explicit_rebuild_required
-        })
+        && !observed_current.interpretation.is_aggregate()
+        && observed_current.eligibility().explicit_rebuild_required
     {
         return Err(RefreshError::user("MV target requires an explicit rebuild"));
     }
-    let validation = match observed_current.as_ref() {
-        Some(observed) if strict_recovery || explicit_rebuild => {
-            if observed.view.object_id != mv_definition.facts.source_revision().target_object_id
-                || observed.view.current_snapshot != target_binding.current_snapshot_id()
-            {
-                Err(RefreshError::user(
-                    "MV strict recovery target changed before preparation",
-                ))
-            } else {
-                Ok(())
-            }
+    if strict_recovery || explicit_rebuild {
+        if observed_current.view.object_id != mv_definition.facts.source_revision().target_object_id
+            || observed_current.view.current_snapshot != target_binding.current_snapshot_id()
+        {
+            return Err(RefreshError::user(
+                "MV strict recovery target changed before preparation",
+            ));
         }
-
-        Some(observed) => crate::mv::domain::refresh::target::validate_target_snapshot_observed(
+    } else {
+        crate::mv::domain::refresh::target::validate_target_snapshot_observed(
             &iceberg_target,
             &mv_definition,
             &target_binding,
-            observed,
+            &observed_current,
         )
-        .map_err(RefreshError::from),
-        None => {
-            validate_target_snapshot_original(
-                io,
-                source,
-                &iceberg_target,
-                &mv_definition,
-                &target_binding,
-                connector_context,
-            )
-            .await
-        }
-    };
-    if let Err(snapshot_error) = validation {
-        reconcile_published_lake_projection(
-            io,
-            source,
-            &iceberg_target,
-            &target_binding,
-            connector_context,
-        )
-        .await
-        .map_err(|recovery_error| {
-            recovery_error.with_context(format!(
-                "{snapshot_error}; sealed Current read-only recovery failed",
-            ))
-        })?;
-        return Err(RefreshError::user(format!(
-            "{snapshot_error}; sealed Current was installed as a read-only MV candidate; management Current readmission is required before refresh",
-        )));
+        .map_err(RefreshError::from)?;
     }
     let lease = target_binding.planning_pin();
     let target_binding_key = ConnectorProviderBindingKey {
@@ -471,6 +417,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         })?,
         None => stmt.is_full(),
     } || unattributed_full;
+    let ordinary_refresh = !full_sources && !stmt.is_full();
     let full_statement = (full_sources || full_overwrite).then(|| {
         let mut full = stmt.clone();
         if !full.is_explicit_rebuild() {
@@ -487,11 +434,6 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             target_binding.metadata(),
             connector_context.clone(),
         )?;
-    let Some(observed_current) = observed_current else {
-        return Err(RefreshError::user(
-            "MV refresh requires the original managed Current observation",
-        ));
-    };
     if strict_recovery && !explicit_rebuild {
         if stmt.is_full() {
             return Err(RefreshError::user(
@@ -840,6 +782,22 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         ));
     };
     let candidate = *candidate;
+    let no_change = !needs_rebuild
+        && ordinary_refresh
+        && !observed_current.interpretation.is_aggregate()
+        && eligibility.active.is_empty()
+        && observed_current.servable_publication().is_some_and(|publication| {
+            publication.inputs.len() == candidate.observed.revisions.len()
+                && publication.inputs.iter().all(|input| {
+                    use novarocks_mv_application::persistence::exact_revision::restore_exact_query_revision;
+                    let published =
+                        restore_exact_query_revision(&input.object_id, &input.native_data_version);
+                    match (published, candidate.observed.revisions.get(&input.relation_occurrence_id)) {
+                        (Ok(published), Some(current)) => &published == current,
+                        _ => false,
+                    }
+                })
+        });
     if needs_rebuild {
         let writes_marker = rebuild_marker.is_some();
         if let Some(marker) = rebuild_marker {
@@ -967,6 +925,33 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         original_current: observed_current.clone(),
         rebuild: None,
     };
+    if no_change {
+        let sources = io.captured_sources();
+        let mut bases = Vec::new();
+        let mut snapshots = BTreeMap::new();
+        for occurrence in &candidate.observed.document.occurrences {
+            let table = occurrence_table(occurrence);
+            let occurrence_id =
+                novarocks_sql::compiler::SqlMvRelationOccurrenceId::new(occurrence.occurrence_id);
+            snapshots.insert(occurrence_id, sources.require(&table)?.snapshot);
+            bases.push(RefreshBaseRelationOccurrence {
+                occurrence_id,
+                table,
+            });
+        }
+        return Ok(finish(build_iceberg_refresh_plan(
+            &mv_definition,
+            target,
+            stmt,
+            current_catalog,
+            current_database,
+            &bases,
+            snapshots,
+            ExecutableRefreshDecision::NoChange,
+            refresh_state_baseline,
+            noop_affected_partitions(target_binding.partition()),
+        )));
+    }
     // Driver dispatch: plan-side dispatch is capability-driven, matching the
     // execute path. The capabilities come from L plus the exact target
     // observation L was validated against, never from a persisted contract.
@@ -1281,6 +1266,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             }));
         }
         ExecutableRefreshDecision::FirstRefresh
+        | ExecutableRefreshDecision::NoChange
         | ExecutableRefreshDecision::MetadataOnly
         | ExecutableRefreshDecision::Incremental => {}
     }
@@ -2206,178 +2192,6 @@ async fn plan_multi_base_affected_partitions_original(
             Ok(merge_affected_partition_results(context, results))
         }
     }
-}
-
-async fn reobserve_current_management_before_refresh(
-    io: &MvRefreshPreparationIo,
-    source: &IcebergMvCorePorts,
-    target: &IcebergMvTarget,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
-) -> Result<
-    (
-        bool,
-        Option<
-            novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-        >,
-    ),
-    RefreshError,
-> {
-    let instance = ConnectorInstanceId::parse(&target.catalog).map_err(|e| e.to_string())?;
-    let table = novarocks_spi::connector::ConnectorTableIdentity {
-        instance_id: instance.clone(),
-        namespace: Arc::from(target.namespace.as_str()),
-        table: Arc::from(target.table.as_str()),
-    };
-    let entrance = source.management_entrance()?;
-    if !entrance.management_phase(&table).is_manageable() {
-        return Ok((false, None));
-    }
-    let Some(management_base) = entrance.dependencies_for_current_renewal(&table) else {
-        return Ok((false, None));
-    };
-    let lease =
-        crate::connector::metadata_binding_typed(source.connector_control(), &target.catalog)?;
-    let metadata = io
-        .metadata(
-            &lease,
-            context.clone(),
-            &target.namespace,
-            &target.table,
-            novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
-        )
-        .await?;
-    let schema = crate::mv::domain::storage_observation::observe_schema_validation(
-        source.storage_observation(),
-        &lease,
-        &metadata,
-        context.clone(),
-    )?;
-    crate::mv::domain::refresh::observation::validate_observed_schema_locator(
-        schema.table(),
-        &table,
-    )?;
-    let documents = lease.derive_document_storage_lease()?;
-    let request = crate::mv::domain::staged_create::keyed_request(
-        &documents,
-        table,
-        schema.table_object_id().clone(),
-        context.clone(),
-    );
-    let observed = io
-        .observe_current(source, &documents, request.clone())
-        .await?;
-    let closed = io
-        .close_mismatch(source, &documents, request.clone())
-        .await?;
-    if closed {
-        tracing::warn!(catalog=%target.catalog,database=%target.namespace,name=%target.table,
-            "fresh Current MV management slot names another writer; management closed");
-        return Ok((true, Some(observed)));
-    }
-    let nonaggregate = !observed.interpretation.is_aggregate();
-    if nonaggregate && schema.exact_schema().metadata_version != observed.view.metadata_version {
-        return Err(RefreshError(MvApplicationError::new(
-            MvApplicationErrorKind::BindingInvalidated,
-            "MV target changed between schema and Current observation",
-        )));
-    }
-    if let Some((base, ready)) = io
-        .load_renewal_base(
-            source,
-            MvTarget {
-                catalog: Some(target.catalog.clone()),
-                database: target.namespace.clone(),
-                name: target.table.clone(),
-            },
-        )
-        .await?
-    {
-        let expected = &base.projection.facts;
-        let previous = expected.source_revision();
-        let same_metadata = expected.metadata_version() == &observed.view.metadata_version;
-        let renewal = if ready && same_metadata {
-            None
-        } else if ready && metadata_only_current_matches(expected, &observed) {
-            Some(CurrentRenewal::MetadataOnly(Arc::new(expected.clone())))
-        } else if nonaggregate
-            && !expected.interpretation().is_aggregate()
-            && (observed.requires_unattributed_full_refresh()
-                || (matches!(
-                    observed.applicable_publication(),
-                    ApplicablePublication::Bound(_)
-                ) && observed.eligibility().rewrite_serving
-                    && (!ready || observed.publication_revision != previous.publication_revision)))
-            && observed.view.table == previous.target
-            && observed.view.object_id == previous.target_object_id
-            && observed.deployment_owner == previous.deployment_owner
-            && observed.process_incarnation == previous.process_incarnation
-        {
-            Some(CurrentRenewal::ExactContent {
-                target: expected.target(),
-                expected: Box::new(observed.view.clone()),
-                previous: management_base,
-            })
-        } else {
-            None
-        };
-        if let Some(renewal) = renewal {
-            io.install_current(
-                source,
-                request.catalog_handle.clone(),
-                renewal,
-                context.clone(),
-            )
-            .await?;
-        }
-    }
-    Ok((false, Some(observed)))
-}
-async fn reconcile_published_lake_projection(
-    io: &MvRefreshPreparationIo,
-    source: &IcebergMvCorePorts,
-    target: &IcebergMvTarget,
-    binding: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
-) -> Result<(), RefreshError> {
-    let catalog = binding.planning_pin().binding().catalog_handle()?.clone();
-    let target_identity = novarocks_mv_application::product::MvTarget::try_new(
-        Some(target.catalog.clone()),
-        target.namespace.clone(),
-        target.table.clone(),
-    )
-    .map_err(|error| RefreshError::user(error.to_string()))?;
-    // Capture the read-only Source's exact table before lending it to the
-    // readiness operation; only that operation performs the document read.
-    let metadata = io
-        .metadata(
-            binding.planning_pin(),
-            context.clone(),
-            &target.namespace,
-            &target.table,
-            novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
-        )
-        .await?;
-    let schema = crate::mv::domain::storage_observation::observe_schema_validation(
-        source.storage_observation(),
-        binding.planning_pin(),
-        &metadata,
-        context.clone(),
-    )?;
-    crate::mv::domain::refresh::observation::validate_observed_schema_locator(
-        schema.table(),
-        &metadata.identity,
-    )?;
-    io.rebuild_read_only(
-        source,
-        binding.planning_pin().clone(),
-        catalog,
-        target_identity,
-        metadata.identity.clone(),
-        schema.table_object_id().clone(),
-        context.clone(),
-    )
-    .await?;
-    Ok(())
 }
 
 /// The original document observation runs outside the pure reader's CPU turn.

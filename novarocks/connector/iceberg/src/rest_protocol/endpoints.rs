@@ -21,9 +21,9 @@
 //! established its session (L27): single-page listing, the delegated table
 //! load and baseline re-read, table existence in both modes, the credentials
 //! endpoint, view reads, and the load-table credential acquisition. Reads keep
-//! today's error classes (L17): a load's 404 is `NotFound`, an existence
-//! check's 404 is `false`, everything else is `Unavailable`. Non-success
-//! bodies are never read.
+//! their status semantics (L17). A load's 404 is `NotFound`, an existence
+//! check's 404 is `false`, and a table load's 403 is `PermissionDenied`.
+//! Non-success bodies are never read.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -441,6 +441,10 @@ impl RestEndpoints {
             }
             (DispatchStage::Status { code: 304, .. }, _) => Err(unavailable(
                 "Iceberg REST load table returned 304 without a conditional request".into(),
+            )),
+            (DispatchStage::Status { code: 403, .. }, _) => Err(ConnectorError::new(
+                ConnectorErrorKind::PermissionDenied,
+                "Iceberg REST load table was denied with HTTP 403",
             )),
             (DispatchStage::Status { code: 404, .. }, _) => Err(not_found(OPERATION)),
             (DispatchStage::Status { code, .. }, _) => Err(status_error(OPERATION, code)),
@@ -1481,7 +1485,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_error_classes_stay_as_today_and_view_404_is_not_found() {
+    async fn read_errors_distinguish_missing_denied_and_unavailable() {
         let server = TestServer::start(
             Script::new()
                 .on("GET", "/v1/config", Reply::config(&[], &[], None))
@@ -1492,6 +1496,7 @@ mod tests {
                     Reply::status(404),
                 )
                 .on("GET", "/v1/namespaces/db/tables/t", Reply::status(503))
+                .on("GET", "/v1/namespaces/db/tables/denied", Reply::status(403))
                 .on(
                     "GET",
                     "/v1/namespaces/db/tables/moved",
@@ -1510,6 +1515,11 @@ mod tests {
             .await
             .expect_err("missing");
         assert_eq!(missing.kind(), ConnectorErrorKind::NotFound);
+        let denied = endpoints
+            .load_table(&table("denied"), true)
+            .await
+            .expect_err("denied");
+        assert_eq!(denied.kind(), ConnectorErrorKind::PermissionDenied);
         let unavailable = endpoints
             .load_table(&table("t"), true)
             .await

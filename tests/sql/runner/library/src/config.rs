@@ -575,14 +575,8 @@ pub fn apply_suite_placeholder_defaults(variables: &mut HashMap<String, String>,
         }
     }
     match suite_name {
-        "iceberg"
-        | "iceberg-ddl"
-        | "iceberg-dml"
-        | "iceberg-ivm"
-        | "iceberg-mv-apply"
-        | "iceberg-mv-scheduler"
-        | "materialized-view"
-        | "mv-rewrite" => {
+        "iceberg" | "iceberg-ddl" | "iceberg-dml" | "iceberg-ivm" | "iceberg-mv-apply"
+        | "materialized-view" | "mv-rewrite" => {
             // Catalog semantics may have defaults; runtime endpoints never do.
             insert_placeholder_default(variables, "iceberg_catalog_type", "hadoop");
             insert_placeholder_default(

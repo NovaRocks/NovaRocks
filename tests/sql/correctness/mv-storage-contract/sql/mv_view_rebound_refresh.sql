@@ -19,7 +19,7 @@ CREATE TABLE replacement (id BIGINT NOT NULL) WITH (format_version = 3);
 INSERT INTO original VALUES (1), (1);
 INSERT INTO replacement VALUES (2), (2);
 CREATE VIEW source_view AS SELECT id FROM original;
-CREATE MATERIALIZED VIEW target_mv WITH (refresh_policy = 'MANUAL') AS SELECT id FROM source_view;
+CREATE MATERIALIZED VIEW target_mv AS SELECT id FROM source_view;
 
 -- query 2
 -- @skip_result_check=true

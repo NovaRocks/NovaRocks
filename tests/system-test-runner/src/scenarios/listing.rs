@@ -141,33 +141,13 @@ impl Scenario for CatalogListing {
         require_listing_snapshot_capacity(context)?;
         let baseline = resource_baseline(context)?;
         let fixture = ListingRestFixture::start()?;
-        let timeout = context
-            .remaining("listing SQL")?
-            .min(Duration::from_secs(120));
         let user = context.sql_user().to_string();
         let port = context.trino_port();
         let deadline = context.deadline();
         let mut control = SqlSession::new(&user, port, deadline)?;
-        listing_sql(
-            &mut control,
-            listing_catalog_sql(&fixture, "cl_normal"),
-            deadline,
-        )?;
-        await_fixture(&fixture, timeout, |audit| {
-            audit.namespace_pages == 1 && audit.active_listing_requests == 0
-        })?;
         let mut phases = Vec::new();
-        fixture.set_mode(ListingMode::Normal)?;
-        phases.push(record_listing_phase(context, "lake-discovery", || {
-            listing_sql(
-                &mut control,
-                listing_catalog_sql(&fixture, "cl_discovery"),
-                deadline,
-            )?;
-            let audit = await_fixture(&fixture, timeout, |audit| {
-                audit.table_loads == (NAMESPACES * MEMBERS) as u64
-                    && audit.active_listing_requests == 0
-            })?;
+        phases.push(record_listing_phase(context, "catalog-attachment", || {
+            let audit = attach_listing_catalog(&mut control, &fixture, "cl_normal", deadline)?;
             Ok(json!({"provider":audit}))
         })?);
         for clients in [1, 8, 16] {
@@ -283,6 +263,7 @@ impl Scenario for CatalogListing {
                 .join("listing-functional-evidence.json"),
             serde_json::to_vec_pretty(&json!({
                 "input_freeze":"docs/testing/mem-1-m07/inputs/cl-listing-freeze-v2.json",
+                "catalog_attachment_oracle":"RWM-10d replaces eager MV discovery with zero listing and metadata loads on attachment",
                 "fixture":"controlled standard REST protocol; no row data",
                 "scope":"functional listing, pagination, complete refusal and mutation evidence; no allocator measurement or capacity proof",
                 "phases":phases
@@ -485,6 +466,21 @@ fn listing_catalog_sql(fixture: &ListingRestFixture, name: &str) -> String {
     )
 }
 
+fn attach_listing_catalog(
+    session: &mut SqlSession,
+    fixture: &ListingRestFixture,
+    name: &str,
+    deadline: Instant,
+) -> Result<novarocks_cluster_harness::listing_rest::ListingSnapshot> {
+    listing_sql(session, listing_catalog_sql(fixture, name), deadline)?;
+    let audit = fixture.snapshot()?;
+    ensure!(
+        audit.peak_listing_requests == 0 && audit.table_loads == 0 && audit.view_loads == 0,
+        "catalog attachment enumerated or loaded table metadata: {audit:?}"
+    );
+    Ok(audit)
+}
+
 pub struct CatalogListingCancellation;
 
 pub struct ObjectStoreListingBoundary;
@@ -515,19 +511,9 @@ impl Scenario for ObjectStoreListingBoundary {
         require_three_backends(context)?;
         let baseline = resource_baseline(context)?;
         let fixture = ListingRestFixture::start()?;
-        let timeout = context
-            .remaining("OpenDAL listing boundary")?
-            .min(Duration::from_secs(120));
         let deadline = context.deadline();
         let mut control = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
-        listing_sql(
-            &mut control,
-            listing_catalog_sql(&fixture, "cl_opendal"),
-            deadline,
-        )?;
-        await_fixture(&fixture, timeout, |audit| {
-            audit.namespace_pages == 1 && audit.active_listing_requests == 0
-        })?;
+        attach_listing_catalog(&mut control, &fixture, "cl_opendal", deadline)?;
         for bytes in [
             OBJECT_STORE_LIST_BODY_BYTES,
             OBJECT_STORE_LIST_BODY_BYTES + 1,
@@ -613,14 +599,7 @@ impl Scenario for CatalogListingCancellation {
         let port = context.trino_port();
         let deadline = context.deadline();
         let mut control = SqlSession::new(&user, port, deadline)?;
-        listing_sql(
-            &mut control,
-            listing_catalog_sql(&fixture, "cl_cancel"),
-            deadline,
-        )?;
-        await_fixture(&fixture, timeout, |audit| {
-            audit.namespace_pages == 1 && audit.active_listing_requests == 0
-        })?;
+        attach_listing_catalog(&mut control, &fixture, "cl_cancel", deadline)?;
         listing_sql(&mut control, "USE cl_cancel.cl_ns_0000", deadline)?;
         fixture.set_mode(ListingMode::Delayed)?;
         record_listing_phase(context, "listing-deadline", || {

@@ -98,11 +98,6 @@ impl Scenario for Documents {
                 "mv-document-consistent".into(),
             );
         }
-        launch
-            .config_overlay
-            .fe
-            .get_or_insert_with(String::new)
-            .push_str("\n[standalone_server]\niceberg_maintenance_enabled = false\n");
         let mut slot = self
             .fixture
             .lock()
@@ -332,9 +327,7 @@ fn create_mv(context: &mut ScenarioContext, conn: &mut SqlSession, name: &str) -
         context,
         conn,
         "create isolated document MV",
-        &format!(
-            "CREATE MATERIALIZED VIEW {name} WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders"
-        ),
+        &format!("CREATE MATERIALIZED VIEW {name} AS SELECT k1, v2 FROM orders"),
     )
 }
 fn refresh(context: &mut ScenarioContext, conn: &mut SqlSession, name: &str) -> Result<()> {
@@ -433,70 +426,6 @@ fn append_zero(
     properties: BTreeMap<String, String>,
     extra: Vec<Value>,
 ) -> Result<Value> {
-    post_zero_file_snapshot(
-        context,
-        rest,
-        table,
-        base,
-        record,
-        ExternalZeroFileChange {
-            properties,
-            extra,
-            configuration_slot: None,
-        },
-    )
-}
-
-struct ExternalZeroFileChange {
-    properties: BTreeMap<String, String>,
-    extra: Vec<Value>,
-    configuration_slot: Option<wire::Slot>,
-}
-
-pub(super) fn external_configuration_slot_snapshot(
-    context: &ScenarioContext,
-    rest: &str,
-    table: &str,
-    base: &Value,
-    slot: wire::Slot,
-) -> Result<Value> {
-    let current = base["current-snapshot-id"]
-        .as_i64()
-        .context("configuration slot needs a parent")?;
-    let parent = base["snapshots"]
-        .as_array()
-        .context("no snapshots")?
-        .iter()
-        .find(|snapshot| snapshot["snapshot-id"].as_i64() == Some(current))
-        .context("configuration slot parent is missing")?;
-    let record = parent["summary"][wire::RECORD].as_str();
-    post_zero_file_snapshot(
-        context,
-        rest,
-        table,
-        base,
-        record,
-        ExternalZeroFileChange {
-            properties: BTreeMap::new(),
-            extra: vec![],
-            configuration_slot: Some(slot),
-        },
-    )
-}
-
-fn post_zero_file_snapshot(
-    context: &ScenarioContext,
-    rest: &str,
-    table: &str,
-    base: &Value,
-    record: Option<&str>,
-    change: ExternalZeroFileChange,
-) -> Result<Value> {
-    let ExternalZeroFileChange {
-        mut properties,
-        extra,
-        configuration_slot,
-    } = change;
     let snapshots = base["snapshots"].as_array().context("no snapshots")?;
     let parent = base["current-snapshot-id"]
         .as_i64()
@@ -535,12 +464,6 @@ fn post_zero_file_snapshot(
         ("added-delete-files".into(), json!("0")),
         ("added-records".into(), json!("0")),
     ]);
-    if let Some(mut slot) = configuration_slot {
-        slot.replace_writer(id)?;
-        properties.insert(wire::CONFIG.into(), slot.encoded()?);
-        summary.insert("operation".into(), json!("replace"));
-        summary.insert("novarocks.document.slot-change.v1".into(), json!("true"));
-    }
     for (key, value) in old["summary"]
         .as_object()
         .context("parent summary missing")?
@@ -1136,13 +1059,15 @@ fn run_expiry(
         let middle_head = middle["current-snapshot-id"]
             .as_i64()
             .context("ref-race middle snapshot missing")?;
-        execute(
+        let mut before = append_zero(
             context,
-            conn,
-            "create a real unreferenced expiry candidate",
-            &format!("ALTER MATERIALIZED VIEW {table} SET PROPERTIES refresh_paused = false"),
+            rest,
+            table,
+            &middle,
+            Some(&current_record(&middle)?.frame),
+            BTreeMap::new(),
+            vec![],
         )?;
-        let mut before = load_metadata(context, rest, NS, table)?;
         let head = before["current-snapshot-id"]
             .as_i64()
             .context("ref-race current snapshot missing")?;
@@ -1161,12 +1086,8 @@ fn run_expiry(
                 && before_graph.versions == middle_graph.versions
                 && before_graph.roots == middle_graph.roots
                 && current_record(&before)?.frame == current_record(&middle)?.frame
-                && before_graph.slots[wire::CONFIG].content
-                    == middle_graph.slots[wire::CONFIG].content
-                && before_graph.slots[wire::CONFIG].format
-                    == middle_graph.slots[wire::CONFIG].format
-                && before_graph.slots[wire::CONFIG].writer == Some(head),
-            "ref-race setup did not create a same-value carried-record slot snapshot"
+                && before_graph.properties == middle_graph.properties,
+            "ref-race setup did not create an unreferenced snapshot with the original P"
         );
         if action != "main" {
             before = commit_updates(
@@ -1734,48 +1655,28 @@ impl Documents {
             history.next().is_none() && previous == graph.current,
             "all 300 refresh publications must form a chain ending at main"
         );
-        let start = self.audit()?.len();
-        execute(
-            context,
-            conn,
-            "ordinary ALTER uses Refs loads",
-            "ALTER MATERIALIZED VIEW stable SET PROPERTIES refresh_paused = true",
-        )?;
-        self.assert_refs_since(start, "stable")?;
-        let after = save_graph(
-            context,
-            "alter-carried-record",
-            &load_metadata(context, rest, NS, "stable")?,
-        )?;
-        ensure!(
-            after.snapshots.len() == graph.snapshots.len() + 1,
-            "ALTER did not append its slot-change snapshot"
-        );
-        let prior = current_record(&stable)?;
-        let final_meta = load_metadata(context, rest, NS, "stable")?;
-        ensure!(
-            current_record(&final_meta)?.frame == prior.frame,
-            "ALTER did not carry the current P bytes"
-        );
-        let configuration = after.slots[wire::CONFIG].content_revision()?;
-        execute(
-            context,
-            conn,
-            "same-value ALTER still commits a slot snapshot",
-            "ALTER MATERIALIZED VIEW stable SET PROPERTIES refresh_paused = true",
-        )?;
-        let same = save_graph(
-            context,
-            "same-value-slot-snapshot",
-            &load_metadata(context, rest, NS, "stable")?,
-        )?;
-        ensure!(
-            same.slots[wire::CONFIG].content_revision()? == configuration
-                && same.snapshots.len() == after.snapshots.len() + 1
-                && same.snapshots.last().map(|(_, record)| record)
-                    == after.snapshots.last().map(|(_, record)| record),
-            "same-value slot change changed C revision or skipped its snapshot"
-        );
+        for label in ["storage-property-changed", "storage-property-repeated"] {
+            let start = self.audit()?.len();
+            execute(
+                context,
+                conn,
+                "alter Iceberg storage property on the exact MV",
+                "ALTER MATERIALIZED VIEW stable SET PROPERTIES gc_enabled = false",
+            )?;
+            self.assert_refs_since(start, "stable")?;
+            let final_meta = load_metadata(context, rest, NS, "stable")?;
+            let changed = save_graph(context, label, &final_meta)?;
+            ensure!(
+                final_meta["properties"]["gc.enabled"] == "false"
+                    && changed.snapshots == graph.snapshots
+                    && changed.current == graph.current
+                    && changed.slots[wire::CONFIG].content_revision()?
+                        == graph.slots[wire::CONFIG].content_revision()?
+                    && changed.roots == graph.roots
+                    && changed.versions == graph.versions,
+                "storage SET changed the MV publication, immutable documents or configuration"
+            );
+        }
         fs::write(
             artifact(context, "rest-load-mode-audit")?.join("requests.json"),
             serde_json::to_vec_pretty(&self.audit()?)?,

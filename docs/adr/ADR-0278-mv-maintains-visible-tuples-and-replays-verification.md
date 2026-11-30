@@ -5,6 +5,10 @@ domain: [frontend-mv, pipeline-execution, provider-spi]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0282
+    scope: "Current named observations and exact lake conditions replace old writer registration and startup grace."
+    link: "ADR-0282-materialized-view-mutations-use-lake-evidence.md"
 partially-supersedes:
   - id: ADR-0222
     scope: "Ruling 2 production summary authors now include ContentApply for DeleteVerification."

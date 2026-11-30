@@ -15,11 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Product-owned process lifecycle for materialized-view activity and workers.
+//! Product-owned process-local admission for materialized-view statements.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Instant;
 
 use crate::activity::{
     MvActivityAdmissionError, MvActivityGate, MvActivityOwner, MvActivityPermit, MvActivityTicket,
@@ -28,10 +27,7 @@ use crate::ports::{
     MvCreateCatalogRegistrationPort, MvCreateProviderPort, MvProviderFailure,
     MvRefreshExecutionPort,
 };
-use crate::process_runtime::{
-    MvBackgroundRuntimeLifecycleError, MvBackgroundRuntimeOwner, MvBackgroundRuntimeStart,
-    ProcessRuntime,
-};
+use crate::process_runtime::ProcessRuntime;
 use crate::product::{
     MvCommand, MvCreateCommand, MvOperationContext, MvProductError, MvProductErrorKind,
     MvProductResult, MvRefreshAttemptIdentity, MvStagedTarget, MvTarget,
@@ -39,28 +35,20 @@ use crate::product::{
 use crate::publication::MvRefreshPublicationFinalizationFacts;
 use crate::readiness::{MvDropReadiness, MvKeyedReadinessService, MvPublicationPermit};
 use crate::repository::{MvRepositoryError, MvRepositoryErrorKind};
-use crate::scheduler::{MvRefreshScheduler, MvSchedulerConfig};
 
 mod create_progress;
 mod drop_progress;
 pub use create_progress::MvCreateTransition;
 pub use drop_progress::MvDropTransition;
 
-/// The one process-local MV owner for activity admission and background-worker
-/// lifecycle. Hosts may inject effect callbacks, but cannot own a parallel
-/// gate, shutdown state, or worker supervisor.
+/// Process-local owner of foreground MV activity and publication state.
 pub struct MvKeyedProductService {
     operations: Arc<MvProductOperations>,
-    background: MvBackgroundRuntimeOwner,
 }
 
-/// The same process-local business state borrowed by original Actions and
-/// background Sources. It has no reference back to the background lifecycle.
-/// Keeping an active operation alive must not keep its worker owner alive.
+/// The same business state is retained by the original statement Actions.
 pub struct MvProductOperations {
     activity_gate: MvActivityGate,
-    scheduler_config: MvSchedulerConfig,
-    scheduler: Mutex<MvRefreshScheduler>,
     readiness: Option<MvKeyedReadinessService>,
     management: Option<Arc<crate::management::ManagementEntrance>>,
     continuation: Option<Arc<crate::management::ManagementContinuationService>>,
@@ -114,23 +102,18 @@ impl MvRefreshTransition {
 
 impl Default for MvKeyedProductService {
     fn default() -> Self {
-        Self::new(MvSchedulerConfig::default())
+        Self::new()
     }
 }
 
 impl MvKeyedProductService {
-    /// Construct the one product owner for this process' MV scheduler state.
-    /// The host may use the tick interval to arrange a wakeup, but the queue,
-    /// source revisions, retry ledger and terminal transitions remain here.
-    pub fn new(scheduler_config: MvSchedulerConfig) -> Self {
+    pub fn new() -> Self {
         Self {
-            operations: Arc::new(MvProductOperations::new(scheduler_config)),
-            background: MvBackgroundRuntimeOwner::default(),
+            operations: Arc::new(MvProductOperations::new()),
         }
     }
 
-    /// Retain the original business state without retaining the worker owner.
-    /// This is the same gate, scheduler and publication state, not a snapshot.
+    /// Retain the same original gate and publication state.
     pub fn original_operations(&self) -> Arc<MvProductOperations> {
         Arc::clone(&self.operations)
     }
@@ -145,11 +128,9 @@ impl std::ops::Deref for MvKeyedProductService {
 }
 
 impl MvProductOperations {
-    fn new(scheduler_config: MvSchedulerConfig) -> Self {
+    fn new() -> Self {
         Self {
             activity_gate: MvActivityGate::default(),
-            scheduler: Mutex::new(MvRefreshScheduler::new(scheduler_config.clone())),
-            scheduler_config,
             readiness: None,
             management: None,
             continuation: None,
@@ -169,29 +150,15 @@ impl MvProductOperations {
         self.continuation.clone()
     }
 
-    pub fn scheduler_tick_interval_ms(&self) -> u64 {
-        self.scheduler_config.tick_interval_ms()
-    }
-
-    /// Use the existing product backoff settings within one strict refresh.
+    /// Preserve the bounded retry cadence of a strict replay within one statement.
     pub fn strict_refresh_retry_delay(&self, attempt: u32) -> std::time::Duration {
-        std::time::Duration::from_millis(
-            crate::scheduler_runtime::backoff_ms(&self.scheduler_config, attempt).unsigned_abs(),
-        )
-    }
-
-    /// Run one provider-observation adapter transition against the single
-    /// product scheduler. The callback receives no clone or handle that could
-    /// retain scheduler state outside this process product owner.
-    pub fn with_refresh_scheduler<T>(
-        &self,
-        operation: impl FnOnce(&mut MvRefreshScheduler) -> T,
-    ) -> T {
-        let mut scheduler = self
-            .scheduler
-            .lock()
-            .expect("MV product scheduler state lock poisoned");
-        operation(&mut scheduler)
+        const INITIAL: std::time::Duration = std::time::Duration::from_secs(60);
+        const MAXIMUM: std::time::Duration = std::time::Duration::from_secs(1800);
+        let shift = attempt.saturating_sub(1);
+        let delay = 1_u32
+            .checked_shl(shift)
+            .and_then(|scale| INITIAL.checked_mul(scale));
+        delay.unwrap_or(MAXIMUM).min(MAXIMUM)
     }
 
     /// Reserve the one immutable identity for a product refresh publication.
@@ -367,22 +334,21 @@ impl MvProductOperations {
 }
 
 impl MvKeyedProductService {
-    pub fn begin_background_start(
-        &self,
-    ) -> Result<MvBackgroundRuntimeStart<'_>, MvBackgroundRuntimeLifecycleError> {
-        self.background.begin_start()
-    }
-
     pub fn begin_stopping(&self) {
         self.operations.activity_gate.begin_stopping();
+        if let Some(management) = &self.operations.management {
+            management.begin_stopping();
+        }
     }
 
-    pub async fn shutdown_background_workers_until(&self, deadline: Instant) -> Result<(), String> {
-        self.background.shutdown_until(deadline).await
-    }
-
-    pub fn request_background_stop_for_process_exit(&self) {
-        self.background.request_stop_for_process_exit();
+    #[doc(hidden)]
+    pub fn has_active_activity(&self) -> bool {
+        self.operations.activity_gate.has_active_activity()
+            || self
+                .operations
+                .management
+                .as_ref()
+                .is_some_and(|entrance| entrance.has_active_activity())
     }
 }
 
@@ -465,13 +431,12 @@ fn readiness_error(error: MvRepositoryError) -> MvProductError {
 
 impl MvKeyedProductService {
     pub fn new_with_keyed_management_continuation(
-        config: MvSchedulerConfig,
         repository: Arc<crate::state_store_repository::StateStoreMvRepository>,
         runtime: Arc<ProcessRuntime<MvTarget, novarocks_spi::connector::LakePublicationId>>,
         management: Arc<crate::management::ManagementEntrance>,
         policy: crate::management::RemoteEffectPolicy,
     ) -> Self {
-        let mut operations = MvProductOperations::new(config);
+        let mut operations = MvProductOperations::new();
         operations.readiness = Some(MvKeyedReadinessService::new(repository, runtime));
         operations.continuation = Some(Arc::new(
             crate::management::ManagementContinuationService::new(
@@ -482,7 +447,6 @@ impl MvKeyedProductService {
         operations.management = Some(management);
         Self {
             operations: Arc::new(operations),
-            background: MvBackgroundRuntimeOwner::default(),
         }
     }
 }
