@@ -41,10 +41,15 @@ use novarocks_types::ClusterRole;
 use crate::rest_protocol::binding::{is_authentication_header, is_protocol_header};
 
 mod credential_origins;
+mod definition;
 mod oauth2;
 pub use credential_origins::{
     IcebergRestCredentialOrigins, InvalidIcebergRestCredentialOrigin,
     REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY,
+};
+pub use definition::{
+    IcebergCatalogDefinitionValue, IcebergCatalogReference, IcebergCatalogTemplateSegment,
+    IcebergSensitiveTemplateSegment, static_iceberg_catalog_version,
 };
 pub use oauth2::{IcebergOAuth2Credential, IcebergOAuth2Identity, IcebergOAuth2IdentityError};
 
