@@ -922,7 +922,7 @@ fn scan_source_association_requires_original_relation_payload_and_type_namespace
         ));
         // Publish the same relation under two emitted IDs. An exact same-source
         // association is ambiguous and must not silently select the first ID.
-        let ids = [0];
+        let ids = [0, 0];
         let relation = physical(&node).unwrap().relation;
         let duplicate = [
             RelationSource {
