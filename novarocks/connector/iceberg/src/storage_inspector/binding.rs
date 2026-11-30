@@ -122,12 +122,9 @@ fn project_source_binding(
     let mut budget = 0;
     let object_id = iceberg_object_id_from_uuid(table.uuid().to_string())?;
     reserve_bytes(context, &mut budget, object_id.as_bytes().len())?;
-    let managed = crate::document_storage::keyed::view::management_marker(table)
+    let binding = crate::document_storage::keyed::view::mv_binding_root(table)
         .map_err(crate::document_storage::observation::keyed_read_error)?;
-    let object_kind = if managed
-        .as_ref()
-        .is_some_and(|marker| marker.kind() == "materialized-view")
-    {
+    let object_kind = if binding.is_some() {
         MvSourceObjectKind::MaterializedView
     } else {
         MvSourceObjectKind::Table

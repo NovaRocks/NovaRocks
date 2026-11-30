@@ -159,6 +159,13 @@ impl MvActivityGate {
         }
     }
 
+    pub(crate) fn has_active_activity(&self) -> bool {
+        lock(&self.inner.state)
+            .entries
+            .values()
+            .any(|entry| entry.active.is_some())
+    }
+
     /// Stops new admission and asks only worker-owned attempts to cancel.
     /// Foreground work retains its statement-owned cancellation lifecycle.
     pub fn begin_stopping(&self) {

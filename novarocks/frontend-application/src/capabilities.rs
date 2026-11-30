@@ -476,9 +476,6 @@ pub struct MvCommandPorts {
     refresh_service: Arc<FrontendMvProductAdapter>,
     storage_observation: Arc<dyn MvStorageObservationPort>,
     management_entrance: Arc<novarocks_mv_application::management::ManagementEntrance>,
-    management_continuation:
-        Option<Arc<novarocks_mv_application::management::ManagementContinuationService>>,
-    management_audit: Option<Arc<dyn novarocks_mv_application::management::ManagementAuditSink>>,
 }
 
 impl MvCommandPorts {
@@ -495,12 +492,6 @@ impl MvCommandPorts {
         refresh_service: Arc<FrontendMvProductAdapter>,
         storage_observation: Arc<dyn MvStorageObservationPort>,
         management_entrance: Arc<novarocks_mv_application::management::ManagementEntrance>,
-        management_continuation: Option<
-            Arc<novarocks_mv_application::management::ManagementContinuationService>,
-        >,
-        management_audit: Option<
-            Arc<dyn novarocks_mv_application::management::ManagementAuditSink>,
-        >,
         constant_policy: novarocks_functions::ConstantValidation,
         view_service: Arc<dyn ViewService>,
         system_relations: Arc<SystemTableRegistry>,
@@ -520,8 +511,6 @@ impl MvCommandPorts {
             refresh_service,
             storage_observation,
             management_entrance,
-            management_continuation,
-            management_audit,
         }
     }
 }
@@ -542,13 +531,7 @@ pub fn mv_command_executor(ports: MvCommandPorts) -> mv_command::MvCommandExecut
             ports.system_relations.clone(),
             Arc::clone(&ports.sealed_functions),
         );
-    mv_command::MvCommandExecutor::new(
-        iceberg_ports,
-        ports.refresh_service,
-        Arc::clone(&ports.storage_observation),
-        ports.management_continuation,
-        ports.management_audit,
-    )
+    mv_command::MvCommandExecutor::new(iceberg_ports, ports.refresh_service)
 }
 
 /// Leaf ports for external-view commands.
@@ -782,92 +765,4 @@ pub(crate) fn statistics_attempt_executor(
     ports: StatisticsAttemptExecutorPorts,
 ) -> Arc<crate::statistics::attempt_executor::FrontendStatisticsAttemptExecutor> {
     Arc::new(crate::statistics::attempt_executor::FrontendStatisticsAttemptExecutor::new(ports))
-}
-
-/// Leaf ports for the Frontend-owned MV background worker.
-#[derive(Clone)]
-pub(crate) struct MvBackgroundPorts {
-    view_service: Arc<dyn ViewService>,
-    system_relations: Arc<SystemTableRegistry>,
-    functions: Arc<novarocks_functions::EngineFunctionCatalog>,
-    sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    constant_policy: novarocks_functions::ConstantValidation,
-    catalog_service: Arc<QueryCatalogService>,
-    catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
-    connector_control: Arc<dyn ConnectorControlRegistry>,
-    readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
-    storage_observation: Arc<dyn MvStorageObservationPort>,
-    management_entrance: Arc<novarocks_mv_application::management::ManagementEntrance>,
-}
-
-impl MvBackgroundPorts {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The background owner borrows independently composed view, catalogue, management, and compile capabilities."
-    )]
-    pub(crate) fn new(
-        functions: Arc<novarocks_functions::EngineFunctionCatalog>,
-        catalog_service: Arc<QueryCatalogService>,
-        catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
-        connector_control: Arc<dyn ConnectorControlRegistry>,
-        readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
-        storage_observation: Arc<dyn MvStorageObservationPort>,
-        management_entrance: Arc<novarocks_mv_application::management::ManagementEntrance>,
-        constant_policy: novarocks_functions::ConstantValidation,
-        view_service: Arc<dyn ViewService>,
-        system_relations: Arc<SystemTableRegistry>,
-        sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    ) -> Self {
-        Self {
-            view_service,
-            system_relations,
-            functions,
-            sealed_functions,
-            constant_policy,
-            catalog_service,
-            catalog_application,
-            connector_control,
-            readiness,
-            storage_observation,
-            management_entrance,
-        }
-    }
-}
-
-impl MvBackgroundPorts {
-    /// The execution services retain the same role-composed typed host. Keep
-    /// that leaf in the background preparation graph rather than rebuilding a
-    /// registry or acquiring another catalog generation.
-    pub(crate) fn into_core_ports(
-        self,
-        typed_connector_control: Arc<novarocks_catalog_application::ConnectorControlHost>,
-    ) -> crate::mv::domain::iceberg_refresh::IcebergMvCorePorts {
-        crate::mv::domain::iceberg_refresh::IcebergMvCorePorts::new_with_management_entrance(
-            self.functions,
-            self.catalog_service,
-            self.catalog_application,
-            self.connector_control,
-            typed_connector_control,
-            self.readiness,
-            self.storage_observation,
-            self.management_entrance,
-            self.constant_policy,
-            self.view_service,
-            self.system_relations.clone(),
-            self.sealed_functions,
-        )
-    }
-}
-
-/// Build the two capabilities the Frontend binds into its MV background
-/// runtime after restore and maintenance recovery have completed.
-pub(crate) fn mv_background_bindings(
-    ports: MvBackgroundPorts,
-    execution: crate::query::mv_action::MvExecutionServices,
-) -> crate::mv::background::MvBackgroundBindings {
-    let iceberg_ports = ports.into_core_ports(Arc::clone(&execution.connector_control));
-    crate::mv::background::MvBackgroundBindings {
-        ports: iceberg_ports,
-        execution,
-    }
 }

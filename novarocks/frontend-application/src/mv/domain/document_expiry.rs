@@ -182,12 +182,6 @@ pub(crate) fn try_execute_document_expiry(
     call: &PreparedMaintenanceCall,
     _current_database: &str,
     context: &ConnectorRequestContext,
-    on_reconciled_current: &dyn Fn(
-        CatalogHandle,
-        novarocks_mv_application::product::MvTarget,
-        Uuid,
-        ConnectorRequestContext,
-    ) -> Result<(), String>,
     on_committed: &dyn Fn(
         CatalogHandle,
         novarocks_mv_application::product::MvTarget,
@@ -247,29 +241,13 @@ pub(crate) fn try_execute_document_expiry(
         context,
     };
     let entrance = ports.management_entrance()?.as_ref();
-    let (initial, _, convergence) =
-        match entrance.observe_keyed_admission(&documents, request(context.clone())) {
-            Ok(observed) => observed,
-            Err(error) => {
-                entrance
-                    .close_on_keyed_current_management_mismatch(
-                        &documents,
-                        request(context.clone().after_external_effect()),
-                    )
-                    .map_err(|e| e.to_string())?;
-                return Err(format!(
-                    "admit fresh MV document expiry observation: {error}"
-                ));
-            }
-        };
-    if convergence.reinstall_current_projection {
-        on_reconciled_current(
-            catalog.clone(),
-            target.clone(),
-            Uuid::now_v7(),
-            context.clone().after_external_effect(),
-        )?;
+    let initial =
+        super::lake_rebuild::current_from_named_table(&control, &binding.metadata, context.clone())
+            .map_err(|error| format!("observe named MV for document expiry: {error}"))?;
+    if initial.view.object_id != binding.object_id {
+        return Err("MV document expiry did not observe the original target object".into());
     }
+    entrance.bind_named_current(&initial, control.control_runtime_id());
     let dependencies = initial.management_dependencies(control.control_runtime_id());
     let mut management = entrance
         .acquire(
@@ -288,37 +266,15 @@ pub(crate) fn try_execute_document_expiry(
     // FIFO admission may outlive another local writer. This exact fresh full
     // load and sealed token, not the pre-admission observation, become expiry's base.
     let admitted_context = context.clone().after_external_effect();
-    let mut full = documents
+    let full = documents
         .observe_full_keyed_documents(request(admitted_context.clone()))
         .map_err(|e| format!("load full MV document expiry observation: {e}"))?;
-    let convergence = entrance
-        .resolve_pending_slot_changes(&documents, request(admitted_context.clone()))
-        .map_err(|e| e.to_string())?;
-    if convergence.reinstall_current_projection {
-        full = documents
-            .observe_full_keyed_documents(request(admitted_context.clone().after_external_effect()))
-            .map_err(|e| e.to_string())?;
-        on_reconciled_current(
-            catalog.clone(),
-            target.clone(),
-            Uuid::now_v7(),
-            admitted_context.clone().after_external_effect(),
-        )?;
-    }
     let observed = resolve_current_keyed_documents(full.current.clone(), catalog.clone())
         .map_err(|e| format!("decode MV document expiry Current: {e}"))?;
     if observed.management_target != initial.management_target
-        || observed.deployment_owner != *entrance.owner()
-        || observed.process_incarnation != *entrance.incarnation()
         || observed.management_dependencies(control.control_runtime_id()) != dependencies
     {
-        entrance
-            .close_on_keyed_current_management_mismatch(
-                &documents,
-                request(admitted_context.clone().after_external_effect()),
-            )
-            .map_err(|e| e.to_string())?;
-        return Err("MV document expiry target, owner, incarnation or dependencies changed during admission".into());
+        return Err("MV document expiry target or dependencies changed during admission".into());
     }
     let remove_snapshots = plan_full_expiry(&full, call.keep_last)?;
     let operation_uuid = Uuid::now_v7();

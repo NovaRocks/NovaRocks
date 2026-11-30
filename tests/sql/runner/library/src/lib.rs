@@ -7924,7 +7924,6 @@ const ISOLATED_REST_CATALOG_SUITES: &[&str] = &[
     "materialized-view",
     "iceberg-ivm",
     "iceberg-mv-apply",
-    "iceberg-mv-scheduler",
     "lnp-3a-mv-rebuild",
     "lnp-3d-mv-accelerator",
     "mv-storage-contract",

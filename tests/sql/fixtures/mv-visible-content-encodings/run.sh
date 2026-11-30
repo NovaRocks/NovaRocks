@@ -19,7 +19,7 @@
 set -euo pipefail
 
 if [[ $# != 4 ]]; then
-  echo "usage: $0 recursive|visible initialize|mutate|initial|incremental|full namespace output-dir" >&2
+  echo "usage: $0 recursive|visible initialize|mutate|initial|incremental|advance-source|full namespace output-dir" >&2
   exit 2
 fi
 kind=$1
@@ -35,6 +35,7 @@ case "$kind" in
   recursive)
     fixture=RecursiveTypeFixture
     prefix=recursive_types
+    source=recursive_source
     case "$phase" in
       initialize) marker=RECURSIVE_SOURCE_READY ;;
       mutate) marker=RECURSIVE_SOURCE_CHANGED ;;
@@ -44,6 +45,7 @@ case "$kind" in
   visible)
     fixture=VisibleContentEncodingsFixture
     prefix=visible_encodings
+    source=encoded_source
     case "$phase" in
       initialize) marker=VISIBLE_CONTENT_ENCODINGS_READY ;;
       mutate) marker=VISIBLE_CONTENT_ENCODINGS_CHANGED ;;
@@ -55,6 +57,10 @@ esac
 
 case "$phase" in
   initialize|mutate) call="$fixture.$phase(\"$namespace\")" ;;
+  advance-source)
+    call="MvRefreshCostFixture.advanceSource(\"$namespace\", \"$source\")"
+    marker=MV_SOURCE_ENDPOINT_ADVANCED
+    ;;
   initial|incremental|full) call="$fixture.observe(\"$namespace\", \"$phase\")" ;;
   *) echo 'unknown content-encoding stage' >&2; exit 2 ;;
 esac

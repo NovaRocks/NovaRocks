@@ -23,15 +23,12 @@ novarocks-spi.workspace = true
 novarocks-sql.workspace = true
 novarocks-state-store-api.workspace = true
 novarocks-state-store-runtime.workspace = true
-novarocks-table-maintenance.workspace = true
 novarocks-types.workspace = true
-novarocks-user-error.workspace = true
 prost.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_bytes.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-tracing.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 uuid = { workspace = true, features = ["serde"] }
 

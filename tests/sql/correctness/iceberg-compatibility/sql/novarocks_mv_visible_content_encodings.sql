@@ -35,7 +35,7 @@ workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 -- @skip_result_check=true
 USE iceberg_compat_${suite_uuid0}.${case_db};
 SET SESSION enable_materialized_view_rewrite = false;
-CREATE MATERIALIZED VIEW encoded_mv WITH (refresh_policy = 'MANUAL') AS
+CREATE MATERIALIZED VIEW encoded_mv AS
 SELECT label, items, attrs, rec FROM encoded_source;
 REFRESH MATERIALIZED VIEW encoded_mv;
 
@@ -70,12 +70,21 @@ workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
   visible incremental "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}"
 
 -- query 7
+-- @result_contains=MV_SOURCE_ENDPOINT_ADVANCED
+shell: set -eu
+workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
+"$workspace/tests/sql/fixtures/mv-visible-content-encodings/run.sh" \
+  visible advance-source "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}"
+
+-- query 8
 -- @skip_result_check=true
+-- @result_contains=MV refresh: FullReplace
 SET SESSION "iceberg_compat_${suite_uuid0}".incremental_refresh_enabled = false;
+EXPLAIN REFRESH MATERIALIZED VIEW encoded_mv;
 REFRESH MATERIALIZED VIEW encoded_mv;
 RESET SESSION "iceberg_compat_${suite_uuid0}".incremental_refresh_enabled;
 
--- query 8
+-- query 9
 -- @skip_result_check=true
 -- @result_contains=VISIBLE_CONTENT_ENCODINGS_OBSERVED
 shell: set -eu
@@ -83,7 +92,7 @@ workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run.sh" \
   visible full "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}"
 
--- query 9
+-- query 10
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.encoded_mv;

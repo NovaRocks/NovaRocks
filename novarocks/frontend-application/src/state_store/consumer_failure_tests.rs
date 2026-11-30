@@ -43,7 +43,6 @@ use bytes::Bytes;
 use novarocks_catalog_application::{
     CatalogAttachment, CatalogAttachmentErrorKind, CatalogAttachmentRepository,
 };
-use novarocks_mv_application::persistence::codec::RefreshPolicy;
 use novarocks_mv_application::persistence::keyed_documents::MvKeyedDocumentProjection;
 use novarocks_mv_application::persistence::test_support::KeyedProjectionFixture;
 use novarocks_mv_application::product::MvTarget;
@@ -381,8 +380,6 @@ fn attachment() -> CatalogAttachment {
 
 fn projection_facts() -> MvKeyedDocumentProjection {
     let mut fixture = KeyedProjectionFixture::new(mv_target(), Some(9));
-    fixture.configuration.refresh_policy = RefreshPolicy::Manual;
-    fixture.configuration.refresh_interval_ms = None;
     fixture.configuration.max_staleness_ms = None;
     fixture
         .build()

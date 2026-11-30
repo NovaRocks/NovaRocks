@@ -21,8 +21,8 @@
 -- Test Objective:
 -- 1. Cover the MV dependency graph end-to-end: an upstream Iceberg MV
 --    (`mv_orders`) is consumed by a downstream Iceberg MV (`mv_region`).
--- 2. REFRESH on the downstream MV cascades through the upstream MV so that
---    the downstream sees up-to-date upstream rows after a base-table insert.
+-- 2. The external caller refreshes the two targets in dependency order so the
+--    downstream sees the newly published upstream rows after a base-table insert.
 -- 3. DROP on an upstream MV that still has a downstream MV is rejected by the
 --    dependency guard ("has downstream materialized views: ...").
 -- 4. After dropping the downstream MV, dropping the upstream MV succeeds.
@@ -59,12 +59,8 @@ FROM mv_orders_${uuid0}
 GROUP BY region;
 
 -- query 6
--- SHOW MATERIALIZED VIEWS should list both MVs and surface the upstream
--- dependency of mv_region on mv_orders in the Dependencies column.
--- The `mv:` prefix only appears in the Dependencies column (added by
--- MvDependencyObjectRef::display_name for MV-on-MV edges); MV names in the
--- Name column are bare. Asserting the fully-qualified `mv:` reference
--- therefore locks the Dependencies column content, not just MV name presence.
+-- The state table should list both MVs and surface mv_region's exact upstream
+-- dependency on mv_orders.
 -- @result_contains=mv_orders_${uuid0}
 -- @result_contains=mv_region_${uuid0}
 -- @result_rows_where=name=mv_region_${uuid0}
@@ -77,7 +73,7 @@ SELECT name, TRY(upstream_materialized_views[1]) = concat(catalog_name, '.', sch
 REFRESH MATERIALIZED VIEW mv_region_${uuid0};
 
 -- query 8
--- After the initial cascaded refresh, mv_region reflects the 2 base rows.
+-- The downstream reads the upstream publication made by query 4.
 SELECT region, total_amount, row_count FROM mv_region_${uuid0} ORDER BY region;
 
 -- query 9
@@ -86,9 +82,9 @@ INSERT INTO ice_ivm_dep_${uuid0}.dep_${uuid0}.orders_${uuid0} VALUES
   ROW(3, 'east', 7);
 
 -- query 10
--- REFRESH on the downstream MV should cascade and refresh the upstream first,
--- so the downstream sees the new base row without an explicit upstream refresh.
+-- Refresh the upstream first, then have the downstream read its new publication.
 -- @skip_result_check=true
+REFRESH MATERIALIZED VIEW mv_orders_${uuid0};
 REFRESH MATERIALIZED VIEW mv_region_${uuid0};
 
 -- query 11

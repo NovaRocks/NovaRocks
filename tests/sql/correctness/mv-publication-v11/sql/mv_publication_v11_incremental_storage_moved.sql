@@ -45,7 +45,7 @@ INSERT INTO mvincr_${uuid0}.ns_${uuid0}.fact (k, v) VALUES ROW('east', 10);
 -- query 4
 -- @skip_result_check=true
 USE mvincr_${uuid0}.ns_${uuid0};
-CREATE MATERIALIZED VIEW target_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact WHERE v > 0;
+CREATE MATERIALIZED VIEW target_mv AS SELECT k, v FROM fact WHERE v > 0;
 
 -- query 5
 -- @skip_result_check=true

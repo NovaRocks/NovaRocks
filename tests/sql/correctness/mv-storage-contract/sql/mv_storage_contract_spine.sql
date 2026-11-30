@@ -69,25 +69,20 @@ USE mvsc_${uuid0}.ns_${uuid0};
 
 -- query 7
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW orders_rollup WITH (refresh_policy = 'MANUAL') AS SELECT region, channel, SUM(amount) AS total, COUNT(*) AS rows_in
+CREATE MATERIALIZED VIEW orders_rollup AS SELECT region, channel, SUM(amount) AS total, COUNT(*) AS rows_in
 FROM orders
 GROUP BY region, channel;
 
 -- query 8
--- CREATE alone writes the view's documents. SHOW reads the fields back out of
--- them: the recorded source, the frozen SELECT and the declared refresh mode.
---
--- The view is DEFERRED MANUAL on purpose. A scheduled view would refresh
--- itself between these steps, and every refresh below is meant to be the one
--- this case asked for.
+-- CREATE writes the lake documents. The exact inventory exposes the bound
+-- source even though aggregate refresh remains unsupported.
 -- @skip_result_check=true
 -- @result_contains=orders_rollup
 -- @result_rows_where=name=orders_rollup
 -- @result_rows_count=1
 -- @result_rows_expect=base_identity_matches=true
--- @result_contains=MANUAL
--- @result_contains=MANAGEABLE
-SELECT name, refresh_policy, manageability, base_tables[1] = concat(catalog_name, '.', schema_name, '.orders') AS base_identity_matches FROM system.runtime.materialized_view_states WHERE catalog_name = 'mvsc_${uuid0}' AND schema_name = 'ns_${uuid0}';
+-- @result_contains=READ_ONLY
+SELECT name, manageability, base_tables[1] = concat(catalog_name, '.', schema_name, '.orders') AS base_identity_matches FROM system.runtime.materialized_view_states WHERE catalog_name = 'mvsc_${uuid0}' AND schema_name = 'ns_${uuid0}' AND name = 'orders_rollup';
 
 
 -- query 9
@@ -138,9 +133,9 @@ USE mvsc_${uuid0}.ns_${uuid0};
 -- @retry_count=40
 -- @retry_interval_ms=250
 -- @skip_result_check=true
--- @result_contains=AWAITING_EFFECT_SETTLEMENT
 -- @result_contains=UnsettledEffects
-CALL novarocks_mv_management_status('mvsc_${uuid0}', 'ns_${uuid0}', 'orders_rollup');
+SELECT data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+WHERE catalog_name = 'mvsc_${uuid0}' AND schema_name = 'ns_${uuid0}' AND name = 'orders_rollup';
 
 -- query 17
 -- Reading is unaffected; writing is not this process's to do yet.

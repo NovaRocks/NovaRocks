@@ -106,7 +106,7 @@ impl ConnectorDocumentStorageObservation for Observation {
             versions: Default::default(),
             roots: Default::default(),
             current_records: vec![],
-            management: None,
+            retired_mv_management_slot: false,
         })
     }
     fn observe_full_keyed_documents(
@@ -163,7 +163,8 @@ impl ConnectorDocumentStorageObservation for Observation {
                 target,
                 super::tests::request().object_id,
                 metadata(),
-                ConnectorManagedObjectMarker::try_new("materialized-view", "owner", "incarnation")?,
+                DocumentIdentity::from_bytes([1; 32]),
+                false,
             )?],
             None,
             ConnectorDocumentDiscoveryCompleteness::Complete,
@@ -385,7 +386,8 @@ fn discovery_continuation_requires_a_sealed_page_and_a_shared_reduced_item_budge
         origin.target,
         origin.object_id,
         metadata(),
-        ConnectorManagedObjectMarker::try_new("materialized-view", "owner", "incarnation").unwrap(),
+        DocumentIdentity::from_bytes([2; 32]),
+        false,
     )
     .unwrap();
     let mut page = ConnectorDocumentDiscoveryPage::try_new(

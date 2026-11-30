@@ -32,10 +32,14 @@ pub(crate) fn canonical_schema_json(schema: &Schema) -> serde_json::Result<Strin
 }
 
 pub(crate) fn canonical_metadata_json(metadata: &TableMetadata) -> serde_json::Result<Vec<u8>> {
+    serde_json::to_vec(&canonical_metadata_value(metadata)?)
+}
+
+pub(crate) fn canonical_metadata_value(metadata: &TableMetadata) -> serde_json::Result<Value> {
     let mut value = serde_json::to_value(metadata)?;
     normalize_metadata(&mut value)?;
     value.sort_all_objects();
-    serde_json::to_vec(&value)
+    Ok(value)
 }
 
 fn invalid(message: impl std::fmt::Display) -> serde_json::Error {

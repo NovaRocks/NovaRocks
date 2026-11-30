@@ -28,7 +28,7 @@ USE rwm10b_rw_${uuid0}.ns_${uuid0};
 CREATE TABLE base_rows (id BIGINT NOT NULL, x BIGINT NOT NULL) WITH (format_version = 3);
 INSERT INTO base_rows SELECT number, number % 100 FROM TABLE(sequence(1, 12000)) t(number);
 CREATE VIEW source_view AS SELECT id, x + CAST(1 AS BIGINT) AS y FROM base_rows WHERE x > 98;
-CREATE MATERIALIZED VIEW projected_mv WITH (refresh_policy = 'MANUAL') AS SELECT id, y FROM source_view;
+CREATE MATERIALIZED VIEW projected_mv AS SELECT id, y FROM source_view;
 REFRESH MATERIALIZED VIEW projected_mv;
 
 -- query 2

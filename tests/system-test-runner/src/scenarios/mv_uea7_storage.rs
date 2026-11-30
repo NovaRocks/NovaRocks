@@ -157,7 +157,7 @@ impl Scenario for MvStorageContract {
             context,
             &mut conn,
             "create document-managed Iceberg MV without publishing",
-            "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, SUM(v2) AS total FROM orders GROUP BY k1",
+            "CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, SUM(v2) AS total FROM orders GROUP BY k1",
         )?;
         context.action(
             "verify CREATE wrote table-level D/L/M/B and configuration without a snapshot or P",

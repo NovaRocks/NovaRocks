@@ -178,6 +178,7 @@ impl StatementSystemTableSource for Source {
         &self,
         _fresh: bool,
         _definition: bool,
+        _: &novarocks_sql::system_table::SystemTableKeyConstraint,
         _context: &ConnectorRequestContext,
     ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
         self.call("inventory");
@@ -185,13 +186,14 @@ impl StatementSystemTableSource for Source {
     }
     async fn materialized_view_states(
         &self,
+        keys: &novarocks_sql::system_table::SystemTableKeyConstraint,
         context: &ConnectorRequestContext,
     ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
-        self.materialized_views(false, false, context).await
+        self.materialized_views(false, false, keys, context).await
     }
     async fn upstream_materialized_views(
         &self,
-        _: &novarocks_mv_application::state_store_repository::keyed::LoadedKeyedMvProjection,
+        _: &[BindingOccurrence],
         _: &ConnectorRequestContext,
     ) -> Result<Vec<String>, SystemTableError> {
         self.call("dependencies");
@@ -601,12 +603,13 @@ fn mv(unavailable: bool) -> MaterializedViewFacts {
         catalog: "ice".into(),
         schema: "db".into(),
         name: "mv".into(),
+        target_uuid: "00000000-0000-0000-0000-000000000101".into(),
         definition: "SELECT /* original */ x FROM base".into(),
         unavailable,
         occurrences: vec![occurrence()],
         publication: Some(vec![input()]),
         state: None,
-        retired: None,
+        retired: false,
     }
 }
 #[tokio::test]
@@ -941,10 +944,6 @@ async fn state_mv(
         novarocks_mv_application::product::MvTarget::from_parts(Some("ice"), "db", "mv"),
         publication.then_some(1),
     );
-    fixture.configuration.refresh_policy =
-        novarocks_mv_application::persistence::codec::RefreshPolicy::AsyncInterval;
-    fixture.configuration.refresh_interval_ms = Some(60_000);
-    fixture.configuration.paused = true;
     if publication {
         fixture
             .publication
@@ -962,9 +961,10 @@ async fn state_mv(
         .unwrap();
     let mut facts = mv(false);
     facts.state = Some(super::source::MaterializedViewStateFacts {
-        loaded,
+        projection: loaded.projection.facts,
         manageability,
         phase,
+        unsettled_effects: Some(0),
     });
     facts
 }
@@ -978,24 +978,24 @@ fn state_extension_declares_real_types_and_creates_runtime_schema() {
     );
     assert_eq!(registration.columns.len(), 12);
     assert_eq!(
-        registration.columns[5].value_type.data_type(),
-        &DataType::Boolean
-    );
-    assert_eq!(
-        registration.columns[6].value_type.data_type(),
+        registration.columns[3].value_type.data_type(),
         &DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, Some("UTC".into()))
     );
-    assert!(!registration.columns[10].value_type.nullable());
+    assert_eq!(registration.columns[9].name, "target_uuid");
+    assert_eq!(registration.columns[10].name, "data_eligibility");
+    assert_eq!(registration.columns[11].name, "unsettled_effects");
+    assert!(registration.columns[9].value_type.nullable());
+    assert!(registration.columns[10].value_type.nullable());
     assert!(registration.columns[11].value_type.nullable());
-    let DataType::List(child) = registration.columns[10].value_type.data_type() else {
+    let DataType::List(child) = registration.columns[7].value_type.data_type() else {
         panic!("array(varchar)")
     };
     assert_eq!(child.data_type(), &DataType::Utf8);
     assert!(!child.is_nullable());
 }
 #[tokio::test]
-async fn state_rows_preserve_configuration_publication_arrays_and_projected_dependency_reads() {
-    use arrow::array::{BooleanArray, Int64Array, ListArray, TimestampMillisecondArray};
+async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_reads() {
+    use arrow::array::{Int64Array, ListArray, TimestampMillisecondArray};
     use novarocks_mv_application::{
         management::MvManagementPhase as P, readiness::MvListedManageability as R,
     };
@@ -1018,10 +1018,10 @@ async fn state_rows_preserve_configuration_publication_arrays_and_projected_depe
     assert_eq!(
         b.column(3)
             .as_any()
-            .downcast_ref::<StringArray>()
+            .downcast_ref::<TimestampMillisecondArray>()
             .unwrap()
             .value(0),
-        "INTERVAL"
+        1_700_000_001_234
     );
     assert_eq!(
         b.column(4)
@@ -1029,42 +1029,19 @@ async fn state_rows_preserve_configuration_publication_arrays_and_projected_depe
             .downcast_ref::<Int64Array>()
             .unwrap()
             .value(0),
-        60_000
-    );
-    assert!(
-        b.column(5)
-            .as_any()
-            .downcast_ref::<BooleanArray>()
-            .unwrap()
-            .value(0)
-    );
-    assert_eq!(
-        b.column(6)
-            .as_any()
-            .downcast_ref::<TimestampMillisecondArray>()
-            .unwrap()
-            .value(0),
-        1_700_000_001_234
-    );
-    assert_eq!(
-        b.column(7)
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .unwrap()
-            .value(0),
         7
     );
     assert_eq!(
-        b.column(8)
+        b.column(5)
             .as_any()
             .downcast_ref::<StringArray>()
             .unwrap()
             .value(0),
         "MANAGEABLE"
     );
-    assert!(b.column(9).is_null(0));
+    assert!(b.column(6).is_null(0));
     let bases = b
-        .column(10)
+        .column(7)
         .as_any()
         .downcast_ref::<ListArray>()
         .unwrap()
@@ -1072,7 +1049,7 @@ async fn state_rows_preserve_configuration_publication_arrays_and_projected_depe
     let bases = bases.as_any().downcast_ref::<StringArray>().unwrap();
     assert_eq!(bases.iter().collect::<Vec<_>>(), [Some("ice.sales.orders")]);
     let upstream = b
-        .column(11)
+        .column(8)
         .as_any()
         .downcast_ref::<ListArray>()
         .unwrap()
@@ -1084,6 +1061,22 @@ async fn state_rows_preserve_configuration_publication_arrays_and_projected_depe
             .unwrap()
             .value(0),
         "ice.db.upstream"
+    );
+    assert_eq!(
+        b.column(9)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap()
+            .value(0),
+        "00000000-0000-0000-0000-000000000101"
+    );
+    assert_eq!(
+        b.column(11)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(0),
+        0
     );
     assert_eq!(*source.calls.lock().unwrap(), ["inventory", "dependencies"]);
 }
@@ -1126,7 +1119,7 @@ async fn state_manageability_preserves_reasons_and_missing_publication_without_d
             SystemTableBinding::System,
             "runtime",
             "materialized_view_states",
-            vec![6, 7, 8, 9],
+            vec![3, 4, 5, 6],
             SystemTableKeyConstraint::default(),
             2,
         )
@@ -1149,7 +1142,7 @@ async fn state_manageability_preserves_reasons_and_missing_publication_without_d
     }
 }
 #[tokio::test]
-async fn state_dependency_failure_remains_typed_and_read_only_dependencies_are_null() {
+async fn state_dependency_failure_remains_typed_and_retired_dependencies_are_null() {
     use novarocks_mv_application::{
         management::MvManagementPhase as P, readiness::MvListedManageability as R,
     };
@@ -1157,9 +1150,16 @@ async fn state_dependency_failure_remains_typed_and_read_only_dependencies_are_n
         ConnectorErrorKind::Unavailable,
         "original dependency read failed",
     );
-    for readiness in [R::Manageable, R::ReadOnly("not managed".into())] {
+    for retired in [false, true] {
         let mut source = Source::new();
-        source.mvs = vec![state_mv(readiness.clone(), P::Manageable, false).await];
+        let facts = if retired {
+            let mut facts = mv(false);
+            facts.retired = true;
+            facts
+        } else {
+            state_mv(R::Manageable, P::Manageable, false).await
+        };
+        source.mvs = vec![facts];
         source.upstream = Err(original.clone());
         let source = Arc::new(source);
         let result = snapshot(
@@ -1167,12 +1167,12 @@ async fn state_dependency_failure_remains_typed_and_read_only_dependencies_are_n
             SystemTableBinding::System,
             "runtime",
             "materialized_view_states",
-            vec![11],
+            vec![8],
             SystemTableKeyConstraint::default(),
             2,
         )
         .await;
-        if readiness == R::Manageable {
+        if !retired {
             assert_eq!(
                 result.unwrap_err(),
                 SystemTableError::Provider(original.clone())

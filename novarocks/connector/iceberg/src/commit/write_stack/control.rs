@@ -1381,7 +1381,10 @@ impl IcebergWriteSessionControl {
         context: &ConnectorRequestContext,
     ) -> Result<ExternalMutationOutcome<ConnectorWriteReceipt>, ConnectorError> {
         use crate::commit::attempt::observation::PublicationJournal;
-        use crate::commit::publication_descriptor::PositiveAttributionObservation;
+        use crate::commit::publication_descriptor::{
+            AttributionPlan, PositiveAttributionObservation,
+        };
+        use novarocks_spi::connector::{CommitConclusion, KeyedWriteObservation};
         validate_context(context)?;
         let decoded = self.decode_evidence(handle, evidence)?;
         match handle.state()? {
@@ -1432,6 +1435,46 @@ impl IcebergWriteSessionControl {
         }
         let failed_observation =
             |error| failed_write_observation(handle.commit_protocol().operation(), original, error);
+        let descriptor = journal
+            .entry_descriptor(entry)
+            .ok_or_else(|| invalid("Write journal entry is unavailable"))?;
+        let keyed_dispatch = if let Some(selection) = decoded.keyed_selection.as_ref()
+            && !known
+        {
+            if !matches!(&descriptor.attribution, AttributionPlan::KeyedSnapshot(original)
+                if original == selection)
+            {
+                return failed_observation(corrupt(
+                    "keyed recovery selection differs from the original journal",
+                ));
+            }
+            let Some(publication) = handle.document_publication() else {
+                return failed_observation(corrupt(
+                    "keyed recovery has no original write declaration",
+                ));
+            };
+            let frames = handle
+                .document_records()?
+                .ok_or_else(|| corrupt("keyed recovery lost the original record frames"))?;
+            let exact = selection
+                .to_evidence(
+                    handle.session_id().to_bytes(),
+                    publication.declaration().target_object_id().clone(),
+                    &frames,
+                )
+                .map_err(|error| corrupt(error.to_string()))?;
+            let publication_id = publication.declaration().publication_id();
+            // Retain the original dispatch proof even if the table read fails.
+            handle.retain_keyed_observation(KeyedWriteObservation {
+                publication_id,
+                evidence: exact.clone(),
+                conclusion: CommitConclusion::StillUnknown,
+                observed_current_snapshot: None,
+            });
+            Some((publication_id, exact))
+        } else {
+            None
+        };
         // Once a positive verdict exists, reload is optional finalization and
         // consumes the original entry's one finite grant.
         let read_context = if known {
@@ -1513,34 +1556,7 @@ impl IcebergWriteSessionControl {
                 Ok(metadata),
             ));
         }
-        use crate::commit::publication_descriptor::AttributionPlan;
-        use novarocks_spi::connector::{CommitConclusion, KeyedWriteObservation};
-        let descriptor = journal
-            .entry_descriptor(entry)
-            .ok_or_else(|| invalid("Write journal entry is unavailable"))?;
-        if let Some(selection) = decoded.keyed_selection.as_ref() {
-            if !matches!(&descriptor.attribution, AttributionPlan::KeyedSnapshot(original)
-                if original == selection)
-            {
-                return failed_observation(corrupt(
-                    "keyed recovery selection differs from the original journal",
-                ));
-            }
-            let Some(publication) = handle.document_publication() else {
-                return failed_observation(corrupt(
-                    "keyed recovery has no original write declaration",
-                ));
-            };
-            let frames = handle
-                .document_records()?
-                .ok_or_else(|| corrupt("keyed recovery lost the original record frames"))?;
-            let exact = selection
-                .to_evidence(
-                    handle.session_id().to_bytes(),
-                    publication.declaration().target_object_id().clone(),
-                    &frames,
-                )
-                .map_err(|error| corrupt(error.to_string()))?;
+        if let Some((publication_id, exact)) = keyed_dispatch {
             let mut current = metadata.current_snapshot_id();
             let mut conclusion = match observe_keyed_dispatch(metadata, &exact) {
                 Ok(conclusion) => conclusion,
@@ -1607,7 +1623,7 @@ impl IcebergWriteSessionControl {
                     journal.record_entry_finalization(entry, finalization.clone());
                 }
                 handle.retain_keyed_observation(KeyedWriteObservation {
-                    publication_id: publication.declaration().publication_id(),
+                    publication_id,
                     evidence: exact,
                     conclusion,
                     observed_current_snapshot: current,
@@ -1615,7 +1631,7 @@ impl IcebergWriteSessionControl {
                 return Ok(outcome);
             }
             handle.retain_keyed_observation(KeyedWriteObservation {
-                publication_id: publication.declaration().publication_id(),
+                publication_id,
                 evidence: exact,
                 conclusion,
                 observed_current_snapshot: current,
@@ -2636,9 +2652,8 @@ impl IcebergWriteSessionControl {
             // publication never calls: it admits a MERGE's match contract, and
             // a refresh's change stream is not matched against the target.
             let expected = if fixed_position_read {
-                crate::commit::write_shared::position_mutation_base(
+                crate::commit::write_shared::mv_content_position_base(
                     &metadata,
-                    table.as_ref().and_then(|table| table.metadata_location()),
                     target_ref,
                     base_snapshot_id,
                 )?

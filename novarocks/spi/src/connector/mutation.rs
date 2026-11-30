@@ -30,7 +30,7 @@ use super::{
     ConnectorCommittedPartitioning, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind,
     ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorNamespaceIdentity,
     ConnectorObjectKind, ConnectorProcessLocalPayload, ConnectorProviderBindingKey,
-    ConnectorRequestContext, ConnectorTableIdentity, ProviderBindingEpoch,
+    ConnectorRequestContext, ConnectorTableIdentity, ConnectorTableObjectId, ProviderBindingEpoch,
 };
 
 /// Largest provider-owned reconciliation payload accepted by the control plane.
@@ -661,6 +661,8 @@ pub enum ConnectorCatalogMutationOperation {
     SetTableProperties {
         table: ConnectorTableIdentity,
         properties: Arc<[(Arc<str>, super::DdlPropertyChange)]>,
+        /// Exact named MV observation when the original statement named an MV.
+        expected_mv: Option<(ConnectorTableObjectId, ConnectorCommittedVersion)>,
     },
     AlterProperties {
         table: ConnectorTableIdentity,

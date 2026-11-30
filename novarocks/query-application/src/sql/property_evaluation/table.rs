@@ -386,6 +386,7 @@ pub fn prepare_trino_set_table_properties(
     )?;
     let properties = into_table_changes(evaluated, control)?;
     Ok(ConnectorCatalogMutationOperation::SetTableProperties {
+        expected_mv: None,
         table: binding.table().clone(),
         properties,
     })

@@ -55,7 +55,7 @@ USE mvsc_${uuid0}.ns_${uuid0};
 
 -- query 7
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW orders_total WITH (refresh_policy = 'MANUAL') AS SELECT region, SUM(amount) AS total FROM orders GROUP BY region;
+CREATE MATERIALIZED VIEW orders_total AS SELECT region, SUM(amount) AS total FROM orders GROUP BY region;
 
 -- query 8
 -- The refresh commits and the frontend dies before recording it.

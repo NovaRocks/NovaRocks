@@ -2342,8 +2342,13 @@ mod opt5_directive_tests {
                 .unwrap()
                 .unwrap();
         assert_eq!(case.steps.len(), 8);
-        let fault = &case.steps[1];
-        assert_eq!(fault.query_number, 2);
+        let restart = &case.steps[1];
+        assert_eq!(restart.query_number, 2);
+        assert!(restart.meta.restart_fe_after_step);
+        assert!(restart.meta.skip_result_check);
+        assert_eq!(restart.sql.trim(), "SELECT 1;");
+        let fault = &case.steps[2];
+        assert_eq!(fault.query_number, 3);
         assert!(fault.meta.publication_catalog_fault.is_some());
         assert_eq!(
             fault.meta.publication_catalog_fault_target,
@@ -2352,13 +2357,16 @@ mod opt5_directive_tests {
                 table: "a_mv".into(),
             })
         );
-        assert_eq!(
-            fault.meta.publication_catalog_fault_timing,
-            Some(PublicationCatalogFaultTiming::AfterFrontendExit),
+        assert_eq!(fault.meta.publication_catalog_fault_timing, None);
+        assert!(!fault.meta.restart_fe_after_step);
+        assert!(
+            fault
+                .sql
+                .contains("FROM system.runtime.materialized_view_states")
         );
-        assert!(fault.meta.restart_fe_after_step);
-        assert!(fault.meta.skip_result_check);
-        assert_eq!(fault.sql.trim(), "SELECT 1;");
+        let failure = fault.meta.expect_trino_error.as_ref().unwrap();
+        assert_eq!(failure.name, "REMOTE_TASK_ERROR");
+        assert_eq!(failure.error_type, "INTERNAL_ERROR");
         assert!(case.steps[0].sql.contains("lnp3d_pkg_${uuid0}.ns_${uuid0}"));
     }
 

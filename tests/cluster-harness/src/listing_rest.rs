@@ -60,6 +60,7 @@ pub struct ListingSnapshot {
     pub emitted_entries: u64,
     pub emitted_name_bytes: u64,
     pub table_loads: u64,
+    pub view_loads: u64,
     pub destructive_mutations: u64,
     pub table_commits: u64,
     pub object_store_list_requests: u64,
@@ -268,6 +269,7 @@ async fn reply(state: Arc<FixtureState>, method: Method, uri: Uri) -> Result<Res
                 "HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}",
                 "DELETE /v1/{prefix}/namespaces/{namespace}/tables/{table}",
                 "GET /v1/{prefix}/namespaces/{namespace}/views",
+                "GET /v1/{prefix}/namespaces/{namespace}/views/{view}",
                 "HEAD /v1/{prefix}/namespaces/{namespace}/views/{view}",
                 "DELETE /v1/{prefix}/namespaces/{namespace}/views/{view}"
             ]
@@ -354,6 +356,50 @@ async fn reply(state: Arc<FixtureState>, method: Method, uri: Uri) -> Result<Res
             "default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,
             "default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{},"snapshots":[],"snapshot-log":[],"metadata-log":[]
         }})).into_response());
+    }
+    if segments.len() == 5 && segments[3] == "views" {
+        let name = segments[4];
+        let namespace_index = namespace
+            .strip_prefix("cl_ns_")
+            .context("invalid namespace")?
+            .parse::<usize>()?;
+        let member_index = name
+            .strip_prefix("cl_view_")
+            .context("invalid view")?
+            .parse::<usize>()?;
+        ensure!(
+            namespace_index < NAMESPACES && member_index < MEMBERS,
+            "view outside normal fixture"
+        );
+        {
+            let mut facts = state
+                .facts
+                .lock()
+                .map_err(|_| anyhow::anyhow!("listing fixture lock poisoned"))?;
+            facts.audit.view_loads += 1;
+            if facts.removed_views.contains(&format!("{namespace}/{name}")) {
+                return Ok(StatusCode::NOT_FOUND.into_response());
+            }
+        }
+        let location = format!("s3://cl-fixture/warehouse/{namespace}/{name}");
+        return Ok(axum::Json(json!({
+            "metadata-location":format!("{location}/metadata/00000.json"),
+            "metadata":{
+                "format-version":1,
+                "view-uuid":format!("00000000-0001-7000-8000-{:012x}", namespace_index * MEMBERS + member_index),
+                "location":location,
+                "current-version-id":1,
+                "versions":[{
+                    "version-id":1,"schema-id":0,"timestamp-ms":1700000000000_u64,
+                    "summary":{"engine-name":"novarocks"},
+                    "representations":[{"type":"sql","dialect":"trino","sql":"SELECT 1 AS id"}],
+                    "default-namespace":[namespace]
+                }],
+                "version-log":[{"version-id":1,"timestamp-ms":1700000000000_u64}],
+                "schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":false,"type":"int"}]}],
+                "properties":{}
+            }
+        })).into_response());
     }
     let kind = if segments.len() == 2 {
         "namespaces"

@@ -199,7 +199,7 @@ async fn changed_c_only_is_installed_as_a_whole_new_source_revision() {
         .await
         .unwrap();
     let mut fixture = KeyedProjectionFixture::new(target(), Some(1));
-    fixture.configuration.paused = true;
+    fixture.configuration.max_staleness_ms = Some(600);
     let next = fixture.build().unwrap();
     assert_ne!(first.source_revision(), next.source_revision());
     service

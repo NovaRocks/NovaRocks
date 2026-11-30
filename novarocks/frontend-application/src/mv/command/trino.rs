@@ -3,8 +3,8 @@
 use super::*;
 use novarocks_failure_contract::SharedFailureCause;
 use novarocks_mv_application::engine_properties::{
-    MvEnginePropertyError, MvEnginePropertyErrorKind, MvRefreshPropertyChanges,
-    engine_property_declarations, prepare_create_engine_properties,
+    MvEnginePropertyError, MvEnginePropertyErrorKind, engine_property_declarations,
+    prepare_create_engine_properties,
 };
 use novarocks_parser::ast::{ObjectName, StatementProperty, TrinoCreateMaterializedView};
 use novarocks_query_application::{
@@ -80,23 +80,20 @@ impl TrinoMvPropertyPreparation<'_> {
     {
         let (name_parts, target, owner) = self.target(&name)?;
         let (engine, storage) = self.evaluate(&properties, DdlPropertyEvaluationMode::Alter)?;
-        let action = if engine.is_empty() {
-            MvAlterAction::Storage {
-                owner,
-                properties: frozen_storage_changes(storage),
-            }
-        } else {
-            let changes = MvRefreshPropertyChanges::from_alter_properties(&engine)
-                .map_err(|error| self.engine_error(error, &properties, span))?;
-            if storage.is_empty() {
-                MvAlterAction::Refresh(changes)
-            } else {
-                MvAlterAction::RefreshAndStorage {
-                    changes,
-                    owner,
-                    properties: frozen_storage_changes(storage),
-                }
-            }
+        if let Some(property) = engine.first() {
+            let property_span = properties
+                .iter()
+                .find(|node| node.name.value.eq_ignore_ascii_case(&property.name))
+                .map_or(span, |node| node.span);
+            return Err(unsupported_statement(
+                self.source,
+                property_span,
+                "Changing primary_key",
+            ));
+        }
+        let action = MvAlterAction::Storage {
+            owner,
+            properties: frozen_storage_changes(storage),
         };
         let target = novarocks_sql::planning::mv::SqlMvTarget {
             catalog: Some(target.catalog),

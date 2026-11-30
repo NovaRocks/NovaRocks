@@ -148,7 +148,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
                 "keyed document projection requires the original table observation",
             )
         })?;
-        let observed = IcebergObservedSourceReadFacts::current_all(
+        let observed = IcebergObservedSourceReadFacts::current(
             source,
             &request.owner,
             &request.target.namespace,

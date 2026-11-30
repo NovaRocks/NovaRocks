@@ -67,17 +67,18 @@ USE mvsc_${uuid0}.ns_${uuid0};
 -- query 7
 -- Two occurrences of `moves`: outgoing and the incoming it is matched against.
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW move_balance WITH (refresh_policy = 'MANUAL') AS SELECT out.account AS account, SUM(out.amount) AS sent, SUM(inb.amount) AS received
+CREATE MATERIALIZED VIEW move_balance AS SELECT out.account AS account, SUM(out.amount) AS sent, SUM(inb.amount) AS received
 FROM moves out JOIN moves inb ON out.account = inb.peer
 GROUP BY out.account;
 
 -- query 8
 -- The view is real: both mentions of `moves` are recorded and it is listed.
 -- @skip_result_check=true
--- @result_contains=move_balance
--- @result_contains=MANAGEABLE
+-- @result_rows_where=name=move_balance
+-- @result_rows_count=1
+-- @result_rows_expect=manageability=READ_ONLY
 USE mvsc_${uuid0}.ns_${uuid0};
-SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'mvsc_${uuid0}' AND schema_name = 'ns_${uuid0}';
+SELECT name, manageability FROM system.runtime.materialized_view_states WHERE catalog_name = 'mvsc_${uuid0}' AND schema_name = 'ns_${uuid0}' AND name = 'move_balance';
 
 -- query 9
 -- @skip_result_check=true
@@ -93,6 +94,7 @@ FROM mvsc_${uuid0}.ns_${uuid0}.move_balance
 ORDER BY account;
 
 -- query 11
+-- @cleanup=true
 -- @skip_result_check=true
 USE mvsc_${uuid0}.ns_${uuid0};
 DROP MATERIALIZED VIEW move_balance;

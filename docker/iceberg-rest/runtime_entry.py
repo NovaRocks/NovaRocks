@@ -397,11 +397,6 @@ cluster_id = {json_string(env_id)}
 [standalone_server]
 trino_port = {ports["trino"]}
 user = "root"
-mv_refresh_scheduler_enabled = true
-mv_refresh_scheduler_interval_ms = 200
-mv_refresh_scheduler_max_concurrent = 1
-mv_refresh_scheduler_failure_backoff_ms = 500
-mv_refresh_scheduler_max_failure_backoff_ms = 2000
 '''
         purpose = "metadata" if role == "fe" else "data"
         if object_store:

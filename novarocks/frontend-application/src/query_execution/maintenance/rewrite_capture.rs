@@ -68,6 +68,13 @@ pub(super) fn borrow_positive_capture(
     let binding = io
         .root_capacity()
         .map_err(|e| Failure::new(Class::Admission, e))?;
+    scope_from_positive_capacity(binding, context)
+}
+
+pub(super) fn scope_from_positive_capacity(
+    binding: QueryResultCapacityBinding,
+    context: &ConnectorRequestContext,
+) -> Result<ConnectorOriginalResultScope, Failure> {
     context
         .check_active()
         .map_err(|e| Failure::new(Class::Control, e))?;

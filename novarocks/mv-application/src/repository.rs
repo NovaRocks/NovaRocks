@@ -27,7 +27,6 @@ use std::fmt;
 use novarocks_state_store_api::VersionToken;
 use serde::{Deserialize, Serialize};
 
-use crate::persistence::definition::MvDesiredRefreshPolicy;
 pub use crate::persistence::dependency::CreateMvDependencyRequest;
 use crate::product::MvTarget;
 
@@ -151,23 +150,9 @@ pub struct MvTargetLookup {
     pub mv_id: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InitialMvRefreshConfiguration {
-    pub policy: MvDesiredRefreshPolicy,
-    pub paused: bool,
-    pub interval_ms: Option<i64>,
     pub max_staleness_ms: Option<i64>,
-}
-
-impl Default for InitialMvRefreshConfiguration {
-    fn default() -> Self {
-        Self {
-            policy: MvDesiredRefreshPolicy::Manual,
-            paused: false,
-            interval_ms: None,
-            max_staleness_ms: None,
-        }
-    }
 }
 
 /// Opaque StateStore version returned only by a successful repository read.

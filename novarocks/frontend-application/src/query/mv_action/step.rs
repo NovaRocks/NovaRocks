@@ -44,7 +44,7 @@ use novarocks_spi::connector::{
     LakePublicationTarget,
 };
 use novarocks_state_store_api::StateStoreExecutionRequests;
-use source::{PendingRelease, PhaseFuture, StepPreparedKind, StepSource};
+use source::{PhaseFuture, StepPreparedKind, StepSource};
 use std::{
     sync::Arc,
     task::{Context, Poll},
@@ -57,6 +57,13 @@ pub(super) enum MvStepOriginal {
     Create(Box<super::control_create::MvCreateStepOriginal>),
 }
 impl MvStepOriginal {
+    pub(super) fn refresh_proved_no_change(&self) -> bool {
+        matches!(
+            self,
+            Self::Refresh(step) if step.prepared_kind == Some(StepPreparedKind::NoChange)
+        )
+    }
+
     pub(super) fn new(
         input: Arc<CommandInput>,
         io: Arc<MetadataIoAdmission>,
@@ -206,12 +213,6 @@ impl MvRefreshStepOriginal {
         context: ConnectorRequestContext,
         wake: Arc<MvWake>,
     ) -> Result<Self, QueryServiceError> {
-        if let StepRequest::Unsupported { display_name } = &request {
-            return Err(service(format!(
-                "REFRESH MATERIALIZED VIEW is only supported for Iceberg-backed materialized views: {}",
-                display_name.trim_start_matches("mv:")
-            )));
-        }
         // All concrete phases, including the original publication Call,
         // borrow this same already-positive MIO through its weak port.
         let context = context.with_io_admission(io.clone());
@@ -465,7 +466,10 @@ impl MvRefreshStepOriginal {
             }
             let source = self.execution.source.as_ref().unwrap();
             self.prepared_kind = source.prepared_kind()?;
-            if matches!(self.prepared_kind, Some(StepPreparedKind::NoOp)) {
+            if matches!(
+                self.prepared_kind,
+                Some(StepPreparedKind::NoOp | StepPreparedKind::NoChange)
+            ) {
                 let cancellation = QueryCancellationView::governed(
                     owner.cancellation().clone(),
                     owner.timeout_ms(),
@@ -676,39 +680,12 @@ impl StepExecution {
             && self.future.is_none()
             && let Some(source) = &self.source
         {
-            let release = if self.failure.is_none() {
-                PendingRelease::None
-            } else if !self
-                .native
-                .as_ref()
-                .is_some_and(|native| native.assembly_installed())
-            {
-                PendingRelease::NotStarted
-            } else if self.phase != Phase::Retire
-                && self.native.as_ref().is_some_and(|native| {
-                    native.verified_coverage()
-                        && native.delete_verification().is_some_and(|counts| {
-                            counts.requested() == counts.matched()
-                                && counts.insufficient_keys() == 0
-                        })
-                })
-            {
-                self.publication
-                    .as_mut()
-                    .and_then(|publication| {
-                        publication.freeze_terminal().ok()?;
-                        publication.attempt.terminal()
-                    })
-                    .filter(|terminal| {
-                        terminal.disposition() == LakePublicationDisposition::KnownUncommitted
-                    })
-                    .map_or(PendingRelease::None, |terminal| {
-                        PendingRelease::Refused(Box::new(terminal.clone()))
-                    })
-            } else {
-                PendingRelease::None
-            };
-            self.future = Some(source.close(release));
+            let settle_local_uncommitted = self.failure.is_some()
+                && !self
+                    .native
+                    .as_ref()
+                    .is_some_and(|native| native.assembly_installed());
+            self.future = Some(source.close(settle_local_uncommitted));
             self.closing_started = true;
             if self.poll_phase(cx).is_pending() {
                 pending = true;

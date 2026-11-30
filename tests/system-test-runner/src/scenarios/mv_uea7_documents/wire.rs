@@ -210,16 +210,13 @@ impl Slot {
         content(&mut out, &decode64(&self.content)?);
         Ok(hex(Sha256::digest(out)))
     }
+    #[cfg(test)]
     pub fn encoded(&self) -> Result<String> {
         Ok(serde_json::to_string(self)?)
     }
+    #[cfg(test)]
     pub fn replace_content(&mut self, bytes: &[u8]) -> Result<()> {
         self.content = URL_SAFE_NO_PAD.encode(bytes);
-        self.digest = self.digest()?;
-        Ok(())
-    }
-    pub fn replace_writer(&mut self, writer: i64) -> Result<()> {
-        self.writer = Some(writer);
         self.digest = self.digest()?;
         Ok(())
     }
@@ -264,11 +261,8 @@ impl Marker {
         Ok(serde_json::to_string(self)?)
     }
 }
-pub(in crate::scenarios) fn management_content(
-    kind: &str,
-    owner: &str,
-    incarnation: &str,
-) -> Vec<u8> {
+#[cfg(test)]
+fn management_content(kind: &str, owner: &str, incarnation: &str) -> Vec<u8> {
     let mut out = Vec::new();
     for x in [kind, owner, incarnation] {
         lp(&mut out, x.as_bytes());
@@ -639,11 +633,24 @@ impl Graph {
                 ));
             }
         }
-        ensure!(
-            graph.slots.contains_key(CONFIG) && graph.slots.contains_key(MANAGEMENT),
-            "missing C or management slot"
-        );
-        management(&graph.slots[MANAGEMENT])?;
+        let configuration = graph
+            .slots
+            .get(CONFIG)
+            .context("missing configuration slot")?;
+        match configuration.format.version {
+            1 => {
+                let legacy = graph
+                    .slots
+                    .get(MANAGEMENT)
+                    .context("missing original management slot")?;
+                management(legacy)?;
+            }
+            2 => ensure!(
+                !graph.slots.contains_key(MANAGEMENT),
+                "new MV has a retired management slot"
+            ),
+            version => bail!("unknown MV configuration version {version}"),
+        }
         Ok(graph)
     }
     pub fn closure(&self, b: &str) -> Result<(String, String, String)> {
@@ -1401,7 +1408,7 @@ mod tests {
             v: 2,
             owner: "novarocks.mv".into(),
             name: "configuration".into(),
-            format: format("configuration", 1),
+            format: format("configuration", 2),
             writer: None,
             content: String::new(),
             digest: String::new(),
@@ -1421,7 +1428,7 @@ mod tests {
             .unwrap();
         let p =
             bytes("0111111111111111111111111111111111000000000000002a0000010009010000000000000011");
-        serde_json::json!({"properties":{(d.key()):d.encoded().unwrap(),(l.key()):l.encoded().unwrap(),(m.key()):m.encoded().unwrap(),(b.key()):b.encoded().unwrap(),(ROOT):b.id,(CONFIG):c.encoded().unwrap(),(MANAGEMENT):management_slot.encoded().unwrap()},"current-snapshot-id":1,"snapshots":[{"snapshot-id":1,"summary":{"operation":"append","total-data-files":"1","total-delete-files":"0",(RECORD):record_frame(&b.id,&p)}}]})
+        serde_json::json!({"properties":{(d.key()):d.encoded().unwrap(),(l.key()):l.encoded().unwrap(),(m.key()):m.encoded().unwrap(),(b.key()):b.encoded().unwrap(),(ROOT):b.id,(CONFIG):c.encoded().unwrap()},"current-snapshot-id":1,"snapshots":[{"snapshot-id":1,"summary":{"operation":"append","total-data-files":"1","total-delete-files":"0",(RECORD):record_frame(&b.id,&p)}}]})
     }
     #[test]
     fn current_corruption_names_the_key_and_history_is_only_diagnostic() {
