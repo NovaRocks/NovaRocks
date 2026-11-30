@@ -21,6 +21,7 @@ mod node_properties;
 mod properties;
 mod references;
 
+mod catalog_files;
 mod declarations;
 mod iceberg;
 mod impact;
@@ -30,6 +31,7 @@ mod report;
 mod resource;
 mod value;
 
+pub use catalog_files::{CatalogDeploymentConfig, CatalogDeploymentFiles, CatalogFiles};
 pub use declarations::{
     DeclarationRegistry, DefaultPolicy, Policy, PropertyDeclaration, RegistryError, Roles,
     ValueSyntax,
