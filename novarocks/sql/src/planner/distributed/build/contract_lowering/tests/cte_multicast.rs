@@ -106,7 +106,10 @@ fn an_adjacent_broadcast_preserves_single_copy_at_the_cte_producer() {
     assert_eq!(plan.fragments().len(), 2);
     assert_eq!(plan.edges().len(), 1);
     let edge = plan.edges().values().next().unwrap();
-    assert_eq!(edge.kind, EdgeKind::CteMulticast);
+    assert_eq!(
+        edge.kind,
+        EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Coupled)
+    );
     assert_eq!(edge.partitioning.source, Distribution::Broadcast);
     assert_eq!(edge.partitioning.destination, Distribution::Broadcast);
     assert_eq!(
@@ -217,7 +220,7 @@ fn comparison_exchange_fuses_only_when_the_original_cte_value_is_aligned() {
         let cte_edge = plan
             .edges()
             .values()
-            .find(|edge| edge.kind == EdgeKind::CteMulticast)
+            .find(|edge| edge.kind.cte_delivery_mode().is_some())
             .unwrap();
         if needs_conversion {
             assert_eq!(cte_edge.partitioning.destination, Distribution::RoundRobin);
@@ -302,7 +305,10 @@ fn cte_consume_preserves_aliases_and_repeated_producer_occurrences() {
     let producer_root = producer.nodes().get(&producer.root()).unwrap();
     let repeated_value = producer_root.output.columns[1];
     let edge = final_plan.edges().get(&edges[0]).unwrap();
-    assert_eq!(edge.kind, EdgeKind::CteMulticast);
+    assert_eq!(
+        edge.kind,
+        EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Coupled)
+    );
     assert_eq!(edge.partitioning.source, Distribution::RoundRobin);
     assert_eq!(edge.partitioning.destination, Distribution::RoundRobin);
     assert_eq!(
@@ -435,7 +441,10 @@ fn cte_multicast_has_one_exact_edge_per_consumer() {
     let mut destination_nodes = BTreeSet::new();
     for edge_id in edges {
         let edge = final_plan.edges().get(edge_id).unwrap();
-        assert_eq!(edge.kind, EdgeKind::CteMulticast);
+        assert_eq!(
+            edge.kind,
+            EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Coupled)
+        );
         assert_eq!(edge.partitioning.source, Distribution::RoundRobin);
         assert_eq!(edge.partitioning.destination, Distribution::RoundRobin);
         assert_eq!(edge.source.fragment, FragmentId::new(1));
@@ -533,7 +542,7 @@ fn multicast_with_independent_builds_keeps_blocking_runtime_filters() {
             .edges()
             .values()
             .find(|edge| {
-                edge.kind == EdgeKind::CteMulticast
+                edge.kind.cte_delivery_mode().is_some()
                     && edge.destination.fragment == endpoint.fragment
                     && edge.destination.node == join.inputs[0]
             })

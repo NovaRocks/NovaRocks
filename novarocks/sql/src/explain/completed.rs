@@ -1493,8 +1493,14 @@ fn render_edge(
     edge: &Edge,
     lines: &mut ExplainRenderOutput,
 ) -> Result<(), SqlCompileError> {
+    use novarocks_physical_plan::CteDeliveryMode;
+    let mode = match (context.level, edge.kind.cte_delivery_mode()) {
+        (ExplainLevel::Contract, Some(CteDeliveryMode::Coupled)) => " delivery=coupled",
+        (ExplainLevel::Contract, Some(CteDeliveryMode::Retained)) => " delivery=retained",
+        _ => "",
+    };
     lines.push(format_args!(
-        "  edge{} kind={} source={{fragment=f{}, projection=[{}], distribution={}, multiplicity={}}} destination={{fragment=f{}, node=n{}, mapping=[{}], distribution={}, multiplicity={}}}",
+        "  edge{} kind={}{mode} source={{fragment=f{}, projection=[{}], distribution={}, multiplicity={}}} destination={{fragment=f{}, node=n{}, mapping=[{}], distribution={}, multiplicity={}}}",
         edge.id.get(),
         edge_kind(edge.kind),
         edge.source.fragment.get(),
@@ -1527,7 +1533,7 @@ fn render_edge(
 fn edge_kind(kind: novarocks_physical_plan::EdgeKind) -> &'static str {
     match kind {
         novarocks_physical_plan::EdgeKind::Stream => "stream",
-        novarocks_physical_plan::EdgeKind::CteMulticast => "cte-multicast",
+        novarocks_physical_plan::EdgeKind::CteMulticast(_) => "cte-multicast",
         novarocks_physical_plan::EdgeKind::ChangeStreamRouter => "change-stream-router",
     }
 }
@@ -5542,7 +5548,7 @@ mod tests {
                 let cte_edges = plan
                     .edges()
                     .values()
-                    .filter(|edge| edge.kind == novarocks_physical_plan::EdgeKind::CteMulticast)
+                    .filter(|edge| edge.kind.cte_delivery_mode().is_some())
                     .collect::<Vec<_>>();
                 assert_eq!(
                     cte_edges.len(),

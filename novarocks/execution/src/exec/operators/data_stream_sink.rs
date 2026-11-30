@@ -1641,7 +1641,7 @@ impl PartitionExpressionInput<'_> {
                     stream_contract("compiled partition key references an absent input channel")
                 })?);
             }
-            project_chunk_by_slot_ids_with_creation(self.source, &slots, self.factory)?
+            project_chunk_by_slot_ids_with_creation(self.source, &slots, None, self.factory)?
         };
         let compact = crate::exec::pipeline::operator::hydrate_for_downstream_with_factory(
             &compact,
@@ -1843,6 +1843,12 @@ fn instance_partition_rows(
 }
 
 /// Factory for distributed stream sinks that serialize and transmit chunks to remote fragment instances.
+#[derive(Clone)]
+struct RetainedStreamInput {
+    layout: novarocks_local_program::StaticLayout,
+    output_sources: Arc<[SlotId]>,
+}
+
 pub struct DataStreamSinkFactory {
     name: String,
     init_error: Option<ExecutionFailure>,
@@ -1856,6 +1862,7 @@ pub struct DataStreamSinkFactory {
     edge_gates: Option<Arc<ExchangeEdgeGates>>,
     compiled_partition: Option<CompiledPartitionKeys>,
     multicast_branch: bool,
+    retained_input: Option<RetainedStreamInput>,
     frozen_output: Option<novarocks_local_program::StaticLayout>,
 }
 
@@ -1889,6 +1896,7 @@ impl DataStreamSinkFactory {
             edge_gates: None,
             compiled_partition: None,
             multicast_branch: false,
+            retained_input: None,
             frozen_output: None,
         }
     }
@@ -1903,6 +1911,18 @@ impl DataStreamSinkFactory {
 
     pub(crate) fn for_multicast_branch(mut self) -> Self {
         self.multicast_branch = true;
+        self
+    }
+
+    pub(crate) fn with_retained_input(
+        mut self,
+        layout: &novarocks_local_program::StaticLayout,
+        output_sources: Arc<[SlotId]>,
+    ) -> Self {
+        self.retained_input = Some(RetainedStreamInput {
+            layout: layout.clone(),
+            output_sources,
+        });
         self
     }
 
@@ -2053,6 +2073,8 @@ impl OperatorFactory for DataStreamSinkFactory {
             construction_factory: None,
             frozen_output: self.frozen_output.clone(),
             multicast_branch: self.multicast_branch,
+            retained_input: self.retained_input.clone(),
+            retained_wire_schema: None,
             empty_projection: None,
             recipe: None,
             prepared: false,
@@ -2174,6 +2196,8 @@ struct DataStreamSinkOperator {
         Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     frozen_output: Option<novarocks_local_program::StaticLayout>,
     multicast_branch: bool,
+    retained_input: Option<RetainedStreamInput>,
+    retained_wire_schema: Option<crate::exec::chunk::ChunkSchemaRef>,
     empty_projection: Option<crate::exec::chunk::ChunkSchemaRef>,
     recipe: Option<Arc<crate::runtime::exchange::online_unit::ExchangeRecipe>>,
     prepared: bool,
@@ -2297,12 +2321,33 @@ impl OperatorLifecycle for DataStreamSinkOperator {
             .as_ref()
             .ok_or_else(|| stream_contract("exchange sender has no frozen output declaration"))?;
         let schema = factory.create_compiled_chunk_schema(output)?;
+        let partition_schema = if let Some(retained) = &self.retained_input {
+            if retained.output_sources.len() != self.input.output_columns.len() {
+                return Err(stream_contract(
+                    "retained stream output mapping differs from its frozen output",
+                ));
+            }
+            let input = factory.create_compiled_chunk_schema(&retained.layout)?;
+            if retained
+                .output_sources
+                .iter()
+                .any(|slot| input.index_of(*slot).is_none())
+            {
+                return Err(stream_contract(
+                    "retained stream output mapping names an absent input",
+                ));
+            }
+            self.retained_wire_schema = Some(Arc::clone(&schema));
+            input
+        } else {
+            Arc::clone(&schema)
+        };
         if let Some(partition) = &mut self.compiled_partition {
-            partition.input_schema = Some(Arc::clone(&schema));
+            partition.input_schema = Some(Arc::clone(&partition_schema));
         }
         if self.multicast_branch
             && self.input.output_columns.is_empty()
-            && !schema.slots().is_empty()
+            && (!schema.slots().is_empty() || !partition_schema.slots().is_empty())
         {
             self.empty_projection = Some(empty_projection_schema(&schema, factory.as_ref())?);
         }
@@ -3147,11 +3192,29 @@ impl DataStreamSinkOperator {
             for chunk in chunks {
                 let projected_chunk = match &self.empty_projection {
                     Some(schema) => project_empty_chunk(chunk.len(), schema, factory.as_ref())?,
-                    None => project_chunk_by_slot_ids_with_creation(
-                        chunk,
-                        &self.input.output_columns,
-                        factory.as_ref(),
-                    )?,
+                    None => {
+                        let output = self.input.output_columns.as_slice();
+                        let (sources, wire) = match &self.retained_input {
+                            Some(input) => (
+                                input.output_sources.as_ref(),
+                                Some((
+                                    output,
+                                    self.retained_wire_schema.as_ref().ok_or_else(|| {
+                                        stream_contract(
+                                            "retained stream output declaration was not installed",
+                                        )
+                                    })?,
+                                )),
+                            ),
+                            None => (output, None),
+                        };
+                        project_chunk_by_slot_ids_with_creation(
+                            chunk,
+                            sources,
+                            wire,
+                            factory.as_ref(),
+                        )?
+                    }
                 };
                 projected.push(projected_chunk);
             }
@@ -4036,6 +4099,7 @@ fn project_empty_chunk(
 fn project_chunk_by_slot_ids_with_creation(
     chunk: &Chunk,
     slot_ids: &[SlotId],
+    wire: Option<(&[SlotId], &crate::exec::chunk::ChunkSchemaRef)>,
     factory: &dyn crate::exec::pipeline::operator::InputConstructionFactory,
 ) -> ExecutionResult<Chunk> {
     use crate::exec::chunk::{ArrayNormalizationStep, ChunkSchema, ChunkSlotSchema};
@@ -4060,7 +4124,7 @@ fn project_chunk_by_slot_ids_with_creation(
             .map_err(ConstructionFailure::from)?,
     )?;
     let mut columns = Vec::with_capacity(slot_ids.len());
-    for slot_id in slot_ids {
+    for (ordinal, slot_id) in slot_ids.iter().enumerate() {
         owner.observe(
             0,
             &[],
@@ -4071,7 +4135,16 @@ fn project_chunk_by_slot_ids_with_creation(
                 "output_columns slot id {slot_id} missing from chunk schema"
             ))
         })?;
-        slots.push(chunk.chunk_schema().slots()[index].clone());
+        let slot = match wire {
+            Some((output, schema)) => {
+                let target = schema.index_of(output[ordinal]).ok_or_else(|| {
+                    stream_contract("retained stream output slot is absent from its frozen schema")
+                })?;
+                &schema.slots()[target]
+            }
+            None => &chunk.chunk_schema().slots()[index],
+        };
+        slots.push(slot.clone());
         columns.push(chunk.columns()[index].clone());
     }
     let schema = ChunkSchema::try_new_typed_observed::<ConstructionFailure>(

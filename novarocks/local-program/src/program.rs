@@ -1920,6 +1920,14 @@ impl LocalProgramGraph {
                     return Err(LocalProgramError::InvalidSink.into());
                 }
             }
+            if let StaticSinkProgram::MultiCastDataStream {
+                branches,
+                retained: Some(retained),
+            } = sink
+            {
+                let root_layout = &nodes[root.index()].output_layout;
+                validate_retained_multicast(root_layout, retained, branches, work)?;
+            }
             if let StaticSinkProgram::ChangeStreamRouter { effect_slot, .. } = sink {
                 let root_layout = &nodes[root.index()].output_layout;
                 let mut ordinal = None;
@@ -2057,6 +2065,63 @@ impl LocalProgramGraph {
     pub const fn sink(&self) -> Option<&StaticSinkProgram> {
         self.sink.as_ref()
     }
+}
+
+fn validate_retained_multicast(
+    root: &StaticLayout,
+    retained: &crate::StaticRetainedOutput,
+    branches: &[crate::StaticStreamBranch],
+    work: &mut ProgramWork<'_>,
+) -> Result<(), ProgramCompileError> {
+    let ordinals = retained.root_ordinals();
+    let layout = retained.layout();
+    if !root.is_typed() || !layout.is_typed() || ordinals.len() != layout.slots().len() {
+        return Err(LocalProgramError::InvalidSink.into());
+    }
+    let mut previous = None;
+    for (compact, (&ordinal, &slot)) in ordinals.iter().zip(layout.slots()).enumerate() {
+        work.step()?;
+        if previous.is_some_and(|prior| prior >= ordinal)
+            || root.slots().get(ordinal) != Some(&slot)
+        {
+            return Err(LocalProgramError::InvalidSink.into());
+        }
+        let actual = layout
+            .value_binding_at(compact)
+            .ok_or(LocalProgramError::InvalidSink)?;
+        let original = root
+            .value_binding_at(ordinal)
+            .ok_or(LocalProgramError::InvalidSink)?;
+        if !actual
+            .borrowed()
+            .exactly_equals_observed(original.borrowed(), || work.step())?
+        {
+            return Err(LocalProgramError::InvalidSink.into());
+        }
+        previous = Some(ordinal);
+    }
+    for branch in branches {
+        work.step()?;
+        let multicast = branch.multicast().ok_or(LocalProgramError::InvalidSink)?;
+        if let crate::StaticMulticastInput::Retained { output_sources } = multicast.input() {
+            for (&source, &output) in output_sources.iter().zip(branch.output_columns()) {
+                work.step()?;
+                let source = layout
+                    .value_binding(source)
+                    .ok_or(LocalProgramError::InvalidSink)?;
+                let destination = root
+                    .value_binding(output)
+                    .ok_or(LocalProgramError::InvalidSink)?;
+                if !source
+                    .borrowed()
+                    .exactly_equals_observed(destination.borrowed(), || work.step())?
+                {
+                    return Err(LocalProgramError::InvalidSink.into());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_node_layout(

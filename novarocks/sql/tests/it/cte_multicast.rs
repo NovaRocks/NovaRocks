@@ -26,7 +26,7 @@ fn fixture_fields() -> [Field; 1] {
 fn cte_edges(plan: &novarocks_physical_plan::PhysicalPlan) -> impl Iterator<Item = &Edge> {
     plan.edges()
         .values()
-        .filter(|edge| edge.kind == EdgeKind::CteMulticast)
+        .filter(|edge| edge.kind.cte_delivery_mode().is_some())
 }
 
 #[test]

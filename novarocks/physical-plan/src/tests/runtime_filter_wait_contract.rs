@@ -532,7 +532,7 @@ fn blocking_runtime_filter_rejects_multicast_backpressure_cycle() {
     );
     filter.producers[0].progress.non_build_edges = Box::from([probe_branch]);
 
-    let finish = |filter: RuntimeFilter| {
+    let finish = |filter: RuntimeFilter, retained: Option<EdgeId>| {
         let mut plan = PlanBuilder::new(version());
         for fragment in [
             source_fragment.clone(),
@@ -556,7 +556,11 @@ fn blocking_runtime_filter_rejects_multicast_backpressure_cycle() {
                     destination_value,
                 },
                 false,
-                EdgeKind::CteMulticast,
+                EdgeKind::CteMulticast(if retained == Some(id) {
+                    CteDeliveryMode::Retained
+                } else {
+                    CteDeliveryMode::Coupled
+                }),
             );
         }
         add_edge(
@@ -582,16 +586,19 @@ fn blocking_runtime_filter_rejects_multicast_backpressure_cycle() {
         };
     // Both direct branches still feed opposite ordered join inputs. Removing
     // the optional RF wait cannot remove that mandatory shared-data cycle.
-    let data_cycle = finish(non_blocking)
-        .expect_err("late application cannot break the required multicast input-order cycle");
-    assert!(
-        data_cycle
-            .errors()
-            .iter()
-            .any(|error| error.path() == "fragments.wait_graph")
-    );
+    for retained in [None, Some(build_branch)] {
+        let data_cycle = finish(non_blocking.clone(), retained)
+            .expect_err("the coupled probe still prevents the shared producer from finishing");
+        assert!(
+            data_cycle
+                .errors()
+                .iter()
+                .any(|error| error.path() == "fragments.wait_graph")
+        );
+    }
+    finish(non_blocking, Some(probe_branch)).unwrap();
 
-    let error = finish(filter).unwrap_err().to_string();
+    let error = finish(filter, None).unwrap_err().to_string();
     assert!(error.contains(
         "blocking runtime-filter waits form a cycle with physical execution dependencies"
     ));

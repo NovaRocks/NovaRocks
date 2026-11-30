@@ -17,16 +17,19 @@
 
 use super::{ExecutionFailure, sink_failure};
 use crate::exec::fragment::sink::DataStreamSinkFactoryInput;
-use crate::exec::operators::compiled_multicast::CompiledMulticastFactory;
+use crate::exec::operators::compiled_multicast::{CompiledMulticastFactory, RetainedMulticast};
 use crate::exec::operators::{CompiledPartitionKeys, DataStreamSinkFactory, NoopSinkFactory};
-use crate::exec::pipeline::operator_factory::OperatorFactory;
+use crate::exec::pipeline::{builder::IndependentSinkPipeline, operator_factory::OperatorFactory};
 use crate::runtime::task::error::{
     LocalTaskLaunchError, LocalTaskLaunchErrorKind, LocalTaskLaunchStage,
 };
 use crate::runtime::task::instance::TaskSinkAssignment;
 use crate::runtime::task::io::ExchangeFrameTransmitter;
 use crate::runtime::task::io::exchange_edge::ExchangeEdgeGates;
-use novarocks_local_program::{StaticSinkProgram, StaticStreamBranch};
+use novarocks_local_program::{
+    StaticMulticastInput, StaticRetainedOutput, StaticSinkProgram, StaticStreamBranch,
+};
+use std::{num::NonZeroUsize, sync::Arc};
 
 /// Materialize the root sink of one compiled LocalProgram (local-compiler
 /// output).
@@ -83,7 +86,10 @@ pub(crate) fn materialize_compiled_sink(
             "compiled change router requires computing-pipeline geometry and its independent summary output",
         )),
         (
-            StaticSinkProgram::MultiCastDataStream { branches },
+            StaticSinkProgram::MultiCastDataStream {
+                branches,
+                retained: None,
+            },
             TaskSinkAssignment::DestinationGroups { groups, .. },
         ) if branches.len() == groups.len() => materialize_multicast(
             program,
@@ -93,7 +99,9 @@ pub(crate) fn materialize_compiled_sink(
             task_key,
             transmitter,
             edge_gates,
-        ),
+            None,
+        )
+        .map(|sink| sink.root),
         (StaticSinkProgram::SplitDataStream { .. }, _) => Err(materialization_contract(
             "compiled split sink not executable yet",
         )),
@@ -105,21 +113,17 @@ pub(crate) fn materialize_compiled_sink(
     }
 }
 
-/// A root sink and its optional independent, complete summary pipeline.
+/// A root sink and any independent, complete output pipelines.
 /// All factories join the original Task driver batch before activation.
 pub(crate) struct MaterializedCompiledSink {
     pub(crate) root: Box<dyn OperatorFactory>,
-    pub(crate) summaries: Vec<IndependentSummaryPipeline>,
-}
-pub(crate) struct IndependentSummaryPipeline {
-    pub(crate) source: Box<dyn OperatorFactory>,
-    pub(crate) sink: Box<dyn OperatorFactory>,
+    pub(crate) independent: Vec<IndependentSinkPipeline>,
 }
 impl MaterializedCompiledSink {
     pub(crate) fn single(root: Box<dyn OperatorFactory>) -> Self {
         Self {
             root,
-            summaries: Vec::new(),
+            independent: Vec::new(),
         }
     }
 }
@@ -198,16 +202,44 @@ impl AssignedStreams<'_> {
     }
 }
 
+struct MulticastRetention<'a> {
+    output: &'a StaticRetainedOutput,
+    dop: NonZeroUsize,
+    account: Option<&'a novarocks_memory::Account>,
+}
+
 fn materialize_multicast(
-    program: &std::sync::Arc<novarocks_local_program::LocalProgram>,
+    program: &Arc<novarocks_local_program::LocalProgram>,
     root_layout: &novarocks_local_program::StaticLayout,
     branches: &[StaticStreamBranch],
     assigned: &AssignedStreams<'_>,
     task_key: novarocks_types::UniqueId,
-    transmitter: std::sync::Arc<dyn ExchangeFrameTransmitter>,
-    edge_gates: Option<std::sync::Arc<ExchangeEdgeGates>>,
-) -> Result<Box<dyn OperatorFactory>, LocalTaskLaunchError> {
+    transmitter: Arc<dyn ExchangeFrameTransmitter>,
+    edge_gates: Option<Arc<ExchangeEdgeGates>>,
+    retention: Option<MulticastRetention<'_>>,
+) -> Result<MaterializedCompiledSink, LocalTaskLaunchError> {
+    let retained_reader_count = branches
+        .iter()
+        .filter(|branch| {
+            branch.multicast().is_some_and(|multicast| {
+                matches!(multicast.input(), StaticMulticastInput::Retained { .. })
+            })
+        })
+        .count();
+    if retention.is_some() != (retained_reader_count > 0) {
+        return Err(materialization_contract(
+            "compiled multicast retention differs from its branches",
+        ));
+    }
+    let state = retention
+        .as_ref()
+        .map(|retention| {
+            RetainedMulticast::prepare(retention.dop, retained_reader_count, retention.account)
+        })
+        .transpose()
+        .map_err(materialization_error)?;
     let mut factories = Vec::with_capacity(branches.len());
+    let mut independent = Vec::with_capacity(retained_reader_count);
     for (index, branch) in branches.iter().enumerate() {
         if branch.contract().delivery
             != novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven
@@ -217,6 +249,9 @@ fn materialize_multicast(
                 "compiled multicast branch requires a demand-driven relational stream",
             ));
         }
+        let multicast = branch.multicast().ok_or_else(|| {
+            materialization_contract("compiled multicast branch has no frozen edge identity")
+        })?;
         let destinations = assigned
             .get(index)
             .ok_or_else(|| materialization_contract("multicast branch assignment is absent"))?;
@@ -231,9 +266,35 @@ fn materialize_multicast(
             edge_gates.clone(),
         )?
         .for_multicast_branch();
-        factories.push(Box::new(factory) as Box<dyn OperatorFactory>);
+        match multicast.input() {
+            StaticMulticastInput::Coupled => {
+                factories.push(Box::new(factory) as Box<dyn OperatorFactory>)
+            }
+            StaticMulticastInput::Retained { output_sources } => {
+                let retention = retention.as_ref().expect("verified multicast retention");
+                let state = state.as_ref().expect("prepared multicast retention");
+                independent.push(IndependentSinkPipeline {
+                    dop: retention.dop,
+                    source: state.reader_factory(
+                        independent.len(),
+                        multicast.edge(),
+                        retention.output.root_ordinals().len(),
+                    ),
+                    sink: Box::new(
+                        factory
+                            .with_retained_input(retention.output.layout(), output_sources.clone()),
+                    ),
+                });
+            }
+        }
     }
-    Ok(Box::new(CompiledMulticastFactory::new(factories)))
+    if let (Some(retention), Some(state)) = (retention, state) {
+        factories.push(state.append_factory(retention.output.shared_root_ordinals()));
+    }
+    Ok(MaterializedCompiledSink {
+        root: Box::new(CompiledMulticastFactory::new(factories)),
+        independent,
+    })
 }
 
 /// The graph has authored its exact root width. Every author freezes its unit
@@ -245,8 +306,9 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
     transmitter: std::sync::Arc<dyn ExchangeFrameTransmitter>,
     result_sink: Option<Box<dyn OperatorFactory>>,
     edge_gates: Option<std::sync::Arc<ExchangeEdgeGates>>,
-    actual_root_dop: std::num::NonZeroUsize,
+    actual_root_dop: NonZeroUsize,
     tracker: Option<std::sync::Arc<crate::runtime::mem_tracker::MemTracker>>,
+    account: Option<&novarocks_memory::Account>,
     mut authors: crate::exec::operators::logical_change_summary::SummaryAuthorAssemblyObligation,
 ) -> Result<MaterializedCompiledSink, LocalTaskLaunchError> {
     use crate::exec::operators::{
@@ -255,12 +317,19 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
     };
     use novarocks_local_program::StaticSummaryAuthor;
     use novarocks_result_contract::SummaryKind;
-    use std::sync::Arc;
     let graph = program.graph();
     let sink = graph
         .sink()
         .ok_or_else(|| materialization_contract("compiled local program has no static sink"))?;
-    if graph.summaries().is_empty() && !matches!(sink, StaticSinkProgram::ChangeStreamRouter { .. })
+    if graph.summaries().is_empty()
+        && !matches!(
+            sink,
+            StaticSinkProgram::ChangeStreamRouter { .. }
+                | StaticSinkProgram::MultiCastDataStream {
+                    retained: Some(_),
+                    ..
+                }
+        )
     {
         authors.seal().map_err(materialization_error)?;
         return materialize_compiled_sink(
@@ -290,6 +359,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
         ));
     }
     let root_layout = graph.nodes()[graph.root().index()].output_layout();
+    let mut independent = Vec::new();
     let root: Box<dyn OperatorFactory> = match sink {
         StaticSinkProgram::Result | StaticSinkProgram::RootResult(_) => {
             result_sink.ok_or_else(|| {
@@ -366,15 +436,24 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
                 .map_err(materialization_error)?,
             )
         }
-        StaticSinkProgram::MultiCastDataStream { branches } => materialize_multicast(
-            program,
-            root_layout,
-            branches,
-            &assigned,
-            task_key,
-            transmitter.clone(),
-            edge_gates.clone(),
-        )?,
+        StaticSinkProgram::MultiCastDataStream { branches, retained } => {
+            let multicast = materialize_multicast(
+                program,
+                root_layout,
+                branches,
+                &assigned,
+                task_key,
+                transmitter.clone(),
+                edge_gates.clone(),
+                retained.as_ref().map(|output| MulticastRetention {
+                    output,
+                    dop: actual_root_dop,
+                    account,
+                }),
+            )?;
+            independent = multicast.independent;
+            multicast.root
+        }
         StaticSinkProgram::SplitDataStream { .. } => {
             return Err(materialization_contract(
                 "compiled split sink not executable yet",
@@ -382,7 +461,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
         }
     };
     let states = authors.seal().map_err(materialization_error)?;
-    let mut summaries = Vec::with_capacity(graph.summaries().len());
+    independent.reserve(graph.summaries().len());
     for (ordinal, output) in graph.summaries().iter().enumerate() {
         let index = root_branches
             .checked_add(ordinal)
@@ -402,7 +481,8 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
             transmitter.clone(),
             edge_gates.clone(),
         )?);
-        summaries.push(IndependentSummaryPipeline {
+        independent.push(IndependentSinkPipeline {
+            dop: NonZeroUsize::MIN,
             source: Box::new(
                 SummarySourceFactory::new(state.clone(), output.layout().clone())
                     .map_err(materialization_error)?,
@@ -410,7 +490,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
             sink: summary_sink,
         });
     }
-    Ok(MaterializedCompiledSink { root, summaries })
+    Ok(MaterializedCompiledSink { root, independent })
 }
 
 /// The compiled partition-key roots of the one DataStream branch, in key
