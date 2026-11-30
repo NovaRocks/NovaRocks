@@ -1398,3 +1398,100 @@ fn compiled_window_later_owned_batch_refusal_cancel_and_last_arrow_alias() {
         assert_eq!(tracker.current(), 0);
     }
 }
+
+#[test]
+fn compiled_window_retains_only_selected_view_bodies_across_one_partition() {
+    use crate::exec::operators::family_fixture::constant_sources::{i64 as integer, null};
+    use arrow::array::{StringViewArray, StringViewBuilder};
+    use arrow::buffer::Buffer;
+    use arrow::datatypes::DataType;
+    use novarocks_type_contract::FunctionValueType;
+
+    let shape = Shape {
+        partition: vec![P],
+        order: vec![key(O, true, false)],
+        calls: vec![Call::window(
+            "lag",
+            &[Arg::Column(X), Arg::Constant(1), Arg::Constant(99)],
+        )],
+    };
+    let types = [
+        FunctionValueType::new(DataType::Int64, false),
+        FunctionValueType::new(DataType::Int64, false),
+        FunctionValueType::new(DataType::Int64, false),
+        FunctionValueType::new(DataType::Utf8View, true),
+    ];
+    let catalogue = installed_catalog();
+    let program = compile(
+        super::window_fixture::package_typed(
+            &[vec![integer(1), integer(1), integer(10), null()]],
+            &types,
+            &shape,
+            &catalogue,
+            1,
+        ),
+        &catalogue,
+        1,
+    );
+    let (_, schema) = analytic(&program);
+    let input_schema = window_input_schema(&program);
+    let state = RuntimeState::default();
+    let mut operator = tracked_operator(&program, NonZeroU32::MIN, &state);
+    let mut driver = TestDriver::new(operator.as_mut(), &state);
+    for (label, rows) in [(b'a', [1, 2]), (b'b', [3, 4])] {
+        let mut bytes = vec![b'z'; 65_536];
+        bytes[2048..3072].fill(label);
+        let owner = Arc::new(bytes);
+        let lifetime = Arc::downgrade(&owner);
+        let pointer = std::ptr::NonNull::new(owner.as_ptr().cast_mut()).unwrap();
+        // SAFETY: the moved immutable allocation owner backs this full extent.
+        let source = unsafe { Buffer::from_custom_allocation(pointer, owner.len(), owner) };
+        let mut view = StringViewBuilder::new();
+        let region = view.append_block(source);
+        view.try_append_view(region, 2048, 1024).unwrap();
+        view.try_append_view(region, 2048, 1024).unwrap();
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int64Array::from(vec![1, 1])),
+                Arc::new(Int64Array::from(rows.to_vec())),
+                Arc::new(Int64Array::from_iter_values(rows.map(|row| row * 10))),
+                Arc::new(view.finish()),
+            ],
+        )
+        .unwrap();
+        driver
+            .input_without_output(
+                Chunk::try_new_with_chunk_schema(batch, input_schema.clone()).unwrap(),
+            )
+            .unwrap();
+        assert!(lifetime.upgrade().is_none());
+    }
+    driver.signal_eos().unwrap();
+    let mut actual_rows = Vec::new();
+    while let Some(output) = driver.advance_to_boundary().unwrap().output {
+        let payload = output.columns()[3]
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        let previous = output.columns()[4]
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert!(
+            payload
+                .data_buffers()
+                .iter()
+                .all(|buffer| buffer.len() == 1024)
+        );
+        for row in 0..output.len() {
+            assert_eq!(payload.value(row).len(), 1024);
+            actual_rows.push((payload.value(row).as_bytes()[0], previous.value(row)));
+        }
+    }
+    assert_eq!(
+        actual_rows,
+        [(b'a', 99), (b'a', 10), (b'b', 20), (b'b', 30)]
+    );
+    assert!(matches!(driver.next(), NextStep::Finished));
+}

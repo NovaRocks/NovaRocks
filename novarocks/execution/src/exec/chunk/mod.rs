@@ -28,6 +28,7 @@ mod root_array_storage;
 mod root_chunk_storage;
 mod root_schema_backing;
 mod schema;
+pub(crate) mod selected_window;
 pub use construction_failure::{ChunkConstructionFailure, ChunkSchemaViolation};
 mod slot_layout;
 mod source_authority;

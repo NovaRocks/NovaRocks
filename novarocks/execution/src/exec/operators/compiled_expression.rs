@@ -517,14 +517,26 @@ fn evaluate_selection(
     activation: novarocks_functions::ScalarInvocationActivation,
     control: &RuntimeKernelControl,
 ) -> ExecutionResult<ArrayRef> {
+    let batch = novarocks_expression::EvaluationBatch::new(input);
+    evaluate_batch_selection(instance, site, &batch, selection, activation, control)
+}
+
+fn evaluate_batch_selection(
+    instance: &mut CompiledExpressionInstance,
+    site: ProgramRootRef,
+    batch: &novarocks_expression::EvaluationBatch<'_>,
+    selection: Selection<'_>,
+    activation: novarocks_functions::ScalarInvocationActivation,
+    control: &RuntimeKernelControl,
+) -> ExecutionResult<ArrayRef> {
     // Required callers supply their actual row-demand policy. Direct Frame
     // callers may activate an empty invocation (e.g. the original IF else).
     let mut journal = crate::runtime::scalar_memory::RuntimeScalarMemoryJournal::default();
     let mut scope =
         crate::runtime::scalar_memory::RuntimeScalarMemoryScope::new(control, &mut journal);
     let result = instance
-        .evaluate(
-            input,
+        .evaluate_on_batch(
+            batch,
             ScalarInvocationScope::new(selection, selection),
             activation,
             control,
@@ -945,18 +957,88 @@ impl OperatorLifecycle for CompiledProjectProcessor {
         &self.name
     }
 }
+impl CompiledProjectProcessor {
+    fn prepare_root_view_output(&self, original: Chunk) -> ExecutionResult<Chunk> {
+        use super::retained_views::{Retention, compact_selected_views, contains_views};
+        use crate::exec::chunk::{
+            RootArrayStorageError, RootArrayStorageLimits, borrowed_root_chunk_storage,
+            selected_window::SelectedWindow,
+        };
+        use novarocks_execution_contract::native_result_support::NativeResultSupportGeometry;
+        use novarocks_result_contract::RootProfileV1;
+        use novarocks_value_arrays::storage::OwnerFacts;
+
+        let schema = original.chunk_schema();
+        if !schema
+            .slots()
+            .iter()
+            .any(|slot| contains_views(slot.data_type()))
+        {
+            return Ok(original);
+        }
+        // Use the original Root input geometry at the producer. The sink
+        // subsequently admits the actual publication under its own grant.
+        let limits = RootArrayStorageLimits {
+            bytes: NativeResultSupportGeometry::V1.root_original_input_backing_capacity_bytes
+                as usize,
+            nodes: 2 * RootProfileV1::SCHEMA_TYPE_NODES,
+            depth: RootProfileV1::MAX_DEPTH,
+        };
+        if borrowed_root_chunk_storage(&original, limits)
+            != Err(RootArrayStorageError::CapacityExceeded)
+        {
+            return Ok(original);
+        }
+        let owner = self.control.construction_owner(schema)?;
+        let scratch = self.control.construction_owner(schema)?;
+        let mut columns =
+            super::project_processor::project_reserve(schema.slots().len(), owner.as_ref())?;
+        for (column, (source, slot)) in original.columns().iter().zip(schema.slots()).enumerate() {
+            let selected =
+                if source.data_type() == slot.data_type() && contains_views(slot.data_type()) {
+                    // The joint compactor already projects nested selected paths.
+                    source.clone()
+                } else {
+                    SelectedWindow {
+                        retained: owner.as_ref(),
+                        scratch: scratch.as_ref(),
+                        control: &self.control,
+                        column,
+                        copy_view_backing: false,
+                    }
+                    .project_column(source, slot.data_type())?
+                };
+            columns.push(selected);
+        }
+        compact_selected_views(
+            &mut columns,
+            Retention::Growing,
+            |_| OwnerFacts::default(),
+            owner.as_ref(),
+            scratch.as_ref(),
+            &self.control,
+        )?;
+        Chunk::try_new_typed_with_columns_owned_observed(
+            original.chunk_schema_ref(),
+            columns,
+            original.len(),
+            owner.storage_lifetime(),
+            |step| owner.observe(0, &[], step).map_err(ExecutionFailure::from),
+        )
+    }
+}
 impl InputEncodingPolicy for CompiledProjectProcessor {
     fn retains_encoded_path(
         &self,
         occurrence: crate::exec::pipeline::operator::EncodedValueOccurrence<'_>,
     ) -> bool {
-        let Some(pairs) = &self.final_identity_slots else {
+        if !checked_string_dictionary_carrier(occurrence.carrier) {
             return false;
-        };
-        let installed = matches!(occurrence.carrier, arrow::datatypes::DataType::Dictionary(key, value)
-            if key.as_ref() == &arrow::datatypes::DataType::Int32
-                && matches!(value.as_ref(), arrow::datatypes::DataType::Utf8 | arrow::datatypes::DataType::LargeUtf8));
-        installed && pairs.iter().any(|(source, _)| *source == occurrence.slot)
+        }
+        match &self.final_identity_slots {
+            Some(pairs) => pairs.iter().any(|(source, _)| *source == occurrence.slot),
+            None => true,
+        }
     }
 }
 impl TransformKernel for CompiledProjectProcessor {
@@ -1026,6 +1108,14 @@ impl TransformKernel for CompiledProjectProcessor {
                 storage,
                 owner.as_ref(),
             )?;
+            let projected = if matches!(
+                self.preparation_site,
+                crate::runtime::preparation_metadata::CompiledSchemaSite::FinalResult
+            ) {
+                self.prepare_root_view_output(projected)?
+            } else {
+                projected
+            };
             return Ok(StepResult::new(Some(projected), NextStep::NeedInput, rows));
         }
         instances(
@@ -1036,8 +1126,25 @@ impl TransformKernel for CompiledProjectProcessor {
         )?;
         let instances = self.instances.as_mut().expect("instances were created");
         let mut columns = project_reserve(self.sites.len(), owner.as_ref())?;
+        let batch = novarocks_expression::EvaluationBatch::new(chunk_evaluation_input(
+            &chunk,
+            &self.control,
+        ));
+        let selection = Selection::all(chunk.len());
+        let activation = if selection.is_empty() {
+            novarocks_functions::ScalarInvocationActivation::ValidateOnly
+        } else {
+            novarocks_functions::ScalarInvocationActivation::Activated
+        };
         for (instance, site) in instances.iter_mut().zip(&self.sites) {
-            columns.push(evaluate_chunk_all(instance, *site, &chunk, &self.control)?);
+            columns.push(evaluate_batch_selection(
+                instance,
+                *site,
+                &batch,
+                selection,
+                activation,
+                &self.control,
+            )?);
         }
         let projected = materialize_project_output_owned(
             columns,
@@ -1233,7 +1340,21 @@ impl OperatorLifecycle for CompiledFilterProcessor {
         &self.name
     }
 }
-impl crate::exec::pipeline::operator::InputEncodingPolicy for CompiledFilterProcessor {}
+impl crate::exec::pipeline::operator::InputEncodingPolicy for CompiledFilterProcessor {
+    fn retains_encoded_path(
+        &self,
+        occurrence: crate::exec::pipeline::operator::EncodedValueOccurrence<'_>,
+    ) -> bool {
+        checked_string_dictionary_carrier(occurrence.carrier)
+    }
+}
+
+fn checked_string_dictionary_carrier(carrier: &arrow::datatypes::DataType) -> bool {
+    use arrow::datatypes::DataType;
+    matches!(carrier, DataType::Dictionary(key, value)
+        if key.as_ref() == &DataType::Int32
+            && matches!(value.as_ref(), DataType::Utf8 | DataType::LargeUtf8))
+}
 impl crate::exec::pipeline::shape::TransformKernel for CompiledFilterProcessor {
     fn end_input(
         &mut self,

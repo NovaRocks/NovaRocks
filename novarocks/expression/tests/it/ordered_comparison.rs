@@ -17,8 +17,9 @@
 
 use arrow::{
     array::{
-        ArrayRef, BinaryArray, BooleanArray, Decimal128Array, FixedSizeBinaryBuilder, Float64Array,
-        Int64Array, LargeBinaryArray, LargeStringArray, StringArray,
+        ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, Decimal128Array,
+        FixedSizeBinaryBuilder, Float64Array, Int64Array, LargeBinaryArray, LargeStringArray,
+        StringArray, StringViewArray,
     },
     datatypes::DataType,
 };
@@ -126,6 +127,12 @@ fn bytes(ty: &DataType, values: &[Option<&[u8]>]) -> ArrayRef {
                 .map(|v| v.map(|b| std::str::from_utf8(b).unwrap()))
                 .collect::<Vec<_>>(),
         )),
+        DataType::Utf8View => Arc::new(StringViewArray::from(
+            values
+                .iter()
+                .map(|v| v.map(|b| std::str::from_utf8(b).unwrap()))
+                .collect::<Vec<_>>(),
+        )),
         DataType::LargeUtf8 => Arc::new(LargeStringArray::from(
             values
                 .iter()
@@ -133,8 +140,9 @@ fn bytes(ty: &DataType, values: &[Option<&[u8]>]) -> ArrayRef {
                 .collect::<Vec<_>>(),
         )),
         DataType::Binary => Arc::new(BinaryArray::from(values.to_vec())),
+        DataType::BinaryView => Arc::new(BinaryViewArray::from(values.to_vec())),
         DataType::LargeBinary => Arc::new(LargeBinaryArray::from(values.to_vec())),
-        _ => unreachable!("four exact byte carriers only"),
+        _ => unreachable!("admitted byte carriers only"),
     }
 }
 fn decimal_array(values: Vec<Option<i128>>) -> ArrayRef {
@@ -271,8 +279,10 @@ fn ordered_float_uses_ieee_signed_zero_nan_and_infinity() {
 fn ordered_bytes_compare_actual_sliced_common_prefix_unsigned_bytes_and_null_sparse_rows() {
     for ty in [
         DataType::Utf8,
+        DataType::Utf8View,
         DataType::LargeUtf8,
         DataType::Binary,
+        DataType::BinaryView,
         DataType::LargeBinary,
     ] {
         let prefix = "a".repeat(2048);
@@ -286,11 +296,16 @@ fn ordered_bytes_compare_actual_sliced_common_prefix_unsigned_bytes_and_null_spa
                     Some(prefix.as_bytes()),
                     Some(later.as_bytes()),
                     None,
-                    Some(if matches!(ty, DataType::Binary | DataType::LargeBinary) {
-                        b"\x80".as_slice()
-                    } else {
-                        b"\0b".as_slice()
-                    }),
+                    Some(
+                        if matches!(
+                            ty,
+                            DataType::Binary | DataType::LargeBinary | DataType::BinaryView
+                        ) {
+                            b"\x80".as_slice()
+                        } else {
+                            b"\0b".as_slice()
+                        },
+                    ),
                     Some(b"same"),
                     Some(b"tail"),
                 ],
@@ -303,11 +318,16 @@ fn ordered_bytes_compare_actual_sliced_common_prefix_unsigned_bytes_and_null_spa
                     Some(later.as_bytes()),
                     Some(prefix.as_bytes()),
                     Some(b"nonnull"),
-                    Some(if matches!(ty, DataType::Binary | DataType::LargeBinary) {
-                        b"\x7f".as_slice()
-                    } else {
-                        b"\0a".as_slice()
-                    }),
+                    Some(
+                        if matches!(
+                            ty,
+                            DataType::Binary | DataType::LargeBinary | DataType::BinaryView
+                        ) {
+                            b"\x7f".as_slice()
+                        } else {
+                            b"\0a".as_slice()
+                        },
+                    ),
                     Some(b"same"),
                     Some(b"end"),
                 ],
@@ -578,4 +598,74 @@ fn ordered_largeint_is_signed_i128_while_same_fixed16_physical_and_uuid_keep_byt
             assert!(output.errors().is_empty());
         }
     }
+}
+
+#[test]
+fn ordered_view_binding_compares_dictionary_content_not_dictionary_keys() {
+    use arrow::{
+        array::{Array, DictionaryArray, Int32Array, types::Int32Type},
+        datatypes::Schema,
+        record_batch::RecordBatch,
+    };
+    let ty = DataType::Utf8View;
+    let program = ordered_program(OperatorFunction::LessThan, ty, Source::Columns, false);
+    let left: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![Some(0), Some(0), None, Some(2), Some(1)]),
+            Arc::new(StringArray::from(vec![
+                Some("Brighton Marina"),
+                Some("Oslo"),
+                None,
+                Some("unreferenced"),
+            ])),
+        )
+        .unwrap(),
+    );
+    let right: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![Some(1), Some(0), Some(1), Some(0), Some(1)]),
+            Arc::new(StringArray::from(vec![
+                Some("Oslo"),
+                Some("Brighton Marina"),
+            ])),
+        )
+        .unwrap(),
+    );
+    let cols = vec![
+        left,
+        right,
+        Arc::new(BooleanArray::from(vec![None; 5])) as ArrayRef,
+    ];
+    let fields = program
+        .input_schema()
+        .fields()
+        .iter()
+        .zip(&cols)
+        .map(|(field, array)| {
+            field
+                .as_ref()
+                .clone()
+                .with_data_type(array.data_type().clone())
+        })
+        .collect::<Vec<_>>();
+    let input = RecordBatch::try_new(Arc::new(Schema::new(fields)), cols).unwrap();
+    let rows = [0, 1, 2, 3, 4];
+    let selection = Selection::try_sparse(5, &rows).unwrap();
+    let output = ordered_instance(&program)
+        .evaluate(
+            EvaluationInput::Batch {
+                batch: &input,
+                source: None,
+            },
+            ScalarInvocationScope::new(selection, selection),
+            ScalarInvocationActivation::Activated,
+            &Control,
+            &mut PassThroughCallHost,
+        )
+        .unwrap();
+    assert_eq!(
+        result(&output),
+        [Some(false), Some(true), None, None, Some(false)]
+    );
+    assert!(output.errors().is_empty());
 }

@@ -99,7 +99,8 @@ mod tests {
     ) -> (Arc<online_unit::ExchangeRecipe>, Vec<u8>) {
         let array: ArrayRef = Arc::new(
             DictionaryArray::<Int32Type>::try_new(
-                Int32Array::from(vec![key]),
+                // Reusing a bottom value keeps this an independent dictionary unit.
+                Int32Array::from(vec![key, key]),
                 Arc::new(StringArray::from(values)),
             )
             .unwrap(),
@@ -703,11 +704,11 @@ mod tests {
         let expected = declaration(ValueLogicalType::Physical);
         let (recipe, first) = unit(&expected, factory.as_ref(), vec!["{}"], 0);
         let (_, second) = unit(&expected, factory.as_ref(), vec!["{}", "[]"], 1);
-        let first = online_unit::decode(&recipe, &first, &expected, factory.as_ref()).unwrap();
         let mut second =
             online_unit::decode(&recipe, &second, &expected, factory.as_ref()).unwrap();
-        assert_eq!(first[0].len(), 1);
-        assert_eq!(second[0].len(), 1);
+        let first = online_unit::decode(&recipe, &first, &expected, factory.as_ref()).unwrap();
+        assert_eq!(first[0].len(), 2);
+        assert_eq!(second[0].len(), 2);
         let projection = second.pop().unwrap().into_batch_projection();
         drop(first);
         drop(second);
@@ -720,16 +721,14 @@ mod tests {
             .as_any()
             .downcast_ref::<DictionaryArray<Int32Type>>()
             .unwrap();
-        assert_eq!(dictionary.keys().value(0), 1);
-        assert_eq!(
-            dictionary
-                .values()
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .unwrap()
-                .value(1),
-            "[]"
-        );
+        assert_eq!(dictionary.keys().values().as_ref(), &[0, 0]);
+        let values = dictionary
+            .values()
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(values.len(), 1);
+        assert_eq!(values.value(0), "[]");
         drop(projection);
         assert_eq!(tracker.current(), 0);
     }

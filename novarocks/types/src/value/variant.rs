@@ -2125,7 +2125,7 @@ mod tests {
     fn sqlx2_value_codec_variant_get_target_type_is_stable() {
         assert_eq!(variant_get_target_type("bigint"), Ok(DataType::Int64));
         assert_eq!(variant_get_target_type(" INT "), Ok(DataType::Int32));
-        assert_eq!(variant_get_target_type("string"), Ok(DataType::Utf8));
+        assert_eq!(variant_get_target_type("string"), Ok(DataType::Utf8View));
         assert_eq!(
             variant_get_target_type("datetime"),
             Ok(DataType::Timestamp(TimeUnit::Microsecond, None))

@@ -19,7 +19,9 @@
 
 use super::evaluation::is_fold_output_extent;
 use crate::compiler::SqlCompileError;
-use arrow::array::{ArrayRef, Decimal128Array, Decimal256Array};
+use arrow::array::{
+    ArrayRef, ByteView, Decimal128Array, Decimal256Array, MAX_INLINE_VIEW_LEN, StringViewArray,
+};
 use arrow::datatypes::{DataType, Decimal128Type, Decimal256Type, DecimalType, Field};
 use novarocks_expression::CompiledExprSet;
 use novarocks_failure_contract::SharedFailureCause;
@@ -218,22 +220,46 @@ fn utf8_output_fits(
                 .value_data()
                 .get(start..end)
                 .ok_or_else(|| invalid_program("invalid UTF8 output range"))?;
-            // Account real bounded visits before the opaque UTF8 validator.
-            for byte in bytes {
-                std::hint::black_box(byte);
-                work.step()?;
-            }
-            work.flush()?;
-            let valid = std::str::from_utf8(bytes).is_ok();
-            work.flush()?;
-            Ok(valid)
+            bytes
         }};
     }
-    match output.data_type() {
+    let inline;
+    let bytes = match output.data_type() {
         DataType::Utf8 => inspect!(arrow::array::StringArray),
         DataType::LargeUtf8 => inspect!(arrow::array::LargeStringArray),
-        _ => Ok(true),
+        DataType::Utf8View => {
+            let array = output
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .ok_or_else(|| invalid_program("invalid UTF8 view output class"))?;
+            let raw = array.views()[0];
+            let view = ByteView::from(raw);
+            if view.length <= MAX_INLINE_VIEW_LEN {
+                inline = raw.to_le_bytes();
+                &inline[std::mem::size_of::<u32>()..][..view.length as usize]
+            } else {
+                let start = view.offset as usize;
+                let end = start
+                    .checked_add(view.length as usize)
+                    .ok_or_else(|| invalid_program("invalid UTF8 view output range"))?;
+                array
+                    .data_buffers()
+                    .get(view.buffer_index as usize)
+                    .and_then(|buffer| buffer.get(start..end))
+                    .ok_or_else(|| invalid_program("invalid UTF8 view output range"))?
+            }
+        }
+        _ => return Ok(true),
+    };
+    // Account real bounded visits before the opaque UTF8 validator.
+    for byte in bytes {
+        std::hint::black_box(byte);
+        work.step()?;
     }
+    work.flush()?;
+    let valid = std::str::from_utf8(bytes).is_ok();
+    work.flush()?;
+    Ok(valid)
 }
 
 fn decimal_output_fits(output: &ArrayRef) -> Result<bool, SqlCompileError> {

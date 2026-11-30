@@ -258,6 +258,8 @@ pub enum NodeShape<'a> {
         has_else: bool,
     },
     Literal(LiteralSyntax<'a>),
+    /// A producer authors ordinary byte values in the execution layout.
+    OrdinaryExecutionLiteral(LiteralSyntax<'a>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -941,11 +943,17 @@ pub fn type_node(
             when_count,
             has_else,
         } => type_searched_case(context, children, when_count, has_else, work)?,
-        NodeShape::Literal(value) => {
+        NodeShape::Literal(value) | NodeShape::OrdinaryExecutionLiteral(value) => {
             if !children.is_empty() {
                 return Err(TypingError::InvalidShape("a literal has no operands"));
             }
-            NodeTyping::Literal(literal::type_literal(context, value, work)?)
+            let ordinary_execution = matches!(shape, NodeShape::OrdinaryExecutionLiteral(_));
+            NodeTyping::Literal(literal::type_literal(
+                context,
+                value,
+                ordinary_execution,
+                work,
+            )?)
         }
     };
     work.flush()?;

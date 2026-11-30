@@ -22,7 +22,7 @@ use std::{alloc::Layout, sync::Arc};
 
 use arrow::datatypes::DataType;
 use novarocks_functions::{
-    ConstantError, ConstantValue, FunctionArgument, MAX_CALL_EFFECT_ARGUMENTS,
+    ConstantError, ConstantValue, FunctionArgument, FunctionArgumentType, MAX_CALL_EFFECT_ARGUMENTS,
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompilePhase, FunctionKind, FunctionValueType, PureCompileControl,
@@ -114,21 +114,18 @@ pub(super) fn capture_variant_source_observed(
             work.step()?;
             work.flush()?;
         }
-        let emission_type = FunctionValueType::new(DataType::Utf8, false);
-        let path = emission_constant(
-            &arguments[1],
-            canonical_path,
-            &emission_type,
-            arena,
-            &mut work,
-        )?;
-        let target = emission_constant(
-            &arguments[2],
-            type_literal,
-            &emission_type,
-            arena,
-            &mut work,
-        )?;
+        let [
+            _,
+            FunctionArgumentType::Value(path_type),
+            FunctionArgumentType::Value(target_type),
+        ] = binding.selected.argument_types.as_slice()
+        else {
+            return Err(invalid(
+                "variant source has inconsistent text channel declarations",
+            ));
+        };
+        let path = emission_constant(&arguments[1], canonical_path, path_type, arena, &mut work)?;
+        let target = emission_constant(&arguments[2], type_literal, target_type, arena, &mut work)?;
         work.flush()?;
         let captured = move_authored_call_arguments_observed(
             binding,
@@ -195,7 +192,12 @@ fn emission_constant(
     }
     // This is a distinct canonical emission value, not a re-admission of the
     // original request CV. Check the actual String representation before copy.
-    let representable = text.len() <= i32::MAX as usize;
+    let representable = match expected.data_type() {
+        DataType::Utf8 => i32::try_from(text.len()).is_ok(),
+        DataType::Utf8View => u32::try_from(text.len()).is_ok(),
+        DataType::LargeUtf8 => i64::try_from(text.len()).is_ok(),
+        _ => return Err(invalid("variant emission channel is not a string")),
+    };
     work.step()?;
     if !representable {
         return Err(SqlCompileError::ResourceExhausted);

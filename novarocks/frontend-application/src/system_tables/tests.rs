@@ -19,7 +19,7 @@
 //! process is started; held fixture storage proves snapshot custody transfers.
 use super::*;
 use arrow::{
-    array::{Array, StringArray},
+    array::{Array, StringViewArray},
     datatypes::DataType,
     record_batch::RecordBatch,
 };
@@ -338,13 +338,13 @@ fn rows(snapshot: &SystemTableSnapshot) -> Vec<Vec<Option<String>>> {
                     .map(|column| {
                         column
                             .as_any()
-                            .downcast_ref::<StringArray>()
+                            .downcast_ref::<StringViewArray>()
                             .unwrap()
                             .is_valid(row)
                             .then(|| {
                                 column
                                     .as_any()
-                                    .downcast_ref::<StringArray>()
+                                    .downcast_ref::<StringViewArray>()
                                     .unwrap()
                                     .value(row)
                                     .to_string()
@@ -688,7 +688,7 @@ async fn mv_rows_keep_definition_storage_fields_and_only_observe_projected_fresh
         result.batches[0]
             .column(0)
             .as_any()
-            .downcast_ref::<StringArray>()
+            .downcast_ref::<StringViewArray>()
             .unwrap()
             .value(0),
         "FRESH"
@@ -984,13 +984,21 @@ fn state_extension_declares_real_types_and_creates_runtime_schema() {
     assert_eq!(registration.columns[9].name, "target_uuid");
     assert_eq!(registration.columns[10].name, "data_eligibility");
     assert_eq!(registration.columns[11].name, "unsettled_effects");
+    assert_eq!(
+        registration.columns[9].value_type.data_type(),
+        &DataType::Utf8View
+    );
+    assert_eq!(
+        registration.columns[10].value_type.data_type(),
+        &DataType::Utf8View
+    );
     assert!(registration.columns[9].value_type.nullable());
     assert!(registration.columns[10].value_type.nullable());
     assert!(registration.columns[11].value_type.nullable());
     let DataType::List(child) = registration.columns[7].value_type.data_type() else {
         panic!("array(varchar)")
     };
-    assert_eq!(child.data_type(), &DataType::Utf8);
+    assert_eq!(child.data_type(), &DataType::Utf8View);
     assert!(!child.is_nullable());
 }
 #[tokio::test]
@@ -1034,7 +1042,7 @@ async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_
     assert_eq!(
         b.column(5)
             .as_any()
-            .downcast_ref::<StringArray>()
+            .downcast_ref::<StringViewArray>()
             .unwrap()
             .value(0),
         "MANAGEABLE"
@@ -1046,7 +1054,7 @@ async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_
         .downcast_ref::<ListArray>()
         .unwrap()
         .value(0);
-    let bases = bases.as_any().downcast_ref::<StringArray>().unwrap();
+    let bases = bases.as_any().downcast_ref::<StringViewArray>().unwrap();
     assert_eq!(bases.iter().collect::<Vec<_>>(), [Some("ice.sales.orders")]);
     let upstream = b
         .column(8)
@@ -1057,7 +1065,7 @@ async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_
     assert_eq!(
         upstream
             .as_any()
-            .downcast_ref::<StringArray>()
+            .downcast_ref::<StringViewArray>()
             .unwrap()
             .value(0),
         "ice.db.upstream"
@@ -1065,7 +1073,7 @@ async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_
     assert_eq!(
         b.column(9)
             .as_any()
-            .downcast_ref::<StringArray>()
+            .downcast_ref::<StringViewArray>()
             .unwrap()
             .value(0),
         "00000000-0000-0000-0000-000000000101"
@@ -1131,12 +1139,16 @@ async fn state_manageability_preserves_reasons_and_missing_publication_without_d
         assert_eq!(
             b.column(2)
                 .as_any()
-                .downcast_ref::<StringArray>()
+                .downcast_ref::<StringViewArray>()
                 .unwrap()
                 .value(0),
             expected
         );
-        let reasons = b.column(3).as_any().downcast_ref::<StringArray>().unwrap();
+        let reasons = b
+            .column(3)
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
         assert_eq!(reasons.iter().next().unwrap(), reason);
         assert_eq!(*source.calls.lock().unwrap(), ["inventory"]);
     }

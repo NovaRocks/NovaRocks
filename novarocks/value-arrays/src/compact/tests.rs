@@ -216,10 +216,27 @@ fn copied_output_does_not_claim_source_released_before_last_external_alias() {
     let plan = CompactPlan::plan(&input, None).unwrap();
     let output = plan.execute().unwrap();
     drop(plan);
+    let joint = super::CompactViewLeaves::plan_observed(
+        std::slice::from_ref(&input),
+        |_| crate::storage::OwnerFacts::default(),
+        &mut |_| Ok::<_, Infallible>(()),
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(joint.geometry().backing_capacity, None);
+    let joint_output = joint
+        .execute_observed(
+            super::ViewBackingRetention::CopyReferenced,
+            &mut |_| Ok::<_, Infallible>(()),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+    drop(joint);
     drop(input);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     drop(alias);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert_eq!(values(&joint_output[0]), values(&output.array));
     assert_eq!(
         values(&output.array),
         vec![Some(b"one longer source string".to_vec())]
@@ -272,4 +289,179 @@ fn planned_address_limits_distinguish_single_output_from_minimum_value() {
         assert_eq!(facts.boundary, boundary);
         assert_eq!(facts.layout.code.get(), code);
     }
+}
+
+fn standard_fixture_owner(buffer: &Buffer) -> crate::storage::OwnerFacts {
+    crate::storage::OwnerFacts {
+        source: Some("test-owned standard Arrow allocation"),
+        full_capacity: Some(buffer.capacity()),
+    }
+}
+
+#[test]
+fn joint_compaction_copies_same_source_range_once_across_all_leaves() {
+    use super::{CompactViewLeaves, ViewBackingRetention};
+
+    let original = Buffer::from_vec(vec![b'x'; 65_536]);
+    let inputs: Vec<_> = (0..4)
+        .map(|_| view(&[(0, 1024, 1024)], vec![original.clone()], None))
+        .collect();
+    let plan = CompactViewLeaves::plan_observed(
+        &inputs,
+        standard_fixture_owner,
+        &mut |_| Ok::<_, u8>(()),
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(plan.geometry().backing_capacity, Some(65_536));
+    assert_eq!(plan.geometry().referenced_bytes, 1024);
+
+    assert!(matches!(
+        plan.execute_observed(
+            ViewBackingRetention::CopyReferenced,
+            &mut |layout| if layout.size() == 1024 {
+                Err(11u8)
+            } else {
+                Ok(())
+            },
+            &mut |_| Ok(()),
+        ),
+        Err(ValueFailure::Caller(11))
+    ));
+    let output = plan
+        .execute_observed(
+            ViewBackingRetention::CopyReferenced,
+            &mut |_| Ok::<_, Infallible>(()),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+    let first = &arrow_raw::view_parts(output[0].as_ref()).unwrap().1[0];
+    assert_ne!(first.data_ptr(), original.data_ptr());
+    assert_eq!(first.capacity(), 1024);
+    for (input, result) in inputs.iter().zip(&output) {
+        let (_, body) = arrow_raw::view_parts(result.as_ref()).unwrap();
+        assert_eq!(body.len(), 1);
+        assert_eq!(body[0].data_ptr(), first.data_ptr());
+        assert_eq!(values(result), values(input));
+    }
+    let geometry = CompactViewLeaves::plan_observed(
+        &output,
+        standard_fixture_owner,
+        &mut |_| Ok::<_, Infallible>(()),
+        &mut |_| Ok(()),
+    )
+    .unwrap()
+    .geometry();
+    assert_eq!(geometry.backing_capacity, Some(1024));
+    assert_eq!(geometry.referenced_bytes, 1024);
+}
+
+#[test]
+fn joint_compaction_merges_overlaps_and_trims_unused_rows_and_buffer_tables() {
+    use super::{CompactViewLeaves, ViewBackingRetention};
+
+    let original = Buffer::from_vec(vec![b'x'; 2048]);
+    let unused = Buffer::from_vec(vec![b'y'; 4096]);
+    let first = view(
+        &[(0, 0, 1024), (1, 0, 1024)],
+        vec![original.clone(), unused],
+        Some(NullBuffer::from(vec![true, false])),
+    );
+    let second = view(&[(0, 512, 1024)], vec![original.clone()], None);
+    let inputs = [first, second];
+    let plan = CompactViewLeaves::plan_observed(
+        &inputs,
+        standard_fixture_owner,
+        &mut |_| Ok::<_, Infallible>(()),
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(plan.geometry().backing_capacity, Some(6144));
+    assert_eq!(plan.geometry().referenced_bytes, 1536);
+
+    let borrowed = plan
+        .execute_observed(
+            ViewBackingRetention::BorrowUsed,
+            &mut |_| Ok::<_, Infallible>(()),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+    let copied = plan
+        .execute_observed(
+            ViewBackingRetention::CopyReferenced,
+            &mut |_| Ok::<_, Infallible>(()),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+    for (index, input) in inputs.iter().enumerate() {
+        assert_eq!(values(&borrowed[index]), values(input));
+        assert_eq!(values(&copied[index]), values(input));
+        let (_, borrowed_body) = arrow_raw::view_parts(borrowed[index].as_ref()).unwrap();
+        assert_eq!(borrowed_body.len(), 1);
+        assert_eq!(borrowed_body[0].data_ptr(), original.data_ptr());
+        let (_, copied_body) = arrow_raw::view_parts(copied[index].as_ref()).unwrap();
+        assert_eq!(copied_body.len(), 1);
+        assert_eq!(copied_body[0].capacity(), 1536);
+    }
+    assert_eq!(copied[0].null_count(), 1);
+    let original_nulls = inputs[0].nulls().unwrap().buffer();
+    let output_nulls = copied[0].nulls().unwrap().buffer();
+    assert_ne!(output_nulls.data_ptr(), original_nulls.data_ptr());
+}
+
+#[test]
+fn joint_compaction_packs_disjoint_ranges_without_copying_gaps() {
+    const ROWS: usize = 256;
+    const WIDTH: usize = 24;
+    let mut source = Vec::new();
+    let mut selected = Vec::new();
+    for row in 0..ROWS {
+        selected.push((0, source.len(), WIDTH));
+        source.extend([b'a' + (row % 26) as u8; WIDTH]);
+        source.extend([b'!'; WIDTH]);
+    }
+    let original = Buffer::from_vec(source);
+    let inputs = [
+        view(&selected[..ROWS / 2], vec![original.clone()], None),
+        view(&selected[ROWS / 2..], vec![original.clone()], None),
+    ];
+    let plan = CompactViewLeaves::plan_observed(
+        &inputs,
+        standard_fixture_owner,
+        &mut |_| Ok::<_, Infallible>(()),
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(plan.geometry().referenced_bytes, (ROWS * WIDTH) as u128);
+    let output = plan
+        .execute_observed(
+            ViewBackingRetention::CopyReferenced,
+            &mut |_| Ok::<_, Infallible>(()),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+    let body = arrow_raw::view_parts(output[0].as_ref()).unwrap().1[0].clone();
+    assert_ne!(body.data_ptr(), original.data_ptr());
+    assert_eq!(body.capacity(), ROWS * WIDTH);
+    assert!(!body.as_slice().contains(&b'!'));
+    for (input, compacted) in inputs.iter().zip(&output) {
+        let buffers = arrow_raw::view_parts(compacted.as_ref()).unwrap().1;
+        assert_eq!(buffers, std::slice::from_ref(&body));
+        assert_eq!(buffers[0].data_ptr(), body.data_ptr());
+        assert_eq!(values(input), values(compacted));
+        compacted.to_data().validate_full().unwrap();
+    }
+    let final_geometry = CompactViewLeaves::plan_observed(
+        &output,
+        standard_fixture_owner,
+        &mut |_| Ok::<_, Infallible>(()),
+        &mut |_| Ok(()),
+    )
+    .unwrap()
+    .geometry();
+    assert_eq!(
+        final_geometry.backing_capacity,
+        Some((ROWS * WIDTH) as u128)
+    );
+    assert_eq!(final_geometry.referenced_bytes, (ROWS * WIDTH) as u128);
 }

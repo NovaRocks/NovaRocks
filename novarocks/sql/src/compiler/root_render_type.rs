@@ -236,11 +236,17 @@ fn unit(unit: TimeUnit) -> U {
 }
 fn kind(value: &ValueTypeRef, layout: &D) -> Result<Kind, String> {
     Ok(match value.kind() {
-        ValueKind::String if matches!(layout, D::Utf8 | D::LargeUtf8) => Kind::Leaf(N::String),
-        ValueKind::BoundedCharacter(character) if matches!(layout, D::Utf8 | D::LargeUtf8) => {
+        ValueKind::String if matches!(layout, D::Utf8 | D::LargeUtf8 | D::Utf8View) => {
+            Kind::Leaf(N::String)
+        }
+        ValueKind::BoundedCharacter(character)
+            if matches!(layout, D::Utf8 | D::LargeUtf8 | D::Utf8View) =>
+        {
             Kind::Leaf(N::BoundedCharacter(*character))
         }
-        ValueKind::Binary if matches!(layout, D::Binary | D::LargeBinary) => Kind::Leaf(N::Binary),
+        ValueKind::Binary if matches!(layout, D::Binary | D::LargeBinary | D::BinaryView) => {
+            Kind::Leaf(N::Binary)
+        }
         ValueKind::Nominal(domain) => Kind::Leaf(match (domain, layout) {
             (V::Json, D::LargeBinary) => N::Json,
             (V::Variant, D::LargeBinary) => N::Variant,
@@ -678,8 +684,18 @@ mod tests {
         assert!(ValueType::try_with_logical_type(deep, true, V::Physical).is_err());
         let wrong = output_type("wrong", ValueType::new(D::Binary, true), Domain::Json);
         assert!(schema(&[wrong]).is_err());
-        assert!(schema(&[output("unsupported", D::Utf8View, Domain::Plain)]).is_err());
     }
+    #[test]
+    fn ordinary_view_layouts_keep_the_client_output_types() {
+        let schema = schema(&[
+            output("label", D::Utf8View, Domain::Plain),
+            output("bytes", D::BinaryView, Domain::Plain),
+        ])
+        .unwrap();
+        assert_eq!(schema.columns()[0].field.native_type, N::String);
+        assert_eq!(schema.columns()[1].field.native_type, N::Binary);
+    }
+
     #[test]
     fn complete_semantics_distinguish_equal_carriers_without_metadata_or_width_guesses() {
         let raw = ValueType::new(D::FixedSizeBinary(16), true);

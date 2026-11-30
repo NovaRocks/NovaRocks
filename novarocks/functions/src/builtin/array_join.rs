@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use allocator_api2::vec::Vec as HostVec;
-use arrow_array::{Array, ListArray, StringArray};
+use arrow_array::{Array, ArrayRef, ListArray, StringArray};
 use arrow_buffer::{Buffer, NullBufferBuilder, OffsetBuffer};
 use arrow_schema::DataType;
 use novarocks_type_contract::{
@@ -27,6 +27,8 @@ use novarocks_type_contract::{
 
 use super::array_scalar_output::scratch;
 use super::json_sql_selected::{RowFailure, RowWork};
+use super::string_case::{observe_view_work, view_write_failure};
+use super::string_measure::SelectedStrings;
 use super::value_conversion_temporal::TemporalTextCast;
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::cast::{CastPrepareError, CastRowResult, PreparedCastRecipe};
@@ -34,10 +36,14 @@ use crate::kernel_control::{compile_failure, internal, invalid};
 use crate::kernel_input::{EvaluationCheckpoints, logical_is_null};
 use crate::opaque_memory::OpaqueRetainedCharge;
 use crate::scalar_output_operation::with_scalar_output_peak;
-use crate::selected_copy::checked_utf8_output_offset;
+use crate::selected_copy::{ByteViewOutputCharge, checked_utf8_output_offset};
 use crate::{
     AggregateStateAllocator, DataFailureReason, EvaluatedArgument, KernelEvaluationControl,
     KernelFailure, RowDataError, ScalarCallContract, ScalarCallInput, SelectedValues,
+};
+use novarocks_value_arrays::{
+    ByteLayout,
+    build::{RowWriter, ValueBuilder},
 };
 
 #[derive(Debug)]
@@ -56,6 +62,11 @@ impl ElementCast {
         element: &FunctionValueType,
         control: &dyn PureCompileControl,
     ) -> Result<Self, CastPrepareError> {
+        if element.logical_type() == ValueLogicalType::Physical
+            && element.data_type() == &DataType::Utf8View
+        {
+            return Ok(Self::Varchar);
+        }
         let target = FunctionValueType::new(DataType::Utf8, false);
         if let Some(cast) = TemporalTextCast::bind(element, &target) {
             return Ok(Self::Temporal {
@@ -95,8 +106,11 @@ impl ElementCast {
             .ok_or_else(|| invalid("array_join requires an array"))?;
         if !matches!(array.data_type(), DataType::List(_))
             || !matches!(arguments.len(), 1 | 2)
-            || arguments.any(|ty| ty.data_type() != &DataType::Utf8)
-            || contract.result_type().data_type() != &DataType::Utf8
+            || arguments.any(|ty| !matches!(ty.data_type(), DataType::Utf8 | DataType::Utf8View))
+            || !matches!(
+                contract.result_type().data_type(),
+                DataType::Utf8 | DataType::Utf8View
+            )
         {
             return Err(invalid(
                 "array_join requires its frozen List and VARCHAR declarations",
@@ -137,17 +151,206 @@ fn append(
     Ok(())
 }
 
+type Bytes = HostVec<u8, HostAggregateAllocator>;
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep both charged output builders on the evaluation stack without an extra allocation."
+)]
+enum JoinOutput {
+    Offsets {
+        payload: Bytes,
+        offsets: HostVec<i32, HostAggregateAllocator>,
+        valid: HostVec<bool, HostAggregateAllocator>,
+    },
+    View {
+        values: ValueBuilder,
+        charge: ByteViewOutputCharge,
+    },
+}
+
+enum JoinRow<'a> {
+    Offsets {
+        payload: &'a mut Bytes,
+        start: usize,
+    },
+    View {
+        writer: RowWriter<'a>,
+        charge: &'a ByteViewOutputCharge,
+    },
+}
+
+impl JoinOutput {
+    fn new(
+        ty: &DataType,
+        rows: usize,
+        host: &Arc<dyn AggregateStateAllocator>,
+        allocator: &HostAggregateAllocator,
+    ) -> Result<Self, KernelFailure> {
+        match ty {
+            DataType::Utf8 => {
+                let count = rows
+                    .checked_add(1)
+                    .ok_or(KernelFailure::ResourceExhausted)?;
+                let payload = scratch(0, allocator)?;
+                let mut offsets = scratch(count, allocator)?;
+                let valid = scratch(rows, allocator)?;
+                offsets.push(0);
+                Ok(Self::Offsets {
+                    payload,
+                    offsets,
+                    valid,
+                })
+            }
+            DataType::Utf8View => Ok(Self::View {
+                values: ValueBuilder::new(ByteLayout::Utf8View),
+                charge: ByteViewOutputCharge::new(Some(host))?,
+            }),
+            _ => Err(invalid("array_join has an unexpected result carrier")),
+        }
+    }
+
+    fn begin_row(&mut self) -> JoinRow<'_> {
+        match self {
+            Self::Offsets { payload, .. } => {
+                let start = payload.len();
+                JoinRow::Offsets { payload, start }
+            }
+            Self::View { values, charge } => JoinRow::View {
+                writer: values.begin_row(),
+                charge,
+            },
+        }
+    }
+
+    fn row(
+        &mut self,
+        row_valid: bool,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        match self {
+            Self::Offsets {
+                payload,
+                offsets,
+                valid,
+            } => {
+                valid.push(row_valid);
+                offsets.push(checked_utf8_output_offset(payload.len())?);
+                Ok(())
+            }
+            Self::View { values, charge } if !row_valid => values
+                .append_null(&mut |layout| charge.grow(layout), &mut |units| {
+                    observe_view_work(work, units)
+                })
+                .map_err(view_write_failure),
+            Self::View { .. } => Ok(()),
+        }
+    }
+
+    fn finish(
+        self,
+        rows: usize,
+        host: &Arc<dyn AggregateStateAllocator>,
+        allocator: &HostAggregateAllocator,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        let (payload, offsets, valid) = match self {
+            Self::Offsets {
+                payload,
+                offsets,
+                valid,
+            } => (payload, offsets, valid),
+            Self::View { values, charge } => return charge.finish(values, work),
+        };
+        let output = crate::scalar_output_resources::flat_utf8_output_peak(payload.len(), rows)?;
+        Ok(
+            with_scalar_output_peak(output, Arc::clone(host), allocator, work, |work| {
+                let mut bytes = Vec::new();
+                bytes
+                    .try_reserve_exact(payload.len())
+                    .map_err(|_| KernelFailure::ResourceExhausted)?;
+                for chunk in payload.chunks(32 * 1024) {
+                    work.step()?;
+                    bytes.extend_from_slice(chunk);
+                }
+                work.flush()?;
+                let mut result_offsets = Vec::new();
+                result_offsets
+                    .try_reserve_exact(offsets.len())
+                    .map_err(|_| KernelFailure::ResourceExhausted)?;
+                let mut nulls = NullBufferBuilder::new(valid.len());
+                result_offsets.push(0);
+                for (offset, valid) in offsets[1..].iter().zip(valid.iter()) {
+                    work.step()?;
+                    result_offsets.push(*offset);
+                    nulls.append(*valid);
+                }
+                let result = StringArray::try_new(
+                    OffsetBuffer::new(result_offsets.into()),
+                    Buffer::from(bytes),
+                    nulls.finish(),
+                )
+                .map_err(|error| {
+                    super::collection_arrow::arrow_failure(
+                        "array_join",
+                        super::collection_arrow::ArrowSite::Construct,
+                        error,
+                    )
+                })?;
+                Ok(Arc::new(result))
+            })?
+            .values,
+        )
+    }
+}
+
+impl JoinRow<'_> {
+    fn append(
+        &mut self,
+        text: &str,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        match self {
+            Self::Offsets { payload, .. } => append(payload, text, work),
+            Self::View { writer, charge } => writer
+                .write_str(text, &mut |layout| charge.grow(layout), &mut |units| {
+                    observe_view_work(work, units)
+                })
+                .map_err(view_write_failure),
+        }
+    }
+
+    fn finish(
+        self,
+        valid: bool,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        match self {
+            Self::Offsets { payload, start } if !valid => {
+                payload.truncate(start);
+                Ok(())
+            }
+            Self::View { writer, charge } if valid => writer
+                .commit(&mut |layout| charge.grow(layout), &mut |units| {
+                    observe_view_work(work, units)
+                })
+                .map_err(view_write_failure),
+            _ => Ok(()),
+        }
+    }
+}
+
 fn append_part(
-    output: &mut HostVec<u8, HostAggregateAllocator>,
+    output: &mut JoinRow<'_>,
     separator: &str,
     part: &str,
     emitted: &mut bool,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
     if *emitted {
-        append(output, separator, work)?;
+        output.append(separator, work)?;
     }
-    append(output, part, work)?;
+    output.append(part, work)?;
     *emitted = true;
     Ok(())
 }
@@ -167,30 +370,21 @@ pub(super) fn evaluate<'a>(
         .downcast_ref::<ListArray>()
         .ok_or_else(|| internal("array_join lost its List input"))?;
     let text = |arg: EvaluatedArgument<'a>| {
-        arg.array()
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .ok_or_else(|| internal("array_join lost a VARCHAR input"))
+        SelectedStrings::bind(arg.array()).map_err(|_| internal("array_join lost a VARCHAR input"))
     };
     let separator = text(arguments[1])?;
     let replacement = arguments.get(2).copied().map(text).transpose()?;
     let selection = input.selection();
     let mut work = EvaluationCheckpoints::new(control);
     let result = (|| {
-        let count = selection
-            .len()
-            .checked_add(1)
-            .ok_or(KernelFailure::ResourceExhausted)?;
+        let target = input.contract().result_type().data_type();
         work.flush()?;
-        let mut payload = scratch(0, allocator)?;
-        let mut offsets = scratch(count, allocator)?;
-        let mut valid = scratch(selection.len(), allocator)?;
+        let mut output = JoinOutput::new(target, selection.len(), host, allocator)?;
         let mut row_errors = scratch(selection.len(), allocator)?;
         let mut cast_charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
         let mut diagnostic_bytes = 0usize;
         let child = source.values();
-        let utf8 = child.as_any().downcast_ref::<StringArray>();
-        offsets.push(0i32);
+        let utf8 = SelectedStrings::bind(child).ok();
         for (ordinal, row) in selection.iter().enumerate() {
             work.step()?;
             let src = arguments[0].value_row(ordinal, row);
@@ -200,13 +394,12 @@ pub(super) fn evaluate<'a>(
                 (!values.is_null(row)).then(|| values.value(row))
             });
             if source.is_null(src) || separator.is_null(sep) || null_text == Some(None) {
-                valid.push(false);
-                offsets.push(checked_utf8_output_offset(payload.len())?);
+                output.row(false, &mut work)?;
                 continue;
             }
             let sep = separator.value(sep);
             let fallback = null_text.flatten();
-            let start = payload.len();
+            let mut joined_row = output.begin_row();
             let mut emitted = false;
             let mut failed = false;
             let child_offsets = source.value_offsets();
@@ -231,7 +424,7 @@ pub(super) fn evaluate<'a>(
                                 item,
                                 &mut RowWork::new(&mut work, &cast_charge),
                                 |part, row| {
-                                    append_part(&mut payload, sep, part, &mut emitted, row.work)
+                                    append_part(&mut joined_row, sep, part, &mut emitted, row.work)
                                 },
                             );
                             match result {
@@ -301,55 +494,14 @@ pub(super) fn evaluate<'a>(
                     }
                 };
                 if let Some(part) = part {
-                    append_part(&mut payload, sep, part, &mut emitted, &mut work)?;
+                    append_part(&mut joined_row, sep, part, &mut emitted, &mut work)?;
                 }
             }
-            if failed {
-                payload.truncate(start);
-            }
-            valid.push(!failed);
-            offsets.push(checked_utf8_output_offset(payload.len())?);
+            joined_row.finish(!failed, &mut work)?;
+            output.row(!failed, &mut work)?;
         }
 
-        let output =
-            crate::scalar_output_resources::flat_utf8_output_peak(payload.len(), selection.len())?;
-        let values =
-            with_scalar_output_peak(output, Arc::clone(host), allocator, &mut work, |work| {
-                let mut bytes = Vec::new();
-                bytes
-                    .try_reserve_exact(payload.len())
-                    .map_err(|_| KernelFailure::ResourceExhausted)?;
-                for chunk in payload.chunks(32 * 1024) {
-                    work.step()?;
-                    bytes.extend_from_slice(chunk);
-                }
-                work.flush()?;
-                let mut result_offsets = Vec::new();
-                result_offsets
-                    .try_reserve_exact(offsets.len())
-                    .map_err(|_| KernelFailure::ResourceExhausted)?;
-                let mut nulls = NullBufferBuilder::new(valid.len());
-                result_offsets.push(0);
-                for (offset, valid) in offsets[1..].iter().zip(valid.iter()) {
-                    work.step()?;
-                    result_offsets.push(*offset);
-                    nulls.append(*valid);
-                }
-                let result = StringArray::try_new(
-                    OffsetBuffer::new(result_offsets.into()),
-                    Buffer::from(bytes),
-                    nulls.finish(),
-                )
-                .map_err(|error| {
-                    super::collection_arrow::arrow_failure(
-                        "array_join",
-                        super::collection_arrow::ArrowSite::Construct,
-                        error,
-                    )
-                })?;
-                Ok(Arc::new(result))
-            })?
-            .values;
+        let values = output.finish(selection.len(), host, allocator, &mut work)?;
         let error_bytes = std::alloc::Layout::array::<RowDataError>(row_errors.len())
             .map_err(|_| KernelFailure::ResourceExhausted)?
             .size();
@@ -365,7 +517,7 @@ pub(super) fn evaluate<'a>(
         }
         SelectedValues::try_new_observed(
             selection,
-            &DataType::Utf8,
+            target,
             values,
             errors.into_boxed_slice(),
             || work.step(),

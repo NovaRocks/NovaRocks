@@ -126,7 +126,7 @@ impl NativeMembershipProducerBinding {
                 "native runtime-filter binding_id={binding_id} requires a membership contract"
             )));
         };
-        if membership_schema.data_type() != &data_type
+        if membership_schema.key_data_type() != &data_type
             || membership_schema.null_semantics() != expected_null_semantics
         {
             return Err(producer_contract(format!(

@@ -247,7 +247,10 @@ impl JsonFunction {
                 Scalar => valid_scalar(argument),
                 ReadBinary { .. } => {
                     (argument.value_type().kind() == &ValueKind::Binary
-                        && argument.data_type() == &DataType::Binary)
+                        && matches!(
+                            argument.data_type(),
+                            DataType::Binary | DataType::BinaryView
+                        ))
                         || argument.data_type() == &DataType::Null
                 }
                 Format | SerializeBinary(_) => {
@@ -269,7 +272,7 @@ pub fn is_text(value: &FunctionValueType) -> bool {
     matches!(
         value.value_type().kind(),
         ValueKind::String | ValueKind::BoundedCharacter(_)
-    ) && value.data_type() == &DataType::Utf8
+    ) && matches!(value.data_type(), DataType::Utf8 | DataType::Utf8View)
 }
 
 pub fn is_json(value: &FunctionValueType) -> bool {
@@ -371,6 +374,14 @@ pub(crate) fn read_scalar_value_type<'a>(
             ) =>
         {
             Scalar::String(read!(StringArray))
+        }
+        DataType::Utf8View
+            if matches!(
+                value_type.kind(),
+                ValueKind::String | ValueKind::BoundedCharacter(_)
+            ) =>
+        {
+            Scalar::String(read!(StringViewArray))
         }
         DataType::Int8 => Scalar::TinyInt(read!(Int8Array)),
         DataType::Int16 => Scalar::SmallInt(read!(Int16Array)),

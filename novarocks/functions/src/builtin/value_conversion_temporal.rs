@@ -15,14 +15,21 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use arrow_array::{Array, ArrayRef, Date32Array, Int32Array, Int64Array, StringArray};
+use arrow_array::{
+    Array, ArrayRef, Date32Array, Int32Array, Int64Array, StringArray, StringViewArray,
+};
+use arrow_schema::DataType;
 use novarocks_type_contract::{FunctionValueType, SemanticParameterValue, TemporalType};
 use novarocks_value_arrays::decode::PreparedTemporalArray;
+use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
+use std::sync::Arc;
 
 use crate::builtin::temporal_output::TemporalOutputBuilder;
 use crate::builtin::value_conversion;
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
+use crate::opaque_memory::OpaqueRetainedCharge;
+use crate::selected_copy::{ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work};
 use crate::temporal_cast::{Facts, Input, Output, Pair, Type};
 use crate::temporal_value::{LiteralError, TemporalTextFormat, format};
 use crate::{EvaluatedArgument, KernelFailure, RowDataError, ScalarCallContract, Selection};
@@ -32,6 +39,7 @@ pub(super) struct PreparedTemporalCast {
     pair: Pair,
     facts: Facts,
     safe: bool,
+    text_view_result: bool,
     lossless: Option<LosslessTemporalWiden>,
 }
 
@@ -139,6 +147,7 @@ impl PreparedTemporalCast {
             pair,
             facts,
             safe,
+            text_view_result: contract.result_type().data_type() == &DataType::Utf8View,
             lossless,
         })
     }
@@ -150,12 +159,16 @@ impl PreparedTemporalCast {
         nullable: bool,
         errors: &mut Vec<RowDataError>,
         work: &mut EvaluationCheckpoints<'_>,
+        host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
     ) -> Result<ArrayRef, KernelFailure> {
         if let Some(lossless) = self.lossless {
             return lossless.evaluate(argument, selection, nullable, &[], work);
         }
         let source = Source::bind(self.pair.source, argument.array().as_ref(), nullable)?;
         work.flush()?;
+        if self.text_view_result {
+            return self.evaluate_text_view(source, argument, selection, host, work);
+        }
         let mut output = TemporalOutputBuilder::new(self.pair.target, selection.len())?;
         work.flush()?;
         for (ordinal, logical_row) in selection.iter().enumerate() {
@@ -172,15 +185,7 @@ impl PreparedTemporalCast {
                 work.flush()?;
             }
             if self.pair.target == Type::Text {
-                let Input::Temporal(value) = value else {
-                    return Err(invalid("text conversion has a foreign selected source"));
-                };
-                let ty = self
-                    .pair
-                    .source
-                    .temporal()
-                    .ok_or_else(|| invalid("text source has no temporal declaration"))?;
-                let text = format_cast_text(ty, value, work)?;
+                let text = self.render_text(value, work)?;
                 output.text(&text)?;
                 work.flush()?;
                 continue;
@@ -215,6 +220,62 @@ impl PreparedTemporalCast {
         let output = output.finish();
         work.flush()?;
         Ok(output)
+    }
+
+    fn render_text(
+        self,
+        source: Input<'_>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<String, KernelFailure> {
+        let Input::Temporal(value) = source else {
+            return Err(invalid("text conversion has a foreign selected source"));
+        };
+        let ty = self
+            .pair
+            .source
+            .temporal()
+            .ok_or_else(|| invalid("text source has no temporal declaration"))?;
+        format_cast_text(ty, value, work)
+    }
+
+    fn evaluate_text_view(
+        self,
+        source: Source<'_>,
+        argument: EvaluatedArgument<'_>,
+        selection: Selection<'_>,
+        host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        let charge = ByteViewOutputCharge::new(host)?;
+        let formatting = host
+            .map(|host| {
+                OpaqueRetainedCharge::try_new(Arc::clone(host))?
+                    .reserve_operation(TEMPORAL_CAST_TEXT_SCRATCH)
+            })
+            .transpose()?;
+        let mut output = ValueBuilder::new(ByteLayout::Utf8View);
+        let mut growth = |layout| charge.grow(layout);
+        for (ordinal, logical_row) in selection.iter().enumerate() {
+            work.step()?;
+            let row = argument.value_row(ordinal, logical_row);
+            if let Some(value) = source.value(row)? {
+                let text = self.render_text(value, work)?;
+                output
+                    .append_str(&text, &mut growth, &mut |units| {
+                        observe_byte_view_work(work, units)
+                    })
+                    .map_err(byte_view_write_failure)?;
+                work.flush()?;
+            } else {
+                output
+                    .append_null(&mut growth, &mut |units| {
+                        observe_byte_view_work(work, units)
+                    })
+                    .map_err(byte_view_write_failure)?;
+            }
+        }
+        drop(formatting);
+        charge.finish(output, work)
     }
 }
 
@@ -269,6 +330,7 @@ enum Source<'a> {
     Integer(&'a Int32Array),
     Bigint(&'a Int64Array),
     Text(&'a StringArray),
+    TextView(&'a StringViewArray),
     Temporal(PreparedTemporalArray<'a>),
 }
 
@@ -279,7 +341,13 @@ impl<'a> Source<'a> {
             Type::Date => Self::Date(array.as_any().downcast_ref().ok_or_else(wrong_type)?),
             Type::Integer => Self::Integer(array.as_any().downcast_ref().ok_or_else(wrong_type)?),
             Type::Bigint => Self::Bigint(array.as_any().downcast_ref().ok_or_else(wrong_type)?),
-            Type::Text => Self::Text(array.as_any().downcast_ref().ok_or_else(wrong_type)?),
+            Type::Text => match array.data_type() {
+                DataType::Utf8 => Self::Text(array.as_any().downcast_ref().ok_or_else(wrong_type)?),
+                DataType::Utf8View => {
+                    Self::TextView(array.as_any().downcast_ref().ok_or_else(wrong_type)?)
+                }
+                _ => return Err(wrong_type()),
+            },
             Type::Temporal(_) | Type::LegacyTimestamp => Self::Temporal(
                 PreparedTemporalArray::bind(ty.temporal().ok_or_else(wrong_type)?, array, nullable)
                     .map_err(|_| wrong_type())?,
@@ -295,6 +363,7 @@ impl<'a> Source<'a> {
             }
             Self::Bigint(array) => (!array.is_null(row)).then(|| Input::Integral(array.value(row))),
             Self::Text(array) => (!array.is_null(row)).then(|| Input::Text(array.value(row))),
+            Self::TextView(array) => (!array.is_null(row)).then(|| Input::Text(array.value(row))),
             Self::Temporal(array) => array
                 .value(row)
                 .map_err(|_| invalid("temporal cast encountered an invalid frozen carrier"))?

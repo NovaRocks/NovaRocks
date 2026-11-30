@@ -257,20 +257,28 @@ impl PreparedScalarKernel for PreparedStringReplace {
     }
 
     fn instance_retained_upper_bound(&self) -> usize {
-        // The immutable discriminator is the instance's only owned state.
         // This representational bound is not a formal Account/grant receipt.
         std::mem::size_of::<StringReplaceInstance>()
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        self.create_instance_with_allocator(None)
+    }
+
+    fn create_instance_with_allocator(
+        &self,
+        allocator: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
         Ok(Box::new(StringReplaceInstance {
             operation: self.operation,
+            allocator,
         }))
     }
 }
 
 struct StringReplaceInstance {
     operation: StringReplaceOp,
+    allocator: Option<Arc<dyn crate::AggregateStateAllocator>>,
 }
 impl ScalarKernelInstance for StringReplaceInstance {
     fn evaluate<'a>(
@@ -278,7 +286,12 @@ impl ScalarKernelInstance for StringReplaceInstance {
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        super::string_replace::evaluate_string_replace(self.operation, input, control)
+        super::string_replace::evaluate_string_replace(
+            self.operation,
+            input,
+            control,
+            self.allocator.as_ref(),
+        )
     }
 
     fn retained_bytes(&self) -> usize {

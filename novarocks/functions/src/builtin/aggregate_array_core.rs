@@ -732,6 +732,22 @@ fn build_scalar_array(
             }
             Ok(Arc::new(StringArray::from(out)) as ArrayRef)
         }
+        DataType::Utf8View => {
+            let values = values
+                .into_iter()
+                .map(|value| {
+                    work.step()?;
+                    match value {
+                        Some(ArrayAggValue::Utf8(value)) => Ok(Some(AggScalarValue::Utf8(value))),
+                        None => Ok(None),
+                        _ => Err(failure::contract(
+                            "scalar output type mismatch for Utf8View",
+                        )),
+                    }
+                })
+                .collect::<Result<_, _>>()?;
+            crate::aggregate_scalar::build_scalar_array(output_type, values, work)
+        }
         DataType::LargeBinary => {
             let values = values
                 .into_iter()

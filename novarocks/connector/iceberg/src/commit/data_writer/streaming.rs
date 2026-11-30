@@ -19,11 +19,11 @@
 
 //! One driver's real partition writers, retained across input pages and close waits.
 use super::{
-    IcebergDataFileWriterBuilder, StagedDataFile, StagedPathJournal, StagedWriteContext,
-    StagedWriteProgress, retag_data_file_partition_spec_id, row_group_write_batch_rows,
+    IcebergDataFileWriterBuilder, PartitionRows, StagedDataFile, StagedPathJournal,
+    StagedWriteContext, StagedWriteProgress, retag_data_file_partition_spec_id,
+    row_group_write_batch_rows,
 };
 use crate::iceberg::{
-    arrow::RecordBatchPartitionSplitter,
     spec::{DataFile, PartitionKey, Struct},
     writer::{CurrentFileStatus, IcebergWriter, IcebergWriterBuilder},
 };
@@ -132,7 +132,7 @@ impl FailureProjection for TooManyOpenPartitions {
 pub(crate) struct StreamingStagedDataFileWriter {
     context: StagedWriteContext,
     builder: IcebergDataFileWriterBuilder,
-    splitter: Option<RecordBatchPartitionSplitter>,
+    splitter: Option<PartitionRows>,
     writers: HashMap<Partition, PartitionWriter>,
     completed: Vec<StagedDataFile>,
     journal: StagedPathJournal,
@@ -150,11 +150,8 @@ impl StreamingStagedDataFileWriter {
             None
         } else {
             Some(
-                RecordBatchPartitionSplitter::try_new_with_computed_values(
-                    context.schema().clone(),
-                    context.partition_spec().clone(),
-                )
-                .context("build streaming Iceberg partition splitter")?,
+                PartitionRows::new(context.schema().clone(), context.partition_spec().clone())
+                    .context("build streaming Iceberg partition splitter")?,
             )
         };
         let write_batch_rows =

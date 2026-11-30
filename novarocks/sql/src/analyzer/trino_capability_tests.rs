@@ -211,7 +211,7 @@ fn parsed_trino_queries_reach_their_declared_analyzer_capability_gate() {
             }
             "json_serialize" => assert_single_analyzed_type(
                 &source.replacen('?', "CAST(NULL AS VARCHAR)", 1),
-                FunctionValueType::new(DataType::Utf8, true),
+                FunctionValueType::new(DataType::Utf8View, true),
             ),
             "interval_value_expression" => {
                 let typed = source.replacen('?', "DATE '2000-01-02'", 1).replacen(

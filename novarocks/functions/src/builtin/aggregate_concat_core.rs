@@ -20,7 +20,11 @@ use crate::aggregate_scalar::{
     tracked_scalar_from_array, tracked_scalar_heap_capacity,
 };
 use allocator_api2::vec::Vec as ScalarVec;
-use arrow_array::{ArrayRef, builder::StringBuilder};
+use arrow_array::{
+    ArrayRef,
+    builder::{StringBuilder, StringViewBuilder},
+};
+use arrow_schema::DataType;
 use std::{cmp::Ordering, sync::Arc};
 
 #[path = "listagg_emission.rs"]
@@ -194,9 +198,22 @@ pub(super) fn build_listagg_array<
     distinct: bool,
     ascending: &[bool],
     nulls_first: &[bool],
+    layout: &DataType,
     work: &mut ScalarWork<'_, '_>,
 ) -> Result<ArrayRef, crate::KernelFailure> {
-    let mut builder = StringBuilder::new();
+    enum Output {
+        Offsets(StringBuilder),
+        Views(StringViewBuilder),
+    }
+    let mut builder = match layout {
+        DataType::Utf8 => Output::Offsets(StringBuilder::new()),
+        DataType::Utf8View => Output::Views(StringViewBuilder::new()),
+        _ => {
+            return Err(crate::kernel_control::internal(
+                "LISTAGG has a foreign output layout",
+            ));
+        }
+    };
     for state in states {
         work.step()?;
         let indices = sort_indices(state, ascending, nulls_first, work)?;
@@ -206,11 +223,20 @@ pub(super) fn build_listagg_array<
                 crate::kernel_control::internal("LISTAGG emission did not preserve UTF-8")
             })?;
             work.flush()?;
-            builder.append_value(value);
+            match &mut builder {
+                Output::Offsets(builder) => builder.append_value(value),
+                Output::Views(builder) => builder.append_value(value),
+            }
             work.flush()?;
         } else {
-            builder.append_null();
+            match &mut builder {
+                Output::Offsets(builder) => builder.append_null(),
+                Output::Views(builder) => builder.append_null(),
+            }
         }
     }
-    Ok(Arc::new(builder.finish()))
+    Ok(match builder {
+        Output::Offsets(mut builder) => Arc::new(builder.finish()),
+        Output::Views(mut builder) => Arc::new(builder.finish()),
+    })
 }

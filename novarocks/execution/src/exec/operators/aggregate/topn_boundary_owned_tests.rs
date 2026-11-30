@@ -784,3 +784,59 @@ fn owned_topn_admits_zoned_keys_and_encodes_the_exact_instant_bound() {
     drop(state);
     assert_eq!(tracker.current(), 0);
 }
+
+#[test]
+fn owned_page_topn_reads_view_and_admitted_dictionary_as_text() {
+    use crate::exec::hash_table::key_index::{KeyReadRow, KeyReadValues};
+    use crate::runtime_filter::contribution::{RuntimeOrderNullOrder, RuntimeOrderSortDirection};
+    use arrow::array::{DictionaryArray, StringArray, StringViewArray};
+    use arrow::datatypes::Int32Type;
+    use novarocks_type_contract::FunctionValueType;
+
+    let ty = FunctionValueType::new(DataType::Utf8View, true);
+    let contract = RuntimeOrderContract::from_frozen(
+        [RuntimeOrderKey::with_value_type(
+            ty.clone(),
+            RuntimeOrderSortDirection::Ascending,
+            RuntimeOrderNullOrder::Last,
+        )],
+        [2; 32],
+        [3; 32],
+    );
+    let dictionary: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![Some(1), Some(0), None, Some(1)]),
+            Arc::new(StringArray::from(vec![None, Some("Brighton Marina")])),
+        )
+        .unwrap(),
+    );
+    let view: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("Brighton Marina"),
+        None,
+        None,
+        Some("Brighton Marina"),
+    ]));
+    let rows = [0, 1, 2, 3].map(|row| KeyReadRow { ordinal: row, row });
+    for array in [&dictionary, &view] {
+        let page = KeyReadValues::Fixed {
+            array,
+            binding: &ty,
+        };
+        let mut keys = Vec::new();
+        visit_key_read_page(&contract, &page, &rows, &Pass, &mut |row, value| {
+            assert_eq!(row, keys.len());
+            keys.push(value);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            keys,
+            [
+                Some(OrderedScalarRef::Utf8("Brighton Marina")),
+                None,
+                None,
+                Some(OrderedScalarRef::Utf8("Brighton Marina"))
+            ]
+        );
+    }
+}

@@ -664,9 +664,13 @@ impl<'a> TextTyping<'a> {
             },
             ast::LiteralKind::Interval(value) => LiteralSyntax::Interval(value),
         };
-        let NodeTyping::Literal(emission) =
-            type_node(&self.context, NodeShape::Literal(syntax), &[], work)
-                .map_err(|cause| typing_error(cause, literal.span))?
+        let NodeTyping::Literal(emission) = type_node(
+            &self.context,
+            NodeShape::OrdinaryExecutionLiteral(syntax),
+            &[],
+            work,
+        )
+        .map_err(|cause| typing_error(cause, literal.span))?
         else {
             unreachable!("literal typing returned an incompatible node");
         };

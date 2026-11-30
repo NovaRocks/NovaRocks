@@ -249,11 +249,26 @@ impl PreparedScalarKernel for PreparedStringUrlEncode {
     }
 
     fn instance_retained_upper_bound(&self) -> usize {
-        std::mem::size_of::<StringUrlEncodeInstance>()
+        if self.contract.result_type().data_type() == &arrow_schema::DataType::Utf8View {
+            std::mem::size_of::<StringUrlEncodeViewInstance>()
+        } else {
+            std::mem::size_of::<StringUrlEncodeInstance>()
+        }
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        Ok(Box::new(StringUrlEncodeInstance))
+        self.create_instance_with_allocator(None)
+    }
+
+    fn create_instance_with_allocator(
+        &self,
+        host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        if self.contract.result_type().data_type() == &arrow_schema::DataType::Utf8View {
+            Ok(Box::new(StringUrlEncodeViewInstance { host }))
+        } else {
+            Ok(Box::new(StringUrlEncodeInstance))
+        }
     }
 }
 
@@ -264,7 +279,24 @@ impl ScalarKernelInstance for StringUrlEncodeInstance {
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        super::string_url_encode::evaluate_trino_url_encode(input, control)
+        super::string_url_encode::evaluate_trino_url_encode(input, None, control)
+    }
+
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+    }
+}
+
+struct StringUrlEncodeViewInstance {
+    host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+}
+impl ScalarKernelInstance for StringUrlEncodeViewInstance {
+    fn evaluate<'a>(
+        &mut self,
+        input: ScalarCallInput<'_, 'a>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<SelectedValues<'a>, KernelFailure> {
+        super::string_url_encode::evaluate_trino_url_encode(input, self.host.as_ref(), control)
     }
 
     fn retained_bytes(&self) -> usize {

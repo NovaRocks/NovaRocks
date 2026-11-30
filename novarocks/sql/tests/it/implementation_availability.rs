@@ -538,7 +538,7 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
 
     let fields = [
         Field::new("k", DataType::Int64, false),
-        Field::new("v", DataType::Utf8, true),
+        Field::new("v", DataType::Utf8View, true),
         Field::new("b", DataType::Boolean, true),
         Field::new("x", DataType::Float64, true),
     ];
@@ -657,14 +657,13 @@ fn mixed_window_freezes_one_node_with_independent_function_order_roots() {
     assert_ne!(*value, key.expr);
     let state = array.aggregate_binding.as_ref().unwrap();
     assert_eq!(state.phase, AggregatePhase::Single);
-    let source = state
-        .merge_state
-        .as_ref()
-        .unwrap()
-        .state_interpretation
-        .as_ref()
-        .unwrap();
-    assert_eq!(source.order_keys.len(), 1);
-    assert!(!source.order_keys[0].ascending);
-    assert!(source.order_keys[0].nulls_first);
+    assert!(state.merge_state.is_none());
+    assert_eq!(
+        key.direction,
+        novarocks_physical_plan::SortDirection::Descending
+    );
+    assert_eq!(
+        key.null_ordering,
+        novarocks_physical_plan::NullOrdering::First
+    );
 }

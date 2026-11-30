@@ -3596,6 +3596,7 @@ dependencies = [
  "novarocks-type-contract",
  "novarocks-types",
  "novarocks-user-error",
+ "novarocks-value-arrays",
  "novarocks-workload-control",
  "once_cell",
  "parquet",
@@ -4344,7 +4345,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arrow-array",
- "arrow-ipc",
  "arrow-schema",
  "base64 0.22.1",
  "bytes",

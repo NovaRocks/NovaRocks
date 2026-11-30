@@ -2315,7 +2315,7 @@ fn aggregate_visible_type_witness(data_type: &DataType) -> Result<ast::Expr, Str
         DataType::Int64 => build::simple_type("BIGINT"),
         DataType::Float32 => build::simple_type("FLOAT"),
         DataType::Float64 => build::simple_type("DOUBLE"),
-        DataType::Utf8 | DataType::LargeUtf8 => build::simple_type("STRING"),
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => build::simple_type("STRING"),
         DataType::Date32 => build::simple_type("DATE"),
         DataType::Timestamp(_, _) => build::simple_type("DATETIME"),
         DataType::Decimal128(precision, scale) if *scale >= 0 => build::type_name(
@@ -3396,6 +3396,73 @@ mod tests {
         assert_function(prepared.query(), "mv_group_row_id");
         assert_function(prepared.query(), "sum_state_visible");
         projection_expression(prepared.query(), "__agg_state_total");
+    }
+
+    #[test]
+    fn aggregate_first_refresh_keeps_text_and_numeric_visible_type_witnesses() {
+        use ast::SyntaxEq;
+
+        let query = parse_query(
+            "SELECT k, min(s) AS mn, max(s) AS mx, min(v) AS low FROM ice.db.fact GROUP BY k",
+        );
+        let calls = SqlAggregateCalls::extract(&query).unwrap();
+        let prepare = |text_type| {
+            let schema = Schema::new(vec![
+                Field::new("k", DataType::Int32, true),
+                Field::new("mn", text_type, true),
+                Field::new("mx", DataType::Utf8View, true),
+                Field::new("low", DataType::Int64, true),
+            ]);
+            prepare_aggregate_first_refresh_write_sql_with_target_schema_and_input_types(
+                &query,
+                &calls,
+                &pin(),
+                Some("ice"),
+                "db",
+                Some(&schema),
+                None,
+            )
+        };
+        let expected = [
+            (
+                "mn",
+                "min_state_visible(\"state\".\"__agg_state_mn\", CAST(NULL AS STRING))",
+            ),
+            (
+                "mx",
+                "max_state_visible(\"state\".\"__agg_state_mx\", CAST(NULL AS STRING))",
+            ),
+            (
+                "low",
+                "min_state_visible(\"state\".\"__agg_state_low\", CAST(NULL AS BIGINT))",
+            ),
+        ]
+        .map(|(name, sql)| {
+            (
+                name,
+                novarocks_parser::parser::parse_expression(sql).unwrap(),
+            )
+        });
+        for data_type in [DataType::Utf8View, DataType::Utf8, DataType::LargeUtf8] {
+            let prepared = prepare(data_type).unwrap();
+            assert_eq!(snapshot_literals(prepared.query()), vec!["42"]);
+            for (name, expression) in &expected {
+                assert!(projection_expression(prepared.query(), name).syntax_eq(expression));
+            }
+        }
+        for data_type in [
+            DataType::Binary,
+            DataType::LargeBinary,
+            DataType::BinaryView,
+        ] {
+            let error = prepare(data_type.clone())
+                .err()
+                .expect("binary target is unsupported");
+            assert_eq!(
+                error,
+                format!("unsupported MV aggregate visible target type {data_type:?}")
+            );
+        }
     }
 
     #[test]

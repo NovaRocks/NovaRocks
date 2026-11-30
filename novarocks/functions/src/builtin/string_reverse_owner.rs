@@ -267,14 +267,23 @@ impl PreparedScalarKernel for PreparedStringReverse {
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        self.create_instance_with_allocator(None)
+    }
+
+    fn create_instance_with_allocator(
+        &self,
+        allocator: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
         Ok(Box::new(StringReverseInstance {
             operation: self.operation,
+            allocator,
         }))
     }
 }
 
 struct StringReverseInstance {
     operation: StringReverseOp,
+    allocator: Option<Arc<dyn crate::AggregateStateAllocator>>,
 }
 impl ScalarKernelInstance for StringReverseInstance {
     fn evaluate<'a>(
@@ -282,7 +291,12 @@ impl ScalarKernelInstance for StringReverseInstance {
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        super::string_reverse::evaluate_string_reverse(self.operation, input, control)
+        super::string_reverse::evaluate_string_reverse(
+            self.operation,
+            input,
+            control,
+            self.allocator.as_ref(),
+        )
     }
 
     fn retained_bytes(&self) -> usize {

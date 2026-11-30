@@ -19,19 +19,24 @@
 //! Requested-layout representability is checked before output allocation.
 //! Arrow construction and allocator internals are opaque, not a host grant.
 
+use crate::selected_copy::ByteViewOutputCharge;
 use crate::{
     EvaluatedArgument, FunctionArgumentType, KernelEvaluationControl, KernelFailure,
     ScalarCallInput, SelectedValues,
     kernel_control::{check_i32_output_extent, internal, invalid, reserve_local_output},
     kernel_input::EvaluationCheckpoints,
 };
-use arrow_array::{Array, ArrayRef, BinaryArray, StringArray};
+use arrow_array::{Array, ArrayRef, BinaryArray, BinaryViewArray, StringArray, StringViewArray};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
 use novarocks_type_contract::{
     CharacterKind, FunctionIntrinsicRowError, ValueKind, ValueLogicalType,
 };
+use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::{alloc::Layout, sync::Arc};
+
+use super::string_case::{observe_view_work, view_write_failure};
+use super::string_measure::SelectedStrings;
 
 use super::string_concat_core::{ConcatLength, concat_length_observed, emit_concat_observed};
 
@@ -60,6 +65,10 @@ fn value_bytes<'a>(argument: EvaluatedArgument<'a>, row: usize) -> Result<&'a [u
     let array = argument.array().as_any();
     if let Some(array) = array.downcast_ref::<StringArray>() {
         Ok(array.value(row).as_bytes())
+    } else if let Some(array) = array.downcast_ref::<StringViewArray>() {
+        Ok(array.value(row).as_bytes())
+    } else if let Some(array) = array.downcast_ref::<BinaryViewArray>() {
+        Ok(array.value(row))
     } else if let Some(array) = array.downcast_ref::<BinaryArray>() {
         Ok(array.value(row))
     } else {
@@ -168,6 +177,7 @@ fn left_char_width(input: ScalarCallInput<'_, '_>) -> Result<Option<usize>, Kern
 
 pub(super) fn evaluate_string_concat<'a>(
     input: ScalarCallInput<'_, 'a>,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
     control: &dyn KernelEvaluationControl,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     control.checkpoint(0)?;
@@ -181,7 +191,10 @@ pub(super) fn evaluate_string_concat<'a>(
         if input.arguments().len() < min_arity
             || selected.argument_types.len() != input.arguments().len()
             || target.logical_type() != ValueLogicalType::Physical
-            || !matches!(target.data_type(), DataType::Utf8 | DataType::Binary)
+            || !matches!(
+                target.data_type(),
+                DataType::Utf8 | DataType::Utf8View | DataType::Binary | DataType::BinaryView
+            )
             || (!target.nullable() && left_char_width.is_none())
         {
             return Err(invalid(
@@ -207,6 +220,12 @@ pub(super) fn evaluate_string_concat<'a>(
             work.step()?;
         }
         let selection = input.selection();
+        if matches!(
+            target.data_type(),
+            DataType::Utf8View | DataType::BinaryView
+        ) {
+            return concat_view(input, left_char_width, trino, host, &mut work);
+        }
         output_capacity(selection.len(), 0)?;
         let mut output_bytes = 0usize;
         for (ordinal, batch_row) in selection.iter().enumerate() {
@@ -306,3 +325,63 @@ pub(super) fn evaluate_string_concat<'a>(
 #[cfg(test)]
 #[path = "string_concat_tests.rs"]
 mod tests;
+
+fn concat_view<'a>(
+    input: ScalarCallInput<'_, 'a>,
+    left_char_width: Option<usize>,
+    trino: bool,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<SelectedValues<'a>, KernelFailure> {
+    let target = input.contract().result_type().data_type();
+    let layout = ByteLayout::from_data_type(target)
+        .ok_or_else(|| internal("concat view lacks its checked output layout"))?;
+    let mut output = ValueBuilder::new(layout);
+    let charge = ByteViewOutputCharge::new(host)?;
+    let mut grow = |layout| charge.grow(layout);
+    let mut errors = Vec::new();
+    let selection = input.selection();
+    for (ordinal, batch) in selection.iter().enumerate() {
+        let (length, padding) = row_length(&input, ordinal, batch, left_char_width, work)?;
+        if !matches!(length, ConcatLength::Value(_)) {
+            if trino && let Some(error) = length.data_error(ordinal) {
+                errors
+                    .try_reserve(1)
+                    .map_err(|_| KernelFailure::ResourceExhausted)?;
+                errors.push(error);
+            }
+            output
+                .append_null(&mut grow, &mut |units| observe_view_work(work, units))
+                .map_err(view_write_failure)?;
+            continue;
+        }
+        let mut row = output.begin_row();
+        for (position, &argument) in input.arguments().iter().enumerate() {
+            work.step()?;
+            let at = argument.value_row(ordinal, batch);
+            let padding = if position == 0 { padding } else { 0 };
+            if padding == 0 {
+                row.write_array_value(argument.array().as_ref(), at, &mut grow, &mut |units| {
+                    observe_view_work(work, units)
+                })
+                .map_err(view_write_failure)?;
+            } else {
+                let strings = SelectedStrings::bind(argument.array())?;
+                row.write_str(strings.value(at), &mut grow, &mut |units| {
+                    observe_view_work(work, units)
+                })
+                .map_err(view_write_failure)?;
+                for _ in 0..padding {
+                    row.write_str(" ", &mut grow, &mut |units| observe_view_work(work, units))
+                        .map_err(view_write_failure)?;
+                }
+            }
+        }
+        row.commit(&mut grow, &mut |units| observe_view_work(work, units))
+            .map_err(view_write_failure)?;
+    }
+    let values = charge.finish(output, work)?;
+    SelectedValues::try_new_observed(selection, target, values, errors.into_boxed_slice(), || {
+        work.step()
+    })
+}

@@ -280,6 +280,19 @@ pub(crate) fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
                 .value(row);
             TrackedAggScalarValue::Utf8(scalar_bytes(allocator.clone(), value.as_bytes(), work)?)
         }
+        DataType::Utf8View => {
+            let value = array
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .ok_or_else(|| {
+                    source_failure::contract(
+                        ContractKind::Downcast,
+                        "failed to downcast to StringViewArray",
+                    )
+                })?
+                .value(row);
+            TrackedAggScalarValue::Utf8(scalar_bytes(allocator.clone(), value.as_bytes(), work)?)
+        }
         DataType::Binary => {
             let value = array
                 .as_any()
@@ -288,6 +301,19 @@ pub(crate) fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
                     source_failure::contract(
                         ContractKind::Downcast,
                         "failed to downcast to BinaryArray",
+                    )
+                })?
+                .value(row);
+            TrackedAggScalarValue::Binary(scalar_bytes(allocator.clone(), value, work)?)
+        }
+        DataType::BinaryView => {
+            let value = array
+                .as_any()
+                .downcast_ref::<BinaryViewArray>()
+                .ok_or_else(|| {
+                    source_failure::contract(
+                        ContractKind::Downcast,
+                        "failed to downcast to BinaryViewArray",
                     )
                 })?
                 .value(row);
@@ -836,6 +862,54 @@ fn build_scalar_array_impl(
                 }
             }
             Ok(Arc::new(builder.finish()))
+        }
+        DataType::Utf8View | DataType::BinaryView => {
+            use novarocks_value_arrays::{
+                ByteLayout, ValueFailure,
+                build::{ValueBuilder, WriteFailure},
+            };
+            let layout = ByteLayout::from_data_type(output_type).expect("exact view carrier");
+            let mut output = ValueBuilder::new(layout);
+            for value in values {
+                work.step()?;
+                // The caller's aggregate emission scope covers this original output allocation.
+                let mut grow = |_| Ok::<(), KernelFailure>(());
+                let mut check = |units| {
+                    if units == 0 {
+                        work.flush()?;
+                    }
+                    for _ in 0..units {
+                        work.step()?;
+                    }
+                    Ok(())
+                };
+                match value {
+                    None => output.append_null(&mut grow, &mut check),
+                    Some(AggScalarValue::Utf8(value)) if layout.is_utf8() => {
+                        output.append_str(&value, &mut grow, &mut check)
+                    }
+                    Some(AggScalarValue::Binary(value)) if !layout.is_utf8() => {
+                        output.append_bytes(&value, &mut grow, &mut check)
+                    }
+                    _ => {
+                        return Err(source_failure::contract(
+                            ContractKind::ValueType,
+                            "scalar output differs from its exact byte view type",
+                        ));
+                    }
+                }
+                .map_err(|error| match error {
+                    WriteFailure::Full => KernelFailure::ResourceExhausted,
+                    WriteFailure::Failure(ValueFailure::Caller(cause)) => cause,
+                    WriteFailure::Failure(ValueFailure::Value(cause)) => {
+                        KernelFailure::from_domain(cause)
+                    }
+                })?;
+            }
+            work.flush()?;
+            let values = output.finish().map_err(KernelFailure::from_domain)?.array;
+            work.flush()?;
+            Ok(values)
         }
         DataType::LargeBinary => {
             let mut builder = LargeBinaryBuilder::new();
@@ -1648,6 +1722,28 @@ pub fn scalar_from_array_with_failure<F: ScalarReadFailureSink>(
                 Ok(Some(AggScalarValue::Utf8(value)))
             }
         }
+        DataType::Utf8View => {
+            let arr = array
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .ok_or_else(|| {
+                    sink.read_contract(ScalarReadFailure::Static(
+                        "failed to downcast to StringViewArray",
+                    ))
+                })?;
+            if arr.is_null(row) {
+                Ok(None)
+            } else {
+                for _ in arr.value(row).as_bytes() {
+                    sink.observe(ScalarReadObservation::Step)?;
+                }
+                sink.observe(ScalarReadObservation::OpaqueBoundary)?;
+                sink.reserve_scalar_copy(arr.value(row).len(), 1, 1)?;
+                let value = arr.value(row).to_string();
+                sink.observe(ScalarReadObservation::OpaqueBoundary)?;
+                Ok(Some(AggScalarValue::Utf8(value)))
+            }
+        }
         DataType::Binary => {
             let arr = array
                 .as_any()
@@ -1655,6 +1751,28 @@ pub fn scalar_from_array_with_failure<F: ScalarReadFailureSink>(
                 .ok_or_else(|| {
                     sink.read_contract(ScalarReadFailure::Static(
                         "failed to downcast to BinaryArray",
+                    ))
+                })?;
+            if arr.is_null(row) {
+                Ok(None)
+            } else {
+                for _ in arr.value(row) {
+                    sink.observe(ScalarReadObservation::Step)?;
+                }
+                sink.observe(ScalarReadObservation::OpaqueBoundary)?;
+                sink.reserve_scalar_copy(arr.value(row).len(), 1, 1)?;
+                let value = arr.value(row).to_vec();
+                sink.observe(ScalarReadObservation::OpaqueBoundary)?;
+                Ok(Some(AggScalarValue::Binary(value)))
+            }
+        }
+        DataType::BinaryView => {
+            let arr = array
+                .as_any()
+                .downcast_ref::<BinaryViewArray>()
+                .ok_or_else(|| {
+                    sink.read_contract(ScalarReadFailure::Static(
+                        "failed to downcast to BinaryViewArray",
                     ))
                 })?;
             if arr.is_null(row) {

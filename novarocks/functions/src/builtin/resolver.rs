@@ -610,9 +610,14 @@ fn value_signature_decision_with_creation<'a, H>(
         BindMode::Strict
     };
     let mut bindings = Bindings::default();
+    if let Some(expected) = arguments.expected() {
+        work.step()?;
+        bindings.observe_ordinary_view(expected);
+    }
     for (index, actual) in arguments.iter().enumerate() {
         work.step()?;
         work.flush()?;
+        bindings.observe_ordinary_view(actual);
         let spec = signature_spec_at(signature, index);
         if allow_coercion
             && index == 1
@@ -645,6 +650,7 @@ fn value_signature_decision_with_creation<'a, H>(
             return Ok(None);
         }
     }
+    bindings.default_ordinary_views();
     with_resolution_creation(borrow_creator(&mut creation), work, |creation| {
         creation.array::<FunctionValueType>(arguments.len())
     })?;
@@ -1016,15 +1022,20 @@ mod tests {
                 character(kind, 36, true),
             ),
         ];
+        let unknown_text = FunctionValueType::try_from_value(
+            character(kind, 0, true).value_type().clone(),
+            ValueLayout::try_new(&DataType::Utf8View, ValueTypeStorageLifetime::pure()).unwrap(),
+        )
+        .unwrap();
         for (input, expected, wrong_width) in candidates.into_iter().chain([(
             FunctionValueType::new(DataType::Null, true),
-            character(kind, 0, true),
-            FunctionValueType::new(DataType::Utf8, true),
+            unknown_text.clone(),
+            FunctionValueType::new(DataType::Utf8View, true),
         )]) {
             value_resolution_scope(crate::binding_test_control(), |work| {
                 let unknown = input.data_type() == &DataType::Null;
                 let argument = if unknown {
-                    character(kind, 0, true)
+                    unknown_text.clone()
                 } else {
                     input.clone()
                 };

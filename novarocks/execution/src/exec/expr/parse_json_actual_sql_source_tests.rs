@@ -50,7 +50,7 @@ fn check() {
                 storage.clone(),
             )
             .unwrap();
-            let layout = ValueLayout::try_new(&DataType::Utf8, storage).unwrap();
+            let layout = ValueLayout::try_new(&DataType::Utf8View, storage).unwrap();
             assert_eq!(
                 value_type,
                 &FunctionValueType::try_from_value(literal, layout).unwrap()

@@ -25,7 +25,7 @@ use std::{
 use arrow_schema::{DataType, Field, Fields, UnionFields};
 
 use crate::{
-    ArrowTypeDepth, ArrowTypeProfile,
+    ArrowTypeDepth, ArrowTypeProfile, ValueTypeRef,
     value_type::{ExecutionValueTypeError, ValueTypeStorageLifetime},
 };
 
@@ -83,8 +83,30 @@ impl ValueLayout {
     ) -> Result<Self, crate::ValueConstructionFailure<E>> {
         preflight(data_type, ArrowTypeDepth::ROOT, &mut 0)?;
         let mut construction = crate::value_construction::ValueConstruction::new(observer);
+        Self::build(data_type, None, storage, &mut construction)
+    }
+
+    // Design: ADR-0284 (docs/adr/ADR-0284-freeze-ordinary-byte-values-as-views.md)
+    pub(crate) fn ordinary_execution_layout<E>(
+        &self,
+        value: &ValueTypeRef,
+        storage: ValueTypeStorageLifetime,
+        observer: Option<&mut dyn FnMut(crate::ValueConstructionRequest) -> Result<(), E>>,
+    ) -> Result<Self, crate::ValueConstructionFailure<E>> {
+        let mut construction = crate::value_construction::ValueConstruction::new(observer);
+        let storage =
+            storage.retaining_with_construction(&self.0.arrow_backing, construction.observer())?;
+        Self::build(self.data_type(), Some(value), storage, &mut construction)
+    }
+
+    fn build<E>(
+        data_type: &DataType,
+        ordinary: Option<&ValueTypeRef>,
+        storage: ValueTypeStorageLifetime,
+        construction: &mut crate::value_construction::ValueConstruction<'_, E>,
+    ) -> Result<Self, crate::ValueConstructionFailure<E>> {
         let mut comparison_work = 0;
-        let data_type = normalize(data_type, &mut comparison_work, &mut construction)?;
+        let data_type = normalize(data_type, ordinary, &mut comparison_work, construction)?;
         construction.exact(Self::storage_allocation_layout)?;
         Ok(Self(Arc::new(LayoutStorage {
             data_type,
@@ -653,46 +675,52 @@ fn preflight_observed<E: From<ExecutionValueTypeError>>(
 
 fn normalize<E>(
     data_type: &DataType,
+    ordinary: Option<&ValueTypeRef>,
     comparison_work: &mut usize,
     construction: &mut crate::value_construction::ValueConstruction<'_, E>,
 ) -> Result<DataType, crate::ValueConstructionFailure<E>> {
     if let DataType::Dictionary(_, values) = data_type {
-        return normalize(values, comparison_work, construction);
+        return normalize(values, ordinary, comparison_work, construction);
     }
     if let DataType::RunEndEncoded(_, values) = data_type {
-        return normalize(values.data_type(), comparison_work, construction);
+        return normalize(values.data_type(), ordinary, comparison_work, construction);
     }
     *comparison_work = crate::schema::comparison_work_add(
         *comparison_work,
         crate::schema::type_comparison_node_work(data_type)?,
     )?;
+    let child = |index| ordinary.and_then(|value| value.child_type_at(index));
     Ok(match data_type {
         DataType::List(item) => DataType::List(normalize_field(
             item,
             "item",
+            child(0),
             comparison_work,
             construction,
         )?),
         DataType::LargeList(item) => DataType::LargeList(normalize_field(
             item,
             "item",
+            child(0),
             comparison_work,
             construction,
         )?),
         DataType::ListView(item) => DataType::ListView(normalize_field(
             item,
             "item",
+            None,
             comparison_work,
             construction,
         )?),
         DataType::LargeListView(item) => DataType::LargeListView(normalize_field(
             item,
             "item",
+            None,
             comparison_work,
             construction,
         )?),
         DataType::FixedSizeList(item, length) => DataType::FixedSizeList(
-            normalize_field(item, "item", comparison_work, construction)?,
+            normalize_field(item, "item", None, comparison_work, construction)?,
             *length,
         ),
         DataType::Struct(fields) => {
@@ -700,8 +728,15 @@ fn normalize<E>(
             DataType::Struct(
                 fields
                     .iter()
-                    .map(|source| {
-                        normalize_field(source, source.name(), comparison_work, construction)
+                    .enumerate()
+                    .map(|(index, source)| {
+                        normalize_field(
+                            source,
+                            source.name(),
+                            child(index),
+                            comparison_work,
+                            construction,
+                        )
                     })
                     .collect::<Result<Fields, _>>()?,
             )
@@ -721,8 +756,8 @@ fn normalize<E>(
             )?;
             construction.array::<Arc<Field>>(2)?;
             let children = vec![
-                normalize_field(&fields[0], "key", comparison_work, construction)?,
-                normalize_field(&fields[1], "value", comparison_work, construction)?,
+                normalize_field(&fields[0], "key", child(0), comparison_work, construction)?,
+                normalize_field(&fields[1], "value", child(1), comparison_work, construction)?,
             ];
             construction.arc_slice::<Arc<Field>>(2)?;
             let children = DataType::Struct(children.into());
@@ -740,23 +775,34 @@ fn normalize<E>(
                 .map(|(id, source)| {
                     Ok((
                         id,
-                        normalize_field(source, source.name(), comparison_work, construction)?,
+                        normalize_field(
+                            source,
+                            source.name(),
+                            None,
+                            comparison_work,
+                            construction,
+                        )?,
                     ))
                 })
                 .collect::<Result<UnionFields, crate::ValueConstructionFailure<E>>>()?;
             DataType::Union(fields, *mode)
         }
-        DataType::Dictionary(_, values) => normalize(values, comparison_work, construction)?,
-        DataType::RunEndEncoded(_, values) => {
-            normalize(values.data_type(), comparison_work, construction)?
+        DataType::Dictionary(_, values) => {
+            normalize(values, ordinary, comparison_work, construction)?
         }
-        _ => data_type.clone(),
+        DataType::RunEndEncoded(_, values) => {
+            normalize(values.data_type(), ordinary, comparison_work, construction)?
+        }
+        _ => ordinary
+            .and_then(|value| value.kind().ordinary_byte_execution_layout())
+            .unwrap_or_else(|| data_type.clone()),
     })
 }
 
 fn normalize_field<E>(
     source: &Field,
     name: &str,
+    ordinary: Option<&ValueTypeRef>,
     comparison_work: &mut usize,
     construction: &mut crate::value_construction::ValueConstruction<'_, E>,
 ) -> Result<Arc<Field>, crate::ValueConstructionFailure<E>> {
@@ -764,7 +810,7 @@ fn normalize_field<E>(
         *comparison_work,
         crate::schema::field_comparison_work(name)?,
     )?;
-    let ty = normalize(source.data_type(), comparison_work, construction)?;
+    let ty = normalize(source.data_type(), ordinary, comparison_work, construction)?;
     construction.name(name.len())?;
     let field = Field::new(name, ty, source.is_nullable());
     construction

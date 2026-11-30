@@ -291,14 +291,9 @@ message IcebergReadTablePayload {
 message IcebergReadExecution {
   optional uint32 max_read_rows = 1;
   optional int64 max_read_bytes = 2;
-  optional IcebergReadLayout layout = 3;
+  reserved 3;
+  reserved "layout";
   optional bool preserve_top_level_dictionary = 4;
-}
-
-enum IcebergReadLayout {
-  ICEBERG_READ_LAYOUT_UNSPECIFIED = 0;
-  ICEBERG_READ_LAYOUT_OFFSETS = 1;
-  ICEBERG_READ_LAYOUT_VIEW = 2;
 }
 
 enum IcebergFileFormat {

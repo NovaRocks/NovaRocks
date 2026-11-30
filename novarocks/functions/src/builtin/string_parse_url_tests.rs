@@ -412,3 +412,62 @@ fn url_decode_trino_form_keeps_java_replacement_and_escape_rules() {
         );
     }
 }
+
+#[test]
+fn url_view_properties_and_form_decode_keep_exact_selected_results_and_data_failure() {
+    use arrow_array::StringViewArray;
+
+    let ty = FunctionValueType::new(DataType::Utf8View, true);
+    let selection = Selection::try_sparse(4, &[1, 2, 3]).unwrap();
+    for (name, values, expected, errors) in [
+        (
+            "url_extract_host",
+            [
+                Some("%GG"),
+                Some("https://www.example.com/raw%2fpath"),
+                Some("http:"),
+                None,
+            ],
+            [Some("www.example.com"), None, None],
+            &[][..],
+        ),
+        (
+            "url_decode",
+            [Some("%GG"), Some("novarocks+query%2Fid"), Some("%GG"), None],
+            [Some("novarocks query/id"), None, None],
+            &[1][..],
+        ),
+    ] {
+        let prepared = prepared_for_test_with_policy(
+            name,
+            std::slice::from_ref(&ty),
+            DecimalOverflowPolicy::OutputNull,
+        )
+        .unwrap();
+        assert_eq!(
+            prepared.contract().result_type().data_type(),
+            &DataType::Utf8View
+        );
+        let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
+        let input: ArrayRef = Arc::new(StringViewArray::from(values.to_vec()));
+        let arguments = [EvaluatedArgument::Column(&input)];
+        let result = kernel
+            .evaluate(selection, &arguments, &Control::default())
+            .unwrap();
+        let values = result
+            .values()
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        assert_eq!(values.iter().collect::<Vec<_>>(), expected);
+        assert_eq!(
+            result
+                .errors()
+                .iter()
+                .map(|e| e.selected_ordinal())
+                .collect::<Vec<_>>(),
+            errors
+        );
+        assert!(result.errors().iter().all(|error| error.reason() == DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)));
+    }
+}

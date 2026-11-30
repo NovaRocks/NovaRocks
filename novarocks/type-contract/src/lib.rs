@@ -74,8 +74,7 @@ pub use value_type_identity::{
 };
 mod value_layout_match;
 pub use value_layout_match::{
-    CarrierNullabilityPolicy, byte_view_to_offsets_projection,
-    data_type_layout_matches_carrier_observed,
+    CarrierNullabilityPolicy, data_type_layout_matches_carrier_observed,
     data_type_layout_matches_carrier_with_profile_observed, dictionary_value_layout,
     value_layout_matches_carrier_observed, value_layout_matches_carrier_with_nullability_observed,
     value_layout_matches_carrier_with_profile_observed,
@@ -171,7 +170,8 @@ pub use schema::{
     arrow_data_types_exact_with_profile_and_nullability_observed,
     arrow_data_types_exact_with_profile_observed, arrow_fields_exact,
     arrow_fields_exact_borrowed_observed, arrow_fields_exact_observed,
-    arrow_fields_exact_with_nullability_observed, arrow_schemas_exact,
+    arrow_fields_exact_with_nullability_observed, arrow_fields_match_execution_carrier_observed,
+    arrow_schemas_exact, execution_string_dictionary_matches_layout,
 };
 pub use semantics::{
     AggregateStateInterpretation, AggregateStateOrderKey, BooleanValue, EvaluationDemand,

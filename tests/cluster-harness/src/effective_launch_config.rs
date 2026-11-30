@@ -925,15 +925,17 @@ mod tests {
 
     #[test]
     fn unknown_performance_environment_fails_closed() {
-        let mut environment = BTreeMap::new();
-        environment.insert("RUST_LOG".to_string(), "trace".to_string());
-        let error =
-            environment_contract(LaunchProfile::Performance, &environment, None).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("no typed allowlist classification")
-        );
+        for name in ["RUST_LOG", "NOVAROCKS_LOG_DIR", "NOVAROCKS_LOG_BASENAME"] {
+            let environment = BTreeMap::from([(name.to_string(), "caller-value".to_string())]);
+            let error =
+                environment_contract(LaunchProfile::Performance, &environment, None).unwrap_err();
+            assert!(error.to_string().contains(name));
+            assert!(
+                error
+                    .to_string()
+                    .contains("no typed allowlist classification")
+            );
+        }
     }
 
     #[test]

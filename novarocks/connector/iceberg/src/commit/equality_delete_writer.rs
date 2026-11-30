@@ -288,7 +288,7 @@ mod tests {
 
     #[tokio::test]
     async fn equality_delete_public_writer_stores_narrow_keys_as_int32_with_exact_ids_and_nulls() {
-        use arrow::array::{BinaryArray, Int8Array, Int16Array};
+        use arrow::array::{BinaryViewArray, Int8Array, Int16Array};
         use parquet::basic::{LogicalType, Type as PhysicalType};
         let dir = tempfile::tempdir().unwrap();
         let location = format!("file://{}", dir.path().display());
@@ -301,14 +301,14 @@ mod tests {
         let input_schema = Arc::new(ArrowSchema::new(vec![
             Field::new("tiny", DataType::Int8, true),
             Field::new("small", DataType::Int16, true),
-            Field::new("raw", DataType::Binary, true),
+            Field::new("raw", DataType::BinaryView, true),
         ]));
         let batch = RecordBatch::try_new(
             input_schema,
             vec![
                 Arc::new(Int8Array::from(vec![Some(-128), None, Some(127)])),
                 Arc::new(Int16Array::from(vec![Some(-32768), Some(32767), None])),
-                Arc::new(BinaryArray::from(vec![
+                Arc::new(BinaryViewArray::from(vec![
                     Some(&[0xff, 0][..]),
                     None,
                     Some(&[][..]),

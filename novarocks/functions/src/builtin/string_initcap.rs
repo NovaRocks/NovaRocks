@@ -19,16 +19,21 @@
 //! Two passes measure and write into one output backing; no row String is built.
 //! Layout checks prove representation only, not a formal host memory grant.
 
+use super::string_measure::SelectedStrings;
 use super::string_measure::fixed_char_width;
+use crate::selected_copy::{ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work};
 use crate::{
     FunctionArgumentType, KernelEvaluationControl, KernelFailure, ScalarCallInput, SelectedValues,
     kernel_control::{internal, invalid},
     kernel_input::EvaluationCheckpoints,
 };
-use arrow_array::{Array, ArrayRef, StringArray};
+#[cfg(test)]
+use arrow_array::Array;
+use arrow_array::{ArrayRef, StringArray};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
 use novarocks_type_contract::ValueLogicalType;
+use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::{alloc::Layout, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -108,6 +113,7 @@ fn output_capacity(rows: usize, bytes: usize) -> Result<(), KernelFailure> {
 pub(super) fn evaluate_string_initcap<'a>(
     op: StringInitcapOp,
     input: ScalarCallInput<'_, 'a>,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
     control: &dyn KernelEvaluationControl,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     control.checkpoint(0)?;
@@ -122,20 +128,60 @@ pub(super) fn evaluate_string_initcap<'a>(
         let target = input.contract().result_type();
         let source_width = fixed_char_width(source);
         if source.logical_type() != ValueLogicalType::Physical
-            || source.data_type() != &DataType::Utf8
+            || !matches!(source.data_type(), DataType::Utf8 | DataType::Utf8View)
             || target.logical_type() != ValueLogicalType::Physical
-            || target.data_type() != &DataType::Utf8
+            || !matches!(target.data_type(), DataType::Utf8 | DataType::Utf8View)
             || source_width != fixed_char_width(target)
             || (op == StringInitcapOp::Initcap && (!target.nullable() || source_width.is_some()))
         {
             return Err(invalid("initcap differs from its exact installed profile"));
         }
-        let values = argument
-            .array()
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .ok_or_else(|| internal("initcap selected carrier is not Utf8"))?;
+        let values = SelectedStrings::bind(argument.array())?;
         let selection = input.selection();
+        if target.data_type() == &DataType::Utf8View {
+            let charge = ByteViewOutputCharge::new(host)?;
+            let mut output = ValueBuilder::new(ByteLayout::Utf8View);
+            let mut grow = |layout| charge.grow(layout);
+            for (ordinal, batch_row) in selection.iter().enumerate() {
+                let row = argument.value_row(ordinal, batch_row);
+                work.step()?;
+                if row >= values.len() {
+                    return Err(internal("initcap selected row is outside its carrier"));
+                }
+                if values.is_null(row) {
+                    if !source.nullable() {
+                        return Err(internal(
+                            "initcap non-null source contains selected SQL NULL",
+                        ));
+                    }
+                    output
+                        .append_null(&mut grow, &mut |units| {
+                            observe_byte_view_work(&mut work, units)
+                        })
+                        .map_err(byte_view_write_failure)?;
+                    continue;
+                }
+                let mut out = output.begin_row();
+                visit_mapped(op, values.value(row), &mut work, |mapped, work| {
+                    let mut encoded = [0; 4];
+                    out.write_str(mapped.encode_utf8(&mut encoded), &mut grow, &mut |units| {
+                        observe_byte_view_work(work, units)
+                    })
+                    .map_err(byte_view_write_failure)
+                })?;
+                out.commit(&mut grow, &mut |units| {
+                    observe_byte_view_work(&mut work, units)
+                })
+                .map_err(byte_view_write_failure)?;
+            }
+            return SelectedValues::try_new_observed(
+                selection,
+                target.data_type(),
+                charge.finish(output, &mut work)?,
+                Box::default(),
+                || work.step(),
+            );
+        }
         output_capacity(selection.len(), 0)?;
         let mut output_bytes = 0usize;
         for (ordinal, batch_row) in selection.iter().enumerate() {

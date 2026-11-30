@@ -20,7 +20,7 @@ use novarocks_functions::KernelFailure;
 use novarocks_type_contract::{
     ValueTypeStorageLifetime, owned_resources::layout::LayoutResourceError,
 };
-use std::{alloc::Layout, sync::Arc};
+use std::{alloc::Layout, cell::RefCell, sync::Arc};
 
 /// A checked storage layout can fail independently of the request callback.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -61,6 +61,69 @@ pub enum EvaluationInput<'a> {
     Projected(ProjectedEvaluationInput<'a>),
 }
 
+/// A synchronous input for several compiled roots on the same actual batch.
+pub struct EvaluationBatch<'a> {
+    pub(super) input: EvaluationInput<'a>,
+    schema: RefCell<Option<SchemaRef>>,
+    #[cfg(test)]
+    inspections: std::cell::Cell<usize>,
+}
+
+impl<'a> EvaluationBatch<'a> {
+    pub fn new(input: EvaluationInput<'a>) -> Self {
+        Self {
+            input,
+            schema: RefCell::new(None),
+            #[cfg(test)]
+            inspections: std::cell::Cell::new(0),
+        }
+    }
+
+    pub(super) fn has_structure(
+        &self,
+        schema: &SchemaRef,
+        mut observe: impl FnMut() -> Result<(), KernelFailure>,
+    ) -> Result<bool, KernelFailure> {
+        let previous = self.schema.borrow();
+        if let Some(previous) = &*previous {
+            if Arc::ptr_eq(previous, schema) {
+                return Ok(true);
+            }
+            observe()?;
+            if previous.metadata() == schema.metadata()
+                && previous.fields().len() == schema.fields().len()
+            {
+                let mut equal = true;
+                for (left, right) in previous.fields().iter().zip(schema.fields()) {
+                    if !novarocks_type_contract::arrow_fields_exact_observed(
+                        left,
+                        right,
+                        &mut observe,
+                    )? {
+                        equal = false;
+                        break;
+                    }
+                }
+                if equal {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    #[cfg(test)]
+    pub(super) fn structure_inspections(&self) -> usize {
+        self.inspections.get()
+    }
+
+    pub(super) fn record_structure(&self, schema: &SchemaRef) {
+        *self.schema.borrow_mut() = Some(Arc::clone(schema));
+        #[cfg(test)]
+        self.inspections.set(self.inspections.get() + 1);
+    }
+}
+
 /// The compact columns have already been matched to their original declaration.
 #[derive(Clone, Copy)]
 pub struct ProjectedEvaluationInput<'a> {
@@ -95,10 +158,9 @@ impl<'a> EvaluationInput<'a> {
             if previous.is_some_and(|p| p >= original)
                 || original >= declared.fields().len()
                 || !matches_binding(physical, original)?
-                || !novarocks_type_contract::arrow_fields_exact_with_nullability_observed(
+                || !match_input_field_observed(
                     declared.field(original),
                     actual.field(physical),
-                    novarocks_type_contract::CarrierNullabilityPolicy::Permissive,
                     || control.checkpoint(1),
                 )?
             {
@@ -162,3 +224,8 @@ impl InputColumnProjection {
         &self.ordinals
     }
 }
+
+pub(super) use novarocks_type_contract::{
+    arrow_fields_match_execution_carrier_observed as match_input_field_observed,
+    execution_string_dictionary_matches_layout as is_direct_string_dictionary,
+};

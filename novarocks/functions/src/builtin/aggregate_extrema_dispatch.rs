@@ -23,8 +23,9 @@ use super::aggregate_extrema_utf8::{BytesExtremaKernel, BytesExtremaState};
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::{
-    AggregateCallContract, AggregateStateMemoryPolicy, KernelEvaluationControl, KernelFailure,
-    PreparedAggregateKernel, SelectedAggregateMergeInput, SelectedAggregateUpdateInput,
+    AggregateCallContract, AggregateEmissionContext, AggregateStateMemoryPolicy, EvaluationFailure,
+    KernelEvaluationControl, KernelFailure, PreparedAggregateKernel, SelectedAggregateMergeInput,
+    SelectedAggregateUpdateInput,
 };
 use arrow_array::ArrayRef;
 use std::{alloc::Layout, sync::Arc};
@@ -251,6 +252,25 @@ impl PreparedAggregateKernel for PreparedExtrema {
                 k.build_final(states.into_iter(), control)
             }
         }
+    }
+    fn build_final_evaluation_with_context<'a, I>(
+        &self,
+        states: I,
+        context: &AggregateEmissionContext<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<ArrayRef, EvaluationFailure>
+    where
+        Self::State: 'a,
+        I: ExactSizeIterator<Item = &'a Self::State> + Clone,
+    {
+        let Self::Bytes(kernel) = self else {
+            return self.build_final_evaluation(states, control);
+        };
+        let states = borrowed_states(states, control, |state| match state {
+            ExtremaState::Bytes(state) => Some(state),
+            ExtremaState::Fixed(_) => None,
+        })?;
+        kernel.build_final_evaluation_with_context(states.into_iter(), context, control)
     }
     fn retained_bytes(&self, state: &Self::State) -> usize {
         // Count actual owned heap independently of the prepared discriminant.

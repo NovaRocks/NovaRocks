@@ -279,7 +279,7 @@ fn map_constructor_keeps_its_exact_overload_and_ordered_array_sources() {
             "SELECT map(ARRAY[1, 2], ARRAY['one', 'two'])",
             "builtin.scalar/map/array-keys-array-values-v1",
             &["SELECT ARRAY[1, 2]", "SELECT ARRAY['one', 'two']"][..],
-            [DataType::Int32, DataType::Utf8],
+            [DataType::Int32, DataType::Utf8View],
         ),
     ] {
         let actual = ctx.analyze_expr(projection(&query(sql)), &scope).unwrap();
@@ -821,7 +821,7 @@ fn row_syntax_preserves_original_arguments_and_declared_field_names() {
             .unwrap();
         assert_eq!(
             inspected.value_type,
-            novarocks_functions::FunctionValueType::new(DataType::Utf8, false)
+            novarocks_functions::FunctionValueType::new(DataType::Utf8View, false)
         );
         let ExprKind::FunctionCall { args, .. } = inspected.kind else {
             panic!("typeof retains its row argument");

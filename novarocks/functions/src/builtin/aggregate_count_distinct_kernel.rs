@@ -352,7 +352,9 @@ fn nested_supported(
         | DataType::Float32
         | DataType::Float64
         | DataType::Utf8
+        | DataType::Utf8View
         | DataType::Binary
+        | DataType::BinaryView
         | DataType::LargeBinary
         | DataType::Date32
         | DataType::Timestamp(..)
@@ -430,7 +432,9 @@ pub(super) fn validate_contract(
                 | DataType::Float64
                 | DataType::Boolean
                 | DataType::Utf8
+                | DataType::Utf8View
                 | DataType::Binary
+                | DataType::BinaryView
                 | DataType::Date32
                 | DataType::Timestamp(..)
                 | DataType::Decimal128(..)

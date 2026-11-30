@@ -130,77 +130,6 @@ pub fn dictionary_value_layout(layout: &DataType) -> Option<DataType> {
     }
 }
 
-/// A scan's byte views may be explicitly projected to an offsets consumer.
-/// The logical value, field labels, nullability and other storage parameters
-/// must agree before an execution recipe can authorize that projection.
-pub fn byte_view_to_offsets_projection(
-    source: &crate::FunctionValueType,
-    target: &crate::FunctionValueType,
-) -> bool {
-    fn field_matches(
-        source: &arrow_schema::Field,
-        target: &arrow_schema::Field,
-        value: &crate::ValueTypeRef,
-    ) -> bool {
-        source.name() == target.name()
-            && source.is_nullable() == target.is_nullable()
-            && source.metadata() == target.metadata()
-            && layout_matches(source.data_type(), target.data_type(), value)
-    }
-
-    fn layout_matches(source: &DataType, target: &DataType, value: &crate::ValueTypeRef) -> bool {
-        use crate::ValueKind;
-        if crate::arrow_data_types_exact(source, target) {
-            return true;
-        }
-        match (source, target, value.kind()) {
-            (
-                DataType::Utf8View,
-                DataType::Utf8,
-                ValueKind::String | ValueKind::BoundedCharacter(_),
-            )
-            | (DataType::BinaryView, DataType::Binary, ValueKind::Binary) => true,
-            (DataType::List(source), DataType::List(target), ValueKind::List(child))
-            | (DataType::LargeList(source), DataType::LargeList(target), ValueKind::List(child)) => {
-                field_matches(source, target, child)
-            }
-            (DataType::Struct(source), DataType::Struct(target), ValueKind::Struct(fields)) => {
-                source.len() == target.len()
-                    && source.len() == fields.len()
-                    && source.iter().zip(target.iter()).zip(fields.iter()).all(
-                        |((source, target), field)| {
-                            field_matches(source, target, field.value_type())
-                        },
-                    )
-            }
-            (
-                DataType::Map(source, source_sorted),
-                DataType::Map(target, target_sorted),
-                ValueKind::Map { key, value },
-            ) => {
-                let (DataType::Struct(source_fields), DataType::Struct(target_fields)) =
-                    (source.data_type(), target.data_type())
-                else {
-                    return false;
-                };
-                source_sorted == target_sorted
-                    && source.name() == target.name()
-                    && source.is_nullable() == target.is_nullable()
-                    && source.metadata() == target.metadata()
-                    && source_fields.len() == 2
-                    && target_fields.len() == 2
-                    && field_matches(&source_fields[0], &target_fields[0], key)
-                    && field_matches(&source_fields[1], &target_fields[1], value)
-            }
-            _ => false,
-        }
-    }
-
-    !crate::arrow_data_types_exact(source.data_type(), target.data_type())
-        && source.same_semantics(target)
-        && layout_matches(source.data_type(), target.data_type(), source.value_type())
-}
-
 enum ParameterFailure<E> {
     Caller(E),
     Carrier(CarrierParameterError),
@@ -748,6 +677,114 @@ mod tests {
 #[cfg(test)]
 mod dictionary_layout_tests {
     use super::*;
+
+    #[test]
+    fn ordinary_execution_layout_preserves_semantics_and_nested_shape() {
+        use crate::{
+            CharacterKind, CharacterType, TypedValueBinding, ValueField, ValueKind,
+            ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
+        };
+
+        use std::sync::Arc;
+        let storage = ValueTypeStorageLifetime::pure();
+        let leaf = |kind, nullable| ValueTypeRef::try_new(kind, nullable, storage.clone()).unwrap();
+        let character = leaf(
+            ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Char, 6).unwrap()),
+            false,
+        );
+        let values = leaf(ValueKind::List(leaf(ValueKind::Binary, true)), true);
+        let map = leaf(
+            ValueKind::Map {
+                key: character,
+                value: values,
+            },
+            false,
+        );
+        let semantics = leaf(
+            ValueKind::Struct(Box::new([
+                ValueField::new("by_name", map, storage.clone()),
+                ValueField::new(
+                    "fixed",
+                    leaf(ValueKind::Scalar(DataType::FixedSizeBinary(4)), false),
+                    storage.clone(),
+                ),
+                ValueField::new(
+                    "id",
+                    leaf(ValueKind::Nominal(ValueLogicalType::Uuid), true),
+                    storage.clone(),
+                ),
+                ValueField::new(
+                    "json",
+                    leaf(ValueKind::Nominal(ValueLogicalType::Json), true),
+                    storage.clone(),
+                ),
+                ValueField::new(
+                    "variant",
+                    leaf(ValueKind::Nominal(ValueLogicalType::Variant), true),
+                    storage.clone(),
+                ),
+            ])),
+            true,
+        );
+        let shape = |key, item| {
+            let list = DataType::LargeList(Arc::new(Field::new("item", item, true)));
+            let entries = DataType::Struct(
+                vec![
+                    Field::new("key", key, false),
+                    Field::new("value", list, true),
+                ]
+                .into(),
+            );
+            DataType::Struct(
+                vec![
+                    Field::new(
+                        "by_name",
+                        DataType::Map(Arc::new(Field::new("entries", entries, false)), true),
+                        false,
+                    ),
+                    Field::new("fixed", DataType::FixedSizeBinary(4), false),
+                    Field::new("id", DataType::FixedSizeBinary(16), true),
+                    Field::new("json", DataType::LargeBinary, true),
+                    Field::new("variant", DataType::LargeBinary, true),
+                ]
+                .into(),
+            )
+        };
+        let offsets = shape(DataType::Utf8, DataType::Binary);
+        let original = TypedValueBinding::try_new(
+            semantics.clone(),
+            ValueLayout::try_new(&offsets, storage.clone()).unwrap(),
+        )
+        .unwrap();
+        let ordinary = original
+            .with_ordinary_execution_layout(storage.clone())
+            .unwrap();
+        assert_eq!(
+            ordinary.data_type(),
+            &shape(DataType::Utf8View, DataType::BinaryView)
+        );
+        assert!(ordinary.value_type().shares_storage(&semantics));
+        assert_eq!(original.data_type(), &offsets);
+        crate::validate_value_layout_observed::<crate::ExecutionValueTypeError>(
+            ordinary.value_type(),
+            ordinary.data_type(),
+            |_| Ok(()),
+        )
+        .unwrap();
+
+        let refusal = original.with_ordinary_execution_layout_with_construction(
+            storage,
+            Some(&mut |_| Err("allocation refused")),
+        );
+        assert!(matches!(
+            refusal,
+            Err(crate::ValueConstructionFailure::Observer(
+                "allocation refused"
+            ))
+        ));
+        assert_eq!(original.data_type(), &offsets);
+    }
+
     #[test]
     fn frozen_view_dictionary_matches_canonical_offsets_only() {
         for (layout, value) in [

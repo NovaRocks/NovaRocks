@@ -491,7 +491,6 @@ fn nested_guarded_carriers_do_not_admit_other_encoding_or_child_protocols() {
             arrow_schema::UnionFields::empty(),
             arrow_schema::UnionMode::Sparse,
         ),
-        DataType::List(Arc::new(Field::new("item", DataType::Utf8View, true))),
         DataType::Struct(
             vec![Arc::new(Field::new(
                 "encoded",
@@ -503,7 +502,6 @@ fn nested_guarded_carriers_do_not_admit_other_encoding_or_child_protocols() {
         DataType::LargeList(Arc::new(Field::new("item", DataType::Int64, true))),
         map(true, false, DataType::Int64),
         map(false, true, DataType::Int64),
-        map(false, false, DataType::Utf8View),
     ] {
         assert!(!crate::control_values::supports_indexed_result(&ty));
         assert!(matches!(

@@ -221,8 +221,11 @@ pub fn join_key_source_value(
                     (from.value_type().kind(), to.value_type().kind()),
                     (ValueKind::BoundedCharacter(source), ValueKind::String)
                         if source.kind() == CharacterKind::Varchar
-                ) && from.data_type() == &arrow_schema::DataType::Utf8
-                    && target == &arrow_schema::DataType::Utf8;
+                ) && from.data_type() == target
+                    && matches!(
+                        target,
+                        arrow_schema::DataType::Utf8 | arrow_schema::DataType::Utf8View
+                    );
                 if same_kind || signed_widening || unbounded_varchar {
                     read(unit, *expr)
                 } else {

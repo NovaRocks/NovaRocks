@@ -21,21 +21,28 @@ use super::construction::{array_layout, control_error, layout_error, validate_va
 use super::source::{SystemTableRow, SystemValue};
 use arrow::array::{
     ArrayRef, BooleanArray, FixedSizeBinaryArray, Int64Array, ListArray, StringArray,
-    TimestampMillisecondArray, TimestampNanosecondArray,
+    StringViewArray, TimestampMillisecondArray, TimestampNanosecondArray,
 };
 use arrow::buffer::{BooleanBuffer, Buffer, NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::{DataType, Field, FieldRef, Schema, TimeUnit};
 use arrow::record_batch::{RecordBatch, RecordBatchOptions};
+use novarocks_functions::array_projection::ARROW_BUFFER_OWNER_METADATA_BOUND;
 use novarocks_functions::selected_copy::{
     CopyConstructionError, preflight_arrow_node_structure_construction,
 };
 use novarocks_query_application::system_tables::SystemTableError;
+use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 use novarocks_sql::system_table::SystemTableDeclaration;
 use novarocks_type_contract::owned_resources::layout::arc_layout;
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
 };
-use std::{alloc::Layout, sync::Arc};
+use novarocks_value_arrays::{
+    ByteLayout, ValueError, ValueFailure,
+    build::{ValueBuilder, WriteFailure},
+    control::ValueStructure,
+};
+use std::{alloc::Layout, cell::RefCell, sync::Arc};
 fn exhausted() -> SystemTableError {
     control_error(CompileControlError::ResourceExhausted)
 }
@@ -126,6 +133,73 @@ fn strings<'a>(
     )
     .map_err(|error| SystemTableError::Internal(format!("build system-table UTF8: {error}")))
 }
+fn view_strings<'a>(
+    values: impl Iterator<Item = Option<&'a str>>,
+    creation: &mut ValueSchemaCreation<'_, CompileControlError>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<ArrayRef, SystemTableError> {
+    fn failure(error: ValueFailure<SystemTableError>) -> SystemTableError {
+        match error {
+            ValueFailure::Caller(error) => error,
+            ValueFailure::Value(error) => {
+                let kind = match error {
+                    ValueError::Allocation { .. } => ConnectorErrorKind::ResourceExhausted,
+                    ValueError::Representation(_) => ConnectorErrorKind::InvalidRequest,
+                    _ => ConnectorErrorKind::Internal,
+                };
+                ConnectorError::from_domain(kind, error).into()
+            }
+        }
+    }
+    let creation = RefCell::new(creation);
+    let mut growth = |layout| request(&mut creation.borrow_mut(), layout);
+    let mut step = |units: usize| {
+        if units == 0 {
+            return work.flush().map_err(control_error);
+        }
+        for _ in 0..units {
+            work.step().map_err(control_error)?;
+        }
+        Ok(())
+    };
+    let mut builder = ValueBuilder::new(ByteLayout::Utf8View);
+    for value in values {
+        let append = match value {
+            Some(value) => builder.append_str(value, &mut growth, &mut step),
+            None => builder.append_null(&mut growth, &mut step),
+        };
+        match append {
+            Ok(()) => (),
+            Err(WriteFailure::Failure(error)) => return Err(failure(error)),
+            Err(WriteFailure::Full) => {
+                return Err(SystemTableError::Internal(
+                    "system table view batch exceeded its staged Arrow representation".into(),
+                ));
+            }
+        }
+    }
+    builder
+        .finish_structured_observed(&mut growth, &mut step, &mut |event| {
+            let mut creation = creation.borrow_mut();
+            match event {
+                ValueStructure::SharedOwner(layout) => request(&mut creation, layout),
+                ValueStructure::ByteArray {
+                    new_buffer_owners, ..
+                } => {
+                    let headers = ARROW_BUFFER_OWNER_METADATA_BOUND
+                        .checked_mul(new_buffer_owners)
+                        .ok_or_else(exhausted)?;
+                    creation
+                        .observe_opaque_upper_bound(headers)
+                        .map_err(control_error)?;
+                    request_arc::<StringViewArray>(&mut creation)
+                }
+            }
+        })
+        .map(|result| result.array)
+        .map_err(failure)
+}
+
 pub(crate) fn build_system_table_batch(
     declaration: &SystemTableDeclaration,
     required_columns: &[usize],
@@ -177,7 +251,9 @@ pub(crate) fn build_system_table_batch(
                 _ => {}
             }
         }
-        node(ty, has_nulls, creation, &mut work)?;
+        if *ty != DataType::Utf8View {
+            node(ty, has_nulls, creation, &mut work)?;
+        }
         request_arc::<Field>(creation)?;
         request(creation, array_layout::<u8>(declared.name.len())?)?;
         // FVT materialization constructs a new nested Field; fund that actual
@@ -192,7 +268,7 @@ pub(crate) fn build_system_table_batch(
                 .try_to_field(declared.name.clone())
                 .map_err(|error| SystemTableError::Internal(error.to_string()))?,
         );
-        let nulls = if has_nulls {
+        let nulls = if has_nulls && *ty != DataType::Utf8View {
             request(
                 creation,
                 array_layout::<u8>(rows.len().checked_add(7).ok_or_else(exhausted)? / 8)?,
@@ -202,6 +278,14 @@ pub(crate) fn build_system_table_batch(
             None
         };
         let array: ArrayRef = match ty {
+            DataType::Utf8View => view_strings(
+                rows.iter().map(|r| match &r[column] {
+                    SystemValue::Utf8(value) => Some(value.as_str()),
+                    _ => None,
+                }),
+                creation,
+                &mut work,
+            )?,
             DataType::Utf8 => Arc::new(strings(
                 rows.iter().map(|r| match &r[column] {
                     SystemValue::Utf8(v) => Some(v.as_str()),
@@ -279,7 +363,7 @@ pub(crate) fn build_system_table_batch(
                     nulls,
                 ))
             }
-            DataType::List(_) => {
+            DataType::List(item) => {
                 i32::try_from(items).map_err(|_| {
                     SystemTableError::InvalidRequest(
                         "system table batch exceeds Arrow List offset width".into(),
@@ -289,7 +373,6 @@ pub(crate) fn build_system_table_batch(
                     creation,
                     array_layout::<i32>(rows.len().checked_add(1).ok_or_else(exhausted)?)?,
                 )?;
-                node(&DataType::Utf8, false, creation, &mut work)?;
                 let mut offsets = exact_vec::<i32>(rows.len() + 1)?;
                 offsets.push(0);
                 let mut count = 0;
@@ -300,19 +383,19 @@ pub(crate) fn build_system_table_batch(
                     }
                     offsets.push(i32::try_from(count).expect("preflight List extent"));
                 }
-                let values = strings(
-                    rows.iter()
-                        .flat_map(|row| match &row[column] {
-                            SystemValue::Utf8List(values) => values.as_slice(),
-                            _ => &[],
-                        })
-                        .map(|s| Some(s.as_str())),
-                    items,
-                    bytes,
-                    None,
-                    creation,
-                    &mut work,
-                )?;
+                let text = rows
+                    .iter()
+                    .flat_map(|row| match &row[column] {
+                        SystemValue::Utf8List(values) => values.as_slice(),
+                        _ => &[],
+                    })
+                    .map(|s| Some(s.as_str()));
+                let values = if *item.data_type() == DataType::Utf8View {
+                    view_strings(text, creation, &mut work)?
+                } else {
+                    node(&DataType::Utf8, false, creation, &mut work)?;
+                    Arc::new(strings(text, items, bytes, None, creation, &mut work)?)
+                };
                 let DataType::List(child) = field.data_type() else {
                     unreachable!()
                 };
@@ -320,7 +403,7 @@ pub(crate) fn build_system_table_batch(
                     ListArray::try_new(
                         child.clone(),
                         OffsetBuffer::new(ScalarBuffer::from(offsets)),
-                        Arc::new(values),
+                        values,
                         nulls,
                     )
                     .map_err(|error| {

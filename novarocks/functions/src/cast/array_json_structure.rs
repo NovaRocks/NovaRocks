@@ -24,18 +24,20 @@ use crate::json_value::{self, Container, Kind, Node, ObservedError, Scalar};
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::opaque_memory::OpaqueRetainedCharge;
-use crate::{DataFailureReason, KernelFailure, RowDataError};
+use crate::selected_copy::{ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work};
+use crate::{AggregateStateAllocator, DataFailureReason, KernelFailure, RowDataError};
 use arrow_array::builder::{
     ArrayBuilder, BooleanBuilder, Decimal128Builder, Float32Builder, Float64Builder, Int8Builder,
     Int16Builder, Int32Builder, Int64Builder, LargeBinaryBuilder, ListBuilder, MapBuilder,
-    StringBuilder, StructBuilder, make_builder,
+    MapFieldNames, StringBuilder, StructBuilder, make_builder,
 };
 use arrow_array::{Array, ArrayRef, LargeBinaryArray, ListArray, MapArray, StructArray};
 use arrow_schema::DataType;
 use novarocks_type_contract::{
     CharacterKind, CompileCheckpoints, FunctionValueType, ValueKind, ValueLogicalType, ValueTypeRef,
 };
-use std::{collections::HashMap, io::Write as _};
+use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
+use std::{any::Any, collections::HashMap, io::Write as _, sync::Arc};
 
 #[derive(Clone, Copy)]
 enum Target {
@@ -114,7 +116,7 @@ pub(in crate::cast) fn validate_target(
             }
         }
         (Target::Json, _, DataType::LargeBinary)
-        | (Target::Varchar(_), _, DataType::Utf8)
+        | (Target::Varchar(_), _, DataType::Utf8 | DataType::Utf8View)
         | (Target::Boolean, _, DataType::Boolean)
         | (
             Target::Numeric(_),
@@ -172,6 +174,7 @@ pub(in crate::cast) fn evaluate_row(
     row: usize,
     ordinal: usize,
     staging: &mut OpaqueRetainedCharge,
+    host: &Arc<dyn AggregateStateAllocator>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<Result<ArrayRef, RowDataError>, KernelFailure> {
     let input = input
@@ -179,7 +182,14 @@ pub(in crate::cast) fn evaluate_row(
         .downcast_ref::<LargeBinaryArray>()
         .ok_or_else(|| invalid("JSON structure CAST lost its LargeBinary source"))?;
     let previous_bytes = staging.bytes();
-    let converted = convert(input.value(row), &recipe.result, ordinal, staging, work);
+    let converted = convert(
+        input.value(row),
+        &recipe.result,
+        ordinal,
+        staging,
+        host,
+        work,
+    );
     if matches!(&converted, Ok(Err(_)) | Err(CastFault::Data(_)))
         && staging.bytes() != previous_bytes
     {
@@ -205,13 +215,41 @@ fn convert(
     target: &FunctionValueType,
     ordinal: usize,
     staging: &mut OpaqueRetainedCharge,
+    host: &Arc<dyn AggregateStateAllocator>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<Result<ArrayRef, RowDataError>, CastFault> {
     let root = Node::from_root(raw)?;
     root.validate(|| work.step())?;
+    let view_count = count_view_leaves(target.data_type(), work)?;
+    let view_scratch = view_count
+        .checked_mul(size_of::<Option<ViewDraft>>() + size_of::<ViewSlot>())
+        .ok_or(KernelFailure::ResourceExhausted)?;
     work.flush()?;
-    let mut builder = make_builder(target.data_type(), 1);
-    append_value(root, target.value_type(), builder.as_mut(), staging, work)?;
+    let _view_scratch = if view_scratch == 0 {
+        None
+    } else {
+        Some(staging.reserve_operation(view_scratch)?)
+    };
+    let mut staging = RowStaging {
+        json: staging,
+        host,
+        views: crate::cast::array_mode::reserve(view_count, work)?,
+    };
+    let mut builder = if view_count == 0 {
+        make_builder(target.data_type(), 1)
+    } else {
+        make_view_row_builder(target.data_type(), &mut staging, work)?
+    };
+    append_value(
+        root,
+        target.value_type(),
+        builder.as_mut(),
+        &mut staging,
+        work,
+    )?;
+    if view_count != 0 {
+        finish_view_leaves(target.data_type(), builder.as_mut(), &mut staging, work)?;
+    }
     work.flush()?;
     let value = builder.finish();
     work.flush()?;
@@ -228,11 +266,181 @@ fn builder_as<T: 'static>(builder: &mut dyn ArrayBuilder) -> Result<&mut T, Kern
         .ok_or_else(|| internal("JSON CAST builder differs from its frozen target"))
 }
 
+struct RowStaging<'a> {
+    json: &'a mut OpaqueRetainedCharge,
+    host: &'a Arc<dyn AggregateStateAllocator>,
+    views: Vec<Option<ViewDraft>>,
+}
+
+struct ViewDraft {
+    builder: ValueBuilder,
+    charge: ByteViewOutputCharge,
+}
+
+// Arrow's parent builders need the selected child length while building
+// offsets. The actual byte owner remains local to the fallible row conversion.
+// It publishes the leaf before the original parent builder calls finish.
+struct ViewSlot {
+    index: usize,
+    len: usize,
+    published: Option<ArrayRef>,
+}
+
+impl ArrayBuilder for ViewSlot {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn finish(&mut self) -> ArrayRef {
+        self.len = 0;
+        self.published
+            .take()
+            .expect("JSON CAST View leaf was published")
+    }
+
+    fn finish_cloned(&self) -> ArrayRef {
+        Arc::clone(
+            self.published
+                .as_ref()
+                .expect("JSON CAST View leaf was published"),
+        )
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn into_box_any(self: Box<Self>) -> Box<dyn Any> {
+        self
+    }
+}
+
+fn count_view_leaves(
+    ty: &DataType,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<usize, KernelFailure> {
+    work.step()?;
+    match ty {
+        DataType::Utf8View => Ok(1),
+        DataType::List(field) | DataType::Map(field, _) => {
+            count_view_leaves(field.data_type(), work)
+        }
+        DataType::Struct(fields) => fields.iter().try_fold(0usize, |count, field| {
+            count
+                .checked_add(count_view_leaves(field.data_type(), work)?)
+                .ok_or(KernelFailure::ResourceExhausted)
+        }),
+        _ => Ok(0),
+    }
+}
+
+fn make_view_row_builder(
+    ty: &DataType,
+    staging: &mut RowStaging<'_>,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<Box<dyn ArrayBuilder>, KernelFailure> {
+    work.step()?;
+    Ok(match ty {
+        DataType::Utf8View => {
+            let index = staging.views.len();
+            staging.views.push(Some(ViewDraft {
+                builder: ValueBuilder::new(ByteLayout::Utf8View),
+                charge: ByteViewOutputCharge::new(Some(staging.host))?,
+            }));
+            work.flush()?;
+            Box::new(ViewSlot {
+                index,
+                len: 0,
+                published: None,
+            })
+        }
+        DataType::List(field) => {
+            let child = make_view_row_builder(field.data_type(), staging, work)?;
+            work.flush()?;
+            Box::new(ListBuilder::with_capacity(child, 1).with_field(Arc::clone(field)))
+        }
+        DataType::Map(entries, _) => {
+            let DataType::Struct(fields) = entries.data_type() else {
+                return Err(internal("JSON CAST map entries lost their frozen fields"));
+            };
+            let key = make_view_row_builder(fields[0].data_type(), staging, work)?;
+            let value = make_view_row_builder(fields[1].data_type(), staging, work)?;
+            work.flush()?;
+            let names = MapFieldNames {
+                entry: entries.name().clone(),
+                key: fields[0].name().clone(),
+                value: fields[1].name().clone(),
+            };
+            Box::new(
+                MapBuilder::with_capacity(Some(names), key, value, 1)
+                    .with_keys_field(Arc::clone(&fields[0]))
+                    .with_values_field(Arc::clone(&fields[1])),
+            )
+        }
+        DataType::Struct(fields) => {
+            let mut children = crate::cast::array_mode::reserve(fields.len(), work)?;
+            for field in fields {
+                children.push(make_view_row_builder(field.data_type(), staging, work)?);
+            }
+            work.flush()?;
+            Box::new(StructBuilder::new(fields.clone(), children))
+        }
+        _ => {
+            work.flush()?;
+            make_builder(ty, 1)
+        }
+    })
+}
+
+fn finish_view_leaves(
+    ty: &DataType,
+    builder: &mut dyn ArrayBuilder,
+    staging: &mut RowStaging<'_>,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<(), KernelFailure> {
+    work.step()?;
+    match ty {
+        DataType::Utf8View => {
+            let slot = builder_as::<ViewSlot>(builder)?;
+            let draft = staging.views[slot.index]
+                .take()
+                .ok_or_else(|| internal("JSON CAST view leaf has already finished"))?;
+            slot.published = Some(draft.charge.finish(draft.builder, work)?);
+        }
+        DataType::List(field) => {
+            let list = builder_as::<ListBuilder<Box<dyn ArrayBuilder>>>(builder)?;
+            finish_view_leaves(field.data_type(), list.values().as_mut(), staging, work)?;
+        }
+        DataType::Map(entries, _) => {
+            let DataType::Struct(fields) = entries.data_type() else {
+                return Err(internal("JSON CAST map entries lost their frozen fields"));
+            };
+            let map =
+                builder_as::<MapBuilder<Box<dyn ArrayBuilder>, Box<dyn ArrayBuilder>>>(builder)?;
+            let (keys, values) = map.entries();
+            finish_view_leaves(fields[0].data_type(), keys.as_mut(), staging, work)?;
+            finish_view_leaves(fields[1].data_type(), values.as_mut(), staging, work)?;
+        }
+        DataType::Struct(fields) => {
+            let row = builder_as::<StructBuilder>(builder)?;
+            for (field, child) in fields.iter().zip(row.field_builders_mut()) {
+                finish_view_leaves(field.data_type(), child.as_mut(), staging, work)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn append_value(
     node: Node<'_>,
     value: &ValueTypeRef,
     builder: &mut dyn ArrayBuilder,
-    staging: &mut OpaqueRetainedCharge,
+    staging: &mut RowStaging<'_>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<(), CastFault> {
     let target =
@@ -245,6 +453,7 @@ fn append_value(
             .checked_add(1)
             .ok_or(KernelFailure::ResourceExhausted)?;
         let staged_bytes = staging
+            .json
             .bytes()
             .checked_add(payload_bytes)
             .ok_or(KernelFailure::ResourceExhausted)?;
@@ -255,8 +464,10 @@ fn append_value(
             .ok_or(KernelFailure::ResourceExhausted)?;
         i64::try_from(extent).map_err(|_| KernelFailure::ResourceExhausted)?;
         work.flush()?;
-        let mut reservation = staging.reserve_operation(payload_bytes)?;
-        staging.reconcile_under_reservation(staged_bytes, &mut reservation)?;
+        let mut reservation = staging.json.reserve_operation(payload_bytes)?;
+        staging
+            .json
+            .reconcile_under_reservation(staged_bytes, &mut reservation)?;
         out.write_all(&[json_value::VERSION])
             .map_err(|_| internal("JSON CAST could not write its version byte"))?;
         for chunk in node.item_bytes().chunks(4096) {
@@ -274,7 +485,7 @@ fn append_value(
                 "JSON null cannot populate a required field",
             ));
         }
-        return append_null(value, builder, work);
+        return append_null(value, builder, staging, work);
     }
     match (target, value.kind(), kind) {
         (Target::Array, ValueKind::List(item), Kind::Array(elements)) => {
@@ -299,7 +510,13 @@ fn append_value(
                 let name = entry
                     .key
                     .ok_or_else(|| internal("JSON object entry lost its key"))?;
-                append_json_scalar(key_type, Scalar::String(name), out.keys().as_mut(), work)?;
+                append_json_scalar(
+                    key_type,
+                    Scalar::String(name),
+                    out.keys().as_mut(),
+                    staging,
+                    work,
+                )?;
                 append_value(entry.value, value, out.values().as_mut(), staging, work)?;
             }
             check_child_offset(out.keys().len())?;
@@ -310,7 +527,7 @@ fn append_value(
         (Target::Row, ValueKind::Struct(fields), kind) => {
             append_row(kind, fields, builder, staging, work)
         }
-        (_, _, Kind::Scalar(scalar)) => append_json_scalar(target, scalar, builder, work),
+        (_, _, Kind::Scalar(scalar)) => append_json_scalar(target, scalar, builder, staging, work),
         _ => Err(CastFault::Data("Unexpected JSON shape for the cast target")),
     }
 }
@@ -319,7 +536,7 @@ fn append_row(
     kind: Kind<'_>,
     fields: &[novarocks_type_contract::ValueField],
     builder: &mut dyn ArrayBuilder,
-    staging: &mut OpaqueRetainedCharge,
+    staging: &mut RowStaging<'_>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<(), CastFault> {
     let row = builder_as::<StructBuilder>(builder)?;
@@ -363,7 +580,7 @@ fn append_named_row(
     members: Container<'_>,
     fields: &[novarocks_type_contract::ValueField],
     row: &mut StructBuilder,
-    staging: &mut OpaqueRetainedCharge,
+    staging: &mut RowStaging<'_>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<(), CastFault> {
     let mut names = HashMap::new();
@@ -414,7 +631,12 @@ fn append_named_row(
                     "Missing JSON member for a required ROW field",
                 ));
             }
-            append_null(value, row.field_builders_mut()[index].as_mut(), work)?;
+            append_null(
+                value,
+                row.field_builders_mut()[index].as_mut(),
+                staging,
+                work,
+            )?;
         }
     }
     Ok(())
@@ -423,6 +645,7 @@ fn append_named_row(
 fn append_null(
     value: &ValueTypeRef,
     builder: &mut dyn ArrayBuilder,
+    staging: &mut RowStaging<'_>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<(), CastFault> {
     work.flush()?;
@@ -439,7 +662,7 @@ fn append_null(
             let row = builder_as::<StructBuilder>(builder)?;
             for (field, child) in fields.iter().zip(row.field_builders_mut()) {
                 work.step()?;
-                append_null(field.value_type(), child.as_mut(), work)?;
+                append_null(field.value_type(), child.as_mut(), staging, work)?;
             }
             work.flush()?;
             row.append_null();
@@ -447,7 +670,7 @@ fn append_null(
         _ => {
             let target = target(value.kind())
                 .ok_or_else(|| internal("JSON CAST lost the nullable leaf target"))?;
-            append_scalar(target, CastRowResult::Null, builder, work)?;
+            append_scalar(target, CastRowResult::Null, builder, staging, work)?;
         }
     }
     Ok(())
@@ -457,6 +680,7 @@ fn append_json_scalar(
     target: Target,
     value: Scalar<'_>,
     builder: &mut dyn ArrayBuilder,
+    staging: &mut RowStaging<'_>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<(), CastFault> {
     let converted = match target {
@@ -486,7 +710,7 @@ fn append_json_scalar(
                     }
                 }
             }
-            return append_text(builder, Some(text), work);
+            return append_text(builder, Some(text), staging, work);
         }
         _ => {
             return Err(CastFault::Data(
@@ -494,13 +718,14 @@ fn append_json_scalar(
             ));
         }
     };
-    append_scalar(target, converted, builder, work)
+    append_scalar(target, converted, builder, staging, work)
 }
 
 fn append_scalar(
     target: Target,
     value: CastRowResult,
     builder: &mut dyn ArrayBuilder,
+    staging: &mut RowStaging<'_>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<(), CastFault> {
     use CastRowResult as R;
@@ -534,7 +759,9 @@ fn append_scalar(
         Target::Numeric(Real) => insert!(Float32Builder, R::Float32, |value| value),
         Target::Numeric(Double) => insert!(Float64Builder, R::Float64, |value| value),
         Target::Numeric(Decimal(..)) => insert!(Decimal128Builder, R::Decimal128, |value| value),
-        Target::Varchar(_) if matches!(value, R::Null) => append_text(builder, None, work)?,
+        Target::Varchar(_) if matches!(value, R::Null) => {
+            append_text(builder, None, staging, work)?
+        }
         Target::Json if matches!(value, R::Null) => {
             builder_as::<LargeBinaryBuilder>(builder)?.append_null()
         }
@@ -546,8 +773,23 @@ fn append_scalar(
 fn append_text(
     builder: &mut dyn ArrayBuilder,
     value: Option<&str>,
+    staging: &mut RowStaging<'_>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<(), CastFault> {
+    if let Some(slot) = builder.as_any_mut().downcast_mut::<ViewSlot>() {
+        let draft = staging.views[slot.index]
+            .as_mut()
+            .ok_or_else(|| internal("JSON CAST view leaf has already finished"))?;
+        let mut grow = |layout| draft.charge.grow(layout);
+        let mut observe = |units| observe_byte_view_work(work, units);
+        match value {
+            Some(text) => draft.builder.append_str(text, &mut grow, &mut observe),
+            None => draft.builder.append_null(&mut grow, &mut observe),
+        }
+        .map_err(byte_view_write_failure)?;
+        slot.len = draft.builder.len();
+        return Ok(());
+    }
     let out = builder_as::<StringBuilder>(builder)?;
     if let Some(text) = value {
         let extent = out

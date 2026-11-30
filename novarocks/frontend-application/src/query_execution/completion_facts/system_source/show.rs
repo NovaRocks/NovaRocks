@@ -729,7 +729,7 @@ impl ShowRowsBuilder {
             {
                 FunctionValueType::new(DataType::Boolean, false)
             } else if unbounded {
-                FunctionValueType::new(DataType::Utf8, false)
+                FunctionValueType::new(DataType::Utf8View, false)
             } else {
                 bounded_text(self.widths[ordinal])?
             };
@@ -779,7 +779,7 @@ fn bounded_text(width: usize) -> Result<FunctionValueType, FrontendQueryCompiler
         storage.clone(),
     )
     .map_err(|error| FrontendQueryCompilerError::Engine(error.to_string()))?;
-    let layout = ValueLayout::try_new(&DataType::Utf8, storage)
+    let layout = ValueLayout::try_new(&DataType::Utf8View, storage)
         .map_err(|error| FrontendQueryCompilerError::Engine(error.to_string()))?;
     FunctionValueType::try_from_value(semantic, layout)
         .map_err(|error| FrontendQueryCompilerError::Engine(error.to_string()))

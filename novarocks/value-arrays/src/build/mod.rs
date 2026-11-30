@@ -143,6 +143,41 @@ impl ValueBuilder<Global> {
     pub fn new(layout: ByteLayout) -> Self {
         Self::new_in(layout, Global)
     }
+
+    /// Backing capacity that the Global builder transfers to a published view.
+    /// Shared regions keep their original owners. The caller covers structure
+    /// through `finish_structured_observed` and reconciles only after it returns.
+    pub fn owned_view_backing_bytes_observed<E>(
+        &self,
+        work: &mut Work<'_, E>,
+    ) -> Result<usize, ValueFailure<E>> {
+        use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+        if !self.layout.is_view() {
+            return Err(ValueError::Invariant(ValueViolation::Layout).into());
+        }
+        if self.rows == 0 {
+            return Ok(0);
+        }
+        let add = |left: usize, right| {
+            left.checked_add(right)
+                .ok_or(ValueError::Layout(LayoutResourceError::Arithmetic))
+        };
+        let descriptors = Layout::array::<u128>(self.views.capacity())
+            .map_err(|_| ValueError::Layout(LayoutResourceError::Arithmetic))?;
+        let validity = if self.null_count == 0 {
+            0
+        } else {
+            self.validity.capacity()
+        };
+        let mut capacity = add(descriptors.size(), validity)?;
+        for region in &self.regions {
+            work(1).map_err(ValueFailure::Caller)?;
+            if let Region::Owned(bytes) = region {
+                capacity = add(capacity, bytes.capacity())?;
+            }
+        }
+        Ok(capacity)
+    }
 }
 
 impl<A: Allocator + Clone + 'static> ValueBuilder<A> {

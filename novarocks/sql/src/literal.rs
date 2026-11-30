@@ -561,13 +561,12 @@ pub fn sql_type_to_arrow_type(sql_type: &SqlType) -> Result<DataType, String> {
         )),
         SqlType::Float => Ok(DataType::Float32),
         SqlType::Double => Ok(DataType::Float64),
-        SqlType::String | SqlType::BoundedCharacter(_) => Ok(DataType::Utf8),
+        SqlType::String | SqlType::BoundedCharacter(_) => Ok(DataType::Utf8View),
         SqlType::Json => Ok(DataType::LargeBinary),
-        SqlType::Binary
-        | SqlType::Bitmap
-        | SqlType::Hll
-        | SqlType::Object
-        | SqlType::Percentile => Ok(DataType::Binary),
+        SqlType::Binary => Ok(DataType::BinaryView),
+        SqlType::Bitmap | SqlType::Hll | SqlType::Object | SqlType::Percentile => {
+            Ok(DataType::Binary)
+        }
         SqlType::Boolean => Ok(DataType::Boolean),
         SqlType::Date => Ok(DataType::Date32),
         SqlType::DateTime => Ok(DataType::Timestamp(TimeUnit::Microsecond, None)),
@@ -645,8 +644,8 @@ pub fn arrow_data_type_to_sql_type(dt: &DataType) -> Result<SqlType, String> {
             precision: *precision,
             scale: *scale,
         },
-        DataType::Utf8 | DataType::LargeUtf8 => SqlType::String,
-        DataType::Binary | DataType::LargeBinary => SqlType::Binary,
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => SqlType::String,
+        DataType::Binary | DataType::LargeBinary | DataType::BinaryView => SqlType::Binary,
         // StarRocks LARGEINT is stored as a fixed 16-byte signed integer.
         DataType::FixedSizeBinary(w) if *w == novarocks_types::largeint::LARGEINT_BYTE_WIDTH => {
             SqlType::LargeInt
@@ -814,6 +813,20 @@ pub fn literal_from_batch(column: &ArrayRef, row_idx: usize) -> Result<Literal, 
                 .downcast_ref::<StringArray>()
                 .ok_or("downcast StringArray")?;
             Ok(Literal::String(arr.value(row_idx).to_string()))
+        }
+        DataType::Utf8View => {
+            let arr = column
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .ok_or("downcast StringViewArray")?;
+            Ok(Literal::String(arr.value(row_idx).to_owned()))
+        }
+        DataType::BinaryView => {
+            let arr = column
+                .as_any()
+                .downcast_ref::<BinaryViewArray>()
+                .ok_or("downcast BinaryViewArray")?;
+            Ok(Literal::String(bytes_to_latin1_string(arr.value(row_idx))))
         }
         DataType::Binary => {
             let arr = column
@@ -1099,6 +1112,26 @@ mod tests {
             novarocks_type_contract::FunctionValueType::try_from_typed_binding(binding).unwrap();
         assert!(value.nullable());
         assert_eq!(value.data_type(), &carrier);
+    }
+
+    #[test]
+    fn batch_literal_projection_preserves_view_text_and_exact_binary_bytes() {
+        use arrow::array::{BinaryViewArray, StringViewArray};
+
+        let text: ArrayRef = Arc::new(StringViewArray::from(vec![None, Some("Björk Harbour")]));
+        let binary: ArrayRef = Arc::new(BinaryViewArray::from(vec![Some(&b"\0\xff"[..])]));
+        assert!(matches!(
+            literal_from_batch(&text, 0).unwrap(),
+            Literal::Null
+        ));
+        assert!(matches!(
+            literal_from_batch(&text, 1).unwrap(),
+            Literal::String(value) if value == "Björk Harbour"
+        ));
+        assert!(matches!(
+            literal_from_batch(&binary, 0).unwrap(),
+            Literal::String(value) if value.chars().collect::<Vec<_>>() == ['\0', 'ÿ']
+        ));
     }
 
     #[test]

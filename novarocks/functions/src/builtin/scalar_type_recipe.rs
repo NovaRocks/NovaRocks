@@ -71,14 +71,18 @@ impl<'a> ScalarTypeRecipe<'a> {
                     .character_width(*width)
                     .map_err(Failure::Rule)?;
                 match (kind, width) {
-                    (CharacterKind::Varchar, None) => {
-                        RealizationRule::Scalar(DataType::Utf8, ValueLogicalType::Physical)
-                    }
+                    (CharacterKind::Varchar, None) => RealizationRule::Scalar(
+                        self.bindings.ordinary_string_layout(),
+                        ValueLogicalType::Physical,
+                    ),
                     (CharacterKind::Varchar, Some(width))
                         if width > u64::from(CharacterType::MAX_VARCHAR_LENGTH) =>
                     {
                         // Trino's width ceiling denotes unbounded VARCHAR.
-                        RealizationRule::Scalar(DataType::Utf8, ValueLogicalType::Physical)
+                        RealizationRule::Scalar(
+                            self.bindings.ordinary_string_layout(),
+                            ValueLogicalType::Physical,
+                        )
                     }
                     (kind, Some(width)) => {
                         let character = u32::try_from(width)
@@ -125,9 +129,11 @@ impl<'a> ScalarTypeRecipe<'a> {
             RealizationRule::Scalar(carrier, domain) => {
                 creation.value(carrier, self.nullable, domain)?
             }
-            RealizationRule::Character(character) => {
-                creation.character(character, self.nullable)?
-            }
+            RealizationRule::Character(character) => creation.character(
+                character,
+                self.bindings.ordinary_string_layout(),
+                self.nullable,
+            )?,
             RealizationRule::List(item) => super::signature::declared_list_with_construction(
                 &self
                     .child(item, true)
@@ -171,7 +177,7 @@ impl<'a> ScalarTypeRecipe<'a> {
             }
             RealizationRule::Character(character) => Ok(actual.value_type().kind()
                 == &ValueKind::BoundedCharacter(character)
-                && actual.data_type() == &DataType::Utf8),
+                && actual.data_type() == &self.bindings.ordinary_string_layout()),
             RealizationRule::List(item) => {
                 if !matches!(actual.value_type().kind(), ValueKind::List(_))
                     || !matches!(actual.data_type(), DataType::List(_))
@@ -210,8 +216,10 @@ impl<'a> ScalarTypeRecipe<'a> {
             ValueKind::Nominal(domain)
         } else {
             match carrier {
-                DataType::Utf8 | DataType::LargeUtf8 => ValueKind::String,
-                DataType::Binary | DataType::LargeBinary => ValueKind::Binary,
+                DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => ValueKind::String,
+                DataType::Binary | DataType::LargeBinary | DataType::BinaryView => {
+                    ValueKind::Binary
+                }
                 other => ValueKind::Scalar(other.clone()),
             }
         };

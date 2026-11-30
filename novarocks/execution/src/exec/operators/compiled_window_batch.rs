@@ -406,16 +406,22 @@ fn emit_group(
     for column in &mut columns {
         *column = retain_source_backing(Arc::clone(column), &backing, control)?;
     }
-    Ok(Chunk::try_new_typed_with_columns_owned_observed::<
-        ConstructionFailure,
-        _,
-    >(
+    let output = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
         schema.clone(),
         columns,
         range.len(),
         storage,
         |step| construction.observe(0, &[], step),
-    )?)
+    )?;
+    if output
+        .columns()
+        .iter()
+        .any(|array| super::super::retained_views::contains_views(array.data_type()))
+    {
+        creation.retain_chunk_range(&output, 0, output.len(), control)
+    } else {
+        Ok(output)
+    }
 }
 
 fn combine_output(

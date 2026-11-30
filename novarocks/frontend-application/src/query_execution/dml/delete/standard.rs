@@ -811,6 +811,7 @@ fn validate_value_for_column(
             | DataType::Int32
             | DataType::Int64
             | DataType::Utf8
+            | DataType::Utf8View
             | DataType::LargeUtf8
             | DataType::Boolean
             | DataType::Timestamp(TimeUnit::Microsecond, _) => Ok(()),
@@ -916,7 +917,7 @@ fn validate_value_for_column(
             .parse::<i64>()
             .map(|_| ())
             .map_err(|e| format!("parse LONG literal `{lit_str}` for column `{column_name}`: {e}")),
-        DataType::Utf8 | DataType::LargeUtf8 => Ok(()),
+        DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8 => Ok(()),
         DataType::Boolean => lit_str
             .parse::<bool>()
             .map(|_| ())
@@ -1014,6 +1015,57 @@ mod tests {
         assert!(
             super::validate_bound_where(&where_expr("n = ?"), &columns, Some(&binding)).is_err()
         );
+    }
+
+    #[test]
+    fn explicit_branch_delete_admits_original_text_literals_and_parameters_on_views() {
+        use novarocks_parser::{ast::TrinoStatement, parser::parse_statement};
+
+        let TrinoStatement::Delete(literal) =
+            parse_statement("DELETE FROM orders @dev WHERE label IN ('東京', 'Z')").unwrap()
+        else {
+            panic!("expected DELETE");
+        };
+        let literal = literal.predicate.unwrap();
+        let target = parse_statement("DELETE FROM orders @dev WHERE label = ?").unwrap();
+        let using = "EXECUTE d USING '東京'";
+        let TrinoStatement::Execute(execute) = parse_statement(using).unwrap() else {
+            panic!("expected EXECUTE");
+        };
+        let binding = super::SqlPreparedParameters::bind(
+            &target,
+            execute.parameters.into_inner(),
+            using.into(),
+        )
+        .unwrap();
+        let description = super::SqlPreparedParameters::describe(&target);
+        let TrinoStatement::Delete(parameter) = target else {
+            panic!("expected DELETE");
+        };
+        let parameter = parameter.predicate.unwrap();
+        let null_literal = where_expr("label = NULL");
+        for ty in [DataType::Utf8, DataType::Utf8View, DataType::LargeUtf8] {
+            let columns = [column("label", ty)];
+            super::validate_where(&literal, &columns).unwrap();
+            for parameters in [&binding, &description] {
+                super::validate_bound_where(&parameter, &columns, Some(parameters)).unwrap();
+            }
+            assert!(super::validate_bound_where(&parameter, &columns, None).is_err());
+            assert!(super::validate_where(&null_literal, &columns).is_err());
+        }
+        for ty in [
+            DataType::Binary,
+            DataType::BinaryView,
+            DataType::LargeBinary,
+        ] {
+            let columns = [column("label", ty)];
+            assert!(super::validate_where(&literal, &columns).is_err());
+            for parameters in [&binding, &description] {
+                assert!(
+                    super::validate_bound_where(&parameter, &columns, Some(parameters)).is_err()
+                );
+            }
+        }
     }
 
     #[test]

@@ -1483,7 +1483,7 @@ mod tests {
     use crate::planning::mv::SqlResolvedMvRefreshInput;
     use novarocks_types::schema::ColumnDef;
 
-    struct TestCatalog;
+    struct TestCatalog(DataType);
 
     impl PlannerTableProvider for TestCatalog {
         fn resolve_table_for_analysis(
@@ -1496,14 +1496,14 @@ mod tests {
                 name: table.to_string(),
                 columns: vec![
                     column("id", DataType::Int64, false),
-                    column("region", DataType::Utf8, true),
+                    column("region", self.0.clone(), true),
                     column("amount", DataType::Int64, true),
                     column(
                         "attrs",
                         DataType::Struct(
                             vec![
                                 arrow::datatypes::Field::new("id", DataType::Int64, false),
-                                arrow::datatypes::Field::new("name", DataType::Utf8, true),
+                                arrow::datatypes::Field::new("name", self.0.clone(), true),
                                 arrow::datatypes::Field::new(
                                     "tags",
                                     DataType::List(std::sync::Arc::new(
@@ -1547,9 +1547,13 @@ mod tests {
     }
 
     fn input(sql: &str) -> SqlResolvedMvRefreshInput {
+        input_with_layout(sql, DataType::Utf8)
+    }
+
+    fn input_with_layout(sql: &str, carrier: DataType) -> SqlResolvedMvRefreshInput {
         let query = &novarocks_parser::parser::parse_query(sql).expect("parse query");
         let (resolved, _, _) =
-            crate::analyzer::analyze(query, &TestCatalog, "sales").expect("analyze query");
+            crate::analyzer::analyze(query, &TestCatalog(carrier), "sales").expect("analyze query");
         SqlResolvedMvRefreshInput::checked_for_test(resolved).expect("named MV output declaration")
     }
 
@@ -1592,6 +1596,61 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn ordinary_execution_views_keep_mv_output_binding_and_refresh_facts() {
+        let query = "SELECT region, max(region) AS max_region FROM orders GROUP BY region";
+        let offsets = input_with_layout(query, DataType::Utf8);
+        let views = input_with_layout(query, DataType::Utf8View);
+        let offset_facts = offsets.create_persistence_facts().unwrap();
+        let view_facts = views.create_persistence_facts().unwrap();
+
+        for (offset, view) in offset_facts.outputs().iter().zip(view_facts.outputs()) {
+            assert_eq!(offset.data_type(), &DataType::Utf8);
+            assert_eq!(view.data_type(), &DataType::Utf8View);
+            assert_eq!(offset.canonical_bytes(), view.canonical_bytes());
+            assert_eq!(offset.direct_source(), view.direct_source());
+            assert_eq!(refs(offset), refs(view));
+        }
+        let [offset] = offset_facts.aggregates() else {
+            panic!("original max aggregate")
+        };
+        let [view] = view_facts.aggregates() else {
+            panic!("view max aggregate")
+        };
+        assert_ne!(offset.argument_types(), view.argument_types());
+        assert_eq!(offset.function_id(), view.function_id());
+        assert_eq!(offset.overload_id(), view.overload_id());
+        assert_eq!(
+            offset.selection().intermediate_type,
+            view.selection().intermediate_type
+        );
+        assert_eq!(
+            offset.selection().state_format,
+            view.selection().state_format
+        );
+        assert_eq!(offset.canonical_bytes(), view.canonical_bytes());
+        assert_eq!(
+            offset_facts.relation_occurrences()[0].canonical_bytes(),
+            view_facts.relation_occurrences()[0].canonical_bytes(),
+        );
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        assert_eq!(
+            offsets.refresh_contract(&control).unwrap(),
+            views.refresh_contract(&control).unwrap()
+        );
+
+        let changed = input_with_layout(
+            "SELECT region, min(region) AS max_region FROM orders GROUP BY region",
+            DataType::Utf8View,
+        )
+        .create_persistence_facts()
+        .unwrap();
+        assert_ne!(
+            changed.aggregates()[0].canonical_bytes(),
+            view.canonical_bytes()
+        );
     }
 
     #[test]

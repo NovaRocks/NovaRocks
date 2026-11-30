@@ -714,3 +714,33 @@ fn normalize_private_iteration_observes_input_and_preserves_the_exact_form() {
     assert_eq!(failure, KernelFailure::Cancelled);
     assert!(output.is_empty());
 }
+
+#[test]
+fn string_case_binds_explicit_views_and_publishes_selected_unicode_results() {
+    let ty = FunctionValueType::new(DataType::Utf8View, true);
+    let input: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("unselected"),
+        Some("Brighton Marina"),
+        None,
+        Some("Björk Harbour"),
+    ]));
+    let rows = [1, 2, 3];
+    let selection = Selection::try_sparse(input.len(), &rows).unwrap();
+    let prepared =
+        prepared_for_test_with_policy("upper", &ty, DecimalOverflowPolicy::OutputNull).unwrap();
+    assert_eq!(prepared.contract().result_type(), &ty);
+    let mut instance = ScalarEvaluationInstance::instantiate(prepared).unwrap();
+    let arguments = [EvaluatedArgument::Column(&input)];
+    let output = instance
+        .evaluate(selection, &arguments, &Control::default())
+        .unwrap();
+    let output = output
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(
+        output.iter().collect::<Vec<_>>(),
+        vec![Some("BRIGHTON MARINA"), None, Some("BJÖRK HARBOUR")]
+    );
+}

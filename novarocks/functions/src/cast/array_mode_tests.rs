@@ -366,6 +366,40 @@ fn text_array_uses_java_trim_bmp_digits_and_rejects_real_invalid_values() {
 }
 
 #[test]
+fn trino_try_cast_view_text_array_keeps_whole_row_failure_and_valid_null_items() {
+    let source = ty(DataType::Utf8View, true, true, "source-view-text");
+    let target = ty(DataType::Int32, true, true, "target-view-int");
+    let input = list(
+        &source,
+        Arc::new(arrow_array::StringViewArray::from(vec![
+            Some("17"),
+            Some("bad"),
+            None,
+            Some("17"),
+            None,
+        ])),
+        &[0, 3, 5],
+        None,
+    );
+    let expected = list(
+        &target,
+        Arc::new(Int32Array::from(vec![Some(17), None])),
+        &[0, 0, 2],
+        Some(&[false, true]),
+    );
+    let recipe = PreparedCastRecipe::try_new_trino(
+        &source,
+        &target,
+        TrinoCastMode::Try,
+        crate::binding_test_control(),
+    )
+    .unwrap();
+    let actual = evaluate(&recipe, &input, Selection::all(2));
+    same(&actual, &expected, &target);
+    assert!(actual.errors().is_empty());
+}
+
+#[test]
 fn nested_bad_conversion_reaches_the_outer_whole_array_try_boundary() {
     let inner_source = ty(DataType::Utf8, true, true, "nested-source-item");
     let source = ty(

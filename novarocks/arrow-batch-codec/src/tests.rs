@@ -407,6 +407,81 @@ fn complete_dictionaries_are_independent_in_every_unit() {
     );
 }
 #[test]
+fn utf8_view_recipe_uses_offsets32_dictionary_values_in_each_independent_unit() {
+    use arrow::array::{Int32Array, LargeStringArray, StringViewArray};
+
+    let policy = [RepresentationPolicy::CanonicalOrInt32Utf8Dictionary];
+    let mut observer = Observed::default();
+    let sender = recipe(
+        &[Arc::new(Field::new("sender", DataType::Utf8View, true))],
+        &policy,
+        &mut observer,
+    );
+    let receiver = recipe(
+        &[Arc::new(Field::new("receiver", DataType::Utf8View, true))],
+        &policy,
+        &mut observer,
+    );
+    let values = Arc::new(StringArray::from(vec![Some("Brighton Marina"), None]));
+    let dictionary: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![Some(0), None, Some(1), Some(0)]),
+            values,
+        )
+        .unwrap(),
+    );
+    let dictionary_input = batch(
+        vec![Arc::new(Field::new(
+            "local",
+            dictionary.data_type().clone(),
+            true,
+        ))],
+        vec![dictionary],
+    );
+    let dictionary_unit = encode_unit(&sender, &dictionary_input, &mut observer).unwrap();
+    assert_eq!(dictionary_unit[36], 1);
+
+    let plain_input = batch(
+        vec![Arc::new(Field::new("local", DataType::Utf8View, true))],
+        vec![Arc::new(StringViewArray::from(vec![
+            Some("Björk Harbour"),
+            None,
+        ]))],
+    );
+    let plain_unit = encode_unit(&sender, &plain_input, &mut observer).unwrap();
+    assert_eq!(plain_unit[36], 0);
+
+    for (wire, original) in [
+        (plain_unit, plain_input),
+        (dictionary_unit, dictionary_input),
+    ] {
+        let output = decode_unit(&receiver, &wire, &mut Observed::default()).unwrap();
+        assert_eq!(output.columns(), original.columns());
+        assert_eq!(output.schema().field(0).name(), "receiver");
+    }
+
+    let wrong: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![0, 0]),
+            Arc::new(LargeStringArray::from(vec!["wrong offsets"])),
+        )
+        .unwrap(),
+    );
+    let wrong_type_input = batch(
+        vec![Arc::new(Field::new(
+            "local",
+            wrong.data_type().clone(),
+            true,
+        ))],
+        vec![wrong],
+    );
+    assert!(matches!(
+        encode_unit(&sender, &wrong_type_input, &mut observer),
+        Err(CodecError::Invalid(_))
+    ));
+}
+
+#[test]
 fn exact_policy_refuses_runtime_dictionary_and_invalid_unit_tags() {
     let field = Arc::new(Field::new("s", DataType::Utf8, true));
     let mut observer = Observed::default();

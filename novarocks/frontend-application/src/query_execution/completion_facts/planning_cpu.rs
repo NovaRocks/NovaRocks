@@ -1632,8 +1632,8 @@ mod map64_planning_worker_tests {
     };
 
     fn request() -> SqlFinalPlanCompileRequest {
-        // Each installed aggregate creates one semantic Map level. Deriving from a
-        // scalar avoids fabricating a raw provider or ConstantPool with physical127.
+        // Each installed aggregate creates one semantic Map level. The
+        // backend plan obtains the complete declaration through real SQL.
         let mut sql = "SELECT 7 AS m".to_owned();
         for level in 0..63 {
             sql = format!("SELECT map_agg(1, m) AS m FROM ({sql}) q{level}");
@@ -1684,14 +1684,34 @@ mod map64_planning_worker_tests {
         let result = completed.plan().result_port().unwrap();
         assert_eq!(result.fields.len(), 1);
         let value = &result.fields[0].ty;
-        assert_eq!(value.value_type().depth(), 64);
-        assert!(
-            novarocks_type_contract::validate_arrow_layout_structure_observed::<
-                novarocks_type_contract::ValueTypeError,
-            >(value.data_type(), |_| Ok(()))
-            .is_err(),
-            "the raw physical policy remains unchanged"
-        );
+        use arrow::datatypes::{DataType, Field};
+        use novarocks_type_contract::{
+            ArrowTypeProfile, MAX_CANONICAL_ARROW_TYPE_PATH_DEPTH, MAX_VALUE_TYPE_DEPTH,
+            ValueTypeError, validate_arrow_layout_structure_observed,
+            visit_arrow_layout_nodes_observed,
+        };
+
+        assert_eq!(value.value_type().depth(), MAX_VALUE_TYPE_DEPTH);
+        let mut physical_depth = 0;
+        visit_arrow_layout_nodes_observed::<ValueTypeError>(
+            value.data_type(),
+            ArrowTypeProfile::Physical,
+            |_, depth| {
+                physical_depth = physical_depth.max(depth.physical());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(physical_depth, MAX_CANONICAL_ARROW_TYPE_PATH_DEPTH);
+        let too_deep = DataType::List(Arc::new(Field::new(
+            "item",
+            value.data_type().clone(),
+            true,
+        )));
+        assert!(matches!(
+            validate_arrow_layout_structure_observed::<ValueTypeError>(&too_deep, |_| Ok(())),
+            Err(ValueTypeError::TooDeep)
+        ));
         novarocks_physical_plan::validate_plan(completed.plan()).unwrap();
         // Validation and final deep-plan destruction use the same production
         // CPU worker owner; no deep plan is returned to the Rust test thread.
@@ -1700,8 +1720,7 @@ mod map64_planning_worker_tests {
     }
 
     #[tokio::test]
-    async fn public_sql_derived_map64_compiles_without_widening_raw_constant_or_provider_profiles()
-    {
+    async fn public_sql_derived_map64_preserves_the_original_worker_and_type_depth_limits() {
         let (mut owners, supervisor) =
             crate::task_execution::blocking_io::tests::original_executors(
                 tokio::runtime::Handle::current(),

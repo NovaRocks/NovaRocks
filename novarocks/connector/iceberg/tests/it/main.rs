@@ -135,7 +135,7 @@ fn fixed_and_uuid_keep_distinct_public_read_types_and_source_identity() {
     let execution = published.execution_schema().unwrap();
     let raw = execution.binding(0).unwrap();
     assert_eq!(raw.value_type().kind(), &ValueKind::Binary);
-    assert_eq!(raw.data_type(), &DataType::Binary);
+    assert_eq!(raw.data_type(), &DataType::BinaryView);
     assert!(!raw.nullable());
     let uuid = execution.binding(1).unwrap();
     assert_eq!(uuid.logical_type(), ValueLogicalType::Uuid);

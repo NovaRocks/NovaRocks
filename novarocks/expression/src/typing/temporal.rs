@@ -133,8 +133,10 @@ pub fn at_zone_syntax(
         None if time => S::AtTimeLocal,
         None => S::AtTimestampLocal,
         Some(zone)
-            if zone.data_type() == &arrow::datatypes::DataType::Utf8
-                && zone.logical_type() == novarocks_type_contract::ValueLogicalType::Physical =>
+            if matches!(
+                zone.data_type(),
+                arrow::datatypes::DataType::Utf8 | arrow::datatypes::DataType::Utf8View
+            ) && zone.logical_type() == novarocks_type_contract::ValueLogicalType::Physical =>
         {
             if time {
                 S::AtTimeName

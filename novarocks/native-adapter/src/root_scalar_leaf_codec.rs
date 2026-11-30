@@ -32,10 +32,11 @@
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, Decimal256Array,
-    DictionaryArray, FixedSizeBinaryArray, Float32Array, Float64Array, Int8Array, Int16Array,
-    Int32Array, Int64Array, LargeBinaryArray, LargeStringArray, NullArray, RecordBatch,
-    StringArray, Time64MicrosecondArray, TimestampMicrosecondArray, TimestampNanosecondArray,
+    Array, ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, Date32Array, Decimal128Array,
+    Decimal256Array, DictionaryArray, FixedSizeBinaryArray, Float32Array, Float64Array, Int8Array,
+    Int16Array, Int32Array, Int64Array, LargeBinaryArray, LargeStringArray, NullArray, RecordBatch,
+    StringArray, StringViewArray, Time64MicrosecondArray, TimestampMicrosecondArray,
+    TimestampNanosecondArray,
 };
 use arrow::datatypes::{DataType, Field, FieldRef, Int32Type, TimeUnit};
 use novarocks_execution::exec::chunk::Chunk;
@@ -536,7 +537,9 @@ fn validate_empty_carrier(
         S::Float64 => carrier!(Float64Array),
         S::Decimal { bits: 128, .. } => carrier!(Decimal128Array),
         S::Decimal { bits: 256, .. } => carrier!(Decimal256Array),
+        S::String if matches!(array.data_type(), DataType::Utf8View) => carrier!(StringViewArray),
         S::String => carrier!(StringArray),
+        S::Binary if matches!(array.data_type(), DataType::BinaryView) => carrier!(BinaryViewArray),
         S::Binary | S::Opaque(_) => carrier!(BinaryArray),
         S::Json | S::Variant => carrier!(LargeBinaryArray),
         S::Date => carrier!(Date32Array),
@@ -701,7 +704,13 @@ pub(crate) fn borrow_leaf_at<'a>(
                 scale: *scale
             }
         ),
+        S::String if matches!(array.data_type(), DataType::Utf8View) => {
+            selected!(StringViewArray, a, V::String(a.value(index)))
+        }
         S::String => selected!(StringArray, a, V::String(a.value(index))),
+        S::Binary if matches!(array.data_type(), DataType::BinaryView) => {
+            selected!(BinaryViewArray, a, V::Binary(a.value(index)))
+        }
         S::Binary => selected!(BinaryArray, a, V::Binary(a.value(index))),
         S::Json => selected!(LargeBinaryArray, a, {
             let bytes = a.value(index);
@@ -1126,6 +1135,38 @@ mod tests {
         // This result does not approve ignoring the large unselected backing:
         // the caller's complete original proof still counts all of it.
     }
+    #[test]
+    fn plain_byte_views_use_the_existing_scalar_wire_bytes_and_empty_path() {
+        let text = "a long non-inline UTF-8 value é";
+        let binary = b"\x00\xff\x80non-inline binary";
+        let cases: [(ArrayRef, ScalarValueType, &[u8]); 2] = [
+            (
+                Arc::new(StringViewArray::from(vec![text])),
+                ScalarValueType::String,
+                text.as_bytes(),
+            ),
+            (
+                Arc::new(BinaryViewArray::from(vec![binary.as_slice()])),
+                ScalarValueType::Binary,
+                binary.as_slice(),
+            ),
+        ];
+        for (array, value_type, payload) in cases {
+            let expected = schema(value_type, true);
+            let empty = chunk(array.slice(0, 0), None, None);
+            let cursor = NativeScalarLeafEncoder::try_validate_empty(
+                &empty,
+                Arc::clone(&expected),
+                NativeScalarLeafEncoder::scratch_capacity_bytes(),
+            )
+            .unwrap();
+            assert_eq!(cursor.encoded_len(), None);
+            let input = chunk(array, None, None);
+            let wire = encode(&input, expected, 1);
+            assert_eq!(&wire[SCALAR_LEAF_HEADER_BYTES..], payload);
+        }
+    }
+
     #[test]
     fn raw_binary_and_opaque_bytes_survive_one_byte_output_turns() {
         for (value_type, logical) in [

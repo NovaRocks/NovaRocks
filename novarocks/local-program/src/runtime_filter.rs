@@ -128,6 +128,7 @@ pub fn is_ordered_filter_flat_payload_type(
             | DataType::Float32
             | DataType::Float64
             | DataType::Utf8
+            | DataType::Utf8View
             | DataType::Binary
             | DataType::FixedSizeBinary(_)
             | DataType::Date32
@@ -146,6 +147,7 @@ pub fn is_aggregate_topn_key_carrier(data_type: &DataType) -> bool {
             | DataType::Int32
             | DataType::Int64
             | DataType::Utf8
+            | DataType::Utf8View
             | DataType::Date32
             | DataType::Timestamp(_, None)
             | DataType::Decimal128(_, _)
@@ -287,7 +289,7 @@ impl StaticFilterContract {
     }
 
     fn validate(&self) -> Result<(), StaticFilterError> {
-        if matches!(self, Self::Membership { canonical, value_type } if canonical.data_type() != value_type.data_type())
+        if matches!(self, Self::Membership { canonical, value_type } if !canonical.matches_layout(value_type.data_type()))
         {
             return Err(StaticFilterError::KindContractMismatch);
         }
@@ -497,6 +499,7 @@ impl FilterMembershipSchema {
             + From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>,
     {
         use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+        let data_type = membership_value_encoding(data_type);
         let mut length = MEMBERSHIP_SCHEMA_DOMAIN
             .len()
             .checked_add(2)
@@ -575,6 +578,11 @@ impl FilterMembershipSchema {
         })
     }
 
+    /// Match the signed Arrow layout to this artifact's existing value encoding.
+    pub fn matches_layout(&self, data_type: &DataType) -> bool {
+        &self.data_type == membership_value_encoding(data_type)
+    }
+
     pub const fn data_type(&self) -> &DataType {
         &self.data_type
     }
@@ -616,6 +624,13 @@ impl<'a> SchemaCursor<'a> {
                 .try_into()
                 .expect("schema cursor guarantees four bytes"),
         ))
+    }
+}
+
+fn membership_value_encoding(data_type: &DataType) -> &DataType {
+    match data_type {
+        DataType::Utf8View => &DataType::Utf8,
+        _ => data_type,
     }
 }
 
@@ -698,7 +713,8 @@ pub fn visit_filter_key_type<E: From<FilterMembershipSchemaError>>(
     data_type: &DataType,
     mut write: impl FnMut(&[u8]) -> Result<(), E>,
 ) -> Result<(), E> {
-    match data_type {
+    // The schema tag names the value encoding of the separately declared key.
+    match membership_value_encoding(data_type) {
         DataType::Boolean => write(&[1])?,
         DataType::Int8 => write(&[2])?,
         DataType::Int16 => write(&[3])?,
@@ -1014,6 +1030,7 @@ mod tests {
             DataType::Float32,
             DataType::Float64,
             DataType::Utf8,
+            DataType::Utf8View,
             DataType::Binary,
             DataType::FixedSizeBinary(7),
             DataType::Date32,
@@ -1032,7 +1049,6 @@ mod tests {
                 DataType::UInt32,
                 DataType::LargeUtf8,
                 DataType::LargeBinary,
-                DataType::Utf8View,
                 DataType::List(Arc::new(arrow_schema::Field::new(
                     "item",
                     DataType::Utf8,
@@ -1335,6 +1351,23 @@ mod aggregate_topn_key_tests {
     use super::*;
     use novarocks_type_contract::{FunctionValueType as V, ValueLogicalType as L};
     #[test]
+    fn ordered_utf8_view_keeps_the_original_text_tag() {
+        let ty = V::new(DataType::Utf8View, false);
+        let mut encoded = Vec::new();
+        visit_ordered_filter_key_type::<FilterMembershipSchemaError>(
+            ty.data_type(),
+            None,
+            |bytes| {
+                encoded.extend_from_slice(bytes);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(encoded, [9]);
+        assert_eq!(ty.data_type(), &DataType::Utf8View);
+    }
+
+    #[test]
     fn typed_channels_aggregate_topn_key_preserves_nominal_and_timestamp_domains() {
         for nullable in [false, true] {
             for ty in [
@@ -1343,6 +1376,7 @@ mod aggregate_topn_key_tests {
                 DataType::Int32,
                 DataType::Int64,
                 DataType::Utf8,
+                DataType::Utf8View,
                 DataType::Date32,
                 DataType::Decimal128(18, 3),
                 DataType::Timestamp(TimeUnit::Second, None),

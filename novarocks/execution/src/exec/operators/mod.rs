@@ -78,6 +78,7 @@ mod project_processor;
 mod repeat_processor;
 mod result_buffer_sink;
 mod result_sink;
+mod retained_views;
 mod root_result_sink;
 pub(crate) mod runtime_filter;
 pub mod scan;

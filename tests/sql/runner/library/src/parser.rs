@@ -99,7 +99,6 @@ pub fn parse_meta_line(line: &str, meta_re: &Regex) -> Option<(String, String)> 
                 key.trim().to_ascii_lowercase().as_str(),
                 "expect_trino_error"
                     | "expect_update_count"
-                    | "iceberg_scan_layout"
                     | "iceberg_dictionary_output"
                     | "iceberg_view_fixture"
                     | "iceberg_view_fixture_unchanged"
@@ -1012,13 +1011,6 @@ fn parse_meta_with_name_binding(
                 }
                 meta.native_observation_attempts = Some(attempts);
             }
-            "iceberg_scan_layout" => {
-                meta.iceberg_scan_layout = Some(match raw_value.as_str() {
-                    "offsets" => IcebergScanLayout::Offsets,
-                    "view" => IcebergScanLayout::View,
-                    _ => bail!("@iceberg_scan_layout requires offsets or view"),
-                });
-            }
             "iceberg_dictionary_output" => {
                 meta.iceberg_dictionary_output = Some(match raw_value.as_str() {
                     "true" => true,
@@ -1444,9 +1436,6 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
             .native_observation_attempts
             .clone()
             .or_else(|| base.native_observation_attempts.clone()),
-        iceberg_scan_layout: override_meta
-            .iceberg_scan_layout
-            .or(base.iceberg_scan_layout),
         iceberg_dictionary_output: override_meta
             .iceberg_dictionary_output
             .or(base.iceberg_dictionary_output),
@@ -2118,33 +2107,19 @@ mod opt5_directive_tests {
     }
 
     #[test]
-    fn iceberg_layout_and_dictionary_directives_are_independent_and_checked() {
+    fn iceberg_dictionary_directive_preserves_default_true_and_explicit_false() {
         let re = Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+)$").unwrap();
         let parse = |value: &str| parse_meta(&[value.to_string()], &re);
-        let view = parse("-- @iceberg_scan_layout=view").unwrap();
-        assert_eq!(view.iceberg_scan_layout, Some(IcebergScanLayout::View));
-        assert_eq!(view.iceberg_dictionary_output, None);
-        let dict = parse("-- @iceberg_dictionary_output=true").unwrap();
-        assert_eq!(dict.iceberg_scan_layout, None);
-        assert_eq!(dict.iceberg_dictionary_output, Some(true));
-        let merged = merge_meta(&view, &dict);
-        assert_eq!(merged.iceberg_scan_layout, Some(IcebergScanLayout::View));
-        assert_eq!(merged.iceberg_dictionary_output, Some(true));
+        let enabled = parse("-- @iceberg_dictionary_output=true").unwrap();
+        let disabled = parse("-- @iceberg_dictionary_output=false").unwrap();
+        assert_eq!(QueryMeta::default().iceberg_dictionary_output, None);
+        assert_eq!(enabled.iceberg_dictionary_output, Some(true));
+        assert_eq!(disabled.iceberg_dictionary_output, Some(false));
         assert_eq!(
-            parse("-- @iceberg_scan_layout=offsets")
-                .unwrap()
-                .iceberg_scan_layout,
-            Some(IcebergScanLayout::Offsets)
-        );
-        assert_eq!(
-            parse("-- @iceberg_dictionary_output=false")
-                .unwrap()
-                .iceberg_dictionary_output,
+            merge_meta(&enabled, &disabled).iceberg_dictionary_output,
             Some(false)
         );
         for invalid in [
-            "-- @iceberg_scan_layout=",
-            "-- @iceberg_scan_layout=dictionary",
             "-- @iceberg_dictionary_output=",
             "-- @iceberg_dictionary_output=1",
         ] {

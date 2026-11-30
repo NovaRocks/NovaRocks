@@ -14,8 +14,8 @@
 // KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Arrow 60.1.0 lexsort constructor structures over actual admitted keys.
-//! Row indices/valid tuples/rank payloads keep the caller's original policy.
+//! Arrow 60.2.0 lexsort construction over actual admitted keys.
+//! The newly admitted single-key View paths include their original row stock.
 use crate::selected_copy::{
     CopyConstructionError, CopyError, preflight_flat_arrow_structure_construction,
     preflight_primitive_vec_adoption_construction_observed,
@@ -33,7 +33,7 @@ use novarocks_type_contract::{
     ControlResourceError, ValueSchemaCreation,
     owned_resources::{layout::LayoutResourceError, vec::original_fresh_push_requests},
 };
-use std::alloc::Layout;
+use std::{alloc::Layout, mem::size_of};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LexsortStructureFacts {
@@ -64,6 +64,19 @@ fn capture_upper<H>(
     }
     add(bytes, maximum_alignment - 1)
 }
+fn request_vector<T, H>(
+    creation: &mut ValueSchemaCreation<'_, H>,
+    count: usize,
+) -> Result<(), CopyConstructionError<H>> {
+    if count != 0 {
+        let layout = Layout::array::<T>(count).map_err(|_| arithmetic())?;
+        creation
+            .request_layout(layout)
+            .map_err(CopyConstructionError::Creator)?;
+    }
+    Ok(())
+}
+
 enum VectorFailure<H> {
     Creator(H),
     Resource(ControlResourceError),
@@ -100,10 +113,13 @@ impl<H, W: FnMut(bool) -> Result<(), H>> Walk<'_, '_, H, W> {
         Ok(())
     }
     fn fresh_vector<T>(&mut self, count: usize) -> Result<(), CopyConstructionError<H>> {
-        // ord.rs344/1042/1083 Result.collect<Vec<DynComparator>> creates a
-        // new unreserved Vec through GenericShunt's zero lower size hint.
-        // Reuse the sole locked RawVec amortized growth operation author.
-        let bytes = original_fresh_push_requests::<T, VectorFailure<H>>(count, &mut || {
+        let bytes = self.fresh_vector_bytes::<T>(count)?;
+        self.opaque(bytes)
+    }
+    fn fresh_vector_bytes<T>(&mut self, count: usize) -> Result<usize, CopyConstructionError<H>> {
+        // Arrow/Cargo's unsized iterator starts with the original unreserved
+        // Vec. Follow the locked RawVec growth author.
+        original_fresh_push_requests::<T, VectorFailure<H>>(count, &mut || {
             (self.work)(false).map_err(VectorFailure::Creator)
         })
         .map_err(|e| match e {
@@ -111,9 +127,53 @@ impl<H, W: FnMut(bool) -> Result<(), H>> Walk<'_, '_, H, W> {
             VectorFailure::Resource(source) => {
                 CopyError::Control(crate::KernelFailure::from_domain(source)).into()
             }
-        })?;
-        self.opaque(bytes)?;
-        Ok(())
+        })
+    }
+    fn view_partition(&mut self, array: &dyn Array) -> Result<usize, CopyConstructionError<H>> {
+        let nulls = array.null_count();
+        let valid = array.len() - nulls;
+        request_vector::<u32, H>(self.temporary, valid)?;
+        if nulls > 0 {
+            request_vector::<u32, H>(self.temporary, nulls)?;
+            let bits = array.nulls().ok_or_else(arithmetic)?.inner();
+            // partition_validity_scan inverts the active bitmap. Arrow takes
+            // the word-aligned source window even when the parent is sliced.
+            let words = add(bits.offset() % 64, bits.len())?.div_ceil(64);
+            request_vector::<u64, H>(self.temporary, words)?;
+            self.bitmap_header()?;
+        }
+        Ok(valid)
+    }
+    fn view_rank(&mut self, array: &dyn Array) -> Result<(), CopyConstructionError<H>> {
+        self.visit()?;
+        let nulls = array.null_count();
+        let valid = array.len() - nulls;
+        // Arrow's inline/cached-key path ranks (u128, u32), and the
+        // collision fallback ranks (&[u8], u32). Bound their alternative
+        // allocation without repeating the original value sampling.
+        let tuples = if size_of::<(u128, u32)>() >= size_of::<(&[u8], u32)>() {
+            self.rank_tuple_upper::<(u128, u32)>(valid, nulls)?
+        } else {
+            self.rank_tuple_upper::<(&[u8], u32)>(valid, nulls)?
+        };
+        if tuples > 0 {
+            self.temporary
+                .observe_opaque_upper_bound(tuples)
+                .map_err(CopyConstructionError::Creator)?;
+        }
+        request_vector::<u32, H>(self.temporary, array.len())
+    }
+    fn rank_tuple_upper<T>(
+        &mut self,
+        valid: usize,
+        nulls: usize,
+    ) -> Result<usize, CopyConstructionError<H>> {
+        if nulls == 0 {
+            Ok(Layout::array::<T>(valid).map_err(|_| arithmetic())?.size())
+        } else {
+            // NullBuffer::valid_indices does not promise an exact size hint.
+            self.fresh_vector_bytes::<T>(valid)
+        }
     }
     fn bitmap_header(&mut self) -> Result<(), CopyConstructionError<H>> {
         // BooleanBufferBuilder::finish and !BooleanBuffer adopt one private
@@ -369,9 +429,9 @@ impl<H, W: FnMut(bool) -> Result<(), H>> Walk<'_, '_, H, W> {
                         fields.len()
                     }
                 }
-                DataType::Utf8View | DataType::BinaryView if self.raw_take => {
-                    // GenericByteViewArray60.1 clones its Arc region table.
-                    // Both concrete headers have the same public carriers.
+                DataType::Utf8View | DataType::BinaryView => {
+                    // arrow_cmp::compare_byte_view clones two array headers.
+                    // The descriptors and region table keep their shared owners.
                     let fields = if *array.data_type() == DataType::Utf8View {
                         [Layout::new::<arrow_array::StringViewArray>(); 2]
                     } else {
@@ -476,9 +536,7 @@ impl<H, W: FnMut(bool) -> Result<(), H>> Walk<'_, '_, H, W> {
                 // These Arrow grammars are supported upstream but excluded by
                 // the current execution key ingress. Coverage is explicit,
                 // never a false assertion that Arrow has no ordering support.
-                DataType::Utf8View
-                | DataType::BinaryView
-                | DataType::ListView(_)
+                DataType::ListView(_)
                 | DataType::LargeListView(_)
                 | DataType::RunEndEncoded(_, _)
                 | DataType::Union(_, _)
@@ -566,6 +624,8 @@ fn can_rank(ty: &DataType) -> bool {
                 | DataType::LargeUtf8
                 | DataType::Binary
                 | DataType::LargeBinary
+                | DataType::Utf8View
+                | DataType::BinaryView
         )
 }
 fn nonlexical(ty: &DataType) -> bool {
@@ -577,6 +637,8 @@ fn nonlexical(ty: &DataType) -> bool {
                 | DataType::LargeUtf8
                 | DataType::Binary
                 | DataType::LargeBinary
+                | DataType::Utf8View
+                | DataType::BinaryView
                 | DataType::FixedSizeBinary(_)
         )
         || match ty {
@@ -586,6 +648,32 @@ fn nonlexical(ty: &DataType) -> bool {
             DataType::Dictionary(_, value) => can_rank(value),
             _ => false,
         }
+}
+
+fn is_byte_view(ty: &DataType) -> bool {
+    matches!(ty, DataType::Utf8View | DataType::BinaryView)
+}
+
+fn ranked_view_child<H>(array: &dyn Array) -> Result<Option<&dyn Array>, CopyConstructionError<H>> {
+    let child = match array.data_type() {
+        DataType::List(field) if is_byte_view(field.data_type()) => array
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .ok_or_else(arithmetic)?
+            .values(),
+        DataType::LargeList(field) if is_byte_view(field.data_type()) => array
+            .as_any()
+            .downcast_ref::<LargeListArray>()
+            .ok_or_else(arithmetic)?
+            .values(),
+        DataType::FixedSizeList(field, _) if is_byte_view(field.data_type()) => array
+            .as_any()
+            .downcast_ref::<FixedSizeListArray>()
+            .ok_or_else(arithmetic)?
+            .values(),
+        _ => return Ok(None),
+    };
+    Ok(Some(child.as_ref()))
 }
 
 fn source_coverage<H>(
@@ -601,6 +689,8 @@ fn source_coverage<H>(
         | DataType::LargeUtf8
         | DataType::Binary
         | DataType::LargeBinary
+        | DataType::Utf8View
+        | DataType::BinaryView
         | DataType::FixedSizeBinary(_) => Ok(()),
         DataType::List(_) => source_coverage(
             array
@@ -654,9 +744,7 @@ fn source_coverage<H>(
         {
             Ok(())
         }
-        DataType::Utf8View
-        | DataType::BinaryView
-        | DataType::ListView(_)
+        DataType::ListView(_)
         | DataType::LargeListView(_)
         | DataType::RunEndEncoded(_, _)
         | DataType::Union(_, _)
@@ -668,10 +756,11 @@ fn source_coverage<H>(
 /// must retain temporary through the real kernel, and retained through the
 /// independent UInt32 indices' last use. It checkpoints before/after the opaque
 /// original operation; this model claims no cooperation inside that operation.
-/// Rows/valid tuples/ranks/input payload remain with the original sort owner.
+/// Existing offset and lexical paths retain their row-stock policy. Single
+/// View and List<View> additionally admit their upstream fast-path stock.
 pub fn preflight_lexsort_structure_construction<H>(
     columns: &[SortColumn],
-    _limit: Option<usize>,
+    limit: Option<usize>,
     temporary: &mut ValueSchemaCreation<'_, H>,
     retained: &mut ValueSchemaCreation<'_, H>,
     work: &mut impl FnMut(bool) -> Result<(), H>,
@@ -689,32 +778,48 @@ pub fn preflight_lexsort_structure_construction<H>(
         facts: LexsortStructureFacts::default(),
         raw_take: false,
     };
-    if columns.len() == 1 && nonlexical(columns[0].values.data_type()) {
-        // sort.rs271 partition_validity and scalar/list/dictionary sorting.
-        // child_rank computes only original Vec row stock, no ArrayData or
-        // comparator Box. Its payload does not enter this structure model.
+    let mut view_output_capacity = 0;
+    let values = columns[0].values.as_ref();
+    let rows = values.len();
+    if columns.len() == 1 && nonlexical(values.data_type()) {
+        // sort_to_indices visits no bitmap or rank when it emits no rows.
         walk.visit()?;
-        if columns[0].values.null_count() > 0 {
-            walk.bitmap_header()?;
+        if rows != 0 && limit != Some(0) {
+            if is_byte_view(values.data_type()) {
+                let valid = walk.view_partition(values)?;
+                // The inline and mixed paths build the same tuple layout.
+                request_vector::<(u32, u128), H>(walk.temporary, valid)?;
+                view_output_capacity = rows;
+            } else if let Some(child) = ranked_view_child(values)? {
+                let valid = walk.view_partition(values)?;
+                walk.view_rank(child)?;
+                request_vector::<(u32, &[u32]), H>(walk.temporary, valid)?;
+                view_output_capacity = rows;
+            } else if values.null_count() > 0 {
+                walk.bitmap_header()?;
+            }
         }
     } else {
-        let rows = columns[0].values.len();
-        for c in columns {
+        for column in columns {
             walk.visit()?;
-            if c.values.len() != rows {
+            if column.values.len() != rows {
                 return Err(
                     CopyError::Invalid("lexical sort columns have different row counts").into(),
                 );
             }
         }
-        walk.vector(columns.len())?;
-        for c in columns {
-            walk.comparator(c.values.as_ref())?;
+        if rows != 0 && limit != Some(0) {
+            walk.vector(columns.len())?;
+            for column in columns {
+                walk.comparator(column.values.as_ref())?;
+            }
         }
     }
     (walk.work)(true).map_err(CopyConstructionError::Creator)?;
     // The sole result-custody header bound includes the caller's ONE
     // Arc<UInt32Array> publication. Do not request that Arc a second time.
+    // Both fast paths reserve the full output Vec even when limit truncates.
+    request_vector::<u32, H>(retained, view_output_capacity)?;
     preflight_flat_arrow_structure_construction(&DataType::UInt32, false, retained, walk.work)?;
     Ok(walk.facts)
 }

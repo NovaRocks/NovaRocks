@@ -2804,6 +2804,15 @@ impl IcebergWriteSessionControl {
                 &request.input,
                 &request.context,
             )?
+        } else if matches!(
+            &request.flavor,
+            ConnectorWriteSessionFlavor::DistributedRewrite { .. }
+        ) {
+            crate::commit::write_preparation::freeze_rewrite_write_input_request(
+                writer_metadata,
+                &request.input,
+                &request.context,
+            )?
         } else {
             crate::commit::write_preparation::freeze_write_input_request(
                 writer_metadata,

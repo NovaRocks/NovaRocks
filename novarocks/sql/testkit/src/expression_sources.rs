@@ -95,7 +95,7 @@ pub fn inspect_like_source(source: &SqlAuthoredPhysicalPlan) -> usize {
             let mut nullable = false;
             for argument in args.iter() {
                 let ty = &unit.definition(*argument).unwrap().ty;
-                assert_eq!(ty.data_type(), &DataType::Utf8);
+                assert_eq!(ty.data_type(), &DataType::Utf8View);
                 nullable |= ty.nullable();
             }
             assert_eq!(node.ty.data_type(), &DataType::Boolean);

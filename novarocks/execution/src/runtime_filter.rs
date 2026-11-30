@@ -165,6 +165,9 @@ pub enum RuntimeFilterNullSemantics {
 pub struct RuntimeFilterMembershipSchema {
     canonical: FilterMembershipSchema,
     complete_type: Option<novarocks_functions::FunctionValueType>,
+    /// Raw context construction still has an explicit carrier when its
+    /// bytes are shared with another physical representation.
+    distinct_context_layout: Option<DataType>,
 }
 
 impl RuntimeFilterMembershipSchema {
@@ -172,7 +175,7 @@ impl RuntimeFilterMembershipSchema {
         canonical: FilterMembershipSchema,
         value_type: novarocks_functions::FunctionValueType,
     ) -> Result<Self, RuntimeFilterContractViolation> {
-        if canonical.data_type() != value_type.data_type() {
+        if !canonical.matches_layout(value_type.data_type()) {
             return Err(RuntimeFilterContractViolation::new(
                 RuntimeFilterContractViolationKind::ContractMismatch,
                 "membership canonical carrier differs from complete execution declaration",
@@ -181,6 +184,7 @@ impl RuntimeFilterMembershipSchema {
         Ok(Self {
             canonical,
             complete_type: Some(value_type),
+            distinct_context_layout: None,
         })
     }
 
@@ -189,9 +193,12 @@ impl RuntimeFilterMembershipSchema {
         null_semantics: RuntimeFilterNullSemantics,
     ) -> Result<Self, FilterMembershipSchemaError> {
         let canonical = FilterMembershipSchema::try_new(data_type, null_semantics.canonical())?;
+        let distinct_context_layout =
+            (canonical.data_type() != data_type).then(|| data_type.clone());
         Ok(Self {
             canonical,
             complete_type: None,
+            distinct_context_layout,
         })
     }
 
@@ -244,6 +251,7 @@ impl RuntimeFilterMembershipSchema {
         Ok(Self {
             canonical,
             complete_type: Some(value_type),
+            distinct_context_layout: None,
         })
     }
 
@@ -265,11 +273,22 @@ impl RuntimeFilterMembershipSchema {
         Ok(Self {
             canonical,
             complete_type: None,
+            distinct_context_layout: None,
         })
     }
 
+    /// The canonical value encoding used by reducers and payload codecs.
     pub const fn data_type(&self) -> &DataType {
         self.canonical.data_type()
+    }
+
+    /// The explicit physical key attached by the original context.
+    pub fn key_data_type(&self) -> &DataType {
+        self.complete_type
+            .as_ref()
+            .map(|ty| ty.data_type())
+            .or(self.distinct_context_layout.as_ref())
+            .unwrap_or_else(|| self.canonical.data_type())
     }
 
     pub const fn null_semantics(&self) -> RuntimeFilterNullSemantics {

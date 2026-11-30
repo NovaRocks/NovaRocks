@@ -125,13 +125,28 @@ pub(crate) fn exact_requested_write_fields_from_declaration(
                 invalid_write_activation("frozen writer execution declaration is absent")
             })?;
             creation.work(0).map_err(crate::metadata::metadata_creation_error)?;
+            // Equality keys use canonical layouts for ordinary byte values
+            // and keep the original storage domain for Fixed and nominals.
+            let value = if value.value_type().kind().ordinary_byte_execution_layout().is_some() {
+                crate::schema_mapping::typed_value::from_write_field(
+                    iceberg_field,
+                    value.nullable(),
+                    &document.nominals,
+                    None,
+                    creation,
+                )
+                .map_err(crate::metadata::metadata_creation_error)?
+                .binding
+            } else {
+                value.clone()
+            };
             let temporal = crate::temporal::TemporalReadProjection::from_type(&iceberg_field.field_type);
-            let field = if temporal.is_identity() {
+            let field = if temporal.is_identity() && arrow_field.data_type() == value.data_type() {
                 arrow_field.clone()
             } else {
                 project_write_field(arrow_field, value.data_type(), &temporal, &mut scratch, creation)?
             };
-            ConnectorWriteFieldRequest::try_new_typed(field, value.clone())
+            ConnectorWriteFieldRequest::try_new_typed(field, value)
         })
         .collect()
 }
@@ -140,6 +155,28 @@ pub(crate) fn exact_requested_write_fields_from_declaration(
 /// the original Iceberg/nominal author may grant the raw Fixed projection.
 pub(crate) fn canonical_data_write_fields(
     metadata: &TableMetadata,
+    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
+    data_write_fields(metadata, DataWriteLayout::Canonical, creation)
+}
+
+/// The pinned rewrite reader supplies the exact stored values directly to its writer.
+pub(crate) fn exact_rewrite_data_write_fields(
+    metadata: &TableMetadata,
+    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
+    data_write_fields(metadata, DataWriteLayout::Storage, creation)
+}
+
+#[derive(Clone, Copy)]
+enum DataWriteLayout {
+    Canonical,
+    Storage,
+}
+
+fn data_write_fields(
+    metadata: &TableMetadata,
+    layout: DataWriteLayout,
     creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     let document =
@@ -153,13 +190,29 @@ pub(crate) fn canonical_data_write_fields(
         creation,
     )
     .map_err(crate::metadata::metadata_creation_error)?;
-    canonical_data_write_fields_from_declaration(&document, schema, &execution, creation)
+    data_write_fields_from_declaration(&document, schema, &execution, layout, creation)
 }
 
 pub(crate) fn canonical_data_write_fields_from_declaration(
     document: &crate::schema_mapping::nominal_declaration::TableNominalDocument,
     schema: &Schema,
     execution: &novarocks_connector_contract::ConnectorReadExecutionSchema,
+    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
+    data_write_fields_from_declaration(
+        document,
+        schema,
+        execution,
+        DataWriteLayout::Canonical,
+        creation,
+    )
+}
+
+fn data_write_fields_from_declaration(
+    document: &crate::schema_mapping::nominal_declaration::TableNominalDocument,
+    schema: &Schema,
+    execution: &novarocks_connector_contract::ConnectorReadExecutionSchema,
+    layout: DataWriteLayout,
     creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<Vec<ConnectorWriteFieldRequest>, ConnectorError> {
     let original = crate::scalar_integer_domain::sql_schema_from_document(schema, document)?;
@@ -171,19 +224,22 @@ pub(crate) fn canonical_data_write_fields_from_declaration(
         .map_err(crate::metadata::metadata_creation_error)?;
     for (ordinal, field) in schema.as_struct().fields().iter().enumerate() {
         let storage = execution.bindings().get(ordinal).ok_or_else(|| {
-            invalid_write_activation(
-                "canonical data input has no complete original storage declaration",
-            )
+            invalid_write_activation("data input has no complete original storage declaration")
         })?;
-        let input = crate::schema_mapping::typed_value::from_write_field(
-            field,
-            !field.required,
-            &document.nominals,
-            integers.get(&field.id).copied(),
-            creation,
-        )
-        .map_err(crate::metadata::metadata_creation_error)?
-        .binding;
+        let input = match layout {
+            DataWriteLayout::Storage => storage.clone(),
+            DataWriteLayout::Canonical => {
+                crate::schema_mapping::typed_value::from_write_field(
+                    field,
+                    !field.required,
+                    &document.nominals,
+                    integers.get(&field.id).copied(),
+                    creation,
+                )
+                .map_err(crate::metadata::metadata_creation_error)?
+                .binding
+            }
+        };
         let same = input
             .exactly_equals_checked_observed(storage, || creation.work(1))
             .map_err(crate::metadata::metadata_creation_error)?;
@@ -234,6 +290,8 @@ fn project_write_field<'source>(
     }
     let data_type = match (source.data_type(), target) {
         (DataType::FixedSizeBinary(_), DataType::Binary) => DataType::Binary,
+        (DataType::Utf8, DataType::Utf8View)
+        | (DataType::Binary | DataType::LargeBinary, DataType::BinaryView) => target.clone(),
         (DataType::Struct(fields), DataType::Struct(targets)) if fields.len() == targets.len() => {
             let mut output = creation
                 .reserve(fields.len())
@@ -291,7 +349,7 @@ fn project_write_field<'source>(
         }
         _ => {
             return Err(invalid_write_activation(
-                "canonical writer source layout differs beyond its admitted temporal and raw Fixed leaves",
+                "canonical writer source layout differs beyond its admitted byte and temporal projections",
             ));
         }
     };
@@ -841,7 +899,11 @@ mod tests {
                 DataType::FixedSizeBinary(16),
                 ValueLogicalType::Physical,
             ),
-            ("plain_binary", DataType::Binary, ValueLogicalType::Physical),
+            (
+                "plain_binary",
+                DataType::BinaryView,
+                ValueLogicalType::Physical,
+            ),
         ];
         // Names select the frozen provider fields. A caller's placeholder
         // carrier cannot author their target type or logical domain.
@@ -864,8 +926,15 @@ mod tests {
                 .expect("provider schema");
         for (ordinal, (request, (name, carrier, domain))) in fields.iter().zip(expected).enumerate()
         {
-            assert_eq!(request.field(), authored.field(ordinal));
+            assert_eq!(
+                request.field(),
+                &authored
+                    .field(ordinal)
+                    .clone()
+                    .with_data_type(carrier.clone())
+            );
             assert_eq!(request.field().name(), name);
+            assert!(request.storage_type().is_none());
             assert_eq!(
                 request
                     .execution_type()
@@ -874,6 +943,73 @@ mod tests {
                 FunctionValueType::try_with_logical_type(carrier, true, domain)
                     .expect("expected provider type")
             );
+        }
+    }
+
+    #[test]
+    fn equality_fields_preserve_original_zoned_decimal_and_ordinary_text_bindings() {
+        use novarocks_type_contract::{TemporalPrecision, TemporalType};
+
+        let schema = Schema::builder()
+            .with_fields(vec![
+                Arc::new(NestedField::required(
+                    1,
+                    "ts",
+                    Type::Primitive(PrimitiveType::Timestamptz),
+                )),
+                Arc::new(NestedField::optional(
+                    2,
+                    "d",
+                    Type::Primitive(PrimitiveType::Decimal {
+                        precision: 6,
+                        scale: 2,
+                    }),
+                )),
+                Arc::new(NestedField::optional(
+                    3,
+                    "s",
+                    Type::Primitive(PrimitiveType::String),
+                )),
+            ])
+            .build()
+            .unwrap();
+        let metadata = TableMetadataBuilder::new(
+            schema,
+            PartitionSpec::unpartition_spec(),
+            SortOrder::unsorted_order(),
+            "memory://warehouse/db/zoned_equality".into(),
+            FormatVersion::V3,
+            HashMap::new(),
+        )
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+        let requests = ["ts", "d", "s"]
+            .map(|name| ConnectorWriteFieldRequest::new(Field::new(name, DataType::Null, true)));
+        let fields = crate::metadata::with_pure_schema_creation(&context(), |creation| {
+            exact_requested_write_fields(&metadata, &requests, creation)
+        })
+        .unwrap();
+        let zoned = TemporalType::TimestampWithTimeZone(TemporalPrecision::MICROSECONDS);
+        assert_eq!(
+            fields[0].execution_type().unwrap().value_type().temporal(),
+            Some(zoned)
+        );
+        assert_eq!(fields[0].field().data_type(), &zoned.carrier());
+        assert!(!fields[0].field().is_nullable());
+        assert_eq!(fields[1].field().data_type(), &DataType::Decimal128(6, 2));
+        assert_eq!(fields[2].field().data_type(), &DataType::Utf8View);
+        assert_eq!(
+            fields[2].execution_type(),
+            Some(&FunctionValueType::new(DataType::Utf8View, true))
+        );
+        for (ordinal, field) in fields.iter().enumerate() {
+            assert_eq!(
+                field.field().metadata()[parquet::arrow::PARQUET_FIELD_ID_META_KEY],
+                (ordinal + 1).to_string()
+            );
+            assert!(field.storage_type().is_none());
         }
     }
 
@@ -909,6 +1045,13 @@ mod tests {
                 assert_eq!(
                     request.storage_type(),
                     Some(&FunctionValueType::new(DataType::FixedSizeBinary(16), true))
+                );
+            } else if ordinal == 6 {
+                assert_eq!(input.data_type(), &DataType::BinaryView);
+                assert_eq!(request.field().data_type(), &DataType::BinaryView);
+                assert_eq!(
+                    request.storage_type(),
+                    Some(&FunctionValueType::new(DataType::Binary, true))
                 );
             } else {
                 assert_eq!(request.field(), original.field(ordinal));

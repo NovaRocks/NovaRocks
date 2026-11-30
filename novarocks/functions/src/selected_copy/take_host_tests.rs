@@ -374,3 +374,63 @@ fn ordinary_take_keeps_source_lease_and_independent_gate_refuses_nested_carrier(
     ));
     assert_eq!(host.0.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn independent_single_utf8_view_copy_releases_source_and_funds_the_last_result_buffer() {
+    use arrow_array::StringViewArray;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let long = "actual long UTF-8 payload 東京";
+    let host = Arc::new(FlatCopyHost(AtomicUsize::new(0)));
+    let allocator: Arc<dyn crate::AggregateStateAllocator> = host.clone();
+    for expected in [Some("UTC"), Some(long), None, Some("")] {
+        let source: ArrayRef =
+            Arc::new(StringViewArray::from(vec![Some(long), expected]).slice(1, 1));
+        let source_value = source.as_any().downcast_ref::<StringViewArray>().unwrap();
+        let source_descriptor = source_value.views().inner().data_ptr();
+        let source_payload = source_value.data_buffers()[0].data_ptr();
+        let source_validity = source_value.nulls().map(|nulls| nulls.buffer().data_ptr());
+        let weak = Arc::downgrade(&source);
+        let result =
+            super::super::copy_single_utf8_view_in(source, &allocator, &FlatCopyControl).unwrap();
+        assert!(weak.upgrade().is_none());
+
+        let view = result.as_any().downcast_ref::<StringViewArray>().unwrap();
+        assert_eq!(view.len(), 1);
+        assert_ne!(view.views().inner().data_ptr(), source_descriptor);
+        assert!(
+            view.data_buffers()
+                .iter()
+                .all(|buffer| buffer.data_ptr() != source_payload)
+        );
+        if let Some(original) = source_validity {
+            assert_ne!(view.nulls().unwrap().buffer().data_ptr(), original);
+        }
+        match expected {
+            Some(expected) => {
+                assert_eq!(view.value(0), expected);
+                assert!(!view.is_null(0));
+            }
+            None => assert!(view.is_null(0)),
+        }
+        let last_buffer = if expected.is_some_and(|value| value.len() > 12) {
+            view.data_buffers()[0].clone()
+        } else {
+            view.views().inner().clone()
+        };
+        drop(result);
+        assert!(host.0.load(Ordering::SeqCst) > 0);
+        drop(last_buffer);
+        assert_eq!(host.0.load(Ordering::SeqCst), 0);
+    }
+
+    for source in [
+        Arc::new(StringViewArray::from(vec!["x", "y"])) as ArrayRef,
+        Arc::new(StringArray::from(vec!["UTC"])) as ArrayRef,
+    ] {
+        assert!(
+            super::super::copy_single_utf8_view_in(source, &allocator, &FlatCopyControl).is_err()
+        );
+        assert_eq!(host.0.load(Ordering::SeqCst), 0);
+    }
+}

@@ -27,6 +27,12 @@ pub use take_host::{
     CopyIndexView, CopyIndices, CopyOperationError, CopyOperationFacts, RetainedTakeResult,
     take_copy_in, take_flat_owned_copy_in,
 };
+#[path = "selected_copy/byte_view_projection.rs"]
+mod byte_view_projection;
+pub(crate) use byte_view_projection::{
+    ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work,
+};
+pub use byte_view_projection::{copy_single_utf8_view_in, selected_utf8_offsets_as_view};
 #[path = "selected_copy/fixed_binary.rs"]
 mod fixed_binary;
 pub use fixed_binary::preflight_fixed_binary_constructor_extent;
@@ -2448,6 +2454,10 @@ pub fn guarded_interleave_extent(ty: &DataType, rows: usize) -> Result<(), CopyE
     let width = match ty {
         DataType::Utf8 | DataType::Binary => 4,
         DataType::LargeUtf8 | DataType::LargeBinary => 8,
+        DataType::Utf8View | DataType::BinaryView => {
+            buffer_extent(rows, size_of::<u128>())?;
+            return interleave_bitmap_extent(rows);
+        }
         _ => return fixed_interleave_extent(ty, rows),
     };
     buffer_extent(add(rows, 1)?, width)?;
@@ -2518,7 +2528,7 @@ fn validate_interleave_plan<E: From<CopyError>>(
     Ok(())
 }
 
-/// Exact multi-source flat or closed List/Map/Struct plan. Views, encoded and
+/// Exact multi-source flat or closed List/Map/Struct plan. Encoded and
 /// other nested carriers retain their separate boundary; this mints no grant.
 pub fn preflight_guarded_interleave(
     ty: &DataType,
@@ -2528,7 +2538,11 @@ pub fn preflight_guarded_interleave(
 ) -> Result<(), CopyError> {
     if matches!(
         ty,
-        DataType::List(_) | DataType::Map(_, _) | DataType::Struct(_)
+        DataType::List(_)
+            | DataType::Map(_, _)
+            | DataType::Struct(_)
+            | DataType::Utf8View
+            | DataType::BinaryView
     ) {
         return guarded_nested::preflight_nested_interleave(ty, sources, choices, observe);
     }

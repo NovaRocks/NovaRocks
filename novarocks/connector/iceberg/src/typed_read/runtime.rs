@@ -42,69 +42,55 @@ use super::{
     TableChangesSplit,
 };
 
-#[cfg_attr(novarocks_dev_controls, derive(serde::Deserialize))]
-#[cfg_attr(novarocks_dev_controls, serde(rename_all = "kebab-case"))]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum IcebergReadLayout {
-    #[default]
-    Offsets,
-    View,
+/// A data rewrite reads storage values for its exact writer binding. Ordinary
+/// reads publish the canonical view layout for ordinary variable-width bytes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum IcebergReadProjection {
+    Sql,
+    Storage,
 }
 
-impl IcebergReadLayout {
+impl IcebergReadProjection {
+    pub(crate) fn for_table(table: &IcebergTableHandle) -> Self {
+        if table.is_data_rewrite_read() {
+            Self::Storage
+        } else {
+            Self::Sql
+        }
+    }
+
+    pub(crate) fn for_column(self, field_id: i32) -> Self {
+        use super::schema_binding::{IcebergMetadataColumn, mutation_partition};
+
+        // These virtual fields carry the original mutation identity and
+        // partition tuple. The storage writer consumes their exact layout.
+        if field_id == IcebergMetadataColumn::Path.field_id()
+            || mutation_partition::is_file_metadata(field_id)
+        {
+            Self::Storage
+        } else {
+            self
+        }
+    }
+
+    pub(crate) const fn projects_fixed_as_binary(self) -> bool {
+        matches!(self, Self::Sql)
+    }
+
     pub(crate) fn byte_carrier(
         self,
         data_type: &arrow::datatypes::DataType,
         domain: novarocks_type_contract::ValueLogicalType,
     ) -> arrow::datatypes::DataType {
         use arrow::datatypes::DataType;
-        use novarocks_type_contract::ValueLogicalType;
-        match (self, domain, data_type) {
-            (Self::View, ValueLogicalType::Physical, DataType::Utf8) => DataType::Utf8View,
-            (Self::View, ValueLogicalType::Physical, DataType::Binary) => DataType::BinaryView,
-            _ => data_type.clone(),
-        }
-    }
-
-    pub(crate) fn applies_to(relation: &IcebergRuntimeRelation) -> bool {
-        match relation {
-            IcebergRuntimeRelation::Table(table) => !table.is_data_rewrite_read(),
-            IcebergRuntimeRelation::ChangeWindow(_) => true,
-            _ => false,
-        }
-    }
-}
-
-/// A data rewrite reads storage values for its exact writer binding. Ordinary
-/// reads publish SQL values and may choose a view layout for variable bytes.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum IcebergReadProjection {
-    Sql(IcebergReadLayout),
-    DataRewrite,
-}
-
-impl IcebergReadProjection {
-    pub(crate) fn for_table(table: &IcebergTableHandle, layout: IcebergReadLayout) -> Self {
-        if table.is_data_rewrite_read() {
-            Self::DataRewrite
-        } else {
-            Self::Sql(layout)
-        }
-    }
-
-    pub(crate) const fn projects_fixed_as_binary(self) -> bool {
-        matches!(self, Self::Sql(_))
-    }
-
-    pub(crate) fn byte_carrier(
-        self,
-        data_type: &arrow::datatypes::DataType,
-        domain: novarocks_type_contract::ValueLogicalType,
-    ) -> arrow::datatypes::DataType {
-        match self {
-            Self::Sql(layout) => layout.byte_carrier(data_type, domain),
-            Self::DataRewrite => data_type.clone(),
-        }
+        use novarocks_type_contract::{ValueKind, ValueLogicalType};
+        let kind = match (self, domain, data_type) {
+            (Self::Sql, ValueLogicalType::Physical, DataType::Utf8) => ValueKind::String,
+            (Self::Sql, ValueLogicalType::Physical, DataType::Binary) => ValueKind::Binary,
+            _ => return data_type.clone(),
+        };
+        kind.ordinary_byte_execution_layout()
+            .expect("ordinary Iceberg byte domain")
     }
 }
 
@@ -112,7 +98,6 @@ impl IcebergReadProjection {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct IcebergReadExecution {
     pub(crate) sizing: IcebergCatalogReadConfig,
-    pub(crate) layout: IcebergReadLayout,
     pub(crate) preserve_top_level_dictionary: bool,
 }
 
@@ -143,7 +128,6 @@ impl IcebergReadExecution {
                 max_read_rows,
                 max_read_bytes,
             },
-            layout: IcebergReadLayout::Offsets,
             preserve_top_level_dictionary: false,
         })
     }
@@ -179,10 +163,18 @@ impl IcebergRuntimeRelation {
         }
     }
 
-    pub(crate) fn read_projection(&self, layout: IcebergReadLayout) -> IcebergReadProjection {
+    pub(crate) fn read_projection(&self) -> IcebergReadProjection {
         match self {
-            Self::Table(table) => IcebergReadProjection::for_table(table, layout),
-            _ => IcebergReadProjection::Sql(layout),
+            Self::Table(table) => IcebergReadProjection::for_table(table),
+            _ => IcebergReadProjection::Sql,
+        }
+    }
+
+    pub(crate) fn permits_dictionary_output(&self) -> bool {
+        match self {
+            Self::Table(table) => !table.is_data_rewrite_read(),
+            Self::ChangeWindow(_) => true,
+            _ => false,
         }
     }
 }
@@ -371,7 +363,6 @@ mod read_settings_tests {
         };
         let ordinary = IcebergReadExecution::from_catalog_session(defaults, &session([])).unwrap();
         assert_eq!(ordinary.sizing, defaults);
-        assert_eq!(ordinary.layout, IcebergReadLayout::Offsets);
         assert!(!ordinary.preserve_top_level_dictionary);
 
         let rows = IcebergReadExecution::from_catalog_session(

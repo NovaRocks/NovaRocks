@@ -270,7 +270,9 @@ pub(super) fn supported(
         | DataType::Float32
         | DataType::Float64
         | DataType::Utf8
+        | DataType::Utf8View
         | DataType::Binary
+        | DataType::BinaryView
         | DataType::LargeBinary
         | DataType::Date32
         | DataType::Timestamp(..)

@@ -104,8 +104,8 @@ fn array_struct_subfield_actual_required_sql_full_binding_source() {
                 };
                 assert_eq!(output.data_type(), original.data_type());
                 assert_eq!(
-                    unit.definition(args[1]).unwrap().ty.data_type().clone(),
-                    DataType::Utf8
+                    unit.definition(args[1]).unwrap().ty.data_type(),
+                    &DataType::Utf8View
                 );
                 eprintln!(
                     "ARRAY_STRUCT_SUBFIELD actual definition={id:?} binding={function:?} request={request:?} fieldNameSource={:?} result={:?}",

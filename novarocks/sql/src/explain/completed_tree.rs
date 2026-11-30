@@ -872,8 +872,10 @@ fn type_states_bounds(data_type: &DataType) -> bool {
             | DataType::Timestamp(_, _)
             | DataType::Utf8
             | DataType::LargeUtf8
+            | DataType::Utf8View
             | DataType::Binary
             | DataType::LargeBinary
+            | DataType::BinaryView
             | DataType::FixedSizeBinary(_)
     )
 }

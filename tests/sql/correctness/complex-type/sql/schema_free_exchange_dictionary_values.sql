@@ -17,18 +17,21 @@
 
 -- @tags=complex,exchange,dictionary
 -- Test Objective:
--- Preserve repeated string values and SQL NULL under independent exchange
--- units in both join placements. Actual dictionary messages and IDs are
--- separately checked by the real Driver/decoder regression.
+-- Preserve repeated non-inline strings and SQL NULL in both join placements.
+-- The partitioned query requests a real Iceberg dictionary at scan output.
+-- The sender/decoder regression checks wire tags, dictionary IDs and replay.
 
 -- query 1
 -- @skip_result_check=true
 CREATE TABLE ${case_db}.dictionary_seed (id INT NOT NULL, label VARCHAR) WITH (format_version = 3);
-INSERT INTO ${case_db}.dictionary_seed VALUES ROW(7,'a'),ROW(19,'a'),ROW(27,'b'),ROW(35,NULL);
+INSERT INTO ${case_db}.dictionary_seed VALUES
+    ROW(7,'Brighton Marina'),ROW(19,'Brighton Marina'),ROW(27,'Björk Harbour'),ROW(35,NULL);
 
 SET SESSION cbo_broadcast_node_mem_budget_bytes = 0;
 
 -- query 2
+-- @iceberg_dictionary_output=true
+-- @be_log_contains=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK utf8_offsets=0 utf8_view=0 utf8_dictionary=1
 -- @order_sensitive=true
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER
 SELECT l.id, r.label

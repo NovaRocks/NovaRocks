@@ -16,17 +16,23 @@
 // under the License.
 
 //! Original SPLIT computation shared by full-array v1 and selected calls.
+use super::string_case::view_write_failure;
+use super::string_measure::SelectedStrings;
 use super::string_substring::StringIntegerArray;
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
+use crate::selected_copy::ByteViewOutputCharge;
 use crate::{
     FunctionArgumentType, KernelEvaluationControl, KernelFailure, RowDataError, ScalarCallContract,
     ScalarCallInput, SelectedValues, Selection,
 };
+use arrow_array::ListArray;
 use arrow_array::builder::{ListBuilder, StringBuilder};
 use arrow_array::{Array, ArrayRef, StringArray};
+use arrow_buffer::{BooleanBufferBuilder, NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, FieldRef};
 use novarocks_type_contract::{FunctionIntrinsicRowError, ValueLogicalType};
+use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::sync::Arc;
 #[derive(Clone, Copy, Debug)]
 pub enum Observation {
@@ -97,24 +103,151 @@ fn sources<'a>(
         .ok_or_else(|| KernelFailure::from_domain(SplitContract::SecondStringRequired))?;
     Ok((left, right))
 }
+enum SplitOutput {
+    Offsets {
+        builder: ListBuilder<StringBuilder>,
+        byte_offset: i32,
+    },
+    View {
+        child: ValueBuilder,
+        field: FieldRef,
+        offsets: Vec<i32>,
+        validity: BooleanBufferBuilder,
+        null_count: usize,
+        charge: ByteViewOutputCharge,
+    },
+}
+
+impl SplitOutput {
+    fn offsets(field: Option<&FieldRef>) -> Self {
+        let mut builder = ListBuilder::new(StringBuilder::new());
+        if let Some(field) = field {
+            builder = builder.with_field(field.clone());
+        }
+        Self::Offsets {
+            builder,
+            byte_offset: 0,
+        }
+    }
+
+    fn view(
+        field: &FieldRef,
+        rows: usize,
+        host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Self, KernelFailure> {
+        let count = super::collection_arrow::list_offset_entries(rows)?;
+        let mut offsets = Vec::new();
+        offsets
+            .try_reserve_exact(count)
+            .map_err(|_| KernelFailure::ResourceExhausted)?;
+        offsets.push(0);
+        Ok(Self::View {
+            child: ValueBuilder::new(ByteLayout::Utf8View),
+            field: field.clone(),
+            offsets,
+            validity: BooleanBufferBuilder::new(rows),
+            null_count: 0,
+            charge: ByteViewOutputCharge::new(host)?,
+        })
+    }
+
+    fn piece(
+        &mut self,
+        piece: &str,
+        row_children: &mut usize,
+        child_offset: &mut i32,
+        observe: &mut impl FnMut(Observation) -> Result<(), KernelFailure>,
+    ) -> Result<(), KernelFailure> {
+        match self {
+            Self::Offsets {
+                builder,
+                byte_offset,
+            } => append_piece(builder, piece, row_children, child_offset, byte_offset),
+            Self::View { child, charge, .. } => {
+                let next_child =
+                    crate::aggregate_scalar::checked_list_output_offset(*child_offset, 1)?;
+                child
+                    .append_str(piece, &mut |layout| charge.grow(layout), &mut |units| {
+                        if units == 0 {
+                            return observe(Observation::OpaqueBoundary);
+                        }
+                        for _ in 0..units {
+                            observe(Observation::Step)?;
+                        }
+                        Ok(())
+                    })
+                    .map_err(view_write_failure)?;
+                *row_children += 1;
+                *child_offset = next_child;
+                Ok(())
+            }
+        }
+    }
+
+    fn row(&mut self, valid: bool, child_offset: i32) {
+        match self {
+            Self::Offsets { builder, .. } => builder.append(valid),
+            Self::View {
+                offsets,
+                validity,
+                null_count,
+                ..
+            } => {
+                offsets.push(child_offset);
+                validity.append(valid);
+                *null_count += usize::from(!valid);
+            }
+        }
+    }
+
+    fn finish_offsets(self) -> ArrayRef {
+        let Self::Offsets { mut builder, .. } = self else {
+            unreachable!("the original offsets caller installed an offsets output");
+        };
+        Arc::new(builder.finish())
+    }
+
+    fn finish(self, work: &mut EvaluationCheckpoints<'_>) -> Result<ArrayRef, KernelFailure> {
+        let Self::View {
+            child,
+            field,
+            offsets,
+            mut validity,
+            null_count,
+            charge,
+        } = self
+        else {
+            return Ok(self.finish_offsets());
+        };
+        let child = charge.finish(child, work)?;
+        work.flush()?;
+        // SAFETY: the selected loop closes one monotonically nondecreasing
+        // offset and one validity bit per row. Each child matches the field.
+        let array = unsafe {
+            ListArray::new_unchecked(
+                field,
+                OffsetBuffer::new_unchecked(offsets.into()),
+                child,
+                (null_count != 0).then(|| NullBuffer::new_unchecked(validity.finish(), null_count)),
+            )
+        };
+        Ok(Arc::new(array))
+    }
+}
+
 fn evaluate_rows(
-    left: &StringArray,
-    right: &StringArray,
+    left: SelectedStrings<'_>,
+    right: SelectedStrings<'_>,
     selection: Selection<'_>,
     mut address: impl FnMut(usize, usize) -> (usize, usize),
     limit: impl Fn(usize, usize) -> Result<Option<i64>, KernelFailure>,
     trino: bool,
-    result_field: Option<&FieldRef>,
+    output: impl FnOnce() -> Result<SplitOutput, KernelFailure>,
     observe: &mut impl FnMut(Observation) -> Result<(), KernelFailure>,
-) -> Result<(ArrayRef, Box<[RowDataError]>), KernelFailure> {
+) -> Result<(SplitOutput, Box<[RowDataError]>), KernelFailure> {
     observe(Observation::OpaqueBoundary)?;
-    let value_builder = StringBuilder::new();
-    let mut list_builder = ListBuilder::new(value_builder);
-    if let Some(field) = result_field {
-        list_builder = list_builder.with_field(Arc::clone(field));
-    }
+    let mut output = output()?;
     let mut child_offset = 0i32;
-    let mut byte_offset = 0i32;
     let mut errors = Vec::new();
     observe(Observation::OpaqueBoundary)?;
     for (ordinal, batch_row) in selection.iter().enumerate() {
@@ -125,7 +258,7 @@ fn evaluate_rows(
         }
         if left.is_null(row) || right.is_null(delimiter_row) {
             observe(Observation::OpaqueBoundary)?;
-            list_builder.append(false);
+            output.row(false, child_offset);
             observe(Observation::OpaqueBoundary)?;
             continue;
         }
@@ -134,7 +267,7 @@ fn evaluate_rows(
         let delimiter = right.value(delimiter_row);
         let Some(limit) = limit(ordinal, batch_row)? else {
             observe(Observation::OpaqueBoundary)?;
-            list_builder.append(false);
+            output.row(false, child_offset);
             observe(Observation::OpaqueBoundary)?;
             continue;
         };
@@ -160,7 +293,7 @@ fn evaluate_rows(
                     ),
                     error,
                 ));
-                list_builder.append(false);
+                output.row(false, child_offset);
                 observe(Observation::OpaqueBoundary)?;
                 continue;
             }
@@ -171,17 +304,11 @@ fn evaluate_rows(
                 let mut buf = [0u8; 4];
                 let s = ch.encode_utf8(&mut buf);
                 observe(Observation::OpaqueBoundary)?;
-                append_piece(
-                    &mut list_builder,
-                    s,
-                    &mut row_children,
-                    &mut child_offset,
-                    &mut byte_offset,
-                )?;
+                output.piece(s, &mut row_children, &mut child_offset, observe)?;
                 observe(Observation::OpaqueBoundary)?;
             }
             observe(Observation::OpaqueBoundary)?;
-            list_builder.append(true);
+            output.row(true, child_offset);
             observe(Observation::OpaqueBoundary)?;
             continue;
         }
@@ -195,32 +322,28 @@ fn evaluate_rows(
             };
             let end = start + pos;
             observe(Observation::OpaqueBoundary)?;
-            append_piece(
-                &mut list_builder,
+            output.piece(
                 &haystack[start..end],
                 &mut row_children,
                 &mut child_offset,
-                &mut byte_offset,
+                observe,
             )?;
             observe(Observation::OpaqueBoundary)?;
             start = end + delimiter.len();
             observe(Observation::Step)?;
         }
         observe(Observation::OpaqueBoundary)?;
-        append_piece(
-            &mut list_builder,
+        output.piece(
             &haystack[start..],
             &mut row_children,
             &mut child_offset,
-            &mut byte_offset,
+            observe,
         )?;
-        list_builder.append(true);
+        output.row(true, child_offset);
         observe(Observation::OpaqueBoundary)?;
     }
     observe(Observation::OpaqueBoundary)?;
-    let result = Arc::new(list_builder.finish()) as ArrayRef;
-    observe(Observation::OpaqueBoundary)?;
-    Ok((result, errors.into_boxed_slice()))
+    Ok((output, errors.into_boxed_slice()))
 }
 pub fn evaluate_required(left: &ArrayRef, right: &ArrayRef) -> Result<ArrayRef, KernelFailure> {
     let (left, right) = sources(left.as_ref(), right.as_ref())?;
@@ -228,16 +351,16 @@ pub fn evaluate_required(left: &ArrayRef, right: &ArrayRef) -> Result<ArrayRef, 
         return Err(KernelFailure::from_domain(SplitContract::LengthMismatch));
     }
     evaluate_rows(
-        left,
-        right,
+        SelectedStrings::Offsets(left),
+        SelectedStrings::Offsets(right),
         Selection::all(left.len()),
         |_, row| (row, row),
         |_, _| Ok(Some(i64::from(i32::MAX))),
         false,
-        None,
+        || Ok(SplitOutput::offsets(None)),
         &mut |_| Ok(()),
     )
-    .map(|(result, _)| result)
+    .map(|(result, _)| result.finish_offsets())
 }
 pub fn evaluate_observed(
     left: &dyn Array,
@@ -247,17 +370,19 @@ pub fn evaluate_observed(
     observe: &mut impl FnMut(Observation) -> Result<(), KernelFailure>,
 ) -> Result<ArrayRef, KernelFailure> {
     let (left, right) = sources(left, right)?;
-    evaluate_rows(
-        left,
-        right,
+    let (result, _) = evaluate_rows(
+        SelectedStrings::Offsets(left),
+        SelectedStrings::Offsets(right),
         selection,
         address,
         |_, _| Ok(Some(i64::from(i32::MAX))),
         false,
-        None,
+        || Ok(SplitOutput::offsets(None)),
         observe,
-    )
-    .map(|(result, _)| result)
+    )?;
+    let result = result.finish_offsets();
+    observe(Observation::OpaqueBoundary)?;
+    Ok(result)
 }
 pub(super) fn validate_profile(
     contract: &ScalarCallContract,
@@ -276,12 +401,11 @@ pub(super) fn validate_profile(
             return Err(invalid("split requires value arguments"));
         };
         if source.logical_type() != ValueLogicalType::Physical
-            || source.data_type()
-                != if index < 2 {
-                    &DataType::Utf8
-                } else {
-                    &DataType::Int64
-                }
+            || !(if index < 2 {
+                matches!(source.data_type(), DataType::Utf8 | DataType::Utf8View)
+            } else {
+                source.data_type() == &DataType::Int64
+            })
         {
             return Err(invalid("split requires its exact Physical Utf8 arguments"));
         }
@@ -329,6 +453,7 @@ pub(super) fn validate_profile(
 pub(super) fn evaluate<'a>(
     input: ScalarCallInput<'_, 'a>,
     control: &dyn KernelEvaluationControl,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     control.checkpoint(0)?;
     let mut work = EvaluationCheckpoints::new(control);
@@ -346,6 +471,11 @@ pub(super) fn evaluate<'a>(
             let FunctionArgumentType::Value(source) = ty else {
                 unreachable!("validated values")
             };
+            if arg.array().data_type() != source.data_type() {
+                return Err(internal(
+                    "split selected carrier differs from its checked type",
+                ));
+            }
             work.flush()?;
             let nulls = arg.array().logical_nulls();
             work.flush()?;
@@ -360,10 +490,10 @@ pub(super) fn evaluate<'a>(
                 }
             }
         }
-        let (left, right) = sources(
-            input.arguments()[0].array().as_ref(),
-            input.arguments()[1].array().as_ref(),
-        )?;
+        let left = SelectedStrings::bind(input.arguments()[0].array())
+            .map_err(|_| KernelFailure::from_domain(SplitContract::FirstStringRequired))?;
+        let right = SelectedStrings::bind(input.arguments()[1].array())
+            .map_err(|_| KernelFailure::from_domain(SplitContract::SecondStringRequired))?;
         let limit = input.arguments().get(2);
         let limits = limit
             .map(|arg| StringIntegerArray::read(arg.array().as_ref()))
@@ -390,12 +520,20 @@ pub(super) fn evaluate<'a>(
                 Ok(limit.array().is_valid(row).then(|| limits.value(row)))
             },
             trino,
-            Some(field),
+            || {
+                if field.data_type() == &DataType::Utf8View {
+                    SplitOutput::view(field, selection.len(), host)
+                } else {
+                    Ok(SplitOutput::offsets(Some(field)))
+                }
+            },
             &mut |event| match event {
                 Observation::Step => work.step(),
                 Observation::OpaqueBoundary => work.flush(),
             },
         )?;
+        let out = out.finish(&mut work)?;
+        work.flush()?;
         SelectedValues::try_new_observed(
             selection,
             input.contract().result_type().data_type(),

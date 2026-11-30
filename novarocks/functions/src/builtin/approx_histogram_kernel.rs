@@ -35,7 +35,7 @@ use allocator_api2::vec::Vec as StateVec;
 use arrow_array::{
     Array, ArrayRef, ArrowPrimitiveType, Float32Array, Float64Array, Int64Array, ListArray,
     MapArray, StructArray,
-    builder::{Int64Builder, ListBuilder, PrimitiveBuilder, StringBuilder},
+    builder::{Int64Builder, ListBuilder, PrimitiveBuilder, StringBuilder, StringViewBuilder},
     types::{Float32Type, Float64Type, Int64Type},
 };
 use arrow_buffer::{NullBufferBuilder, OffsetBuffer};
@@ -499,6 +499,7 @@ fn emit_percentiles<'s, T: ArrowPrimitiveType>(
 enum Keys {
     Bigint(Int64Builder),
     Varchar(StringBuilder),
+    VarcharView(StringViewBuilder),
 }
 
 impl Keys {
@@ -508,10 +509,12 @@ impl Keys {
     ) -> Result<(), KernelFailure> {
         match (self, value) {
             (Self::Bigint(keys), TrackedAggScalarValue::Int64(value)) => keys.append_value(*value),
-            (Self::Varchar(keys), TrackedAggScalarValue::Utf8(value)) => keys.append_value(
-                std::str::from_utf8(value)
-                    .map_err(|_| invalid("approx_most_frequent retained value must be UTF-8"))?,
-            ),
+            (Self::Varchar(keys), TrackedAggScalarValue::Utf8(value)) => {
+                keys.append_value(retained_text(value)?);
+            }
+            (Self::VarcharView(keys), TrackedAggScalarValue::Utf8(value)) => {
+                keys.append_value(retained_text(value)?);
+            }
             _ => {
                 return Err(invalid(
                     "approx_most_frequent output key differs from the selected type",
@@ -525,8 +528,14 @@ impl Keys {
         match self {
             Self::Bigint(mut keys) => Arc::new(keys.finish()),
             Self::Varchar(mut keys) => Arc::new(keys.finish()),
+            Self::VarcharView(mut keys) => Arc::new(keys.finish()),
         }
     }
+}
+
+fn retained_text(value: &[u8]) -> Result<&str, KernelFailure> {
+    std::str::from_utf8(value)
+        .map_err(|_| invalid("approx_most_frequent retained value must be UTF-8"))
 }
 
 fn emit_frequencies<'s>(
@@ -538,6 +547,7 @@ fn emit_frequencies<'s>(
     let mut keys = match entries[0].data_type() {
         DataType::Int64 => Keys::Bigint(Int64Builder::new()),
         DataType::Utf8 => Keys::Varchar(StringBuilder::new()),
+        DataType::Utf8View => Keys::VarcharView(StringViewBuilder::new()),
         _ => return Err(invalid("approx_most_frequent has an uninstalled key type")),
     };
     work.flush()?;

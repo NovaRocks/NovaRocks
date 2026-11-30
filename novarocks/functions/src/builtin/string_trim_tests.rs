@@ -750,3 +750,40 @@ fn string_trim_complete_original_success_trace_and_every_first_cause() {
     assert!(checks > 0);
     println!("C12-P1 complete first-cause checks={checks}");
 }
+
+#[test]
+fn string_trim_view_borrows_the_selected_long_source_span() {
+    use arrow_array::StringViewArray;
+
+    let ty = FunctionValueType::new(DataType::Utf8View, true);
+    let source = Arc::new(StringViewArray::from(vec![
+        Some("  a long selected value  "),
+        None,
+        Some(" x "),
+    ]));
+    let input: ArrayRef = source.clone();
+    let prepared =
+        prepared_for_test_with_policy("trim", &ty, DecimalOverflowPolicy::OutputNull).unwrap();
+    assert_eq!(
+        prepared.contract().result_type().data_type(),
+        &DataType::Utf8View
+    );
+    let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
+    let args = [EvaluatedArgument::Column(&input)];
+    let result = kernel
+        .evaluate(Selection::all(3), &args, &Control::default())
+        .unwrap();
+    let output = result
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(
+        output.iter().collect::<Vec<_>>(),
+        vec![Some("a long selected value"), None, Some("x")]
+    );
+    assert_eq!(
+        output.value(0).as_ptr(),
+        source.value(0).as_bytes()[2..].as_ptr()
+    );
+}

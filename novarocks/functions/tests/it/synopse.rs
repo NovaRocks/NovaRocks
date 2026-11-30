@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use arrow_array::{Array, ArrayRef, Float64Array, Int64Array, StringArray};
+use arrow_array::{Array, ArrayRef, Float64Array, Int64Array, StringViewArray};
 use novarocks_functions::{
     DataFailureReason, EvaluatedArgument, FunctionArgument, RowDataError, Selection,
 };
@@ -52,7 +52,7 @@ fn bar_accepts_typed_column_arguments_and_preserves_terminal_bytes() {
     ]));
     let widths: ArrayRef = Arc::new(Int64Array::from(vec![6, 1, -1, 1]));
     let (values, errors) = evaluate("bar", &[percentages, widths]);
-    let bars = values.as_any().downcast_ref::<StringArray>().unwrap();
+    let bars = values.as_any().downcast_ref::<StringViewArray>().unwrap();
     assert_eq!(
         bars.iter().collect::<Vec<_>>(),
         [

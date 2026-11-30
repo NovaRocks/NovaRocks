@@ -19,7 +19,7 @@
 //! as the read author. Format annotations contribute no execution semantics.
 use crate::iceberg::spec::{Schema, TableMetadata, Type};
 use crate::typed_read::IcebergMetadataColumn;
-use crate::typed_read::runtime::{IcebergReadLayout, IcebergReadProjection};
+use crate::typed_read::runtime::IcebergReadProjection;
 use arrow::datatypes::{Field, Schema as ArrowSchema};
 use novarocks_connector_contract::{
     ConnectorError, ConnectorErrorKind, ConnectorReadExecutionSchema, PureProviderCompileError,
@@ -49,6 +49,16 @@ pub(crate) fn table(
         false,
         creation,
     )
+}
+
+pub(crate) fn statistics_read_projection(
+    metadata: &TableMetadata,
+    declaration: &Schema,
+    creation: &mut ConnectorReadSchemaCreation<'_>,
+) -> Result<ConnectorReadExecutionSchema, Failure> {
+    creation.work(1)?;
+    let document = super::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
+    table_read_projection(&document, declaration, &[], None, creation)
 }
 
 /// Reuse the same validated document for catalog schema and planning facts.
@@ -114,7 +124,7 @@ fn table_from_document(
                 !field.required,
                 nominals,
                 integer,
-                IcebergReadProjection::Sql(IcebergReadLayout::Offsets),
+                IcebergReadProjection::Sql,
                 creation,
             )?
         } else {

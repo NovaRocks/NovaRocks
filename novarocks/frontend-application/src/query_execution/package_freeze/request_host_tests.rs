@@ -17,7 +17,7 @@
 
 //! Real FE workload admission on the original SQL request projection.
 use crate::query_execution::tests::complete_dependency_fixture;
-use arrow::array::StringArray;
+use arrow::array::StringViewArray;
 use novarocks_physical_plan::{
     ConstantPools, FragmentCallRequests, NodeKind, PhysicalCallSite, StaticFunctionArgument,
 };
@@ -173,7 +173,7 @@ fn source<T>(
                 assert_eq!(selected.value_type(), value_type);
                 assert_eq!(selected.ordinal(), reference.ordinal);
                 let backing = selected.pool().array();
-                let array = backing.as_any().downcast_ref::<StringArray>().unwrap();
+                let array = backing.as_any().downcast_ref::<StringViewArray>().unwrap();
                 assert_eq!(array.value(selected.ordinal() as usize), "kept");
                 constants += 1;
             }

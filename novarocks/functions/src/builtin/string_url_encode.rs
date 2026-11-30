@@ -19,6 +19,8 @@
 //! Checks cover requested-layout representability. Arrow construction and
 //! allocator internals remain opaque; this is not a formal host memory grant.
 
+use super::string_measure::SelectedStrings;
+use crate::selected_copy::{ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work};
 use crate::{
     EvaluatedArgument, FunctionArgumentType, KernelEvaluationControl, KernelFailure,
     ScalarCallInput, SelectedValues, Selection,
@@ -29,7 +31,10 @@ use arrow_array::{Array, ArrayRef, StringArray};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
 use novarocks_type_contract::ValueLogicalType;
+use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::sync::Arc;
+
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
 #[derive(Clone, Copy)]
 enum Encoding {
@@ -70,13 +75,15 @@ fn output_layout(rows: usize, bytes: usize) -> Result<(), KernelFailure> {
 
 pub(super) fn evaluate_trino_url_encode<'a>(
     input: ScalarCallInput<'_, 'a>,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
     control: &dyn KernelEvaluationControl,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
-    evaluate_encoding(input, control, Encoding::Form)
+    evaluate_encoding(input, host, control, Encoding::Form)
 }
 
 fn evaluate_encoding<'a>(
     input: ScalarCallInput<'_, 'a>,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
     control: &dyn KernelEvaluationControl,
     encoding: Encoding,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
@@ -90,8 +97,8 @@ fn evaluate_encoding<'a>(
             return Err(invalid("URL encoding requires one checked value argument"));
         };
         let target = input.contract().result_type();
-        if source.data_type() != &DataType::Utf8
-            || target.data_type() != &DataType::Utf8
+        if !matches!(source.data_type(), DataType::Utf8 | DataType::Utf8View)
+            || !matches!(target.data_type(), DataType::Utf8 | DataType::Utf8View)
             || matches!(encoding, Encoding::Legacy)
                 && (source.logical_type() != ValueLogicalType::Physical
                     || target.logical_type() != ValueLogicalType::Physical
@@ -102,7 +109,18 @@ fn evaluate_encoding<'a>(
             ));
         }
         let selection = input.selection();
-        let array = build_encoded(*argument, selection, source.nullable(), encoding, &mut work)?;
+        let array = if target.data_type() == &DataType::Utf8View {
+            build_encoded_view(
+                *argument,
+                selection,
+                source.nullable(),
+                encoding,
+                host,
+                &mut work,
+            )?
+        } else {
+            build_encoded(*argument, selection, source.nullable(), encoding, &mut work)?
+        };
         SelectedValues::try_new_observed::<KernelFailure>(
             selection,
             target.data_type(),
@@ -114,6 +132,61 @@ fn evaluate_encoding<'a>(
     work.finish_result(result)
 }
 
+fn build_encoded_view(
+    argument: EvaluatedArgument<'_>,
+    selection: Selection<'_>,
+    nullable: bool,
+    encoding: Encoding,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<ArrayRef, KernelFailure> {
+    let values = SelectedStrings::bind(argument.array())?;
+    let charge = ByteViewOutputCharge::new(host)?;
+    let mut output = ValueBuilder::new(ByteLayout::Utf8View);
+    let mut grow = |layout| charge.grow(layout);
+    for (ordinal, batch_row) in selection.iter().enumerate() {
+        let row = argument.value_row(ordinal, batch_row);
+        work.step()?;
+        if row >= values.len() {
+            return Err(internal("URL encoding selected row is outside its carrier"));
+        }
+        if values.is_null(row) {
+            if !nullable {
+                return Err(internal(
+                    "URL encoding non-null source contains selected SQL NULL",
+                ));
+            }
+            output
+                .append_null(&mut grow, &mut |units| observe_byte_view_work(work, units))
+                .map_err(byte_view_write_failure)?;
+            continue;
+        }
+        let mut out = output.begin_row();
+        for byte in values.value(row).bytes() {
+            work.step()?;
+            let (encoded, len) = match encoding.unescaped(byte) {
+                Some(byte) => ([byte, 0, 0], 1),
+                None => (
+                    [b'%', HEX[(byte >> 4) as usize], HEX[(byte & 0x0f) as usize]],
+                    3,
+                ),
+            };
+            for byte in &encoded[..len] {
+                let mut ascii = [0; 4];
+                out.write_str(
+                    char::from(*byte).encode_utf8(&mut ascii),
+                    &mut grow,
+                    &mut |units| observe_byte_view_work(work, units),
+                )
+                .map_err(byte_view_write_failure)?;
+            }
+        }
+        out.commit(&mut grow, &mut |units| observe_byte_view_work(work, units))
+            .map_err(byte_view_write_failure)?;
+    }
+    charge.finish(output, work)
+}
+
 fn build_encoded(
     argument: EvaluatedArgument<'_>,
     selection: Selection<'_>,
@@ -121,11 +194,7 @@ fn build_encoded(
     encoding: Encoding,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<ArrayRef, KernelFailure> {
-    let values = argument
-        .array()
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .ok_or_else(|| internal("URL encoding selected carrier is not Utf8"))?;
+    let values = SelectedStrings::bind(argument.array())?;
     output_layout(selection.len(), 0)?;
     let mut output_offset = 0i32;
     for (ordinal, batch_row) in selection.iter().enumerate() {
@@ -195,11 +264,7 @@ fn build_encoded(
                     if output_bytes - bytes.len() < 3 {
                         return Err(internal("URL encoding exceeded its measured output extent"));
                     }
-                    for encoded in [
-                        b'%',
-                        b"0123456789ABCDEF"[(byte >> 4) as usize],
-                        b"0123456789ABCDEF"[(byte & 0x0f) as usize],
-                    ] {
+                    for encoded in [b'%', HEX[(byte >> 4) as usize], HEX[(byte & 0x0f) as usize]] {
                         bytes.push(encoded);
                         work.step()?;
                     }

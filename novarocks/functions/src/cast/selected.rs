@@ -18,8 +18,12 @@
 //! The shared selected scalar CAST result author. The prepared row body owns
 //! conversion semantics; this module retains the actual address and journal.
 use super::*;
-use crate::{SelectedValues, Selection};
+use crate::{
+    SelectedValues, Selection,
+    selected_copy::{ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work},
+};
 use arrow_array::ArrayRef;
+use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::sync::Arc;
 
 pub(super) fn evaluate<'a>(
@@ -28,6 +32,7 @@ pub(super) fn evaluate<'a>(
     selection: Selection<'a>,
     inherited: &[RowDataError],
     control: &dyn KernelEvaluationControl,
+    allocator: Option<&Arc<dyn crate::AggregateStateAllocator>>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     use super::CastRowResult as R;
     control.checkpoint(0)?;
@@ -92,6 +97,7 @@ pub(super) fn evaluate<'a>(
         enum Output {
             Boolean(Vec<Option<bool>>),
             Text(Vec<Option<String>>),
+            View(ValueBuilder, ByteViewOutputCharge),
             FixedUuid(arrow_array::builder::FixedSizeBinaryBuilder),
             BinaryUuid(arrow_array::builder::BinaryBuilder),
             I8(Vec<Option<i8>>),
@@ -112,6 +118,18 @@ pub(super) fn evaluate<'a>(
         let mut output = match ty {
             DataType::Boolean => Output::Boolean(Vec::new()),
             DataType::Utf8 => Output::Text(Vec::new()),
+            DataType::Utf8View => Output::View(
+                ValueBuilder::new(ByteLayout::Utf8View),
+                ByteViewOutputCharge::new(allocator)?,
+            ),
+            DataType::BinaryView
+                if matches!(recipe.body, CastBody::Trino(super::trino::Scalar::Uuid(_))) =>
+            {
+                Output::View(
+                    ValueBuilder::new(ByteLayout::BinaryView),
+                    ByteViewOutputCharge::new(allocator)?,
+                )
+            }
             DataType::FixedSizeBinary(16) | DataType::Binary
                 if matches!(recipe.body, CastBody::Trino(super::trino::Scalar::Uuid(_))) =>
             {
@@ -154,7 +172,7 @@ pub(super) fn evaluate<'a>(
         match &mut output {
             Output::Boolean(v) => v.try_reserve_exact(selection.len()),
             Output::Text(v) => v.try_reserve_exact(selection.len()),
-            Output::FixedUuid(_) | Output::BinaryUuid(_) => Ok(()),
+            Output::FixedUuid(_) | Output::BinaryUuid(_) | Output::View(..) => Ok(()),
             Output::I8(v) => v.try_reserve_exact(selection.len()),
             Output::I16(v) => v.try_reserve_exact(selection.len()),
             Output::I32(v) => v.try_reserve_exact(selection.len()),
@@ -207,6 +225,25 @@ pub(super) fn evaluate<'a>(
                     v.push(Some(n));
                 }
                 (Output::Text(v), R::Null) => v.push(None),
+                (Output::View(builder, charge), R::Text(text)) => {
+                    let mut row = builder.begin_row();
+                    let mut grow = |layout| charge.grow(layout);
+                    let mut observe = |units| observe_byte_view_work(&mut work, units);
+                    row.write_str(&text, &mut grow, &mut observe)
+                        .map_err(byte_view_write_failure)?;
+                    row.commit(&mut grow, &mut observe)
+                        .map_err(byte_view_write_failure)?;
+                }
+                (Output::View(builder, charge), R::UuidBytes(bytes)) => builder
+                    .append_bytes(&bytes, &mut |layout| charge.grow(layout), &mut |units| {
+                        observe_byte_view_work(&mut work, units)
+                    })
+                    .map_err(byte_view_write_failure)?,
+                (Output::View(builder, charge), R::Null) => builder
+                    .append_null(&mut |layout| charge.grow(layout), &mut |units| {
+                        observe_byte_view_work(&mut work, units)
+                    })
+                    .map_err(byte_view_write_failure)?,
                 (Output::FixedUuid(v), R::UuidBytes(bytes)) => v
                     .append_value(bytes)
                     .map_err(|_| internal("CAST result lost its UUID byte width"))?,
@@ -277,6 +314,7 @@ pub(super) fn evaluate<'a>(
         let array: ArrayRef = match output {
             Output::Boolean(v) => Arc::new(BooleanArray::from(v)),
             Output::Text(v) => Arc::new(arrow_array::StringArray::from(v)),
+            Output::View(builder, charge) => charge.finish(builder, &mut work)?,
             Output::FixedUuid(mut v) => Arc::new(v.finish()),
             Output::BinaryUuid(mut v) => Arc::new(v.finish()),
 

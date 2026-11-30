@@ -17,6 +17,8 @@
 
 use std::{fmt::Write, sync::Arc};
 
+use super::string_case::{observe_view_work, view_write_failure};
+use crate::selected_copy::ByteViewOutputCharge;
 use crate::{
     DataFailureReason, KernelEvaluationControl, KernelFailure, RowDataError, ScalarCallInput,
     SelectedValues, aggregate_scalar::checked_utf8_output_offset, kernel_control::internal,
@@ -26,7 +28,12 @@ use arrow_array::{
     Array, ArrayRef, Float64Array, Int64Array,
     builder::{Int64Builder, StringBuilder},
 };
+use arrow_schema::DataType;
 use novarocks_function_contract::kernel_failure::INVALID_FUNCTION_ARGUMENT;
+use novarocks_value_arrays::{
+    ByteLayout,
+    build::{ValueBuilder, check_value_extent},
+};
 
 /// The Trino overloads accept ordinary row arguments, including the bounds.
 #[derive(Clone, Copy, Debug)]
@@ -40,12 +47,68 @@ impl TrinoSynopse {
         self,
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
+        host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
         let mut work = EvaluationCheckpoints::new(control);
         work.flush()?;
         let arguments = input.arguments();
         let selection = input.selection();
         let output = match (self, arguments) {
+            (Self::Bar, [percent, width])
+                if input.contract().result_type().data_type() == &DataType::Utf8View =>
+            {
+                let percentages = float64(percent.array())?;
+                let widths = bigint(width.array())?;
+                let charge = ByteViewOutputCharge::new(host)?;
+                let mut output = ValueBuilder::new(ByteLayout::Utf8View);
+                for (ordinal, batch_row) in selection.iter().enumerate() {
+                    work.step()?;
+                    let percent_row = percent.value_row(ordinal, batch_row);
+                    let width_row = width.value_row(ordinal, batch_row);
+                    let mut grow = |layout| charge.grow(layout);
+                    if percentages.is_null(percent_row) || widths.is_null(width_row) {
+                        output
+                            .append_null(&mut grow, &mut |units| {
+                                observe_view_work(&mut work, units)
+                            })
+                            .map_err(view_write_failure)?;
+                        continue;
+                    }
+                    let width = widths.value(width_row);
+                    let (filled, spaces) = bar_shape(percentages.value(percent_row), width)?;
+                    check_view_bar_extent(width, filled, spaces, output.len(), &mut work)?;
+                    let mut writer = output.begin_row();
+                    emit_bar(width, filled, spaces, &mut work, |part, work| {
+                        let mut write = |text: &str| {
+                            writer
+                                .write_str(text, &mut grow, &mut |units| {
+                                    observe_view_work(work, units)
+                                })
+                                .map_err(view_write_failure)
+                        };
+                        match part {
+                            BarPart::Color(color) => {
+                                let digits = [
+                                    b'0' + (color / 100) as u8,
+                                    b'0' + ((color / 10) % 10) as u8,
+                                    b'0' + (color % 10) as u8,
+                                ];
+                                let first = usize::from(color < 100);
+                                let number = std::str::from_utf8(&digits[first..])
+                                    .expect("ANSI color digits are ASCII");
+                                write("\x1b[38;5;")?;
+                                write(number)?;
+                                write("m█")
+                            }
+                            BarPart::Text(text) => write(text),
+                        }
+                    })?;
+                    writer
+                        .commit(&mut grow, &mut |units| observe_view_work(&mut work, units))
+                        .map_err(view_write_failure)?;
+                }
+                (charge.finish(output, &mut work)?, Vec::new())
+            }
             (Self::Bar, [percent, width]) => {
                 let percentages = float64(percent.array())?;
                 let widths = bigint(width.array())?;
@@ -184,6 +247,66 @@ fn width_bucket(
     })
 }
 
+const RESET: &str = "\x1b[0m";
+const COLOR_TOKEN_BASE_BYTES: usize = "\x1b[38;5;m█".len();
+
+fn bar_shape(percent: f64, width: i64) -> Result<(i64, usize), KernelFailure> {
+    let filled = i64::from((percent * width as f64) as i32).min(width).max(0);
+    let spaces =
+        usize::try_from((width - filled).max(0)).map_err(|_| KernelFailure::ResourceExhausted)?;
+    Ok((filled, spaces))
+}
+
+fn check_view_bar_extent(
+    width: i64,
+    filled: i64,
+    spaces: usize,
+    committed_rows: usize,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<(), KernelFailure> {
+    // A bar color is at least two decimal digits. Reject an impossible row
+    // before scanning its individual colors or growing the published buffer.
+    let mut bytes = (filled as u64)
+        .checked_mul((COLOR_TOKEN_BASE_BYTES + 2) as u64)
+        .and_then(|bytes| bytes.checked_add(spaces as u64))
+        .and_then(|bytes| bytes.checked_add(RESET.len() as u64))
+        .ok_or(KernelFailure::ResourceExhausted)?;
+    let check = |bytes| {
+        check_value_extent(ByteLayout::Utf8View, 0, bytes, committed_rows)
+            .map_err(view_write_failure)
+    };
+    check(bytes)?;
+    for index in 0..filled {
+        work.step()?;
+        bytes += u64::from(bar_ansi_color(index, width) >= 100);
+    }
+    check(bytes)
+}
+
+enum BarPart {
+    Color(u16),
+    Text(&'static str),
+}
+
+fn emit_bar(
+    width: i64,
+    filled: i64,
+    spaces: usize,
+    work: &mut EvaluationCheckpoints<'_>,
+    mut emit: impl FnMut(BarPart, &mut EvaluationCheckpoints<'_>) -> Result<(), KernelFailure>,
+) -> Result<(), KernelFailure> {
+    for index in 0..filled {
+        work.step()?;
+        emit(BarPart::Color(bar_ansi_color(index, width)), work)?;
+    }
+    emit(BarPart::Text(RESET), work)?;
+    for _ in 0..spaces {
+        work.step()?;
+        emit(BarPart::Text(" "), work)?;
+    }
+    Ok(())
+}
+
 fn render_bar(
     percent: f64,
     width: i64,
@@ -191,32 +314,26 @@ fn render_bar(
     offset: &mut i32,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
-    const RESET: &str = "\x1b[0m";
-    let filled = i64::from((percent * width as f64) as i32).min(width).max(0);
-    let spaces =
-        usize::try_from((width - filled).max(0)).map_err(|_| KernelFailure::ResourceExhausted)?;
+    let (filled, spaces) = bar_shape(percent, width)?;
     let mut extent = checked_utf8_output_offset(*offset, RESET.len())?;
     extent = checked_utf8_output_offset(extent, spaces)?;
     for index in 0..filled {
         work.step()?;
         let color = bar_ansi_color(index, width);
         let color_digits = if color >= 100 { 3 } else { 2 };
-        extent = checked_utf8_output_offset(extent, "\x1b[38;5;m█".len() + color_digits)?;
+        extent = checked_utf8_output_offset(extent, COLOR_TOKEN_BASE_BYTES + color_digits)?;
     }
-    for index in 0..filled {
-        work.step()?;
-        write!(output, "\x1b[38;5;{}m█", bar_ansi_color(index, width))
-            .map_err(|_| internal("cannot write ANSI bar color"))?;
-    }
-    output
-        .write_str(RESET)
-        .map_err(|_| internal("cannot write ANSI reset"))?;
-    for _ in 0..spaces {
-        work.step()?;
-        output
-            .write_char(' ')
-            .map_err(|_| internal("cannot write ANSI bar padding"))?;
-    }
+    emit_bar(width, filled, spaces, work, |part, _| match part {
+        BarPart::Color(color) => write!(output, "\x1b[38;5;{color}m█")
+            .map_err(|_| internal("cannot write ANSI bar color")),
+        BarPart::Text(text) => output.write_str(text).map_err(|_| {
+            internal(if text == RESET {
+                "cannot write ANSI reset"
+            } else {
+                "cannot write ANSI bar padding"
+            })
+        }),
+    })?;
     *offset = extent;
     Ok(())
 }
@@ -276,6 +393,13 @@ mod trino_tests {
         render_bar(1.0, -1, &mut rendered, &mut offset, &mut work).unwrap();
         assert_eq!(rendered, "\x1b[0m");
         assert_eq!(bar_ansi_color(28_301, 168_814), 208);
+    }
+
+    #[test]
+    fn view_bar_rejects_unrepresentable_single_row_before_emitting() {
+        let mut work = EvaluationCheckpoints::new(&Control);
+        let (filled, spaces) = bar_shape(1.0, i64::MAX).unwrap();
+        assert!(check_view_bar_extent(i64::MAX, filled, spaces, 0, &mut work).is_err());
     }
 
     #[test]

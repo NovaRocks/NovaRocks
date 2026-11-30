@@ -173,6 +173,16 @@ fn build_bytes<E>(
                 None => builder.append_null(growth, work),
             },
             (None, Some(row)) => match arrow_raw::fixed_binary_span(column.source.as_ref(), row)? {
+                Some(arrow_raw::ByteSpan::Region {
+                    buffer,
+                    offset,
+                    len,
+                }) => {
+                    let mut value = builder.begin_row();
+                    value
+                        .write_binary_region(buffer, offset..offset + len, growth, work)
+                        .and_then(|()| value.commit(growth, work))
+                }
                 Some(span) => builder.append_bytes(span.bytes(), growth, work),
                 None => builder.append_null(growth, work),
             },

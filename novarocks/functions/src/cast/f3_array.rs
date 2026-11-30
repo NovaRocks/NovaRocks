@@ -30,7 +30,7 @@ use std::{alloc::Layout, cell::RefCell, sync::Arc};
 pub(super) enum Body {
     ArrowScalar,
     Structure,
-    ByteViewProjection,
+    ByteToView,
     TrinoCharBinary(u32),
 }
 
@@ -141,10 +141,6 @@ pub(super) fn prepare(
     result: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Option<Body>, CastPrepareError> {
-    if novarocks_type_contract::byte_view_to_offsets_projection(source, result) {
-        work.step()?;
-        return Ok(Some(Body::ByteViewProjection));
-    }
     if source.logical_type() != ValueLogicalType::Physical
         || result.logical_type() != ValueLogicalType::Physical
     {
@@ -322,28 +318,35 @@ fn reserve<T>(
     work.borrow_mut().flush()?;
     Ok(out)
 }
+fn char_binary_padding(
+    value: &str,
+    length: u32,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<usize, KernelFailure> {
+    let mut codepoints = 0;
+    for _ in value.chars() {
+        work.step()?;
+        codepoints += 1;
+    }
+    usize::try_from(length)
+        .ok()
+        .and_then(|length| length.checked_sub(codepoints))
+        .ok_or_else(|| invalid("CHAR value exceeds its authored width"))
+}
+
 fn char_to_binary(
     selected: &ArrayRef,
     length: u32,
     work: &RefCell<EvaluationCheckpoints<'_>>,
 ) -> Result<ArrayRef, KernelFailure> {
-    let text = selected
-        .as_any()
-        .downcast_ref::<arrow_array::StringArray>()
-        .ok_or_else(|| invalid("CHAR binary cast lost its checked UTF-8 carrier"))?;
-    if text.is_null(0) {
+    if !matches!(selected.data_type(), DataType::Utf8 | DataType::Utf8View) {
+        return Err(invalid("CHAR binary cast lost its checked UTF-8 carrier"));
+    }
+    if selected.is_null(0) {
         return Ok(new_null_array(&DataType::Binary, 1));
     }
-    let value = text.value(0);
-    let mut codepoints = 0;
-    for _ in value.chars() {
-        work.borrow_mut().step()?;
-        codepoints += 1;
-    }
-    let padding = usize::try_from(length)
-        .ok()
-        .and_then(|length| length.checked_sub(codepoints))
-        .ok_or_else(|| invalid("CHAR value exceeds its authored width"))?;
+    let value = trino::read_text(selected.as_ref(), 0)?;
+    let padding = char_binary_padding(value, length, &mut work.borrow_mut())?;
     let byte_count = value
         .len()
         .checked_add(padding)
@@ -371,6 +374,7 @@ pub(super) fn evaluate<'a>(
     selection: Selection<'a>,
     inherited: &[RowDataError],
     control: &dyn KernelEvaluationControl,
+    allocator: Option<&Arc<dyn crate::AggregateStateAllocator>>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     control.checkpoint(0)?;
     let work = RefCell::new(EvaluationCheckpoints::new(control));
@@ -419,7 +423,136 @@ pub(super) fn evaluate<'a>(
                 "selected CAST source has a foreign concrete carrier",
             ));
         }
-        if matches!(body, Body::Structure | Body::ByteViewProjection) {
+        let char_width = match (body, recipe.result.data_type()) {
+            (Body::TrinoCharBinary(length), DataType::BinaryView) => Some(length),
+            _ => None,
+        };
+        if body == Body::ByteToView || char_width.is_some() {
+            use crate::selected_copy::{
+                ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work,
+            };
+            use arrow_array::{BinaryArray, StringArray, StringViewArray};
+            use novarocks_value_arrays::{
+                ByteLayout,
+                build::{ValueBuilder, check_value_extent},
+            };
+            let layout = ByteLayout::from_data_type(recipe.result.data_type())
+                .filter(|layout| layout.is_view())
+                .ok_or_else(|| internal("CAST layout projection requires an exact view"))?;
+            let input = argument.array().as_ref();
+            let binary;
+            let binary_view;
+            let values: &dyn Array = match (body, layout, input.data_type()) {
+                // The selected VARCHAR author shares UTF-8 bytes. Retag only
+                // the checked carrier wrapper; value and validity backing
+                // remain with the actual input.
+                (Body::ByteToView, ByteLayout::BinaryView, DataType::Utf8) => {
+                    let text = input
+                        .as_any()
+                        .downcast_ref::<StringArray>()
+                        .ok_or_else(|| {
+                            invalid("VARCHAR binary cast lost its checked UTF-8 carrier")
+                        })?;
+                    binary = BinaryArray::from(text.clone());
+                    &binary
+                }
+                (Body::ByteToView, ByteLayout::BinaryView, DataType::Utf8View) => {
+                    let text = input
+                        .as_any()
+                        .downcast_ref::<StringViewArray>()
+                        .ok_or_else(|| {
+                            invalid("VARCHAR binary cast lost its checked UTF-8 carrier")
+                        })?;
+                    binary_view = text.clone().to_binary_view();
+                    &binary_view
+                }
+                _ => input,
+            };
+            let charge = ByteViewOutputCharge::new(allocator)?;
+            let mut growth = |layout| charge.grow(layout);
+            let mut output = ValueBuilder::new(layout);
+            let mut journal = inherited.iter().peekable();
+            for (ordinal, logical_row) in selection.iter().enumerate() {
+                let mut work = work.borrow_mut();
+                work.step()?;
+                if journal
+                    .peek()
+                    .is_some_and(|e| e.selected_ordinal() == ordinal)
+                {
+                    journal.next();
+                    output
+                        .append_null(&mut growth, &mut |units| {
+                            observe_byte_view_work(&mut work, units)
+                        })
+                        .map_err(byte_view_write_failure)?;
+                    continue;
+                }
+                let row = argument.value_row(ordinal, logical_row);
+                if row >= values.len() {
+                    return Err(invalid("selected CAST address exceeds its input"));
+                }
+                if !recipe.source.nullable() && values.is_null(row) {
+                    return Err(invalid("non-null selected CAST source contains NULL"));
+                }
+                if let Some(length) = char_width {
+                    if values.is_null(row) {
+                        output
+                            .append_null(&mut growth, &mut |units| {
+                                observe_byte_view_work(&mut work, units)
+                            })
+                            .map_err(byte_view_write_failure)?;
+                        continue;
+                    }
+                    let text = trino::read_text(values, row)?;
+                    let padding = char_binary_padding(text, length, &mut work)?;
+                    let bytes = text
+                        .len()
+                        .checked_add(padding)
+                        .ok_or(KernelFailure::ResourceExhausted)?;
+                    check_value_extent(layout, 0, bytes as u64, output.len())
+                        .map_err(byte_view_write_failure)?;
+                    let mut row = output.begin_row();
+                    let mut observe = |units| observe_byte_view_work(&mut work, units);
+                    row.write_bytes(text.as_bytes(), &mut growth, &mut observe)
+                        .map_err(byte_view_write_failure)?;
+                    let spaces = [b' '; 256];
+                    let mut remaining = padding;
+                    while remaining > 0 {
+                        let count = remaining.min(spaces.len());
+                        row.write_bytes(&spaces[..count], &mut growth, &mut observe)
+                            .map_err(byte_view_write_failure)?;
+                        remaining -= count;
+                    }
+                    row.commit(&mut growth, &mut observe)
+                        .map_err(byte_view_write_failure)?;
+                } else {
+                    output
+                        .append_array_value(values, row, &mut growth, &mut |units| {
+                            observe_byte_view_work(&mut work, units)
+                        })
+                        .map_err(byte_view_write_failure)?;
+                }
+            }
+            if journal.next().is_some() {
+                return Err(invalid(
+                    "selected CAST inherited journal exceeds its domain",
+                ));
+            }
+            let mut errors = reserve::<RowDataError>(inherited.len(), &work)?;
+            for error in inherited {
+                work.borrow_mut().step()?;
+                errors.push(error.clone());
+            }
+            let values = charge.finish(output, &mut work.borrow_mut())?;
+            return SelectedValues::try_new_observed(
+                selection,
+                recipe.result.data_type(),
+                values,
+                errors.into_boxed_slice(),
+                || work.borrow_mut().step(),
+            );
+        }
+        if matches!(body, Body::Structure) {
             let mut indices = reserve::<Option<u64>>(selection.len(), &work)?;
             let mut journal = inherited.iter().peekable();
             for (ordinal, logical_row) in selection.iter().enumerate() {
@@ -464,17 +597,12 @@ pub(super) fn evaluate<'a>(
                         .into_kernel()
                 })?;
             work.borrow_mut().flush()?;
-            let out = match body {
-                Body::ByteViewProjection => project_byte_views(&compact, &recipe.result, &work)?,
-                _ => {
-                    let order = if recipe.trino_mode.is_some() {
-                        StructureOrder::Position
-                    } else {
-                        StructureOrder::MatchNames
-                    };
-                    retag(&compact, recipe.result.data_type(), order, &work)?
-                }
+            let order = if recipe.trino_mode.is_some() {
+                StructureOrder::Position
+            } else {
+                StructureOrder::MatchNames
             };
+            let out = retag(&compact, recipe.result.data_type(), order, &work)?;
             let mut errors = reserve::<RowDataError>(inherited.len(), &work)?;
             for error in inherited {
                 work.borrow_mut().flush()?;
@@ -618,52 +746,6 @@ pub(super) fn evaluate<'a>(
     })();
     work.into_inner().finish_result(outcome)
 }
-fn project_byte_views(
-    array: &ArrayRef,
-    target: &FunctionValueType,
-    work: &RefCell<EvaluationCheckpoints<'_>>,
-) -> Result<ArrayRef, KernelFailure> {
-    use novarocks_value_arrays::{
-        ValueFailure,
-        decode::ValueConversionContext,
-        hydrate::{HydrateOptions, HydratePlan, HydrateProjection},
-    };
-
-    let failure = |error| match error {
-        ValueFailure::Value(error) => KernelFailure::from_domain(error),
-        ValueFailure::Caller(error) => error,
-    };
-    let mut conversions = ValueConversionContext::default();
-    let mut growth = |_| work.borrow_mut().flush();
-    let mut step = |units| {
-        for _ in 0..units {
-            work.borrow_mut().step()?;
-        }
-        Ok(())
-    };
-    let options = HydrateOptions {
-        projection: HydrateProjection::ExactByteLayouts,
-        ..HydrateOptions::default()
-    };
-    let plan = HydratePlan::plan_with_options_observed(
-        array,
-        target.typed_binding(),
-        options,
-        &mut conversions,
-        &mut |_, _| false,
-        &mut growth,
-        &mut step,
-        &mut |_| work.borrow_mut().flush(),
-    )
-    .map_err(failure)?;
-    plan.require_complete()
-        .map_err(KernelFailure::from_domain)?;
-    plan.execute_observed(&mut conversions, &mut growth, &mut step, &mut |_| {
-        work.borrow_mut().flush()
-    })
-    .map_err(failure)
-}
-
 fn concrete_source(array: &dyn Array) -> bool {
     macro_rules! is {
         ($ty:ty) => {

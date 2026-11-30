@@ -162,7 +162,9 @@ fn unsupported_window_input(selected: &FunctionBindingSelection) -> Option<&'sta
         return None;
     };
     match (source.data_type(), source.logical_type()) {
-        (DataType::Binary, _) => Some("MIN/MAX OVER a VARBINARY value has no inline window state"),
+        (DataType::Binary | DataType::BinaryView, _) => {
+            Some("MIN/MAX OVER a VARBINARY value has no inline window state")
+        }
         (_, ValueLogicalType::Uuid) => Some("MIN/MAX OVER a UUID value is unsupported"),
         _ => None,
     }
@@ -477,7 +479,10 @@ impl ExtremaOwner {
                 return Err(invalid("MIN/MAX requires its selected value channel"));
             };
             let temporal = source.value_type().temporal();
-            let variable_width = matches!(source.data_type(), DataType::Utf8 | DataType::Binary);
+            let variable_width = matches!(
+                source.data_type(),
+                DataType::Utf8 | DataType::Binary | DataType::Utf8View | DataType::BinaryView
+            );
             let supported = temporal.is_some()
                 || match source.logical_type() {
                     ValueLogicalType::LargeInt | ValueLogicalType::Uuid => {
@@ -498,6 +503,11 @@ impl ExtremaOwner {
             }
             let final_type = contract.final_type();
             let intermediate = contract.intermediate_type();
+            let state_carrier = match source.data_type() {
+                DataType::Utf8View => &DataType::Utf8,
+                DataType::BinaryView => &DataType::Binary,
+                original => original,
+            };
             let state_format = match self.operation {
                 ExtremaOperation::Min => "novarocks/min/state-v1",
                 ExtremaOperation::Max => "novarocks/max/state-v1",
@@ -508,7 +518,9 @@ impl ExtremaOwner {
                 && source.logical_type() == final_type.logical_type()
                 && source.logical_type() == intermediate.logical_type()
                 && temporal == final_type.value_type().temporal()
-                && temporal == intermediate.value_type().temporal();
+                && temporal == intermediate.value_type().temporal()
+                && (!variable_width
+                    || source.value_type().kind() == intermediate.value_type().kind());
             work.step().map_err(compile_failure)?;
             if !exact
                 || !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
@@ -517,7 +529,7 @@ impl ExtremaOwner {
                     || work.step().map_err(compile_failure),
                 )?
                 || !novarocks_type_contract::arrow_data_types_exact_observed::<KernelFailure>(
-                    source.data_type(),
+                    state_carrier,
                     intermediate.data_type(),
                     || work.step().map_err(compile_failure),
                 )?

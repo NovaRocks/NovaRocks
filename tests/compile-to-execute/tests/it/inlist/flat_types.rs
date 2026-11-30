@@ -95,7 +95,21 @@ fn evaluate_unit(
         .unwrap()
         .schema()
         .clone();
-    let batch = RecordBatch::try_new(schema, columns).unwrap();
+    let input_fields = schema
+        .fields()
+        .iter()
+        .zip(&columns)
+        .map(|(field, column)| {
+            Arc::new(
+                field
+                    .as_ref()
+                    .clone()
+                    .with_data_type(column.data_type().clone()),
+            )
+        })
+        .collect::<Vec<_>>();
+    let input_schema = Schema::new_with_metadata(input_fields, schema.metadata().clone());
+    let batch = RecordBatch::try_new(Arc::new(input_schema), columns).unwrap();
     let allocator = Arc::new(CountingAllocator::new(usize::MAX));
     let mut frame = CompiledExpressionInstance::try_new_with_allocator(
         Arc::clone(unit),
@@ -275,9 +289,6 @@ fn compiled_flat_not_in_distinguishes_absent_from_null_source() {
 fn compiled_in_preserves_unsigned_and_nominal_uuid_port_types() {
     // Exercise explicitly authored expression ports independently of SQL
     // connector admission, which has no UInt64 scan output.
-    let functions = installed_builtin_owner_catalogue();
-    let parameters = SemanticParameters::default();
-    let policy = constant_policy();
     let columns = [
         [Some(u64::MAX), Some(u64::MAX), None, Some(u64::MAX)],
         [Some(u64::MAX), Some(8), Some(u64::MAX), None],
@@ -305,65 +316,7 @@ fn compiled_in_preserves_unsigned_and_nominal_uuid_port_types() {
         ),
     ];
     for (ty, arrays) in cases {
-        let mut constants = ConstantPools::empty();
-        let values = [0, 1, 2].map(ValueId::new);
-        let port = ExprPort {
-            values: values.map(|value| (value, ty.clone())).into(),
-        };
-        let schema = Arc::new(Schema::new(
-            ["source", "first", "second"].map(|name| Arc::new(ty.try_to_field(name).unwrap())),
-        ));
-        let scope = fixture_scope(&port, schema);
-        let mut builder = BoundExprSetBuilder::new(UnitLimits {
-            expression_semantic_depth: 8,
-        });
-        let [source, first, second] = values.map(|value| {
-            builder
-                .add(None, ty.clone(), ExprKind::input(value))
-                .unwrap()
-        });
-        let membership = add_catalogue_predicate(
-            &mut builder,
-            &mut constants,
-            OperatorFunction::InList,
-            vec![source, first, second],
-        )
-        .unwrap();
-        let root = builder
-            .root(membership, EvaluationDemand::Value, RootScope::Port(0))
-            .unwrap();
-        let mut work =
-            CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate).unwrap();
-        declare_call_controls(&mut builder, &functions, &constants, &parameters, &mut work);
-        let sealed = builder.seal(vec![port], &mut work).unwrap();
-        let unit = finish_unit(
-            &functions,
-            sealed,
-            &BTreeMap::new(),
-            &constants,
-            &parameters,
-            &mut work,
-        );
-        work.finish().unwrap();
-
-        let mut work =
-            CompileCheckpoints::try_new(&HarnessControl, CompilePhase::LowerProgram).unwrap();
-        let compiled = compile_expr_set_pure(
-            &unit,
-            EvaluationEnvironment {
-                constants: &constants,
-                parameters: &parameters,
-            },
-            ScopeLayouts {
-                ports: &[scope],
-                all_ports: None,
-            },
-            policy,
-            &functions,
-            &mut work,
-        )
-        .unwrap();
-        work.finish().unwrap();
+        let (compiled, root) = compile_membership_columns(&ty, 2);
 
         let use_id = compiled.root(root).unwrap().use_id;
         let call = &compiled.calls()[&use_id];
@@ -391,5 +344,142 @@ fn compiled_in_preserves_unsigned_and_nominal_uuid_port_types() {
             arrays.into(),
             &[Some(true), Some(false), None, None],
         );
+    }
+}
+
+fn compile_membership_columns(
+    ty: &FunctionValueType,
+    candidate_count: usize,
+) -> (Arc<CompiledExprSet>, RootOrdinal) {
+    let functions = installed_builtin_owner_catalogue();
+    let parameters = SemanticParameters::default();
+    let policy = constant_policy();
+    let mut constants = ConstantPools::empty();
+    let values = [0, 1, 2, 3].map(ValueId::new);
+    let values = if candidate_count == 2 {
+        &values[..3]
+    } else {
+        &values[..]
+    };
+    let port = ExprPort {
+        values: values.iter().map(|&value| (value, ty.clone())).collect(),
+    };
+    let schema = Arc::new(Schema::new(
+        ["source", "first", "middle", "last"][..values.len()]
+            .iter()
+            .map(|name| Arc::new(ty.try_to_field(*name).unwrap()))
+            .collect::<Vec<_>>(),
+    ));
+    let scope = fixture_scope(&port, schema);
+    let mut builder = BoundExprSetBuilder::new(UnitLimits {
+        expression_semantic_depth: 8,
+    });
+    let columns = values
+        .iter()
+        .map(|&value| {
+            builder
+                .add(None, ty.clone(), ExprKind::input(value))
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let mut arguments = vec![columns[0], columns[1]];
+    arguments.resize(candidate_count, columns[2]);
+    arguments.push(columns[columns.len() - 1]);
+    let membership = add_catalogue_predicate(
+        &mut builder,
+        &mut constants,
+        OperatorFunction::InList,
+        arguments,
+    )
+    .unwrap();
+    let root = builder
+        .root(membership, EvaluationDemand::Value, RootScope::Port(0))
+        .unwrap();
+    let mut work = CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate).unwrap();
+    declare_call_controls(&mut builder, &functions, &constants, &parameters, &mut work);
+    let sealed = builder.seal(vec![port], &mut work).unwrap();
+    let unit = finish_unit(
+        &functions,
+        sealed,
+        &BTreeMap::new(),
+        &constants,
+        &parameters,
+        &mut work,
+    );
+    work.finish().unwrap();
+
+    let mut work =
+        CompileCheckpoints::try_new(&HarnessControl, CompilePhase::LowerProgram).unwrap();
+    let compiled = compile_expr_set_pure(
+        &unit,
+        EvaluationEnvironment {
+            constants: &constants,
+            parameters: &parameters,
+        },
+        ScopeLayouts {
+            ports: &[scope],
+            all_ports: None,
+        },
+        policy,
+        &functions,
+        &mut work,
+    )
+    .unwrap();
+    work.finish().unwrap();
+
+    (compiled, root)
+}
+
+#[test]
+fn wide_in_view_and_dictionary_keep_dynamic_first_last_miss_and_null() {
+    use arrow::array::{DictionaryArray, Int32Array, StringArray, StringViewArray};
+    use arrow::datatypes::Int32Type;
+
+    let rows = [
+        Some("first candidate value"),
+        Some("last candidate value"),
+        Some("unmatched probe value"),
+        None,
+    ];
+    let expected = [Some(true), Some(true), Some(false), None];
+    for (layout, encoded) in [
+        (DataType::Utf8, false),
+        (DataType::Utf8View, false),
+        (DataType::Utf8View, true),
+    ] {
+        let strings = |values: &[Option<&str>]| -> ArrayRef {
+            match layout {
+                DataType::Utf8 => Arc::new(StringArray::from(values.to_vec())),
+                DataType::Utf8View => Arc::new(StringViewArray::from(values.to_vec())),
+                _ => unreachable!(),
+            }
+        };
+        let probe: ArrayRef = if encoded {
+            Arc::new(
+                DictionaryArray::<Int32Type>::try_new(
+                    Int32Array::from(vec![Some(2), Some(3), Some(1), Some(0)]),
+                    Arc::new(StringArray::from(vec![None, rows[2], rows[0], rows[1]])),
+                )
+                .unwrap(),
+            )
+        } else {
+            strings(&rows)
+        };
+        let a = strings(&[rows[0]; 4]);
+        let middle = strings(&[Some("another candidate value"); 4]);
+        let z = strings(&[rows[1]; 4]);
+        let ty = FunctionValueType::new(layout, true);
+        for candidate_count in [4095, 4096] {
+            let (compiled, root) = compile_membership_columns(&ty, candidate_count);
+            let invocation = &compiled.control_flow().uses()[&compiled.root(root).unwrap().use_id];
+            assert_eq!(invocation.control, ControlShape::CandidateGroup);
+            assert_eq!(invocation.arguments.len(), candidate_count + 1);
+            evaluate_unit(
+                &compiled,
+                root,
+                vec![probe.clone(), a.clone(), middle.clone(), z.clone()],
+                &expected,
+            );
+        }
     }
 }

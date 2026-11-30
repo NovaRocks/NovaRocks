@@ -214,6 +214,8 @@ fn supports_flat_indexed_result(ty: &DataType) -> bool {
         DataType::Boolean
             | DataType::Utf8
             | DataType::Binary
+            | DataType::Utf8View
+            | DataType::BinaryView
             | DataType::LargeUtf8
             | DataType::LargeBinary
     ) || ty.primitive_width().is_some()

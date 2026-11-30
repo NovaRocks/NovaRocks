@@ -1085,7 +1085,10 @@ fn nested_json_conversion_preserves_source_facts_before_same_domain_cast() {
         );
         assert_eq!(
             expression.value_type,
-            crate::test_value_types::string_list(true, false, mode == TrinoCastMode::Try)
+            FunctionValueType::new(
+                DataType::List(Arc::new(Field::new("item", DataType::Utf8View, true))),
+                mode == TrinoCastMode::Try,
+            )
         );
         let DataType::List(target) = expression.value_type.data_type() else {
             panic!("target list");
@@ -1324,7 +1327,7 @@ fn variant_get_text_admission_preserves_parse_json_and_original_union_common_typ
         let expected_carrier = if expected_source == ValueLogicalType::Json {
             DataType::LargeBinary
         } else {
-            DataType::Utf8
+            DataType::Utf8View
         };
         assert_eq!(args[0].value_type.data_type(), &expected_carrier);
         assert_eq!(args[0].value_type.logical_type(), expected_source);

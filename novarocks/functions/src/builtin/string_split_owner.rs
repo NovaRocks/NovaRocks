@@ -271,18 +271,27 @@ impl PreparedScalarKernel for PreparedStringSplit {
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        Ok(Box::new(StringSplitInstance))
+        self.create_instance_with_allocator(None)
+    }
+
+    fn create_instance_with_allocator(
+        &self,
+        allocator: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        Ok(Box::new(StringSplitInstance { allocator }))
     }
 }
 
-struct StringSplitInstance;
+struct StringSplitInstance {
+    allocator: Option<Arc<dyn crate::AggregateStateAllocator>>,
+}
 impl ScalarKernelInstance for StringSplitInstance {
     fn evaluate<'a>(
         &mut self,
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        super::string_split::evaluate(input, control)
+        super::string_split::evaluate(input, control, self.allocator.as_ref())
     }
 
     fn retained_bytes(&self) -> usize {

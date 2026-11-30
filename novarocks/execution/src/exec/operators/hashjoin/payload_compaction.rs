@@ -17,107 +17,17 @@
 
 //! Long-lived payload pages reuse the original selected-copy and V compactor.
 //! Original input stays borrowed across the real old-plus-new allocation peak.
-use super::{
-    build_pages::check,
-    join_completion::{arithmetic, funded_vec},
-    typed_gather,
-};
+use super::{build_pages::check, join_completion::funded_vec, typed_gather};
 use crate::{
     exec::{
         chunk::{Chunk, ChunkBatchProjection},
         hash_table::key_index::BulkWork,
+        operators::retained_views::{Retention, compact_selected_views},
     },
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
-use arrow::{
-    array::{Array, ArrayData, BinaryViewArray, StringViewArray, make_array},
-    buffer::Buffer,
-    datatypes::DataType,
-};
-use novarocks_value_arrays::{ValueFailure, compact::CompactPlan};
-use std::alloc::Layout;
+use novarocks_value_arrays::storage::OwnerFacts;
 
-fn original_value(cause: ValueFailure<ExecutionFailure>) -> ExecutionFailure {
-    match cause {
-        ValueFailure::Caller(cause) => cause,
-        ValueFailure::Value(cause) => ExecutionFailure::from_domain(cause),
-    }
-}
-fn reserve_metadata<T>(count: usize, work: &BulkWork<'_>) -> ExecutionResult<Vec<T>> {
-    check(work)?;
-    // This table is covered by the original whole-graph metadata reservation.
-    let layout = Layout::array::<T>(count).map_err(|_| arithmetic())?;
-    let mut table = Vec::new();
-    table.try_reserve_exact(count).map_err(|source| {
-        ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
-            requested: layout.size(),
-            source,
-        })
-    })?;
-    Ok(table)
-}
-fn compact_tree(data: &ArrayData, work: &BulkWork<'_>) -> ExecutionResult<ArrayData> {
-    check(work)?;
-    if matches!(data.data_type(), DataType::Utf8View | DataType::BinaryView) {
-        let source = make_array(data.clone());
-        let plan = CompactPlan::plan_observed(
-            &source,
-            None,
-            &mut |layout| work.owner.request(layout).map_err(ExecutionFailure::from),
-            &mut |_| check(work),
-        )
-        .map_err(original_value)?;
-        let original_regions = match source.data_type() {
-            DataType::Utf8View => source
-                .as_any()
-                .downcast_ref::<StringViewArray>()
-                .expect("original Arrow view constructor")
-                .data_buffers()
-                .len(),
-            DataType::BinaryView => source
-                .as_any()
-                .downcast_ref::<BinaryViewArray>()
-                .expect("original Arrow view constructor")
-                .data_buffers()
-                .len(),
-            _ => unreachable!(),
-        };
-        // The original graph's four metadata envelopes cover reboxing. Only
-        // the actual additional output-region headers need extra coverage.
-        let additional = plan.facts().output_regions.saturating_sub(original_regions);
-        if additional > 0 {
-            let bytes = Layout::array::<Buffer>(additional)
-                .map_err(|_| arithmetic())?
-                .size()
-                .checked_mul(4)
-                .ok_or_else(arithmetic)?;
-            work.owner.observe_opaque_upper_bound(bytes)?;
-        }
-        let copied = plan
-            .execute_observed(
-                &mut |layout| work.owner.request(layout).map_err(ExecutionFailure::from),
-                &mut |_| check(work),
-            )
-            .map_err(original_value)?;
-        check(work)?;
-        return Ok(copied.array.to_data());
-    }
-    let mut children = reserve_metadata(data.child_data().len(), work)?;
-    for child in data.child_data() {
-        children.push(compact_tree(child, work)?);
-    }
-    check(work)?;
-    // Original datatype, offsets, lengths, validity and child order stay exact.
-    // The original V author alone changes view descriptors and their backing.
-    let rebuilt = data
-        .clone()
-        .into_builder()
-        .child_data(children)
-        .build()
-        .map_err(typed_gather::gather_kernel)?;
-    check(work)?;
-    Ok(rebuilt)
-}
 struct PayloadCreator {
     _storage: novarocks_type_contract::ValueTypeStorageLifetime,
 }
@@ -163,19 +73,19 @@ pub(super) fn retain_payload(
             work.control,
         )
         .map_err(typed_gather::JoinGatherError::into_execution)?;
-        let metadata =
-            novarocks_functions::source_metadata_bytes_observed(dense.as_ref(), &mut |_| {
-                check(work)
-            })?;
-        work.owner.observe_opaque_upper_bound(metadata)?;
-        let original = dense.to_data();
-        let data = compact_tree(&original, work)?;
-        let copied = make_array(data);
-        columns.push(novarocks_functions::retain_source_backing(
-            copied,
-            &creator,
-            work.control,
-        )?);
+        columns.push(dense);
+    }
+    compact_selected_views(
+        &mut columns,
+        Retention::Growing,
+        |_| OwnerFacts::default(),
+        work.owner,
+        work.owner,
+        work.control,
+    )?;
+    for column in &mut columns {
+        *column =
+            novarocks_functions::retain_source_backing(column.clone(), &creator, work.control)?;
     }
     let output = Chunk::try_new_typed_with_columns_owned_observed::<ExecutionFailure, _>(
         schema,

@@ -98,8 +98,10 @@ fn is_wire_encodable_literal_type(value_type: &FunctionValueType) -> bool {
             | DataType::Float64
             | DataType::Utf8
             | DataType::LargeUtf8
+            | DataType::Utf8View
             | DataType::Binary
             | DataType::LargeBinary
+            | DataType::BinaryView
             | DataType::Date32
             | DataType::Decimal128(..)
             | DataType::Decimal256(..)

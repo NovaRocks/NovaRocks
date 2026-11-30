@@ -100,7 +100,7 @@ pub(crate) fn evaluate_rows_controlled(
     host: Arc<dyn AggregateStateAllocator>,
     control: &dyn KernelEvaluationControl,
 ) -> ExecutionResult<ControlledRowOutcome> {
-    if input.data_type() != artifact.data_type() {
+    if !row_carrier_matches(artifact.data_type(), input.data_type()) {
         return Err(violation(
             "runtime-filter row input type differs from the immutable artifact type",
         )

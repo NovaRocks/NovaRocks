@@ -15,18 +15,23 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact Utf8 and Binary byte extrema; host memory scopes own replacement coexistence.
+//! Byte extrema with exact published carriers and the original offset merge format.
 
 use super::aggregate_extrema::ExtremaOperation;
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::*;
 use arrow_array::{
-    Array, ArrayRef, BinaryArray, GenericByteArray, StringArray,
+    Array, ArrayRef, GenericByteArray,
     types::{ByteArrayType, GenericBinaryType, GenericStringType},
 };
 use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
+use novarocks_value_arrays::{
+    ByteLayout, ValueFailure,
+    access::ByteSource,
+    build::{ValueBuilder, WriteFailure},
+};
 use std::{alloc::Layout, cmp::Ordering, ops::Range, sync::Arc};
 
 /// Inline state belongs to the host arena; only this Vec's actual capacity is
@@ -80,32 +85,35 @@ struct SelectedBytes<'a> {
     value: &'a [u8],
 }
 
-fn read_array<'a, T: ByteArrayType<Offset = i32>>(
+fn byte_source<'a>(
+    input: &'a ArrayRef,
+    declared: &DataType,
+) -> Result<ByteSource<'a>, KernelFailure> {
+    let layout = ByteLayout::from_data_type(declared)
+        .ok_or_else(|| internal("MIN/MAX has an unsupported byte declaration"))?;
+    ByteSource::parse(input, layout, None).map_err(KernelFailure::from_domain)
+}
+
+fn read_array<'a>(
     argument: EvaluatedArgument<'a>,
+    declared: &DataType,
     ordinal: usize,
     row: usize,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<Option<SelectedBytes<'a>>, KernelFailure> {
-    let array = argument
-        .array()
-        .as_any()
-        .downcast_ref::<GenericByteArray<T>>();
+    let source = byte_source(argument.array(), declared)?;
     work.step()?;
-    let array = array.ok_or_else(|| internal("MIN/MAX has a foreign concrete byte carrier"))?;
-    let at = argument.value_row(ordinal, row);
-    let valid = at < array.len();
+    let selected = argument.value_row(ordinal, row);
+    let at = source
+        .mapped_row(selected)
+        .map_err(KernelFailure::from_domain)?;
     work.step()?;
-    if !valid {
-        return Err(internal(
-            "MIN/MAX source address is outside its byte carrier",
-        ));
-    }
-    let null = array.is_null(at);
+    let value = source.value(selected).map_err(KernelFailure::from_domain)?;
     work.step()?;
-    Ok((!null).then(|| SelectedBytes {
-        array,
-        row: at,
-        value: array.value(at).as_ref(),
+    Ok(at.zip(value).map(|(row, value)| SelectedBytes {
+        array: source.values().as_ref(),
+        row,
+        value,
     }))
 }
 fn compare(
@@ -187,18 +195,21 @@ impl BytesExtremaKernel {
         current: Option<usize>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<Option<usize>, KernelFailure> {
-        let source = source
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .ok_or_else(|| internal("UTF8 MIN/MAX window has a foreign source carrier"))?;
+        let source = byte_source(source, self.contract.final_type().data_type())?;
         work.step()?;
-        if source.is_null(candidate) {
+        let Some(candidate_bytes) = source
+            .value(candidate)
+            .map_err(KernelFailure::from_domain)?
+        else {
             return Ok(current);
-        }
+        };
         if let Some(current) = current {
             let order = compare(
-                source.value(candidate).as_bytes(),
-                source.value(current).as_bytes(),
+                candidate_bytes,
+                source
+                    .value(current)
+                    .map_err(KernelFailure::from_domain)?
+                    .ok_or_else(|| internal("MIN/MAX window retained a NULL winner"))?,
                 work,
             )?;
             let better = match self.operation {
@@ -212,40 +223,17 @@ impl BytesExtremaKernel {
         Ok(Some(candidate))
     }
 
-    fn carrier(&self) -> &DataType {
-        self.contract.intermediate_type().data_type()
-    }
-
-    fn accepts(&self, array: &dyn Array) -> bool {
-        match self.carrier() {
-            DataType::Utf8 => array.as_any().is::<StringArray>(),
-            DataType::Binary => array.as_any().is::<BinaryArray>(),
-            _ => false,
-        }
-    }
-
-    fn read<'a>(
-        &self,
-        argument: EvaluatedArgument<'a>,
-        ordinal: usize,
-        row: usize,
-        work: &mut EvaluationCheckpoints<'_>,
-    ) -> Result<Option<SelectedBytes<'a>>, KernelFailure> {
-        match self.carrier() {
-            DataType::Utf8 => read_array::<GenericStringType<i32>>(argument, ordinal, row, work),
-            DataType::Binary => read_array::<GenericBinaryType<i32>>(argument, ordinal, row, work),
-            _ => Err(internal("MIN/MAX has an unsupported byte carrier")),
-        }
-    }
-
     fn build<'a>(
-        &self,
+        carrier: &DataType,
         states: impl ExactSizeIterator<Item = &'a BytesExtremaState>,
+        host: Option<&Arc<dyn AggregateStateAllocator>>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<ArrayRef, KernelFailure> {
-        match self.carrier() {
+        match carrier {
             DataType::Utf8 => build_array::<GenericStringType<i32>>(states, control),
             DataType::Binary => build_array::<GenericBinaryType<i32>>(states, control),
+            DataType::Utf8View => build_view(ByteLayout::Utf8View, states, host, control),
+            DataType::BinaryView => build_view(ByteLayout::BinaryView, states, host, control),
             _ => Err(internal("MIN/MAX cannot emit its byte carrier")),
         }
     }
@@ -310,13 +298,11 @@ impl PreparedAggregateKernel for BytesExtremaKernel {
                     "Byte MIN/MAX update differs from its exact contract or channels",
                 ));
             }
-            let concrete = self.accepts(input.logical_arguments()[0].array().as_ref());
+            byte_source(
+                input.logical_arguments()[0].array(),
+                self.contract.final_type().data_type(),
+            )?;
             work.step()?;
-            if !concrete {
-                return Err(internal(
-                    "Byte MIN/MAX update has a foreign concrete carrier",
-                ));
-            }
             Ok(input)
         })
     }
@@ -334,7 +320,13 @@ impl PreparedAggregateKernel for BytesExtremaKernel {
                 row.ok_or_else(|| invalid("Byte MIN/MAX update ordinal is outside its selection"))?;
             replacement(
                 state,
-                self.read(input.logical_arguments()[0], ordinal, row, work)?,
+                read_array(
+                    input.logical_arguments()[0],
+                    self.contract.final_type().data_type(),
+                    ordinal,
+                    row,
+                    work,
+                )?,
                 self.operation,
                 work,
             )
@@ -360,13 +352,11 @@ impl PreparedAggregateKernel for BytesExtremaKernel {
                     "Byte MIN/MAX merge differs from its exact contract or phase",
                 ));
             }
-            let concrete = self.accepts(input.state().array().as_ref());
+            byte_source(
+                input.state().array(),
+                self.contract.intermediate_type().data_type(),
+            )?;
             work.step()?;
-            if !concrete {
-                return Err(internal(
-                    "Byte MIN/MAX merge has a foreign concrete carrier",
-                ));
-            }
             Ok(input)
         })
     }
@@ -384,7 +374,13 @@ impl PreparedAggregateKernel for BytesExtremaKernel {
                 row.ok_or_else(|| invalid("Byte MIN/MAX merge ordinal is outside its selection"))?;
             replacement(
                 state,
-                self.read(input.state(), ordinal, row, work)?,
+                read_array(
+                    input.state(),
+                    self.contract.intermediate_type().data_type(),
+                    ordinal,
+                    row,
+                    work,
+                )?,
                 self.operation,
                 work,
             )
@@ -402,7 +398,12 @@ impl PreparedAggregateKernel for BytesExtremaKernel {
     where
         I: ExactSizeIterator<Item = &'state Self::State>,
     {
-        self.build(states, control)
+        Self::build(
+            self.contract.intermediate_type().data_type(),
+            states,
+            None,
+            control,
+        )
     }
     fn build_final<'state, I>(
         &self,
@@ -412,9 +413,77 @@ impl PreparedAggregateKernel for BytesExtremaKernel {
     where
         I: ExactSizeIterator<Item = &'state Self::State>,
     {
-        self.build(states, control)
+        Self::build(
+            self.contract.final_type().data_type(),
+            states,
+            None,
+            control,
+        )
+    }
+    fn build_final_evaluation_with_context<'state, I>(
+        &self,
+        states: I,
+        context: &AggregateEmissionContext<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<ArrayRef, EvaluationFailure>
+    where
+        I: ExactSizeIterator<Item = &'state Self::State> + Clone,
+    {
+        Self::build(
+            self.contract.final_type().data_type(),
+            states,
+            context.allocator(),
+            control,
+        )
+        .map_err(Into::into)
     }
 }
+
+fn build_view<'a>(
+    layout: ByteLayout,
+    states: impl ExactSizeIterator<Item = &'a BytesExtremaState>,
+    host: Option<&Arc<dyn AggregateStateAllocator>>,
+    control: &dyn KernelEvaluationControl,
+) -> Result<ArrayRef, KernelFailure> {
+    use crate::selected_copy::{ByteViewOutputCharge, observe_byte_view_work};
+    let write_failure = |error| match error {
+        WriteFailure::Full => KernelFailure::ResourceExhausted,
+        WriteFailure::Failure(ValueFailure::Caller(cause)) => cause,
+        WriteFailure::Failure(ValueFailure::Value(cause)) => KernelFailure::from_domain(cause),
+    };
+    observed(control, |work| {
+        let charge = ByteViewOutputCharge::new(host)?;
+        let mut output = ValueBuilder::new(layout);
+        let rows = states.len();
+        for state in states {
+            if output.len() == rows {
+                return Err(internal(
+                    "Byte MIN/MAX emission iterator exceeds its declared extent",
+                ));
+            }
+            let mut grow = |request| charge.grow(request);
+            let mut check = |units| observe_byte_view_work(work, units);
+            match &state.value {
+                None => output.append_null(&mut grow, &mut check),
+                Some(bytes) if layout.is_utf8() => {
+                    let value = std::str::from_utf8(bytes)
+                        .map_err(|_| internal("MIN/MAX string state has invalid UTF-8"))?;
+                    output.append_str(value, &mut grow, &mut check)
+                }
+                Some(bytes) => output.append_bytes(bytes, &mut grow, &mut check),
+            }
+            .map_err(write_failure)?;
+            work.step()?;
+        }
+        if output.len() != rows {
+            return Err(internal(
+                "Byte MIN/MAX emission iterator differs from its declared extent",
+            ));
+        }
+        charge.finish(output, work)
+    })
+}
+
 fn build_array<'state, T: ByteArrayType<Offset = i32>>(
     states: impl ExactSizeIterator<Item = &'state BytesExtremaState>,
     control: &dyn KernelEvaluationControl,

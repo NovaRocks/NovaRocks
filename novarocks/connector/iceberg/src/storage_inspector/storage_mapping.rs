@@ -16,7 +16,7 @@ use novarocks_type_contract::{CanonicalFactWriter, CharacterKind, ValueKind, Val
 
 use crate::iceberg::spec::{FormatVersion, NestedField, TableMetadata};
 use crate::schema_mapping::{nominal_declaration::TableNominalDocument, typed_value};
-use crate::typed_read::runtime::{IcebergReadLayout, IcebergReadProjection};
+use crate::typed_read::runtime::IcebergReadProjection;
 
 use super::{
     IcebergStorageInspector, corrupt, decoded_table_generation, exact_schema_version,
@@ -131,7 +131,7 @@ pub(crate) fn declare_column(
                 !field.required,
                 &declarations.nominals,
                 integer,
-                IcebergReadProjection::Sql(IcebergReadLayout::Offsets),
+                IcebergReadProjection::Sql,
                 creation,
             )
             .map_err(crate::metadata::metadata_creation_error)?;
@@ -148,6 +148,18 @@ pub(crate) fn declare_column(
                 write.binding.value_type().clone(),
             ))
         })?;
+    Ok(storage_column_declaration(
+        table, field, storage, read_type, write_type,
+    ))
+}
+
+fn storage_column_declaration(
+    table: &TableMetadata,
+    field: &NestedField,
+    storage: &ProviderSourceType,
+    read_type: ValueTypeRef,
+    write_type: ValueTypeRef,
+) -> MvStorageColumnDeclaration {
     let storage_format_version = match table.format_version() {
         FormatVersion::V1 => 1,
         FormatVersion::V2 => 2,
@@ -160,7 +172,7 @@ pub(crate) fn declare_column(
     provider_declaration.value_type(&read_type);
     provider_declaration.value_type(&write_type);
     let provider_declaration = Bytes::from(provider_declaration.finish());
-    Ok(MvStorageColumnDeclaration {
+    MvStorageColumnDeclaration {
         read_type,
         write_type,
         provider_declaration,
@@ -168,7 +180,7 @@ pub(crate) fn declare_column(
         encode_identity: Bytes::from_static(b"novarocks.iceberg.ordinary-value-write/v1"),
         decode_identity: Bytes::from_static(b"novarocks.iceberg.ordinary-value-read/v1"),
         content_contract: Bytes::from_static(b"novarocks.iceberg.mv.observable-value-content/v1"),
-    })
+    }
 }
 
 fn map_column(
@@ -389,6 +401,62 @@ mod tests {
                 .kind(),
             ConnectorErrorKind::Unsupported
         );
+    }
+
+    #[test]
+    fn ordinary_byte_views_leave_provider_mapping_bytes_stable() {
+        let table = table(FormatVersion::V3);
+        let fields = mappings(&table);
+        let context = ConnectorRequestContext::try_new(
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            4096,
+            65_536,
+        )
+        .unwrap();
+        let nominal = TableNominalDocument::from_metadata(&table).unwrap();
+        let (field, source, actual) = &fields[1];
+        let (offset, view) = crate::metadata::with_pure_schema_creation(&context, |creation| {
+            let bind = |projection, creation: &mut _| {
+                typed_value::from_field(
+                    field,
+                    !field.required,
+                    &nominal.nominals,
+                    None,
+                    projection,
+                    creation,
+                )
+                .map(|declared| declared.binding)
+                .map_err(crate::metadata::metadata_creation_error)
+            };
+            Ok((
+                bind(IcebergReadProjection::Storage, creation)?,
+                bind(IcebergReadProjection::Sql, creation)?,
+            ))
+        })
+        .unwrap();
+        assert_eq!(offset.data_type(), &DataType::Utf8);
+        assert_eq!(view.data_type(), &DataType::Utf8View);
+        let old = storage_column_declaration(
+            &table,
+            field,
+            source,
+            offset.value_type().clone(),
+            actual.write_type.clone(),
+        );
+        assert_eq!(&old, actual);
+        let request = MvStorageColumnRequest {
+            logical_type: view.value_type().clone(),
+            output_ordinal: 1,
+            field_id: Bytes::copy_from_slice(&field.id.to_be_bytes()),
+        };
+        let old_mapping = map_column(&request, source, !field.required, &old).unwrap();
+        let view_mapping = map_column(&request, source, !field.required, actual).unwrap();
+        assert_eq!(
+            old_mapping.declaration.provider_declaration,
+            view_mapping.declaration.provider_declaration
+        );
+        assert_eq!(old_mapping.pushdown, view_mapping.pushdown);
     }
 
     #[test]

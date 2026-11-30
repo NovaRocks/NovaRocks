@@ -63,6 +63,7 @@ impl PreparedNullSafeComparisonRecipe {
                         | DataType::Float32
                         | DataType::Float64
                         | DataType::Utf8
+                        | DataType::Utf8View
                         | DataType::Date32
                         | DataType::Timestamp(_, None)
                         | DataType::Decimal128(..)
@@ -187,6 +188,7 @@ impl PreparedNullSafeComparisonRecipe {
             FlatLeaf::Float32 => p!(Float32Type),
             FlatLeaf::Float64 => p!(Float64Type),
             FlatLeaf::Utf8 => cast::<StringArray>(array).map(|_| ()),
+            FlatLeaf::Utf8View => cast::<StringViewArray>(array).map(|_| ()),
             FlatLeaf::Date32 => p!(Date32Type),
             FlatLeaf::Decimal128 => p!(Decimal128Type),
             FlatLeaf::TimestampSecond => p!(TimestampSecondType),
@@ -273,6 +275,11 @@ impl PreparedNullSafeComparisonRecipe {
             FlatLeaf::Utf8 => {
                 let left = cast::<StringArray>(left)?;
                 let right = cast::<StringArray>(right)?;
+                equal_bytes(left.value(l).as_bytes(), right.value(r).as_bytes(), work)
+            }
+            FlatLeaf::Utf8View => {
+                let left = cast::<StringViewArray>(left)?;
+                let right = cast::<StringViewArray>(right)?;
                 equal_bytes(left.value(l).as_bytes(), right.value(r).as_bytes(), work)
             }
             FlatLeaf::Date32 => p!(Date32Type),

@@ -241,6 +241,32 @@ impl TypedValueBinding {
         Ok(Self { value_type, layout })
     }
 
+    /// Author an ordinary execution binding from a complete typed shape.
+    /// Existing frozen, storage and private layouts keep their exact binding.
+    pub fn with_ordinary_execution_layout(
+        &self,
+        storage: ValueTypeStorageLifetime,
+    ) -> Result<Self, ExecutionValueTypeError> {
+        self.with_ordinary_execution_layout_with_construction::<std::convert::Infallible>(
+            storage, None,
+        )
+        .map_err(crate::ValueConstructionFailure::into_pure)
+    }
+
+    pub fn with_ordinary_execution_layout_with_construction<E>(
+        &self,
+        storage: ValueTypeStorageLifetime,
+        observer: Option<&mut dyn FnMut(crate::ValueConstructionRequest) -> Result<(), E>>,
+    ) -> Result<Self, crate::ValueConstructionFailure<E>> {
+        let layout = self
+            .layout
+            .ordinary_execution_layout(&self.value_type, storage, observer)?;
+        Ok(Self {
+            value_type: self.value_type.clone(),
+            layout,
+        })
+    }
+
     /// Borrow a proof from this complete immutable validated binding. Child
     /// projections keep this borrow and create no holder, tree or NULL node.
     pub fn borrowed(&self) -> BorrowedTypedValueBinding<'_> {

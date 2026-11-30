@@ -487,6 +487,94 @@ fn common_list_type(leaf: DataType, leaf_nullable: bool, root_nullable: bool) ->
 }
 
 #[test]
+fn common_varchar_view_width_widening_prepares_replays_and_preserves_rows() {
+    use arrow_array::{ListArray, StringViewArray};
+    use arrow_buffer::{NullBuffer, OffsetBuffer};
+    use novarocks_type_contract::{
+        CharacterKind, CharacterType, ValueKind, ValueLayout, ValueTypeRef,
+        ValueTypeStorageLifetime, list_value_type_with_construction,
+    };
+
+    let text = "a non-inline source value";
+    let scalar: ArrayRef = Arc::new(StringViewArray::from(vec![Some(text), None]));
+    let storage = ValueTypeStorageLifetime::pure();
+    let bounded = FunctionValueType::try_from_value(
+        ValueTypeRef::try_new(
+            ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Varchar, 32).unwrap()),
+            true,
+            storage.clone(),
+        )
+        .unwrap(),
+        ValueLayout::try_new(&DataType::Utf8View, storage.clone()).unwrap(),
+    )
+    .unwrap();
+    let unbounded = FunctionValueType::new(DataType::Utf8View, true);
+    assert_ne!(bounded.value_type().kind(), unbounded.value_type().kind());
+    let run = |source: &FunctionValueType, target: &FunctionValueType, values: &ArrayRef| {
+        let prepared = prepare(
+            source.clone(),
+            target,
+            DecimalOverflowPolicy::ReportError,
+            &CompileControl::default(),
+        )
+        .unwrap();
+        assert_eq!(prepared.contract().result_type(), target);
+        let mut execution = ScalarEvaluationInstance::instantiate(prepared).unwrap();
+        let arguments = [EvaluatedArgument::Column(values)];
+        let output = execution
+            .evaluate(
+                Selection::all(values.len()),
+                &arguments,
+                &Control::default(),
+            )
+            .unwrap();
+        assert!(output.errors().is_empty());
+        assert_eq!(output.values().data_type(), target.data_type());
+        Arc::clone(output.values())
+    };
+    let widened = run(&bounded, &unbounded, &scalar);
+    let widened = widened.as_any().downcast_ref::<StringViewArray>().unwrap();
+    assert_eq!(widened.value(0), text);
+    assert!(widened.is_null(1));
+
+    let list_type = |item| {
+        list_value_type_with_construction::<std::convert::Infallible>(
+            item,
+            true,
+            storage.clone(),
+            None,
+        )
+        .unwrap()
+    };
+    let source = list_type(&bounded);
+    let target = list_type(&unbounded);
+    let DataType::List(field) = source.data_type() else {
+        panic!("fixture List");
+    };
+    let lists: ArrayRef = Arc::new(
+        ListArray::try_new(
+            field.clone(),
+            OffsetBuffer::new(vec![0_i32, 2, 2, 2].into()),
+            scalar,
+            Some(NullBuffer::from(vec![true, false, true])),
+        )
+        .unwrap(),
+    );
+    let widened = run(&source, &target, &lists);
+    let widened = widened.as_any().downcast_ref::<ListArray>().unwrap();
+    assert_eq!(widened.value_offsets(), &[0, 2, 2, 2]);
+    assert!(widened.is_null(1));
+    assert!(!widened.is_null(2));
+    let item = widened
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(item.value(0), text);
+    assert!(item.is_null(1));
+}
+
+#[test]
 fn common_recursive_lists_keep_required_roots_parent_null_empty_and_null_child() {
     use arrow_array::ListArray;
     use arrow_buffer::{NullBuffer, OffsetBuffer};

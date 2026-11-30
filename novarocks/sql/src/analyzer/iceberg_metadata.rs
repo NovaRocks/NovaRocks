@@ -92,12 +92,12 @@ fn bigint() -> DataType {
 
 /// Trino `VARCHAR`.
 fn varchar() -> DataType {
-    DataType::Utf8
+    DataType::Utf8View
 }
 
 /// Trino `VARBINARY`.
 fn varbinary() -> DataType {
-    DataType::Binary
+    DataType::BinaryView
 }
 
 /// Trino `BOOLEAN`.

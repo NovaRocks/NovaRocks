@@ -649,9 +649,7 @@ fn exact_predicate_value_type(data_type: &DataType) -> Option<ConnectorValueType
             None
         }
         DataType::LargeUtf8
-        | DataType::Utf8View
         | DataType::LargeBinary
-        | DataType::BinaryView
         | DataType::List(_)
         | DataType::LargeList(_)
         | DataType::ListView(_)
@@ -837,6 +835,92 @@ mod tests {
                 value_type: ConnectorValueType::Integer,
             },
         )])
+    }
+
+    #[test]
+    fn provider_offers_exact_text_and_binary_from_canonical_views() {
+        use arrow::datatypes::Field;
+        use novarocks_type_contract::{CompilePhase, FunctionValueType};
+
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        for (data_type, bound, expected) in [
+            (
+                DataType::Utf8,
+                LiteralValue::String("R".to_owned()),
+                ConnectorValue::Varchar(Arc::from("R")),
+            ),
+            (
+                DataType::Utf8View,
+                LiteralValue::String("R".to_owned()),
+                ConnectorValue::Varchar(Arc::from("R")),
+            ),
+            (
+                DataType::Binary,
+                LiteralValue::Binary(vec![0, 255]),
+                ConnectorValue::Varbinary(Arc::from([0, 255])),
+            ),
+            (
+                DataType::BinaryView,
+                LiteralValue::Binary(vec![0, 255]),
+                ConnectorValue::Varbinary(Arc::from([0, 255])),
+            ),
+        ] {
+            let value_type = FunctionValueType::new(data_type.clone(), false);
+            let mut scan = scan(Vec::new());
+            scan.table.columns[0].name = "l_returnflag".to_owned();
+            scan.table.columns[0].data_type = data_type.clone();
+            scan.columns[0].name = "l_returnflag".to_owned();
+            scan.columns[0].value_type = value_type.clone();
+            let column = TypedExpr {
+                kind: ExprKind::ColumnRef {
+                    column_id: ColumnId(1),
+                    qualifier: None,
+                    column: "l_returnflag".to_owned(),
+                },
+                value_type: value_type.clone(),
+            };
+            let mut bindings =
+                CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+            let (_, columns) = super::super::completion_driver::provider_columns(
+                &scan.columns,
+                &scan,
+                &mut bindings,
+            )
+            .unwrap();
+            bindings.finish().unwrap();
+
+            let mut bounds = vec![ExprKind::Literal(bound)];
+            if let ConnectorValue::Varchar(text) = &expected {
+                let folded = novarocks_functions::ConstantValue::from_utf8(
+                    Arc::new(Field::new("literal", data_type, false)),
+                    value_type.clone(),
+                    text,
+                    crate::constant::test_constant_policy(),
+                    CompilePhase::Validate,
+                    &control,
+                )
+                .unwrap();
+                bounds.push(ExprKind::Constant(folded));
+            }
+            for kind in bounds {
+                let literal = TypedExpr {
+                    kind,
+                    value_type: value_type.clone(),
+                };
+                scan.predicates = vec![comparison(BinOp::Eq, column.clone(), literal)];
+                let needs = offered(&scan, &columns);
+                let [need] = needs.as_ref() else {
+                    panic!("expected one exact provider offer for {value_type:?}");
+                };
+                assert_eq!(need.occurrence().get(), 0);
+                assert!(need.exact_eligible());
+                assert!(need.constraint().expression().is_constant_true());
+                assert_eq!(
+                    need.constraint().summary().domain_for(&0),
+                    Some(&Domain::single_value(expected.clone()).unwrap()),
+                );
+            }
+        }
     }
 
     #[test]

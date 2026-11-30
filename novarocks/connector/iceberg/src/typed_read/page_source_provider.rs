@@ -58,7 +58,7 @@ use super::page_source::{
 };
 use super::preparation::PreparedRangeCandidate;
 use super::preparation::{PlannedInput, SuccessorPreparationGroup};
-use super::runtime::{IcebergReadExecution, IcebergReadLayout};
+use super::runtime::IcebergReadExecution;
 use super::{IcebergReadSplit, IcebergRuntimeRelation};
 
 /// File and cache capabilities of the exact fragment scan binding.
@@ -115,7 +115,6 @@ struct IcebergPreparedPageSource {
     options: IcebergPageSourceProviderOptions,
     parquet_policy: ParquetInterpretationPolicy,
     sizing: ReaderSizing,
-    output_layout: super::runtime::IcebergReadLayout,
     footers: Arc<ParquetFooterCache>,
     delete_manager: Arc<DeleteManager>,
     phase: FuturePreparationPhase,
@@ -190,8 +189,7 @@ impl IcebergPreparedPageSource {
             self.phase = FuturePreparationPhase::Ready;
             return Ok(false);
         }
-        let relation = IcebergReadRelation::of_table(&self.table, self.split.partition_spec_id())?
-            .with_output_layout(self.output_layout);
+        let relation = IcebergReadRelation::of_table(&self.table, self.split.partition_spec_id())?;
         let footer = self
             .footer
             .as_ref()
@@ -466,8 +464,7 @@ impl IcebergPreparedPageSource {
             FuturePreparationPhase::Unstarted | FuturePreparationPhase::Ready => {}
         }
         let control = Arc::clone(&self.control) as Arc<dyn ConnectorPreparationControl>;
-        let relation = IcebergReadRelation::of_table(&self.table, self.split.partition_spec_id())?
-            .with_output_layout(self.output_layout);
+        let relation = IcebergReadRelation::of_table(&self.table, self.split.partition_spec_id())?;
         Ok(Promotion {
             relation,
             input,
@@ -609,7 +606,6 @@ where
                 options: self.options.clone(),
                 parquet_policy: settings.parquet_policy,
                 sizing: settings.sizing,
-                output_layout: settings.layout,
                 footers,
                 delete_manager: Arc::clone(&self.delete_manager),
                 phase: FuturePreparationPhase::Unstarted,
@@ -661,8 +657,7 @@ where
                 budget,
             ),
             (IcebergRuntimeRelation::Table(table), IcebergReadSplit::Data(split)) => {
-                let relation = IcebergReadRelation::of_table(table, split.partition_spec_id())?
-                    .with_output_layout(settings.layout);
+                let relation = IcebergReadRelation::of_table(table, split.partition_spec_id())?;
                 create_iceberg_page_stream(
                     self.data_request(
                         &relation,
@@ -696,7 +691,6 @@ fn reader_sizing(execution: &IcebergReadExecution) -> Result<ReaderSizing, Conne
 struct ReaderSettings {
     sizing: ReaderSizing,
     parquet_policy: ParquetInterpretationPolicy,
-    layout: IcebergReadLayout,
 }
 
 impl IcebergPageSourceProvider {
@@ -710,7 +704,6 @@ impl IcebergPageSourceProvider {
             parquet_policy: ParquetInterpretationPolicy::DerivedByteRepresentation {
                 preserve_top_level_dictionary: execution.preserve_top_level_dictionary,
             },
-            layout: execution.layout,
         })
     }
 
@@ -737,7 +730,6 @@ impl IcebergPageSourceProvider {
             budget: settings.sizing,
             reader_options: self.options.reader_options,
             parquet_policy: settings.parquet_policy,
-            output_layout: settings.layout,
             scheduled_split_sequence_id,
             dynamic_filter: Arc::clone(dynamic_filter),
         }

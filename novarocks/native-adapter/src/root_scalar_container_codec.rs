@@ -33,7 +33,7 @@ use novarocks_result_contract::{
 };
 use novarocks_result_render::{RenderTurn, RenderTurnStatus};
 use novarocks_type_contract::result_scalar_type::{
-    scalar_field_matches_binding, scalar_field_matches_storage,
+    scalar_field_matches_binding, scalar_field_matches_carrier,
 };
 
 use crate::root_scalar_leaf_codec::{NativeScalarLeafError, borrow_leaf_at};
@@ -121,12 +121,12 @@ impl NativeScalarContainerEncoder {
         }
         let batch_field = &chunk.record_batch().schema_ref().fields()[0];
         for field in [slot.field(), batch_field.as_ref()] {
-            if !scalar_field_matches_storage(schema.field(), field.data_type(), field.is_nullable())
+            if !scalar_field_matches_carrier(schema.field(), field.data_type(), field.is_nullable())
             {
                 return Err(NativeScalarLeafError::Type);
             }
         }
-        if !scalar_field_matches_storage(
+        if !scalar_field_matches_carrier(
             schema.field(),
             chunk.record_batch().column(0).data_type(),
             schema.field().nullable,

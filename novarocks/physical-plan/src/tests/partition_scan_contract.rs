@@ -36,15 +36,13 @@ fn bucket_scheme(seed: u8) -> BucketPartitionScheme {
 fn append_exchange_input(
     builder: &mut FragmentBuilder,
     edge: EdgeId,
+    key_type: ValueType,
     distribution: impl FnOnce(ValueId) -> Distribution,
 ) -> (NodeId, ValueId, PhysicalProperties) {
     let node = builder.reserve_node_id().unwrap();
     let source_value = ValueId::new(10_000 + edge.get());
     let value = builder
-        .add_value(
-            ty(DataType::Int64, false),
-            ValueOrigin::ExchangeImport { edge, source_value },
-        )
+        .add_value(key_type, ValueOrigin::ExchangeImport { edge, source_value })
         .unwrap();
     let distribution = distribution(value);
     let properties = PhysicalProperties {
@@ -81,26 +79,57 @@ fn finish_join(
     right_distribution: impl FnOnce(ValueId) -> Distribution,
     distribution: JoinDistribution,
 ) -> Result<Fragment, ValidationErrors> {
+    finish_join_with_key_type(
+        left_distribution,
+        right_distribution,
+        distribution,
+        ty(DataType::Int64, false),
+        None,
+    )
+}
+
+fn finish_join_with_key_type(
+    left_distribution: impl FnOnce(ValueId) -> Distribution,
+    right_distribution: impl FnOnce(ValueId) -> Distribution,
+    distribution: JoinDistribution,
+    source: ValueType,
+    cast_target: Option<ValueType>,
+) -> Result<Fragment, ValidationErrors> {
     let mut builder = FragmentBuilder::new(FragmentId::new(301));
-    let (left, left_value, left_properties) =
-        append_exchange_input(&mut builder, EdgeId::new(301), left_distribution);
-    let (right, right_value, right_properties) =
-        append_exchange_input(&mut builder, EdgeId::new(302), right_distribution);
+    let (left, left_value, left_properties) = append_exchange_input(
+        &mut builder,
+        EdgeId::new(301),
+        source.clone(),
+        left_distribution,
+    );
+    let (right, right_value, right_properties) = append_exchange_input(
+        &mut builder,
+        EdgeId::new(302),
+        source.clone(),
+        right_distribution,
+    );
     let join = builder.reserve_node_id().unwrap();
-    let left_key = builder
-        .define(
-            join,
-            ty(DataType::Int64, false),
-            ExprKind::input(left_value),
-        )
-        .unwrap();
-    let right_key = builder
-        .define(
-            join,
-            ty(DataType::Int64, false),
-            ExprKind::input(right_value),
-        )
-        .unwrap();
+    let mut key = |value| {
+        let expr = builder
+            .define(join, source.clone(), ExprKind::input(value))
+            .unwrap();
+        match &cast_target {
+            Some(target) => builder
+                .define(
+                    join,
+                    target.clone(),
+                    ExprKind::Cast {
+                        cast_mode: novarocks_type_contract::TrinoCastMode::Implicit,
+                        expr,
+                        target: target.data_type().clone(),
+                    },
+                )
+                .unwrap(),
+            None => expr,
+        }
+    };
+    let left_key = key(left_value);
+    let right_key = key(right_value);
     let left_key = builder.root_definition(
         join,
         left_key,
@@ -390,6 +419,53 @@ fn partitioned_join_requires_one_shared_symbolic_partition_space() {
             JoinDistribution::Partitioned,
         ),
         "exact partition-space proof"
+    ));
+}
+
+#[test]
+fn partitioned_join_preserves_the_original_varchar_key_through_bound_removal() {
+    use novarocks_type_contract::{
+        CharacterKind, CharacterType, ValueKind, ValueLayout, ValueTypeRef,
+        ValueTypeStorageLifetime,
+    };
+
+    let check = |kind, source, target| {
+        let storage = ValueTypeStorageLifetime::pure();
+        let value = ValueTypeRef::try_new(
+            ValueKind::BoundedCharacter(CharacterType::new(kind, 6).unwrap()),
+            false,
+            storage.clone(),
+        )
+        .unwrap();
+        let source = ValueType::try_from_value(
+            value,
+            ValueLayout::try_from_normalized_arrow(source, storage).unwrap(),
+        )
+        .unwrap();
+        let shared = hash_scheme(60);
+        let partition = |key| Distribution::Hash {
+            keys: Box::from([key]),
+            scheme: shared.clone(),
+        };
+        finish_join_with_key_type(
+            partition,
+            partition,
+            JoinDistribution::Partitioned,
+            source,
+            Some(ty(target, false)),
+        )
+    };
+
+    for layout in [DataType::Utf8, DataType::Utf8View] {
+        check(CharacterKind::Varchar, layout.clone(), layout).unwrap();
+    }
+    assert!(contains_error(
+        check(CharacterKind::Varchar, DataType::Utf8View, DataType::Utf8),
+        "exact partition-space proof",
+    ));
+    assert!(contains_error(
+        check(CharacterKind::Char, DataType::Utf8View, DataType::Utf8View),
+        "exact partition-space proof",
     ));
 }
 

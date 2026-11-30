@@ -7193,6 +7193,8 @@ mod original_refresh_cancellation_owner_tests {
                         }
                         Err(error) => return Err(error.into()),
                     };
+                    // The listener polls nonblocking; an accepted request reads with its timeout.
+                    stream.set_nonblocking(false)?;
                     stream.set_read_timeout(Some(Duration::from_secs(1)))?;
                     let method = read_original_request(&mut stream)?;
                     match method.as_str() {

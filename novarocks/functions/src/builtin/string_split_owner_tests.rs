@@ -175,3 +175,62 @@ fn split_owner_public_arity_and_non_utf8_profiles_are_not_guessed() {
         .is_err()
     );
 }
+
+#[test]
+fn split_view_keeps_exact_child_type_empty_value_and_null_parent() {
+    use crate::builtin::array_invocation_test_support::Control;
+    use crate::{EvaluatedArgument, ScalarEvaluationInstance, Selection};
+    use arrow_array::{Array, ArrayRef, ListArray, StringViewArray};
+
+    let ty = FunctionValueType::new(DataType::Utf8View, true);
+    let prepared = prepared_for_test("split", &[ty.clone(), ty]).unwrap();
+    assert_eq!(
+        prepared.contract().result_type().data_type(),
+        &DataType::List(Arc::new(Field::new("item", DataType::Utf8View, true)))
+    );
+    let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
+    let texts: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("long selected::z"),
+        None,
+        Some(""),
+        Some("invalid"),
+    ]));
+    let separators: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some(":"),
+        Some(":"),
+        Some(":"),
+        Some(""),
+    ]));
+    let args = [
+        EvaluatedArgument::Column(&texts),
+        EvaluatedArgument::Column(&separators),
+    ];
+    let result = kernel
+        .evaluate(Selection::all(4), &args, &Control::default())
+        .unwrap();
+    let output = result
+        .values()
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap();
+    assert_eq!(
+        result
+            .errors()
+            .iter()
+            .map(|error| error.selected_ordinal())
+            .collect::<Vec<_>>(),
+        vec![3]
+    );
+    assert_eq!(output.value_offsets(), &[0, 3, 3, 4, 4]);
+    assert!(output.is_null(1));
+    assert!(output.is_null(3));
+    let pieces = output
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(
+        pieces.iter().collect::<Vec<_>>(),
+        vec![Some("long selected"), Some(""), Some("z"), Some("")]
+    );
+}
