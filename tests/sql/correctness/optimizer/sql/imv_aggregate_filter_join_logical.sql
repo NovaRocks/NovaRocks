@@ -27,25 +27,24 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG imv_afj_cut_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA imv_afj_cut_${uuid0}.ns_${uuid0};
-CREATE TABLE imv_afj_cut_${uuid0}.ns_${uuid0}.fact (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.fact (
   id BIGINT NOT NULL,
   dim_id BIGINT,
   amount BIGINT
 ) WITH (format_version = 3);
-CREATE TABLE imv_afj_cut_${uuid0}.ns_${uuid0}.dim (
+CREATE TABLE ice_rest.ns_${uuid0}.dim (
   id BIGINT NOT NULL,
   region VARCHAR
 ) WITH (format_version = 3);
-INSERT INTO imv_afj_cut_${uuid0}.ns_${uuid0}.dim VALUES
+INSERT INTO ice_rest.ns_${uuid0}.dim VALUES
   ROW(10, 'east'),
   ROW(20, 'west');
-INSERT INTO imv_afj_cut_${uuid0}.ns_${uuid0}.fact VALUES
+INSERT INTO ice_rest.ns_${uuid0}.fact VALUES
   ROW(1, 10, 100),
   ROW(2, 10, -7),
   ROW(3, 20, 50);
-USE imv_afj_cut_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW agg_filter_join_mv_${uuid0} AS SELECT d.region, COUNT(*) AS c, SUM(f.amount) AS s
 FROM fact AS f
 JOIN dim AS d ON f.dim_id = d.id
@@ -61,7 +60,7 @@ REFRESH MATERIALIZED VIEW agg_filter_join_mv_${uuid0};
 -- Append both positive and negative fact rows so the refresh plan must keep
 -- the filter path while using IMV join-delta version scans.
 -- @skip_result_check=true
-INSERT INTO imv_afj_cut_${uuid0}.ns_${uuid0}.fact VALUES
+INSERT INTO ice_rest.ns_${uuid0}.fact VALUES
   ROW(4, 20, 80),
   ROW(5, 10, -9);
 
@@ -78,9 +77,8 @@ EXPLAIN REFRESH MATERIALIZED VIEW agg_filter_join_mv_${uuid0};
 -- query 5
 -- @cleanup=true
 -- @skip_result_check=true
-USE imv_afj_cut_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.agg_filter_join_mv_${uuid0};
-DROP TABLE IF EXISTS imv_afj_cut_${uuid0}.ns_${uuid0}.fact ;
-DROP TABLE IF EXISTS imv_afj_cut_${uuid0}.ns_${uuid0}.dim ;
-DROP SCHEMA IF EXISTS imv_afj_cut_${uuid0}.ns_${uuid0};
-DROP CATALOG IF EXISTS imv_afj_cut_${uuid0};
+DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.fact ;
+DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.dim ;
+DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};

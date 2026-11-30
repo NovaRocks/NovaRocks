@@ -22,13 +22,13 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA lake_publication_${suite_uuid0}.ns_${uuid0};
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test (id BIGINT, value BIGINT, part VARCHAR)
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.rows_under_test (id BIGINT, value BIGINT, part VARCHAR)
 WITH (format_version = 2, max_commit_retry = 3, partitioning = ARRAY['part'],
       extra_properties = MAP(
         ARRAY['commit.retry.min-wait-ms', 'commit.retry.max-wait-ms', 'write.delete.mode', 'write.update.mode', 'write.merge.mode', 'write.delete.isolation-level'],
         ARRAY['0', '0', 'merge-on-read', 'merge-on-read', 'merge-on-read', 'serializable']));
-INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test VALUES ROW(1, 10, 'inside'), ROW(2, 20, 'inside'), ROW(3, 30, 'inside');
+INSERT INTO ice_rest.ns_${uuid0}.rows_under_test VALUES ROW(1, 10, 'inside'), ROW(2, 20, 'inside'), ROW(3, 30, 'inside');
 
 -- query 2
 -- @result_contains=RWM12_TRAFFIC_BASELINE_OK
@@ -39,10 +39,10 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/lake-public
 -- @publication_catalog_concurrent_shell=python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/lake-publication/verify_interleaving.py" companion rwm12_format_upgrade '${uuid0}' 'ns_${uuid0}.rows_under_test'
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 -- @expect_error=Failed to commit the transaction during write: Must use DVs for position deletes
-DELETE FROM lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test WHERE part = 'inside' AND id = 1;
+DELETE FROM ice_rest.ns_${uuid0}.rows_under_test WHERE part = 'inside' AND id = 1;
 
 -- query 4
-SELECT id, value, part FROM lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test ORDER BY id, value;
+SELECT id, value, part FROM ice_rest.ns_${uuid0}.rows_under_test ORDER BY id, value;
 
 -- query 5
 -- @result_contains=RWM12_SPARK_READBACK_OK
@@ -51,4 +51,4 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/lake-public
 -- query 6
 -- @cleanup=true
 -- @skip_result_check=true
-DROP SCHEMA IF EXISTS lake_publication_${suite_uuid0}.ns_${uuid0} CASCADE;
+DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0} CASCADE;

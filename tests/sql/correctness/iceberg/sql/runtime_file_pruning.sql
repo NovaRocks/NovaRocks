@@ -23,24 +23,24 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_cat_${suite_uuid0}.runtime_prune_db_${uuid0};
+CREATE SCHEMA ice_hadoop.runtime_prune_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE iceberg_cat_${suite_uuid0}.runtime_prune_db_${uuid0}.build_${uuid0} (
+CREATE TABLE ice_hadoop.runtime_prune_db_${uuid0}.build_${uuid0} (
   k1 INT
 );
 
 -- query 3
 -- @skip_result_check=true
-CREATE TABLE iceberg_cat_${suite_uuid0}.runtime_prune_db_${uuid0}.probe_${uuid0} (
+CREATE TABLE ice_hadoop.runtime_prune_db_${uuid0}.probe_${uuid0} (
   k1 INT,
   payload VARCHAR
 );
 
 -- query 4
 -- @skip_result_check=true
-INSERT INTO iceberg_cat_${suite_uuid0}.runtime_prune_db_${uuid0}.build_${uuid0} VALUES
+INSERT INTO ice_hadoop.runtime_prune_db_${uuid0}.build_${uuid0} VALUES
   ROW(100),
   ROW(101);
 
@@ -48,23 +48,23 @@ INSERT INTO iceberg_cat_${suite_uuid0}.runtime_prune_db_${uuid0}.build_${uuid0} 
 -- Keep this cold range in its own Iceberg data file so runtime file pruning has
 -- a whole-file miss to remove.
 -- @skip_result_check=true
-INSERT INTO iceberg_cat_${suite_uuid0}.runtime_prune_db_${uuid0}.probe_${uuid0} VALUES
+INSERT INTO ice_hadoop.runtime_prune_db_${uuid0}.probe_${uuid0} VALUES
   ROW(1, 'cold-1'),
   ROW(2, 'cold-2');
 
 -- query 6
 -- @skip_result_check=true
-INSERT INTO iceberg_cat_${suite_uuid0}.runtime_prune_db_${uuid0}.probe_${uuid0} VALUES
+INSERT INTO ice_hadoop.runtime_prune_db_${uuid0}.probe_${uuid0} VALUES
   ROW(100, 'hot-100'),
   ROW(101, 'hot-101');
 
 -- query 7
 -- @skip_result_check=true
-ANALYZE iceberg_cat_${suite_uuid0}.runtime_prune_db_${uuid0}.build_${uuid0};
+ANALYZE ice_hadoop.runtime_prune_db_${uuid0}.build_${uuid0};
 
 -- query 8
 -- @skip_result_check=true
-ANALYZE iceberg_cat_${suite_uuid0}.runtime_prune_db_${uuid0}.probe_${uuid0};
+ANALYZE ice_hadoop.runtime_prune_db_${uuid0}.probe_${uuid0};
 
 -- query 9
 -- @skip_result_check=true
@@ -84,8 +84,8 @@ SET SESSION global_runtime_filter_wait_timeout = 10000;
 
 -- query 13
 SELECT p.k1, p.payload
-FROM iceberg_cat_${suite_uuid0}.runtime_prune_db_${uuid0}.probe_${uuid0} p
-JOIN iceberg_cat_${suite_uuid0}.runtime_prune_db_${uuid0}.build_${uuid0} b
+FROM ice_hadoop.runtime_prune_db_${uuid0}.probe_${uuid0} p
+JOIN ice_hadoop.runtime_prune_db_${uuid0}.build_${uuid0} b
   ON p.k1 = b.k1
 ORDER BY p.k1;
 
@@ -98,19 +98,19 @@ ORDER BY p.k1;
 -- @result_contains=HASH JOIN
 EXPLAIN ANALYZE
 SELECT p.k1, p.payload
-FROM iceberg_cat_${suite_uuid0}.runtime_prune_db_${uuid0}.probe_${uuid0} p
-JOIN iceberg_cat_${suite_uuid0}.runtime_prune_db_${uuid0}.build_${uuid0} b
+FROM ice_hadoop.runtime_prune_db_${uuid0}.probe_${uuid0} p
+JOIN ice_hadoop.runtime_prune_db_${uuid0}.build_${uuid0} b
   ON p.k1 = b.k1
 ORDER BY p.k1;
 
 -- query 15
 -- @skip_result_check=true
-DROP TABLE iceberg_cat_${suite_uuid0}.runtime_prune_db_${uuid0}.probe_${uuid0} ;
+DROP TABLE ice_hadoop.runtime_prune_db_${uuid0}.probe_${uuid0} ;
 
 -- query 16
 -- @skip_result_check=true
-DROP TABLE iceberg_cat_${suite_uuid0}.runtime_prune_db_${uuid0}.build_${uuid0} ;
+DROP TABLE ice_hadoop.runtime_prune_db_${uuid0}.build_${uuid0} ;
 
 -- query 17
 -- @skip_result_check=true
-DROP SCHEMA iceberg_cat_${suite_uuid0}.runtime_prune_db_${uuid0};
+DROP SCHEMA ice_hadoop.runtime_prune_db_${uuid0};

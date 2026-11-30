@@ -27,21 +27,20 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG ice_ivm_bool_or_db_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA ice_ivm_bool_or_db_${uuid0}.ns_${uuid0};
-CREATE TABLE ice_ivm_bool_or_db_${uuid0}.ns_${uuid0}.events (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.events (
   id BIGINT,
   region VARCHAR,
   flag BOOLEAN
 ) WITH (format_version = 3);
-USE ice_ivm_bool_or_db_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
 -- 6 rows: 'east' has one true, three false, one NULL; 'west' has only false;
 -- this exercises the (true>0 → true) and (only false → false) branches in
 -- one refresh.
-INSERT INTO ice_ivm_bool_or_db_${uuid0}.ns_${uuid0}.events VALUES
+INSERT INTO ice_rest.ns_${uuid0}.events VALUES
   ROW(1, 'east', true),
   ROW(2, 'east', false),
   ROW(3, 'east', false),
@@ -52,7 +51,7 @@ INSERT INTO ice_ivm_bool_or_db_${uuid0}.ns_${uuid0}.events VALUES
 CREATE MATERIALIZED VIEW bool_or_mv_${uuid0} AS SELECT region,
        BOOL_OR(flag) AS any_true,
        COUNT(*) AS c
-FROM ice_ivm_bool_or_db_${uuid0}.ns_${uuid0}.events
+FROM ice_rest.ns_${uuid0}.events
 GROUP BY region;
 REFRESH MATERIALIZED VIEW bool_or_mv_${uuid0};
 
@@ -68,7 +67,7 @@ ORDER BY region;
 SELECT region,
        BOOL_OR(flag) AS any_true,
        COUNT(*) AS c
-FROM ice_ivm_bool_or_db_${uuid0}.ns_${uuid0}.events
+FROM ice_rest.ns_${uuid0}.events
 GROUP BY region
 ORDER BY region;
 
@@ -77,7 +76,7 @@ ORDER BY region;
 -- DELETE id=1 (the only true row in 'east'). REFRESH. Boundary DELETE
 -- forces re-derivation from the detail map: with no true entries remaining,
 -- BOOL_OR must flip to false.
-DELETE FROM ice_ivm_bool_or_db_${uuid0}.ns_${uuid0}.events WHERE id = 1;
+DELETE FROM ice_rest.ns_${uuid0}.events WHERE id = 1;
 REFRESH MATERIALIZED VIEW bool_or_mv_${uuid0};
 
 -- query 6
@@ -91,7 +90,7 @@ ORDER BY region;
 SELECT region,
        BOOL_OR(flag) AS any_true,
        COUNT(*) AS c
-FROM ice_ivm_bool_or_db_${uuid0}.ns_${uuid0}.events
+FROM ice_rest.ns_${uuid0}.events
 GROUP BY region
 ORDER BY region;
 
@@ -99,7 +98,7 @@ ORDER BY region;
 -- @skip_result_check=true
 -- DELETE the NULL row (id=5). BOOL_OR unchanged (NULL was already
 -- skipped from the detail map); COUNT drops by 1.
-DELETE FROM ice_ivm_bool_or_db_${uuid0}.ns_${uuid0}.events WHERE id = 5;
+DELETE FROM ice_rest.ns_${uuid0}.events WHERE id = 5;
 REFRESH MATERIALIZED VIEW bool_or_mv_${uuid0};
 
 -- query 9
@@ -114,7 +113,7 @@ ORDER BY region;
 -- → BOOL_OR must be NULL, but the row stays in the MV with COUNT=0?
 -- Actually NovaRocks drops empty groups (P5 spec §3.7), so the 'east' row
 -- disappears entirely.
-DELETE FROM ice_ivm_bool_or_db_${uuid0}.ns_${uuid0}.events WHERE region = 'east';
+DELETE FROM ice_rest.ns_${uuid0}.events WHERE region = 'east';
 REFRESH MATERIALIZED VIEW bool_or_mv_${uuid0};
 
 -- query 11
@@ -127,7 +126,7 @@ ORDER BY region;
 SELECT region,
        BOOL_OR(flag) AS any_true,
        COUNT(*) AS c
-FROM ice_ivm_bool_or_db_${uuid0}.ns_${uuid0}.events
+FROM ice_rest.ns_${uuid0}.events
 GROUP BY region
 ORDER BY region;
 
@@ -135,7 +134,7 @@ ORDER BY region;
 -- @skip_result_check=true
 -- Re-insert a single true row into 'east'. This recreates the group; MV
 -- should report any_true=true, c=1.
-INSERT INTO ice_ivm_bool_or_db_${uuid0}.ns_${uuid0}.events VALUES
+INSERT INTO ice_rest.ns_${uuid0}.events VALUES
   ROW(8, 'east', true);
 REFRESH MATERIALIZED VIEW bool_or_mv_${uuid0};
 
@@ -149,6 +148,5 @@ ORDER BY region;
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW bool_or_mv_${uuid0};
-DROP TABLE ice_ivm_bool_or_db_${uuid0}.ns_${uuid0}.events ;
-DROP SCHEMA ice_ivm_bool_or_db_${uuid0}.ns_${uuid0};
-DROP CATALOG ice_ivm_bool_or_db_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.events ;
+DROP SCHEMA ice_rest.ns_${uuid0};

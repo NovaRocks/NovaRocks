@@ -36,25 +36,24 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mv_merge_mor_ice_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA mv_merge_mor_ice_${uuid0}.ns_${uuid0};
-CREATE TABLE mv_merge_mor_ice_${uuid0}.ns_${uuid0}.orders (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.orders (
   id BIGINT NOT NULL,
   status VARCHAR,
   amount BIGINT
 ) WITH (format_version = 3, extra_properties = MAP(ARRAY['novarocks.update.mode'], ARRAY['merge-on-read']));
-INSERT INTO mv_merge_mor_ice_${uuid0}.ns_${uuid0}.orders VALUES
+INSERT INTO ice_rest.ns_${uuid0}.orders VALUES
   ROW(1, 'open', 10),
   ROW(2, 'open', 20);
-CREATE TABLE mv_merge_mor_ice_${uuid0}.ns_${uuid0}.staging (
+CREATE TABLE ice_rest.ns_${uuid0}.staging (
   id BIGINT NOT NULL,
   status VARCHAR,
   amount BIGINT
 ) WITH (format_version = 3);
-INSERT INTO mv_merge_mor_ice_${uuid0}.ns_${uuid0}.staging VALUES
+INSERT INTO ice_rest.ns_${uuid0}.staging VALUES
   ROW(2, 'open', 25),
   ROW(3, 'open', 30);
-USE mv_merge_mor_ice_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW orders_merge_mor_mv AS SELECT id, amount
 FROM orders
 WHERE status = 'open';
@@ -70,15 +69,15 @@ ORDER BY id;
 
 -- query 4
 -- @skip_result_check=true
-MERGE INTO mv_merge_mor_ice_${uuid0}.ns_${uuid0}.orders AS t
-USING mv_merge_mor_ice_${uuid0}.ns_${uuid0}.staging AS s
+MERGE INTO ice_rest.ns_${uuid0}.orders AS t
+USING ice_rest.ns_${uuid0}.staging AS s
 ON t.id = s.id
 WHEN MATCHED THEN UPDATE SET amount = s.amount
 WHEN NOT MATCHED THEN INSERT (id, status, amount) VALUES (s.id, s.status, s.amount);
 
 -- query 5
 SELECT id, amount
-FROM mv_merge_mor_ice_${uuid0}.ns_${uuid0}.orders
+FROM ice_rest.ns_${uuid0}.orders
 ORDER BY id;
 
 -- query 6
@@ -94,7 +93,6 @@ ORDER BY id;
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW orders_merge_mor_mv;
-DROP TABLE mv_merge_mor_ice_${uuid0}.ns_${uuid0}.orders ;
-DROP TABLE mv_merge_mor_ice_${uuid0}.ns_${uuid0}.staging ;
-DROP SCHEMA mv_merge_mor_ice_${uuid0}.ns_${uuid0};
-DROP CATALOG mv_merge_mor_ice_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.orders ;
+DROP TABLE ice_rest.ns_${uuid0}.staging ;
+DROP SCHEMA ice_rest.ns_${uuid0};

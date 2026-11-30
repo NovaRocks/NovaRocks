@@ -35,15 +35,14 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mvrw_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
 
 -- query 2
 -- @skip_result_check=true
-CREATE SCHEMA mvrw_${uuid0}.ns_${uuid0};
+CREATE SCHEMA ice_rest.ns_${uuid0};
 
 -- query 3
 -- @skip_result_check=true
-CREATE TABLE mvrw_${uuid0}.ns_${uuid0}.orders (
+CREATE TABLE ice_rest.ns_${uuid0}.orders (
   id BIGINT NOT NULL,
   region VARCHAR,
   day VARCHAR,
@@ -52,7 +51,7 @@ CREATE TABLE mvrw_${uuid0}.ns_${uuid0}.orders (
 
 -- query 4
 -- @skip_result_check=true
-INSERT INTO mvrw_${uuid0}.ns_${uuid0}.orders
+INSERT INTO ice_rest.ns_${uuid0}.orders
 SELECT
   number AS id,
   CASE WHEN number % 3 = 0 THEN 'east' WHEN number % 3 = 1 THEN 'west' ELSE 'north' END AS region,
@@ -65,7 +64,7 @@ FROM TABLE(sequence(1, 12000)) t(number);
 
 -- query 6
 -- @skip_result_check=true
-USE mvrw_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 7
 -- @skip_result_check=true
@@ -118,14 +117,13 @@ DROP MATERIALIZED VIEW IF EXISTS spj_mv;
 -- query 17
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE IF EXISTS mvrw_${uuid0}.ns_${uuid0}.orders ;
+DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.orders ;
 
 -- query 18
 -- @cleanup=true
 -- @skip_result_check=true
-DROP SCHEMA IF EXISTS mvrw_${uuid0}.ns_${uuid0};
+DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};
 
 -- query 19
 -- @cleanup=true
 -- @skip_result_check=true
-DROP CATALOG mvrw_${uuid0};

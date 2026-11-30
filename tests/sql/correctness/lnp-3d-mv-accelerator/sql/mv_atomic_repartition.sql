@@ -27,18 +27,17 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG lnp3d_repart_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA lnp3d_repart_${uuid0}.ns_${uuid0};
-CREATE TABLE lnp3d_repart_${uuid0}.ns_${uuid0}.orders (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.orders (
   k1 INT NOT NULL,
   region VARCHAR,
   v1 BIGINT
 ) WITH (format_version = 3);
-INSERT INTO lnp3d_repart_${uuid0}.ns_${uuid0}.orders VALUES
+INSERT INTO ice_rest.ns_${uuid0}.orders VALUES
   ROW(1, 'east', 10),
   ROW(2, 'west', 20),
   ROW(3, 'east', 30);
-USE lnp3d_repart_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW orders_mv WITH (partitioning = ARRAY['bucket(k1, 2)'], primary_key = ARRAY['k1']) AS SELECT k1, region, v1 FROM orders;
 REFRESH MATERIALIZED VIEW orders_mv;
 
@@ -60,7 +59,7 @@ ALTER MATERIALIZED VIEW orders_mv SET PROPERTIES partitioning = ARRAY['truncate(
 -- @skip_result_check=true
 -- @result_contains=west
 SELECT k1, region, v1
-FROM lnp3d_repart_${uuid0}.ns_${uuid0}.orders_mv
+FROM ice_rest.ns_${uuid0}.orders_mv
 ORDER BY k1;
 
 -- query 5
@@ -74,18 +73,18 @@ ORDER BY k1;
 -- @result_rows_count=1
 -- @result_rows_expect=data_eligibility=SERVABLE
 SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
-WHERE catalog_name = 'lnp3d_repart_${uuid0}' AND schema_name = 'ns_${uuid0}' AND name = 'orders_mv';
+WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'orders_mv';
 
 -- query 6
 -- @skip_result_check=true
 -- @result_not_contains=ExplicitRebuildRequired
-EXPLAIN REFRESH MATERIALIZED VIEW lnp3d_repart_${uuid0}.ns_${uuid0}.orders_mv;
+EXPLAIN REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.orders_mv;
 
 -- query 7
 -- @skip_result_check=true
-INSERT INTO lnp3d_repart_${uuid0}.ns_${uuid0}.orders VALUES
+INSERT INTO ice_rest.ns_${uuid0}.orders VALUES
   ROW(4, 'north', 40);
-USE lnp3d_repart_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 8
@@ -94,14 +93,13 @@ REFRESH MATERIALIZED VIEW orders_mv;
 -- @skip_result_check=true
 -- @result_contains=north
 SELECT k1, region, v1
-FROM lnp3d_repart_${uuid0}.ns_${uuid0}.orders_mv
+FROM ice_rest.ns_${uuid0}.orders_mv
 ORDER BY k1;
 
 -- query 9
 -- @cleanup=true
 -- @skip_result_check=true
-USE lnp3d_repart_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW orders_mv;
-DROP TABLE lnp3d_repart_${uuid0}.ns_${uuid0}.orders ;
-DROP SCHEMA lnp3d_repart_${uuid0}.ns_${uuid0};
-DROP CATALOG lnp3d_repart_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.orders ;
+DROP SCHEMA ice_rest.ns_${uuid0};

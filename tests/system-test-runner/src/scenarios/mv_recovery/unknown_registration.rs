@@ -51,22 +51,17 @@ impl Scenario for MvPendingReleaseProof {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let (catalog, rest, control) = {
+        let (rest, control) = {
             let fixture = self
                 .fixture
                 .fixture
                 .lock()
                 .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
             let (rest, proxy) = fixture.as_ref().context("managed MV fixture is missing")?;
-            (
-                rest.create_catalog_sql()
-                    .replace(rest.rest_uri(), proxy.uri()),
-                rest.rest_uri().to_owned(),
-                proxy.control()?,
-            )
+            (rest.rest_uri().to_owned(), proxy.control()?)
         };
         let mut conn = connect(context)?;
-        prepare_content_effect_source(context, &mut conn, CATALOG, &catalog)?;
+        prepare_content_effect_source(context, &mut conn, CATALOG)?;
         let original = load_metadata(context, &rest, "ns", TARGET)?;
         let before = control.mutation_counts("ns", TARGET);
         let refusal = control.fault_mv_commit(

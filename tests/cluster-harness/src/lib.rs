@@ -30,6 +30,7 @@ pub mod listing_rest;
 pub mod loopback_s3;
 pub mod native_fault_proxy;
 pub mod native_root_reply_fault;
+pub mod preconfigured_catalog;
 pub mod process_resources;
 pub mod publication;
 pub mod publication_catalog;
@@ -3458,6 +3459,10 @@ fn render_cross_process_launch_config(config: CrossProcessLaunchConfig<'_>) -> R
     for overlay in overlays {
         merge_safe_config_overlay(root, overlay)?;
     }
+    ensure!(
+        role == ClusterProcessRole::Fe || !root.contains_key("catalog_source"),
+        "cross-process BE config cannot select a catalog source"
+    );
     materialize_static_catalog_snapshot(root, runtime_dir, source_config_dir)?;
     native_trust_fixture.apply_config(root);
     let cluster = table_mut(root, "cluster");
@@ -6754,6 +6759,9 @@ fn merge_safe_config_overlay(
     {
         bail!("cross-process config overlay cannot modify frontend listener ports");
     }
+    if overlay.contains_key("catalog_source") {
+        root.remove("catalog_source");
+    }
     merge_toml_table(root, overlay);
     Ok(())
 }
@@ -9316,17 +9324,48 @@ access_key_secret = "admin123"
 
     #[test]
     fn static_catalog_snapshot_is_copied_to_the_isolated_fe_runtime() {
+        use novarocks_spi::connector::{
+            CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
+            CredentialConsumerRole,
+        };
+        use preconfigured_catalog::{PreconfiguredCatalog, PreconfiguredCatalogSnapshot};
+
         let runtime = make_runtime_1be();
-        let root = std::env::temp_dir().join(format!(
-            "novarocks-static-catalog-render-{}",
-            next_fragment_failure_token(99)
-        ));
-        let source = root.join("source");
-        let output = root.join("runtime");
+        let root = tempfile::tempdir().expect("create static catalog render root");
+        let source = root.path().join("source");
+        let output = root.path().join("runtime");
         fs::create_dir_all(&source).expect("create static source directory");
         fs::create_dir_all(&output).expect("create isolated runtime directory");
-        let snapshot = source.join("catalogs.toml");
-        fs::write(&snapshot, "format_version = 1\ncatalogs = []\n").expect("write static snapshot");
+        let path = source.join("catalogs.toml");
+        let credential = CatalogCredentialBinding::try_new(
+            CatalogCredentialPurpose::ObjectStoreData,
+            CredentialConsumerRole::Backend,
+            CatalogCredentialMode::Vended,
+        )
+        .expect("valid vended credential binding");
+        let catalog = PreconfiguredCatalog::new(
+            "fixture_iceberg",
+            "iceberg",
+            BTreeMap::from([("type".into(), "iceberg".into())]),
+            vec![credential],
+        )
+        .expect("valid fixture catalog");
+        let property_error = PreconfiguredCatalog::new(
+            "fixture_iceberg",
+            "iceberg",
+            BTreeMap::from([("credential.secret".into(), "unsafe".into())]),
+            Vec::new(),
+        );
+        assert!(
+            property_error.is_err(),
+            "literal secrets cannot be rendered"
+        );
+        let snapshot = PreconfiguredCatalogSnapshot::prepare(&path, &[catalog])
+            .expect("prepare fixture snapshot");
+        assert!(
+            PreconfiguredCatalogSnapshot::prepare(&path, &[]).is_err(),
+            "a fixture must not overwrite its frozen input"
+        );
         let base_config = r#"
 [state_store]
 provider = "sqlite"
@@ -9335,11 +9374,11 @@ cluster_id = "static-harness"
 deployment_owner = "fe-1"
 
 [catalog_source]
-mode = "static-file"
-static_file_path = "catalogs.toml"
+mode = "dynamic-state-store"
 "#;
         let native_trust_fixture = rendered_native_trust_fixture();
-        let rendered = render_cross_process_launch_config(CrossProcessLaunchConfig {
+        let overlay = snapshot.fe_overlay().expect("render fixture FE source");
+        let config = CrossProcessLaunchConfig {
             base_config,
             source_config_dir: &source,
             role: ClusterProcessRole::Fe,
@@ -9350,20 +9389,47 @@ static_file_path = "catalogs.toml"
             runtime_dir: &output,
             query_lifecycle_faults_enabled: false,
             cleanup_faults_enabled: false,
-            overlays: Vec::new(),
+            overlays: vec![&overlay],
             native_trust_fixture: &native_trust_fixture,
-        })
-        .expect("render static FE config");
+        };
+        let rendered = render_cross_process_launch_config(config).expect("render static FE config");
         let rendered: Value = rendered.parse().expect("parse static FE config");
         assert_eq!(
             rendered["catalog_source"]["static_file_path"].as_str(),
             Some("catalogs.toml")
         );
+        let copied = fs::read(output.join("catalogs.toml")).expect("read copied snapshot");
+        assert_eq!(copied, fs::read(&path).expect("read original snapshot"));
         assert_eq!(
-            fs::read_to_string(output.join("catalogs.toml")).expect("read copied snapshot"),
-            "format_version = 1\ncatalogs = []\n"
+            effective_launch_config::sha256_bytes(&copied),
+            snapshot.sha256()
         );
-        fs::remove_dir_all(&root).expect("remove static catalog render root");
+        let loaded = novarocks_catalog_application::load_static_file_snapshot(&path)
+            .expect("load the fixture snapshot through the Server parser");
+        let binding = loaded
+            .logical_configs()
+            .next()
+            .expect("one fixture catalog")
+            .credential_bindings();
+        assert_eq!(binding[0].mode(), &CatalogCredentialMode::Vended);
+
+        let external = snapshot
+            .apply_to_fe_config(base_config)
+            .expect("prepare an external launch config");
+        let external: Value = external.parse().expect("parse external FE config");
+        assert_eq!(
+            external["catalog_source"]["static_file_path"].as_str(),
+            path.to_str()
+        );
+        assert_eq!(external["state_store"]["provider"].as_str(), Some("sqlite"));
+
+        let mut root = rendered.as_table().expect("parse config as table").clone();
+        merge_safe_config_overlay(&mut root, "[catalog_source]\nmode = 'dynamic-state-store'")
+            .expect("select one dynamic catalog source");
+        assert!(
+            root["catalog_source"].get("static_file_path").is_none(),
+            "changing catalog source must remove the previous source's fields"
+        );
     }
 
     #[test]

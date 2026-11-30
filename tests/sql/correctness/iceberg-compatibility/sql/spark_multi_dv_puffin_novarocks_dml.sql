@@ -40,7 +40,7 @@ printf '%s\n' "$spark_out" | grep -Fx 'SPARK_SHARED_PUFFIN_READY'
 
 -- query 2
 -- @skip_result_check=true
-DELETE FROM iceberg_compat_${suite_uuid0}.${case_db}.shared_puffin_${uuid0} WHERE id = 2;
+DELETE FROM ice_rest_add_files.${case_db}.shared_puffin_${uuid0} WHERE id = 2;
 
 -- query 3
 -- @result_contains=SPARK_SHARED_PUFFIN_DELETE_OK
@@ -62,7 +62,7 @@ printf '%s\n' "$spark_out" | grep -Fx 'SPARK_SHARED_PUFFIN_DELETE_OK'
 
 -- query 4
 -- @skip_result_check=true
-UPDATE iceberg_compat_${suite_uuid0}.${case_db}.shared_puffin_${uuid0} SET value = 130 WHERE id = 3;
+UPDATE ice_rest_add_files.${case_db}.shared_puffin_${uuid0} SET value = 130 WHERE id = 3;
 
 -- query 5
 -- @result_contains=SPARK_SHARED_PUFFIN_UPDATE_OK
@@ -83,8 +83,8 @@ printf '%s\n' "$spark_out" | tee "$interop_dir/SPARK_SHARED_PUFFIN_UPDATE_OK.log
 printf '%s\n' "$spark_out" | grep -Fx 'SPARK_SHARED_PUFFIN_UPDATE_OK'
 
 -- query 6
-SELECT id, value FROM iceberg_compat_${suite_uuid0}.${case_db}.shared_puffin_${uuid0} ORDER BY id;
+SELECT id, value FROM ice_rest_add_files.${case_db}.shared_puffin_${uuid0} ORDER BY id;
 
 -- query 7
 -- @skip_result_check=true
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.shared_puffin_${uuid0} ;
+DROP TABLE ice_rest_add_files.${case_db}.shared_puffin_${uuid0} ;

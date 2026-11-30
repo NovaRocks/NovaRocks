@@ -45,43 +45,43 @@ fi
 
 -- query 2
 SELECT id, details
-FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm17c_old_${uuid0}
+FROM ice_rest_add_files.${case_db}.rwm17c_old_${uuid0}
 ORDER BY id;
 
 -- query 3
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.rwm17c_registered_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-nested-${uuid0}/registered.parquet', format => 'PARQUET');
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_registered_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-nested-${uuid0}/registered.parquet', format => 'PARQUET');
 
 -- query 4
 SELECT id, details
-FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm17c_registered_${uuid0}
+FROM ice_rest_add_files.${case_db}.rwm17c_registered_${uuid0}
 ORDER BY id;
 
 -- query 5
 -- @expect_trino_error=CONSTRAINT_VIOLATION,USER_ERROR
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.rwm17c_required_add_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-nested-${uuid0}/required-add.parquet', format => 'PARQUET');
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_required_add_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-nested-${uuid0}/required-add.parquet', format => 'PARQUET');
 
 -- query 6
 -- @expect_trino_error=GENERIC_USER_ERROR,USER_ERROR
-SELECT details FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm17c_required_read_${uuid0};
+SELECT details FROM ice_rest_add_files.${case_db}.rwm17c_required_read_${uuid0};
 
 -- query 7
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.rwm17c_mixed_add_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-nested-${uuid0}/mixed-add.parquet', format => 'PARQUET');
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_mixed_add_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-nested-${uuid0}/mixed-add.parquet', format => 'PARQUET');
 
 -- query 8
 -- @expect_trino_error=GENERIC_USER_ERROR,USER_ERROR
-SELECT id, note FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm17c_mixed_read_${uuid0};
+SELECT id, note FROM ice_rest_add_files.${case_db}.rwm17c_mixed_read_${uuid0};
 
 -- query 9
 SELECT id, details, items, codes
-FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm17c_v3_default_${uuid0}
+FROM ice_rest_add_files.${case_db}.rwm17c_v3_default_${uuid0}
 ORDER BY id;
 
 -- query 10
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.rwm17c_old_${uuid0};
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.rwm17c_registered_${uuid0};
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.rwm17c_required_add_${uuid0};
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.rwm17c_required_read_${uuid0};
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.rwm17c_mixed_add_${uuid0};
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.rwm17c_mixed_read_${uuid0};
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.rwm17c_v3_default_${uuid0};
+DROP TABLE ice_rest_add_files.${case_db}.rwm17c_old_${uuid0};
+DROP TABLE ice_rest_add_files.${case_db}.rwm17c_registered_${uuid0};
+DROP TABLE ice_rest_add_files.${case_db}.rwm17c_required_add_${uuid0};
+DROP TABLE ice_rest_add_files.${case_db}.rwm17c_required_read_${uuid0};
+DROP TABLE ice_rest_add_files.${case_db}.rwm17c_mixed_add_${uuid0};
+DROP TABLE ice_rest_add_files.${case_db}.rwm17c_mixed_read_${uuid0};
+DROP TABLE ice_rest_add_files.${case_db}.rwm17c_v3_default_${uuid0};

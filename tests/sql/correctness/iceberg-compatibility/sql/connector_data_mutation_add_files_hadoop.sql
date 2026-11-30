@@ -46,9 +46,8 @@ if ! tr '\r' '\n' < "$receipt_dir/prepareHadoop.log" | grep -x 'RWM17C_HADOOP_SO
 fi
 
 -- query 2
-CREATE CATALOG rwm17c_hadoop_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'hadoop', "iceberg.add-files-procedure.enabled" = 'true', "iceberg.catalog.warehouse" = '${iceberg_test_warehouse}/rwm17c-hadoop-warehouse-${uuid0}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA rwm17c_hadoop_${uuid0}.${case_db};
-USE rwm17c_hadoop_${uuid0}.${case_db};
+CREATE SCHEMA ice_hadoop_add_files.${case_db};
+USE ice_hadoop_add_files.${case_db};
 
 -- query 3
 CREATE TABLE automatic_names (id BIGINT, note VARCHAR) WITH (format_version = 2);
@@ -125,7 +124,7 @@ mapping="$(python3 -c 'import base64, pathlib, sys; print(base64.b64encode(pathl
 cat >> "$scala" <<SCALA
 try {
   IcebergAddFilesFixture.observeHadoop(org.apache.spark.sql.SparkSession.active,
-    "${case_db}", "${iceberg_test_warehouse}/rwm17c-hadoop-warehouse-${uuid0}",
+    "${case_db}", "${iceberg_catalog_warehouse}",
     new String(java.util.Base64.getDecoder.decode("$mapping"), java.nio.charset.StandardCharsets.UTF_8))
 } catch { case failure: Throwable => failure.printStackTrace(); System.exit(1) }
 SCALA
@@ -143,6 +142,5 @@ DROP TABLE automatic_names;
 DROP TABLE existing_names;
 DROP TABLE legacy_array;
 DROP TABLE metrics;
-USE iceberg_compat_${suite_uuid0}.${case_db};
-DROP SCHEMA rwm17c_hadoop_${uuid0}.${case_db};
-DROP CATALOG rwm17c_hadoop_${uuid0};
+USE ice_rest_add_files.${case_db};
+DROP SCHEMA ice_hadoop_add_files.${case_db};

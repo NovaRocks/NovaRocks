@@ -194,6 +194,35 @@ def monitor_cleanup(path):
     return 'ok'
 
 
+def external_sql_cleanup(directory):
+    directory = directory.resolve()
+    prepared = directory / 'prepared.json'
+    proof_file = directory / 'proof.json'
+    exit_file = directory / 'server-exit.log'
+    cleanup_file = directory / 'cleanup.log'
+    refs = [str(path) for path in (prepared, proof_file, exit_file, cleanup_file)]
+    try:
+        proof = json.loads(proof_file.read_text())
+        stopped = re.fullmatch(r'pid=(\d+)\nport=(\d+)\nwait_exit=(\d+)\n', exit_file.read_text())
+        if (stopped is None or Path(proof['prepared']).resolve() != prepared
+                or not int(stopped[1]) or not 1 <= int(stopped[2]) <= 65535
+                or (int(stopped[1]), int(stopped[2])) != (proof['pid'], proof['port'])):
+            return refs, 'unknown'
+        if int(stopped[3]) != 0:
+            return refs, 'violation'
+        run_id = json.loads(prepared.read_text())['run_context']['identity']['run_id']
+        cleanup = json.loads(cleanup_file.read_text())
+        if type(cleanup['complete']) is not bool or not isinstance(cleanup['errors'], list):
+            return refs, 'unknown'
+        if not cleanup['complete'] or cleanup['errors']:
+            return refs, 'violation'
+        if cleanup['catalog_barrier'][run_id]['complete'] is not True:
+            return refs, 'unknown'
+    except (OSError, TypeError, ValueError, KeyError):
+        return refs, 'unknown'
+    return refs, 'ok'
+
+
 def cleanup_facts(kind, materials):
     refs, statuses = [], []
     def add(status):
@@ -238,6 +267,10 @@ def cleanup_facts(kind, materials):
                 add('violation' if value['cleanup']['status'] == 'failed' else 'ok')
         except (OSError, TypeError, ValueError, KeyError):
             add('unknown')
+        if external := materials.get('external_fixture'):
+            external_refs, status = external_sql_cleanup(Path(external))
+            refs.extend(external_refs)
+            add(status)
     else:
         return {'source': 'none', 'refs': [], 'summary': 'ok'}
     summary = 'violation' if 'violation' in statuses else 'unknown' if 'unknown' in statuses else 'ok'
@@ -276,7 +309,7 @@ def command_inputs(argv):
             files['executor'] = arg
             break
     for index, arg in enumerate(argv[:-1]):
-        if arg in ('--binary', '--compatible-binary', '--other-island-binary', '--config'):
+        if arg in ('--binary', '--compatible-binary', '--other-island-binary', '--config', '--external-fixture-proof'):
             files[arg] = argv[index + 1]
         elif arg.startswith(('NOVAROCKS_BIN=', 'NOVA_ENV_REST_ENV_FILE=')):
             name, value = arg.split('=', 1)
@@ -287,7 +320,11 @@ def command_inputs(argv):
 def effective_environment(argv, environment):
     effective = dict(environment)
     if argv and argv[0] == 'env':
-        for arg in argv[1:]:
+        arguments = iter(argv[1:])
+        for arg in arguments:
+            if arg == '-u':
+                effective.pop(next(arguments, None), None)
+                continue
             if '=' not in arg or arg.startswith('-'):
                 break
             name, value = arg.split('=', 1)

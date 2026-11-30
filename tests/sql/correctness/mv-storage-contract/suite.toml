@@ -12,3 +12,24 @@ paths = ["novarocks/mv-application/**", "novarocks/frontend-application/src/mv/*
 scope = "suite"
 # The fixture is private, but external Spark scripts and their environment are not fully bound by the current SQL input contract.
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[fixture_case_catalogs]
+mv_actual_storage_mapping = ["ice_rest"]
+mv_definition_recovery = ["ice_rest"]
+mv_storage_contract_configuration_only = ["ice_rest"]
+mv_storage_contract_create_location = ["ice_rest"]
+mv_storage_contract_empty_and_avg = ["ice_rest"]
+mv_storage_contract_external_cleanup = ["ice_rest"]
+mv_storage_contract_frozen_external_main = ["ice_rest"]
+mv_storage_contract_full_refresh = ["ice_rest"]
+mv_storage_contract_inline_documents = ["ice_rest"]
+mv_storage_contract_late_discovery = ["ice_rest"]
+mv_storage_contract_metadata_only_publication = ["ice_rest"]
+mv_storage_contract_postcommit_projection_failure = ["ice_rest"]
+mv_storage_contract_refresh_commit_unknown = ["ice_rest"]
+mv_storage_contract_repeated_source = ["ice_rest"]
+mv_storage_contract_result_rows = ["ice_rest"]
+mv_storage_contract_shared_document_revisions = ["ice_rest"]
+mv_storage_contract_slot_change = ["ice_rest"]
+mv_storage_contract_spine = ["ice_rest"]
+mv_view_rebound_refresh = ["ice_rest"]

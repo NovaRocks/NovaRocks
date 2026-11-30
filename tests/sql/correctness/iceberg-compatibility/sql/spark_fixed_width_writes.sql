@@ -165,21 +165,21 @@ printf 'Spark created evidence retained at %s\n' "$spark_diag_dir"
 
 -- query 2
 SELECT id,to_hex(CAST(raw AS VARBINARY)) AS raw_hex,st IS NULL AS nested_is_null,n+1 AS next_n,n,raw
-FROM iceberg_compat_${suite_uuid0}.${case_db}.spark_fixed_width_${uuid0} ORDER BY id;
+FROM ice_rest_add_files.${case_db}.spark_fixed_width_${uuid0} ORDER BY id;
 
 -- query 3
 -- The first update is provably partial-file: id=2 shares the pinned source file.
-UPDATE iceberg_compat_${suite_uuid0}.${case_db}.spark_fixed_width_${uuid0}
+UPDATE ice_rest_add_files.${case_db}.spark_fixed_width_${uuid0}
 SET raw=raw,st=st WHERE id=1;
 
 -- query 4
 -- Full coverage may legitimately retire data files instead of adding new DVs.
-UPDATE iceberg_compat_${suite_uuid0}.${case_db}.spark_fixed_width_${uuid0}
+UPDATE ice_rest_add_files.${case_db}.spark_fixed_width_${uuid0}
 SET n=n+1;
 
 -- query 5
 SELECT id,to_hex(CAST(raw AS VARBINARY)) AS raw_hex,st IS NULL AS nested_is_null,n
-FROM iceberg_compat_${suite_uuid0}.${case_db}.spark_fixed_width_${uuid0} ORDER BY id;
+FROM ice_rest_add_files.${case_db}.spark_fixed_width_${uuid0} ORDER BY id;
 
 -- query 6
 -- @result_contains=FIXED_WIDTH_ORIGINAL_UPDATES_OK
@@ -227,7 +227,7 @@ printf 'Spark original_updates evidence retained at %s\n' "$spark_diag_dir"
 
 -- query 7
 -- A NULL parent hides any unreferenced child bytes from width validation.
-UPDATE iceberg_compat_${suite_uuid0}.${case_db}.spark_fixed_width_${uuid0}
+UPDATE ice_rest_add_files.${case_db}.spark_fixed_width_${uuid0}
 SET st=st WHERE id=2;
 
 -- query 8
@@ -275,8 +275,8 @@ fi
 printf 'Spark null_parent evidence retained at %s\n' "$spark_diag_dir"
 
 -- query 9
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.spark_fixed_width_${uuid0} (id,raw,st,n)
-SELECT id,raw,st,n FROM iceberg_compat_${suite_uuid0}.${case_db}.spark_fixed_source_${uuid0} WHERE id=3;
+INSERT INTO ice_rest_add_files.${case_db}.spark_fixed_width_${uuid0} (id,raw,st,n)
+SELECT id,raw,st,n FROM ice_rest_add_files.${case_db}.spark_fixed_source_${uuid0} WHERE id=3;
 
 -- query 10
 -- @result_contains=FIXED_WIDTH_INSERT_OK
@@ -323,8 +323,8 @@ fi
 printf 'Spark insert evidence retained at %s\n' "$spark_diag_dir"
 
 -- query 11
-MERGE INTO iceberg_compat_${suite_uuid0}.${case_db}.spark_fixed_width_${uuid0} AS t
-USING (SELECT id,raw,st,n FROM iceberg_compat_${suite_uuid0}.${case_db}.spark_fixed_source_${uuid0} WHERE id=4) AS s
+MERGE INTO ice_rest_add_files.${case_db}.spark_fixed_width_${uuid0} AS t
+USING (SELECT id,raw,st,n FROM ice_rest_add_files.${case_db}.spark_fixed_source_${uuid0} WHERE id=4) AS s
 ON t.id=s.id
 WHEN NOT MATCHED THEN INSERT (id,raw,st,n) VALUES (s.id,s.raw,s.st,s.n);
 
@@ -377,7 +377,7 @@ printf 'Spark merge evidence retained at %s\n' "$spark_diag_dir"
 -- @expect_sql_code=query.execution.invalid_data
 -- @expect_sql_phase=Execution
 -- @expect_error=[query.execution.invalid_data] Data failure (reason 4:1)
-UPDATE iceberg_compat_${suite_uuid0}.${case_db}.spark_fixed_width_${uuid0}
+UPDATE ice_rest_add_files.${case_db}.spark_fixed_width_${uuid0}
 SET raw=X'0011' WHERE id=1;
 
 -- query 14
@@ -429,8 +429,8 @@ printf 'Spark width_rejected evidence retained at %s\n' "$spark_diag_dir"
 -- @expect_sql_code=query.execution.invalid_data
 -- @expect_sql_phase=Execution
 -- @expect_error=[query.execution.invalid_data] Data failure (reason 7:498)
-MERGE INTO iceberg_compat_${suite_uuid0}.${case_db}.spark_fixed_width_${uuid0} AS t
-USING iceberg_compat_${suite_uuid0}.${case_db}.spark_fixed_source_${uuid0} AS s
+MERGE INTO ice_rest_add_files.${case_db}.spark_fixed_width_${uuid0} AS t
+USING ice_rest_add_files.${case_db}.spark_fixed_source_${uuid0} AS s
 ON t.id=s.id AND t.id=1
 WHEN MATCHED THEN UPDATE SET st=s.st;
 
@@ -480,24 +480,24 @@ printf 'Spark required_rejected evidence retained at %s\n' "$spark_diag_dir"
 
 -- query 17
 SELECT id,to_hex(CAST(raw AS VARBINARY)) AS raw_hex,st IS NULL AS nested_is_null,n
-FROM iceberg_compat_${suite_uuid0}.${case_db}.spark_fixed_width_${uuid0} ORDER BY id;
+FROM ice_rest_add_files.${case_db}.spark_fixed_width_${uuid0} ORDER BY id;
 
 -- query 18
-SELECT id FROM iceberg_compat_${suite_uuid0}.${case_db}.spark_retired_largeint_${uuid0};
+SELECT id FROM ice_rest_add_files.${case_db}.spark_retired_largeint_${uuid0};
 
 -- query 19
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 -- @expect_error=[sql.analyze.unsupported_expression] Field raw (ID 2) uses retired SQL type LARGEINT
-SELECT count(raw) FROM iceberg_compat_${suite_uuid0}.${case_db}.spark_retired_largeint_${uuid0};
+SELECT count(raw) FROM ice_rest_add_files.${case_db}.spark_retired_largeint_${uuid0};
 
 -- query 20
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 -- @expect_error=[sql.analyze.unsupported_expression] Field raw (ID 2) uses retired SQL type LARGEINT
-SELECT count(raw) FROM iceberg_compat_${suite_uuid0}.${case_db}.spark_retired_largeint_${uuid0} WHERE FALSE;
+SELECT count(raw) FROM ice_rest_add_files.${case_db}.spark_retired_largeint_${uuid0} WHERE FALSE;
 
 -- query 21
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.spark_fixed_width_${uuid0} ;
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.spark_fixed_source_${uuid0} ;
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.spark_retired_largeint_${uuid0};
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.spark_fixed_width_${uuid0} ;
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.spark_fixed_source_${uuid0} ;
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.spark_retired_largeint_${uuid0};

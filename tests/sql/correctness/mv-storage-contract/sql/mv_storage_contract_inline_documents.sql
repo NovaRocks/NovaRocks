@@ -22,24 +22,23 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mvside_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
 
 -- query 2
 -- @skip_result_check=true
-CREATE SCHEMA mvside_${uuid0}.ns_${uuid0};
+CREATE SCHEMA ice_rest.ns_${uuid0};
 
 -- query 3
 -- @skip_result_check=true
-CREATE TABLE mvside_${uuid0}.ns_${uuid0}.fact (k VARCHAR) WITH (format_version = 3);
+CREATE TABLE ice_rest.ns_${uuid0}.fact (k VARCHAR) WITH (format_version = 3);
 
 -- query 4
 -- @skip_result_check=true
-INSERT INTO mvside_${uuid0}.ns_${uuid0}.fact VALUES ROW('east');
+INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east');
 
 -- query 5
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.mv_wide,publications=0,slot-changes=0
-USE mvside_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW mv_wide AS SELECT
   k AS key_projection_001_with_stable_identity,
   k AS key_projection_002_with_stable_identity,
@@ -174,9 +173,9 @@ FROM fact;
 -- query 6
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.mv_wide,publications=1,slot-changes=0,full-refreshes=1
-SET SESSION "mvside_${uuid0}".incremental_refresh_enabled = false;
+SET SESSION "ice_rest".incremental_refresh_enabled = false;
 REFRESH MATERIALIZED VIEW mv_wide;
-RESET SESSION "mvside_${uuid0}".incremental_refresh_enabled;
+RESET SESSION "ice_rest".incremental_refresh_enabled;
 
 -- query 7
 -- @skip_result_check=true
@@ -185,9 +184,9 @@ INSERT INTO fact VALUES ROW('west');
 -- query 8
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.mv_wide,publications=2,slot-changes=0,full-refreshes=2,full-refresh-last=true
-SET SESSION "mvside_${uuid0}".incremental_refresh_enabled = false;
+SET SESSION "ice_rest".incremental_refresh_enabled = false;
 REFRESH MATERIALIZED VIEW mv_wide;
-RESET SESSION "mvside_${uuid0}".incremental_refresh_enabled;
+RESET SESSION "ice_rest".incremental_refresh_enabled;
 
 -- query 9
 -- @result_contains=east
@@ -216,9 +215,9 @@ printf '%s\n' OVERSIZED_MV_VISIBLE
 -- query 12
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.oversized_mv,publications=1,slot-changes=0,full-refreshes=1
-SET SESSION "mvside_${uuid0}".incremental_refresh_enabled = false;
+SET SESSION "ice_rest".incremental_refresh_enabled = false;
 REFRESH MATERIALIZED VIEW oversized_mv;
-RESET SESSION "mvside_${uuid0}".incremental_refresh_enabled;
+RESET SESSION "ice_rest".incremental_refresh_enabled;
 
 -- query 13
 -- @skip_result_check=true
@@ -237,7 +236,7 @@ SELECT CASE WHEN COUNT() = 740
     AND LENGTH(REPLACE(SUBSTR(wide_value, 5), 'x', '')) = 0
     THEN 0 ELSE 1 END) = 0
   THEN 'OVERSIZED_CONTENT_OK' ELSE 'OVERSIZED_CONTENT_BAD' END AS content_check
-FROM mvside_${uuid0}.ns_${uuid0}.oversized_mv;
+FROM ice_rest.ns_${uuid0}.oversized_mv;
 
 -- query 14
 -- @skip_result_check=true
@@ -263,7 +262,7 @@ SELECT CASE WHEN COUNT() = 740
     AND LENGTH(REPLACE(SUBSTR(wide_value, 5), 'x', '')) = 0
     THEN 0 ELSE 1 END) = 0
   THEN 'OVERSIZED_CONTENT_OK' ELSE 'OVERSIZED_CONTENT_BAD' END AS content_check
-FROM mvside_${uuid0}.ns_${uuid0}.oversized_mv;
+FROM ice_rest.ns_${uuid0}.oversized_mv;
 
 -- query 16
 -- @skip_result_check=true
@@ -289,7 +288,7 @@ SELECT CASE WHEN COUNT() = 740
     AND LENGTH(REPLACE(SUBSTR(wide_value, 5), 'x', '')) = 0
     THEN 0 ELSE 1 END) = 0
   THEN 'OVERSIZED_CONTENT_OK' ELSE 'OVERSIZED_CONTENT_BAD' END AS content_check
-FROM mvside_${uuid0}.ns_${uuid0}.oversized_mv;
+FROM ice_rest.ns_${uuid0}.oversized_mv;
 
 -- query 18
 -- @skip_result_check=true
@@ -299,20 +298,20 @@ FROM mvside_${uuid0}.ns_${uuid0}.oversized_mv;
 -- @result_rows_count=1
 -- @result_rows_expect=data_eligibility=SERVABLE
 SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
-WHERE catalog_name = 'mvside_${uuid0}' AND schema_name = 'ns_${uuid0}' AND name = 'oversized_mv';
+WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'oversized_mv';
 
 -- query 19
 -- @skip_result_check=true
 -- @result_not_contains=ExplicitRebuildRequired
-EXPLAIN REFRESH MATERIALIZED VIEW mvside_${uuid0}.ns_${uuid0}.oversized_mv;
+EXPLAIN REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.oversized_mv;
 
 -- query 20
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.oversized_mv,publications=1,slot-changes=0,full-refreshes=1
-USE mvside_${uuid0}.ns_${uuid0};
-SET SESSION "mvside_${uuid0}".incremental_refresh_enabled = false;
+USE ice_rest.ns_${uuid0};
+SET SESSION "ice_rest".incremental_refresh_enabled = false;
 REFRESH MATERIALIZED VIEW oversized_mv;
-RESET SESSION "mvside_${uuid0}".incremental_refresh_enabled;
+RESET SESSION "ice_rest".incremental_refresh_enabled;
 
 -- query 21
 -- @skip_result_check=true
@@ -331,19 +330,18 @@ SELECT CASE WHEN COUNT() = 740
     AND LENGTH(REPLACE(SUBSTR(wide_value, 5), 'x', '')) = 0
     THEN 0 ELSE 1 END) = 0
   THEN 'OVERSIZED_CONTENT_OK' ELSE 'OVERSIZED_CONTENT_BAD' END AS content_check
-FROM mvside_${uuid0}.ns_${uuid0}.oversized_mv;
+FROM ice_rest.ns_${uuid0}.oversized_mv;
 
 -- query 22
 -- @skip_result_check=true
 -- @result_not_contains=ExplicitRebuildRequired
-EXPLAIN REFRESH MATERIALIZED VIEW mvside_${uuid0}.ns_${uuid0}.mv_wide;
+EXPLAIN REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.mv_wide;
 
 -- query 23
 -- @cleanup=true
 -- @skip_result_check=true
-USE mvside_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS oversized_mv;
 DROP MATERIALIZED VIEW IF EXISTS mv_wide;
-DROP TABLE mvside_${uuid0}.ns_${uuid0}.fact ;
-DROP SCHEMA mvside_${uuid0}.ns_${uuid0};
-DROP CATALOG mvside_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.fact ;
+DROP SCHEMA ice_rest.ns_${uuid0};

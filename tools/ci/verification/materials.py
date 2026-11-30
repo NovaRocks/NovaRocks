@@ -182,7 +182,7 @@ def sql_scope_identity(run, selection, suite):
     # Absolute program, output, report and retention paths are material facts.
     # Only content and effective execution policy belong to execution identity.
     fixture = selection.get("fixture", {})
-    return {"platform": run.get("platform"),
+    identity = {"platform": run.get("platform"),
             "runner_sha256": run.get("runner", {}).get("sha256"),
             "server_sha256": run.get("server", {}).get("sha256"),
             "server_launched": run.get("server", {}).get("launched"),
@@ -195,6 +195,9 @@ def sql_scope_identity(run, selection, suite):
             "suite_query_timeout_secs": suite.get("query_timeout_secs"),
             "suite_inputs_sha256": suite.get("inputs_sha256"), "env": suite.get("env"),
             "declaration": suite.get("declaration")}
+    if "preconfigured_catalogs" in selection:
+        identity["preconfigured_catalogs"] = selection["preconfigured_catalogs"]
+    return identity
 
 
 SQL_ORACLES = {"result_set", "expected_error", "explain_contains", "explain_not_contains",
@@ -259,14 +262,19 @@ def read_sql(path, attempt_id, declarations=(), invocation=None):
     if not schema_ok:
         errors.append("unsupported or missing SQL run schema")
     selections = [value for value in records if value.get("kind") == "selection"]
-    selection = selections[0] if len(selections) == 1 else {}
-    for field in ("unresolved_only", "unresolved_skip"):
-        if selection.get(field):
-            errors.append("unresolved SQL selection {}: {}".format(field, selection[field]))
-    cleanup = sql_cleanup(records)
+    batches = [value.get("batch") for value in selections]
+    if (any(type(batch) is not int or batch < 1 for batch in batches if batch is not None)
+            or (len(selections) > 1 and (None in batches or len(set(batches)) != len(batches)))):
+        errors.append("SQL selections lack distinct launch batches")
+    for selection in selections:
+        for field in ("unresolved_only", "unresolved_skip"):
+            if selection.get(field):
+                errors.append("unresolved SQL selection {}: {}".format(field, selection[field]))
     observations = []
-    suites = selection.get("suites", [])
-    for suite in suites:
+    scratch_cleanup = next((value.get("scratch_cleanup", {}).get("status") for value in reversed(records)
+                            if value.get("kind") == "end"), None)
+    for selection, suite in ((selection, suite) for selection in selections
+                             for suite in selection.get("suites", [])):
         if (not isinstance(suite, dict) or not isinstance(suite.get("suite"), str)
                 or not isinstance(suite.get("cases"), list)
                 or any(not isinstance(case, dict) or not isinstance(case.get("case"), str)
@@ -276,8 +284,10 @@ def read_sql(path, attempt_id, declarations=(), invocation=None):
         name = suite["suite"]
         declaration = suite.get("declaration") or {}
         identity = sql_scope_identity(run, selection, suite)
-        cases = [value for value in records if value.get("kind") == "case" and value.get("suite") == name]
-        closure = {(value.get("suite"), value.get("lifecycle_id")): value for value in records if value.get("kind") == "suite"}
+        batch_records = [value for value in records if value.get("batch") == selection.get("batch")]
+        cleanup = "violation" if scratch_cleanup == "failed" else sql_cleanup(batch_records)
+        cases = [value for value in batch_records if value.get("kind") == "case" and value.get("suite") == name]
+        closure = {(value.get("suite"), value.get("lifecycle_id")): value for value in batch_records if value.get("kind") == "suite"}
         by_case = {}
         for value in cases:
             by_case.setdefault(value.get("case"), []).append(value)
@@ -314,6 +324,7 @@ def read_sql(path, attempt_id, declarations=(), invocation=None):
                     declaration.get("env_inputs") is not None,
                     {"oracle": value.get("oracle"), "reason": value.get("reason"), "raw": value}))
     if not selections and invocation is not None:
+        cleanup = sql_cleanup(records)
         for native in invocation.get("units", []):
             unit = UnitKey.parse(native)
             observations.append(Observation(unit, _scope_for(unit, declarations), attempt_id,

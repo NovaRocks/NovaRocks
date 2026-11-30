@@ -23,5 +23,5 @@
 -- @result_contains=${case_db_3}
 -- @skip_result_check=true
 SELECT catalog_name, schema_name
-FROM iceberg_dml_cat_${suite_uuid0}.information_schema.schemata
+FROM ice_hadoop.information_schema.schemata
 ORDER BY schema_name;

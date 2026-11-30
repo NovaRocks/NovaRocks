@@ -261,18 +261,16 @@ fn syntax_only_iceberg_case_variables(case: &str) -> HashMap<String, String> {
 
 #[test]
 fn native_mv_state_cases_use_the_owned_namespace() {
-    for (case, source, catalog) in [
+    for (case, source) in [
         (
             "mv_atomic_repartition",
             include_str!(
                 "../../../../correctness/lnp-3d-mv-accelerator/sql/mv_atomic_repartition.sql"
             ),
-            "lnp3d_repart",
         ),
         (
             "mv_retain_restart",
             include_str!("../../../../correctness/lnp-3d-mv-accelerator/sql/mv_retain_restart.sql"),
-            "lnp3d_retain",
         ),
     ] {
         let vars = syntax_only_iceberg_case_variables(case);
@@ -287,7 +285,7 @@ fn native_mv_state_cases_use_the_owned_namespace() {
             .map(|step| step.sql.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(rewritten.contains(&format!("catalog_name = '{catalog}_{}'", vars["uuid0"])));
+        assert!(rewritten.contains("catalog_name = 'ice_rest'"));
         assert!(rewritten.contains(&format!("schema_name = '{expected}'")));
         assert!(!rewritten.contains(&format!("schema_name = '{old}'")));
         assert!(rewritten.contains(&format!(".{expected}.")));

@@ -29,7 +29,7 @@ SELECT name, last_refresh_time, last_refresh_rows, manageability, manageability_
        base_tables[1] = concat(catalog_name, '.', schema_name, '.state_base') AS base_identity_matches,
        upstream_materialized_views, length(target_uuid) = 36 AS valid_uuid, data_eligibility
 FROM system.runtime.materialized_view_states
-WHERE catalog_name = 'materialized_view_cat_${suite_uuid0}' AND schema_name = '${case_db}'
+WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}'
 ORDER BY name;
 
 -- query 3
@@ -39,7 +39,7 @@ SELECT refresh_policy FROM system.runtime.materialized_view_states;
 -- query 4
 SELECT name, length(target_uuid) = 36 AS valid_uuid, data_eligibility
 FROM system.runtime.materialized_view_states
-WHERE catalog_name = 'materialized_view_cat_${suite_uuid0}' AND schema_name = '${case_db}' AND name = 'state_second';
+WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}' AND name = 'state_second';
 
 -- query 5
 -- @skip_result_check=true
@@ -48,7 +48,7 @@ REFRESH MATERIALIZED VIEW state_first;
 -- query 6
 SELECT name, last_refresh_time IS NOT NULL AS has_publication_prepared_time, last_refresh_rows, data_eligibility
 FROM system.runtime.materialized_view_states
-WHERE catalog_name = 'materialized_view_cat_${suite_uuid0}' AND schema_name = '${case_db}' AND name = 'state_first';
+WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}' AND name = 'state_first';
 
 -- query 7
 -- @expect_update_count=0

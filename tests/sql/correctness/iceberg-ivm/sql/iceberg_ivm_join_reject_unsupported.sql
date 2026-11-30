@@ -24,46 +24,45 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG ice_ivm_join_reject_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA ice_ivm_join_reject_${uuid0}.ns_${uuid0};
-CREATE TABLE ice_ivm_join_reject_${uuid0}.ns_${uuid0}.reject_left_${uuid0} (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.reject_left_${uuid0} (
   id BIGINT NOT NULL,
   rid BIGINT
 ) WITH (format_version = 3);
-CREATE TABLE ice_ivm_join_reject_${uuid0}.ns_${uuid0}.reject_right_${uuid0} (
+CREATE TABLE ice_rest.ns_${uuid0}.reject_right_${uuid0} (
   id BIGINT NOT NULL,
   rid BIGINT
 ) WITH (format_version = 3);
-CREATE TABLE ice_ivm_join_reject_${uuid0}.ns_${uuid0}.reject_extra_${uuid0} (
+CREATE TABLE ice_rest.ns_${uuid0}.reject_extra_${uuid0} (
   id BIGINT NOT NULL,
   rid BIGINT
 ) WITH (format_version = 3);
-USE ice_ivm_join_reject_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 2
 -- @expect_error=Iceberg IMV refresh contract supports only inner/cross join shapes
 CREATE MATERIALIZED VIEW reject_outer_${uuid0} AS SELECT l.id
-FROM ice_ivm_join_reject_${uuid0}.ns_${uuid0}.reject_left_${uuid0} AS l
-LEFT JOIN ice_ivm_join_reject_${uuid0}.ns_${uuid0}.reject_right_${uuid0} AS r ON l.rid = r.rid;
+FROM ice_rest.ns_${uuid0}.reject_left_${uuid0} AS l
+LEFT JOIN ice_rest.ns_${uuid0}.reject_right_${uuid0} AS r ON l.rid = r.rid;
 
 -- query 3
 -- @expect_error=Iceberg IMV refresh contract supports only AND-combined equi-join predicates
 CREATE MATERIALIZED VIEW reject_nonequi_${uuid0} AS SELECT l.id
-FROM ice_ivm_join_reject_${uuid0}.ns_${uuid0}.reject_left_${uuid0} AS l
-JOIN ice_ivm_join_reject_${uuid0}.ns_${uuid0}.reject_right_${uuid0} AS r ON l.rid > r.rid;
+FROM ice_rest.ns_${uuid0}.reject_left_${uuid0} AS l
+JOIN ice_rest.ns_${uuid0}.reject_right_${uuid0} AS r ON l.rid > r.rid;
 
 -- query 4
 -- @expect_error=requires at least one equi-join predicate
 CREATE MATERIALIZED VIEW reject_cross_projection_${uuid0} AS SELECT l.id
-FROM ice_ivm_join_reject_${uuid0}.ns_${uuid0}.reject_left_${uuid0} AS l
-CROSS JOIN ice_ivm_join_reject_${uuid0}.ns_${uuid0}.reject_right_${uuid0} AS r;
+FROM ice_rest.ns_${uuid0}.reject_left_${uuid0} AS l
+CROSS JOIN ice_rest.ns_${uuid0}.reject_right_${uuid0} AS r;
 
 -- query 5
 -- @expect_error=requires 2 Iceberg base relation occurrences, got 3
 CREATE MATERIALIZED VIEW reject_three_${uuid0} AS SELECT l.id
-FROM ice_ivm_join_reject_${uuid0}.ns_${uuid0}.reject_left_${uuid0} AS l
-JOIN ice_ivm_join_reject_${uuid0}.ns_${uuid0}.reject_right_${uuid0} AS r ON l.rid = r.rid
-JOIN ice_ivm_join_reject_${uuid0}.ns_${uuid0}.reject_extra_${uuid0} AS x ON x.rid = r.rid;
+FROM ice_rest.ns_${uuid0}.reject_left_${uuid0} AS l
+JOIN ice_rest.ns_${uuid0}.reject_right_${uuid0} AS r ON l.rid = r.rid
+JOIN ice_rest.ns_${uuid0}.reject_extra_${uuid0} AS x ON x.rid = r.rid;
 
 -- query 6
 -- @cleanup=true
@@ -72,8 +71,7 @@ DROP MATERIALIZED VIEW IF EXISTS reject_outer_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS reject_nonequi_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS reject_cross_projection_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS reject_three_${uuid0};
-DROP TABLE ice_ivm_join_reject_${uuid0}.ns_${uuid0}.reject_left_${uuid0} ;
-DROP TABLE ice_ivm_join_reject_${uuid0}.ns_${uuid0}.reject_right_${uuid0} ;
-DROP TABLE ice_ivm_join_reject_${uuid0}.ns_${uuid0}.reject_extra_${uuid0} ;
-DROP SCHEMA ice_ivm_join_reject_${uuid0}.ns_${uuid0};
-DROP CATALOG ice_ivm_join_reject_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.reject_left_${uuid0} ;
+DROP TABLE ice_rest.ns_${uuid0}.reject_right_${uuid0} ;
+DROP TABLE ice_rest.ns_${uuid0}.reject_extra_${uuid0} ;
+DROP SCHEMA ice_rest.ns_${uuid0};

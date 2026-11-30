@@ -23,20 +23,19 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mvretry_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
 
 -- query 2
 -- @skip_result_check=true
-CREATE SCHEMA mvretry_${uuid0}.ns_${uuid0};
+CREATE SCHEMA ice_rest.ns_${uuid0};
 
 -- query 3
 -- @skip_result_check=true
-CREATE TABLE mvretry_${uuid0}.ns_${uuid0}.fact (k VARCHAR, v BIGINT) WITH (format_version = 3);
-INSERT INTO mvretry_${uuid0}.ns_${uuid0}.fact VALUES ROW('east', 10);
+CREATE TABLE ice_rest.ns_${uuid0}.fact (k VARCHAR, v BIGINT) WITH (format_version = 3);
+INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east', 10);
 
 -- query 4
 -- @skip_result_check=true
-USE mvretry_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW target_mv AS SELECT k, v FROM fact;
 
 -- query 5
@@ -46,7 +45,7 @@ REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 6
 -- @skip_result_check=true
-INSERT INTO mvretry_${uuid0}.ns_${uuid0}.fact VALUES ROW('west', 20);
+INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('west', 20);
 
 -- query 7
 -- Spark moves main before the held commit. FULL builds a fresh pair on that
@@ -54,8 +53,8 @@ INSERT INTO mvretry_${uuid0}.ns_${uuid0}.fact VALUES ROW('west', 20);
 -- @skip_result_check=true
 -- @publication_service_hold=ns_${uuid0}.target_mv
 -- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-occ-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "DELETE FROM ice_rest.ns_${uuid0}.target_mv WHERE k = 'east';" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
-USE mvretry_${uuid0}.ns_${uuid0};
-SET SESSION "mvretry_${uuid0}".incremental_refresh_enabled = false;
+USE ice_rest.ns_${uuid0};
+SET SESSION "ice_rest".incremental_refresh_enabled = false;
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 8
@@ -95,7 +94,7 @@ SPARK_SCALA
 CREATE MATERIALIZED VIEW refusal_mv AS SELECT k, v FROM fact;
 REFRESH MATERIALIZED VIEW refusal_mv;
 INSERT INTO fact VALUES ROW('north', 30);
-SET SESSION "mvretry_${uuid0}".incremental_refresh_enabled = false;
+SET SESSION "ice_rest".incremental_refresh_enabled = false;
 
 -- query 10
 -- @result_contains=MV_RETRY_LIMIT_SET
@@ -113,7 +112,7 @@ curl --silent --show-error --fail '${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}
   | python3 -c 'import json, sys; json.dump(json.load(sys.stdin)["metadata"], open(sys.argv[1], "w")); print("MV_OCC_BASELINE")' "${TMPDIR:-/tmp}/novarocks-mv-no-retry-${uuid0}.json"
 
 -- query 12
--- @db=mvretry_${uuid0}.ns_${uuid0}
+-- @db=ice_rest.ns_${uuid0}
 -- @publication_service_hold=ns_${uuid0}.refusal_mv
 -- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-occ-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "INSERT INTO ice_rest.ns_${uuid0}.refusal_mv (k, v) VALUES ('external', -1);" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 -- @expect_trino_error=TRANSACTION_CONFLICT,USER_ERROR
@@ -163,7 +162,7 @@ curl --silent --show-error --fail '${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}
   | python3 -c 'import json, sys; json.dump(json.load(sys.stdin)["metadata"], open(sys.argv[1], "w")); print("MV_OCC_BASELINE")' "${TMPDIR:-/tmp}/novarocks-mv-repartition-${uuid0}.json"
 
 -- query 16
--- @db=mvretry_${uuid0}.ns_${uuid0}
+-- @db=ice_rest.ns_${uuid0}
 -- @publication_service_hold=ns_${uuid0}.repartition_mv
 -- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-occ-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "DELETE FROM ice_rest.ns_${uuid0}.repartition_mv WHERE k = 'east';" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
@@ -207,13 +206,12 @@ shell: rm -f "${TMPDIR:-/tmp}/novarocks-mv-no-retry-${uuid0}.json" "${TMPDIR:-/t
 -- query 19
 -- @cleanup=true
 -- @skip_result_check=true
-DROP MATERIALIZED VIEW IF EXISTS mvretry_${uuid0}.ns_${uuid0}.repartition_mv;
-DROP MATERIALIZED VIEW IF EXISTS mvretry_${uuid0}.ns_${uuid0}.refusal_mv;
+DROP MATERIALIZED VIEW IF EXISTS ice_rest.ns_${uuid0}.repartition_mv;
+DROP MATERIALIZED VIEW IF EXISTS ice_rest.ns_${uuid0}.refusal_mv;
 
 -- query 20
 -- @cleanup=true
 -- @skip_result_check=true
-DROP MATERIALIZED VIEW IF EXISTS mvretry_${uuid0}.ns_${uuid0}.target_mv;
-DROP TABLE IF EXISTS mvretry_${uuid0}.ns_${uuid0}.fact;
-DROP SCHEMA IF EXISTS mvretry_${uuid0}.ns_${uuid0};
-DROP CATALOG IF EXISTS mvretry_${uuid0};
+DROP MATERIALIZED VIEW IF EXISTS ice_rest.ns_${uuid0}.target_mv;
+DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.fact;
+DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};

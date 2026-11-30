@@ -11,8 +11,13 @@ use crate::scenario::{
 };
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::fixture_run::{RunBudget, RunStorageScope};
+use novarocks_cluster_harness::preconfigured_catalog::PreconfiguredCatalog;
 use novarocks_cluster_harness::reference_inputs::{ReferenceInput, ResolvedReference};
 use novarocks_cluster_harness::resource_registration::{Registration, register};
+use novarocks_spi::connector::{
+    CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
+    CredentialConsumerRole, NodeLocalCredentialReference, StaticCredentialReference,
+};
 use novarocks_test_support::ManagedCommand;
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
@@ -21,6 +26,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 const S3_CREDENTIAL_ENV: [&str; 2] = ["AWS_S3_ACCESS_KEY_ID", "AWS_S3_SECRET_ACCESS_KEY"];
+const CATALOG: &str = "ice_rest";
 
 #[derive(Clone, Copy)]
 enum Mode {
@@ -77,25 +83,28 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         .collect()
 }
 
-fn fixture_launch_config(publication: &Path) -> Result<ScenarioLaunchConfig> {
+fn fixture_launch_config(publication: &Path, root: &Path) -> Result<ScenarioLaunchConfig> {
     let mut launch = ScenarioLaunchConfig::default();
     let (fe, be) = (
         &mut launch.child_environment.fe,
         &mut launch.child_environment.be,
     );
     let overlay = &mut launch.config_overlay;
-    for (config_env, file, purpose, role_overlay, environment) in [
+    let mut bindings = Vec::new();
+    for (config_env, file, purpose, role, role_overlay, environment) in [
         (
             "NOVAROCKS_FE_CONFIG",
             "fe.toml",
-            "object-store-metadata",
+            CatalogCredentialPurpose::ObjectStoreMetadata,
+            CredentialConsumerRole::Frontend,
             &mut overlay.fe,
             fe,
         ),
         (
             "NOVAROCKS_BE_CONFIG",
             "be.toml",
-            "object-store-data",
+            CatalogCredentialPurpose::ObjectStoreData,
+            CredentialConsumerRole::Backend,
             &mut overlay.be,
             be,
         ),
@@ -121,18 +130,38 @@ fn fixture_launch_config(publication: &Path) -> Result<ScenarioLaunchConfig> {
         let [credential] = credentials.as_slice() else {
             anyhow::bail!("published {config_env} must declare one fixture credential");
         };
+        let field = |key: &str| {
+            credential
+                .get(key)
+                .and_then(toml::Value::as_str)
+                .with_context(|| format!("published {config_env} credential is missing {key}"))
+        };
         ensure!(
-            credential.get("purpose").and_then(toml::Value::as_str) == Some(purpose),
+            field("purpose")?
+                == match role {
+                    CredentialConsumerRole::Frontend => "object-store-metadata",
+                    _ => "object-store-data",
+                },
             "published {config_env} fixture credential has the wrong role"
         );
-        if credential.get("kind").and_then(toml::Value::as_str) == Some("s3") {
-            for name in S3_CREDENTIAL_ENV {
-                let value = std::env::var(name)
-                    .with_context(|| format!("missing published fixture {name}"))?;
-                ensure!(!value.is_empty(), "empty published fixture {name}");
-                environment.insert(name.to_owned(), value);
+        let name = field("name")?;
+        let generation = field("generation")?;
+        let mode = match field("kind")? {
+            "s3" => {
+                for variable in S3_CREDENTIAL_ENV {
+                    let value = std::env::var(variable)
+                        .with_context(|| format!("missing published fixture {variable}"))?;
+                    ensure!(!value.is_empty(), "empty published fixture {variable}");
+                    environment.insert(variable.to_owned(), value);
+                }
+                CatalogCredentialMode::Static(StaticCredentialReference::try_new(name, generation)?)
             }
-        }
+            "aliyun-ecs-ram-role" => CatalogCredentialMode::NodeLocal(
+                NodeLocalCredentialReference::try_new(name, generation)?,
+            ),
+            _ => anyhow::bail!("published {config_env} has an unsupported fixture credential kind"),
+        };
+        bindings.push(CatalogCredentialBinding::try_new(purpose, role, mode)?);
         // Keep the harness-owned topology and state store from the original System config.
         let connector = toml::Table::from_iter([(
             "credentials".into(),
@@ -143,6 +172,32 @@ fn fixture_launch_config(publication: &Path) -> Result<ScenarioLaunchConfig> {
             toml::Value::Table(connector),
         )]))?);
     }
+    let sql_config = fs::read_to_string(publication.with_file_name("sql-test.toml"))?
+        .parse::<toml::Table>()
+        .map_err(|_| anyhow::anyhow!("invalid published interop SQL fixture configuration"))?;
+    let inputs = sql_config
+        .get("env")
+        .and_then(toml::Value::as_table)
+        .context("published interop SQL fixture configuration has no environment inputs")?;
+    let mut properties = [("iceberg.catalog.type".into(), "rest".into())]
+        .into_iter()
+        .collect::<std::collections::BTreeMap<String, String>>();
+    for (property, input) in [
+        ("uri", "iceberg_rest_uri"),
+        ("warehouse", "iceberg_rest_warehouse"),
+        ("aws.s3.endpoint", "oss_endpoint"),
+        ("aws.s3.region", "oss_region"),
+        ("aws.s3.enable_path_style_access", "oss_path_style"),
+    ] {
+        let value = inputs
+            .get(input)
+            .and_then(toml::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .with_context(|| format!("published interop SQL fixture omitted {input}"))?;
+        properties.insert(property.into(), value.into());
+    }
+    let catalog = PreconfiguredCatalog::new(CATALOG, "iceberg", properties, bindings)?;
+    super::mv_uea7::install_static_catalogs(root, &mut launch, &[catalog])?;
     Ok(launch)
 }
 
@@ -226,7 +281,7 @@ impl Scenario for TrinoInterop {
     }
     fn launch_config_with_fixture_run(
         &self,
-        _root: &Path,
+        root: &Path,
         budget: &RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
         budget.check_work()?;
@@ -239,7 +294,7 @@ impl Scenario for TrinoInterop {
             })?
             .canonicalize()?;
         let storage = RunStorageScope::from_publication(&publication, budget)?.to_json()?;
-        let launch = fixture_launch_config(&publication)?;
+        let launch = fixture_launch_config(&publication, root)?;
         *self
             .prepared
             .lock()
@@ -432,6 +487,8 @@ fn invoke(
         prepared.publication.display().to_string(),
         "--nova".into(),
         owner.nova.clone(),
+        "--nova-catalog".into(),
+        CATALOG.into(),
         "--metrics".into(),
         owner.metrics.clone(),
         "--output".into(),

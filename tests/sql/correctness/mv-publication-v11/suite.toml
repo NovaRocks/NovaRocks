@@ -10,3 +10,12 @@ paths = ["novarocks/frontend-application/src/mv/**", "tests/fixtures/iceberg-res
 scope = "suite"
 # The fixture is private, but external Spark scripts and their environment are not fully bound by the current SQL input contract.
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[fixture_case_catalogs]
+mv_publication_v11_external_held = ["ice_rest"]
+mv_publication_v11_full_refresh_retry = ["ice_rest"]
+mv_publication_v11_incremental_external_held = ["ice_rest"]
+mv_publication_v11_incremental_storage_moved = ["ice_rest"]
+mv_publication_v11_metadata_only_external_held = ["ice_rest"]
+mv_publication_v11_repartition_external_held = ["ice_rest"]
+mv_publication_v11_service_occ_conflict = ["ice_rest"]

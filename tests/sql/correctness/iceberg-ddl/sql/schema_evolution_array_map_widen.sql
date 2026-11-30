@@ -23,8 +23,8 @@
 -- `connector::iceberg::catalog::schema_update`.
 
 -- query 1
-CREATE SCHEMA iceberg_ddl_cat_${suite_uuid0}.schema_arrmap_${uuid0};
-USE iceberg_ddl_cat_${suite_uuid0}.schema_arrmap_${uuid0};
+CREATE SCHEMA ice_hadoop.schema_arrmap_${uuid0};
+USE ice_hadoop.schema_arrmap_${uuid0};
 DROP TABLE IF EXISTS samples;
 CREATE TABLE samples (
   id INT,
@@ -44,4 +44,4 @@ ALTER TABLE samples ALTER COLUMN scores.element SET DATA TYPE INT;
 
 -- query 5
 DROP TABLE samples;
-DROP SCHEMA iceberg_ddl_cat_${suite_uuid0}.schema_arrmap_${uuid0};
+DROP SCHEMA ice_hadoop.schema_arrmap_${uuid0};

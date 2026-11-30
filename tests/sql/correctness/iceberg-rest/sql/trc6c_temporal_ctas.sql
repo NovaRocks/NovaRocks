@@ -20,20 +20,20 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.trc6c_ctas_${uuid0};
+CREATE SCHEMA ice_rest.trc6c_ctas_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE iceberg_rest_${suite_uuid0}.trc6c_ctas_${uuid0}.temporal_v3
+CREATE TABLE ice_rest.trc6c_ctas_${uuid0}.temporal_v3
 WITH (format_version = 3) AS SELECT
     TIMESTAMP '2024-01-01 00:00:00.1234567897' AS event,
     TIME '12:34:56.1234' AS clock,
     TIMESTAMP '2024-01-01 08:00:00.1234567894 Asia/Shanghai' AS zoned;
 
 -- query 3
-SELECT event, clock, zoned FROM iceberg_rest_${suite_uuid0}.trc6c_ctas_${uuid0}.temporal_v3;
+SELECT event, clock, zoned FROM ice_rest.trc6c_ctas_${uuid0}.temporal_v3;
 
 -- query 4
 -- @skip_result_check=true
-DROP TABLE iceberg_rest_${suite_uuid0}.trc6c_ctas_${uuid0}.temporal_v3;
-DROP SCHEMA iceberg_rest_${suite_uuid0}.trc6c_ctas_${uuid0};
+DROP TABLE ice_rest.trc6c_ctas_${uuid0}.temporal_v3;
+DROP SCHEMA ice_rest.trc6c_ctas_${uuid0};

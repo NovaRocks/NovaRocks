@@ -33,7 +33,7 @@ workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 
 -- query 2
 -- @skip_result_check=true
-USE iceberg_compat_${suite_uuid0}.${case_db};
+USE ice_rest_add_files.${case_db};
 SET SESSION enable_materialized_view_rewrite = false;
 CREATE MATERIALIZED VIEW encoded_mv AS
 SELECT label, items, attrs, rec FROM encoded_source;
@@ -79,10 +79,10 @@ workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 -- query 8
 -- @skip_result_check=true
 -- @result_contains=MV refresh: FullReplace
-SET SESSION "iceberg_compat_${suite_uuid0}".incremental_refresh_enabled = false;
+SET SESSION "ice_rest_add_files".incremental_refresh_enabled = false;
 EXPLAIN REFRESH MATERIALIZED VIEW encoded_mv;
 REFRESH MATERIALIZED VIEW encoded_mv;
-RESET SESSION "iceberg_compat_${suite_uuid0}".incremental_refresh_enabled;
+RESET SESSION "ice_rest_add_files".incremental_refresh_enabled;
 
 -- query 9
 -- @skip_result_check=true
@@ -95,5 +95,5 @@ workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 -- query 10
 -- @cleanup=true
 -- @skip_result_check=true
-DROP MATERIALIZED VIEW IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.encoded_mv;
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.encoded_source;
+DROP MATERIALIZED VIEW IF EXISTS ice_rest_add_files.${case_db}.encoded_mv;
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.encoded_source;

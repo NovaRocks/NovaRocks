@@ -95,7 +95,7 @@ Then review the diff under `result/` and commit.
 ## Conventions
 
 Every case file uses three-part naming
-`iceberg_rest_${suite_uuid0}.<db>_${uuid0}.<tbl>_${uuid0}` so parallel runs do
+`ice_rest.<db>_${uuid0}.<tbl>_${uuid0}` so parallel runs do
 not collide.
 
 普通 `--mode record` 从目标端录制；已有旧期望的协议迁移使用受等价约束的 `--convert-legacy`，不能靠直接重录覆盖 mismatch。格式与转换规则见 [SQL README](../../README.md#golden-格式)。

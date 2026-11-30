@@ -31,7 +31,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 pub const NAMESPACES: usize = 32;
 pub const MEMBERS: usize = 512;
@@ -80,23 +80,37 @@ struct Facts {
 
 struct FixtureState {
     facts: Mutex<Facts>,
+    catalog_config_released: watch::Receiver<bool>,
 }
 
 /// The scenario owns the listener, its runtime and every active response.
 pub struct ListingRestFixture {
     endpoint: String,
     state: Arc<FixtureState>,
+    catalog_config_released: watch::Sender<bool>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<Result<()>>>,
 }
 
 impl ListingRestFixture {
     pub fn start() -> Result<Self> {
+        Self::start_with_config_released(true)
+    }
+
+    /// A preconfigured catalog knows its origin before launch. Hold its initial
+    /// REST handshake until the scenario can own the admission observation.
+    pub fn start_with_held_catalog_config() -> Result<Self> {
+        Self::start_with_config_released(false)
+    }
+
+    fn start_with_config_released(released: bool) -> Result<Self> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let endpoint = format!("http://{}", listener.local_addr()?);
+        let (release, released) = watch::channel(released);
         let state = Arc::new(FixtureState {
             facts: Mutex::new(Facts::default()),
+            catalog_config_released: released,
         });
         let server_state = state.clone();
         let (stop, stopped) = oneshot::channel();
@@ -123,6 +137,7 @@ impl ListingRestFixture {
         Ok(Self {
             endpoint,
             state,
+            catalog_config_released: release,
             stop: Some(stop),
             thread: Some(thread),
         })
@@ -130,6 +145,10 @@ impl ListingRestFixture {
 
     pub fn endpoint(&self) -> &str {
         &self.endpoint
+    }
+
+    pub fn release_catalog_config(&self) {
+        self.catalog_config_released.send_replace(true);
     }
 
     /// Reset only fixture facts between completed phases, never target owners.
@@ -183,6 +202,7 @@ impl ListingRestFixture {
     }
 
     pub fn shutdown(&mut self) -> Result<()> {
+        self.release_catalog_config();
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
@@ -256,6 +276,11 @@ async fn reply(state: Arc<FixtureState>, method: Method, uri: Uri) -> Result<Res
             .into_response());
     }
     if segments.as_slice() == ["v1", "config"] {
+        state
+            .catalog_config_released
+            .clone()
+            .wait_for(|released| *released)
+            .await?;
         return Ok(axum::Json(json!({
             "defaults":{},
             "overrides":{},
@@ -377,27 +402,32 @@ async fn reply(state: Arc<FixtureState>, method: Method, uri: Uri) -> Result<Res
                 .lock()
                 .map_err(|_| anyhow::anyhow!("listing fixture lock poisoned"))?;
             facts.audit.view_loads += 1;
-            if facts.removed_views.contains(&format!("{namespace}/{name}")) {
+            if facts.removed_namespaces.contains(namespace)
+                || facts.removed_views.contains(&format!("{namespace}/{name}"))
+            {
                 return Ok(StatusCode::NOT_FOUND.into_response());
             }
         }
-        let location = format!("s3://cl-fixture/warehouse/{namespace}/{name}");
+        // A cascade reads each object's type before dispatching DROP VIEW.
+        // This is a normal view with no managed-MV properties.
         return Ok(axum::Json(json!({
-            "metadata-location":format!("{location}/metadata/00000.json"),
-            "metadata":{
-                "format-version":1,
-                "view-uuid":format!("00000000-0001-7000-8000-{:012x}", namespace_index * MEMBERS + member_index),
-                "location":location,
-                "current-version-id":1,
-                "versions":[{
-                    "version-id":1,"schema-id":0,"timestamp-ms":1700000000000_u64,
-                    "summary":{"engine-name":"novarocks"},
-                    "representations":[{"type":"sql","dialect":"trino","sql":"SELECT 1 AS id"}],
-                    "default-namespace":[namespace]
+            "metadata-location": format!("s3://cl-fixture/warehouse/{namespace}/{name}/metadata/00000.json"),
+            "metadata": {
+                "view-uuid": format!("00000000-0000-7001-8000-{:012x}", namespace_index * MEMBERS + member_index),
+                "format-version": 1,
+                "location": format!("s3://cl-fixture/warehouse/{namespace}/{name}"),
+                "current-version-id": 1,
+                "versions": [{
+                    "version-id": 1,
+                    "schema-id": 0,
+                    "timestamp-ms": 1700000000000_u64,
+                    "summary": {},
+                    "representations": [{"type": "sql", "sql": "SELECT CAST(1 AS bigint) AS id", "dialect": "trino"}],
+                    "default-namespace": [namespace]
                 }],
-                "version-log":[{"version-id":1,"timestamp-ms":1700000000000_u64}],
-                "schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":false,"type":"int"}]}],
-                "properties":{}
+                "version-log": [{"version-id": 1, "timestamp-ms": 1700000000000_u64}],
+                "schemas": [{"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "id", "required": false, "type": "long"}]}],
+                "properties": {}
             }
         })).into_response());
     }
@@ -631,6 +661,7 @@ mod tests {
         for endpoint in [
             "HEAD /v1/{prefix}/namespaces/{namespace}",
             "HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}",
+            "GET /v1/{prefix}/namespaces/{namespace}/views/{view}",
         ] {
             assert!(endpoints.contains(&json!(endpoint)));
         }
@@ -680,6 +711,28 @@ mod tests {
             .unwrap();
         assert_eq!(page["identifiers"].as_array().unwrap().len(), 128);
         assert_eq!(page["next-page-token"], "128");
+        let namespace = format!("{}/v1/namespaces/cl_ns_0000", fixture.endpoint());
+        let view = format!("{namespace}/views/cl_view_000000");
+        let loaded: Value = client
+            .get(&view)
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(loaded["metadata"]["format-version"], 1);
+        assert_eq!(loaded["metadata"]["properties"], json!({}));
+        assert_eq!(fixture.snapshot().unwrap().view_loads, 1);
+        assert_eq!(
+            client.delete(namespace).send().unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            client.get(view).send().unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(fixture.snapshot().unwrap().view_loads, 2);
     }
     #[test]
     fn controlled_listing_pages_preserve_frozen_boundaries() {

@@ -24,61 +24,61 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_rest_vr_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0} (id INT, name VARCHAR);
+CREATE TABLE ice_rest.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0} (id INT, name VARCHAR);
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0} VALUES ROW(1, 'a'), ROW(2, 'b');
+INSERT INTO ice_rest.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0} VALUES ROW(1, 'a'), ROW(2, 'b');
 
 -- query 4
 -- @skip_result_check=true
-CREATE VIEW iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} AS
-  SELECT id, name FROM iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0} WHERE id = 1;
+CREATE VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} AS
+  SELECT id, name FROM ice_rest.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0} WHERE id = 1;
 
 -- query 5
 -- @skip_result_check=true
 -- Only the SQL changes; the columns stay id, name.
-CREATE OR REPLACE VIEW iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} AS
-  SELECT id, name FROM iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0} WHERE id = 2;
+CREATE OR REPLACE VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} AS
+  SELECT id, name FROM ice_rest.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0} WHERE id = 2;
 
 -- query 6
-SELECT id, name FROM iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} ORDER BY id;
+SELECT id, name FROM ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} ORDER BY id;
 
 -- query 7
 -- @skip_result_check=true
 -- The columns change.
-CREATE OR REPLACE VIEW iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} AS
-  SELECT id FROM iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0};
+CREATE OR REPLACE VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} AS
+  SELECT id FROM ice_rest.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0};
 
 -- query 8
-SELECT * FROM iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} ORDER BY id;
+SELECT * FROM ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} ORDER BY id;
 
 -- query 9
 -- @skip_result_check=true
 -- The identical definition again, twice.
-CREATE OR REPLACE VIEW iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} AS
-  SELECT id FROM iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0};
+CREATE OR REPLACE VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} AS
+  SELECT id FROM ice_rest.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0};
 
 -- query 10
 -- @skip_result_check=true
-CREATE OR REPLACE VIEW iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} AS
-  SELECT id FROM iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0};
+CREATE OR REPLACE VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} AS
+  SELECT id FROM ice_rest.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0};
 
 -- query 11
-SELECT * FROM iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} ORDER BY id;
+SELECT * FROM ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} ORDER BY id;
 
 -- query 12
 -- @skip_result_check=true
-DROP VIEW iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0};
+DROP VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0};
 
 -- query 13
 -- @skip_result_check=true
-DROP TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0};
+DROP TABLE ice_rest.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0};
 
 -- query 14
 -- @skip_result_check=true
-DROP SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_vr_db_${uuid0};
+DROP SCHEMA ice_rest.iceberg_rest_vr_db_${uuid0};

@@ -2367,7 +2367,7 @@ mod opt5_directive_tests {
         let failure = fault.meta.expect_trino_error.as_ref().unwrap();
         assert_eq!(failure.name, "REMOTE_TASK_ERROR");
         assert_eq!(failure.error_type, "INTERNAL_ERROR");
-        assert!(case.steps[0].sql.contains("lnp3d_pkg_${uuid0}.ns_${uuid0}"));
+        assert!(case.steps[0].sql.contains("ice_rest.ns_${uuid0}"));
     }
 
     #[test]

@@ -1,6 +1,9 @@
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
+use novarocks_cluster_harness::preconfigured_catalog::{
+    PreconfiguredCatalog, PreconfiguredCatalogSnapshot,
+};
 use novarocks_cluster_harness::{CrossProcessConfigOverlay, TestClusterOwner};
 use std::fs;
 use std::path::Path;
@@ -172,31 +175,27 @@ impl Scenario for StaticFileDisposableCarrier {
         let warehouse = scenario_root.join("static-file-warehouse");
         fs::create_dir_all(&warehouse)
             .with_context(|| format!("create StaticFile warehouse {}", warehouse.display()))?;
-        let snapshot = scenario_root.join("catalogs.toml");
-        fs::write(
-            &snapshot,
-            format!(
-                "format_version = 3\n\
-                 [[catalogs]]\n\
-                 instance_id = \"lnp8_static\"\n\
-                 provider_id = \"iceberg\"\n\
-                 display_name = \"lnp8_static\"\n\
-                 config_format_version = 3\n\
-                 credential_bindings = []\n\
-                 [catalogs.properties]\n\
-                 type = \"iceberg\"\n\
-                 \"iceberg.catalog.type\" = \"hadoop\"\n\
-                 \"iceberg.catalog.warehouse\" = \"{}\"\n",
-                warehouse.display()
-            ),
-        )
-        .with_context(|| format!("write StaticFile snapshot {}", snapshot.display()))?;
+        let warehouse = warehouse
+            .to_str()
+            .context("StaticFile warehouse path must be UTF-8")?;
+        let catalog = PreconfiguredCatalog::new(
+            "lnp8_static",
+            "iceberg",
+            [
+                ("type".into(), "iceberg".into()),
+                ("iceberg.catalog.type".into(), "hadoop".into()),
+                ("iceberg.catalog.warehouse".into(), warehouse.into()),
+            ]
+            .into(),
+            Vec::new(),
+        )?;
+        let snapshot = PreconfiguredCatalogSnapshot::prepare(
+            &scenario_root.join("catalogs.toml"),
+            &[catalog],
+        )?;
         Ok(ScenarioLaunchConfig {
             config_overlay: CrossProcessConfigOverlay {
-                fe: Some(format!(
-                    "[catalog_source]\nmode = \"static-file\"\nstatic_file_path = \"{}\"\n",
-                    snapshot.display()
-                )),
+                fe: Some(snapshot.fe_overlay()?),
                 be: None,
                 ..Default::default()
             },
@@ -206,6 +205,9 @@ impl Scenario for StaticFileDisposableCarrier {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
+        let frontend_before = context.process_launch_identities().0.clone();
+        let snapshot_path = context.handle().runtime_dir().join("catalogs.toml");
+        let snapshot_contents = fs::read(&snapshot_path).context("read launched FE snapshot")?;
         let mut connection = {
             context.remaining("connect StaticFile client")?;
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?
@@ -247,7 +249,10 @@ impl Scenario for StaticFileDisposableCarrier {
             "StaticFile bootstrap state is incomplete: {}",
             state_before.body
         );
-        context.action("captured the bootstrapped StaticFile catalog snapshot identity");
+        context.action(format!(
+            "FE {} bootstrapped StaticFile catalog snapshot {digest_before}",
+            frontend_before.pid
+        ));
 
         drop(connection);
         let deadline = context.deadline();
@@ -255,11 +260,22 @@ impl Scenario for StaticFileDisposableCarrier {
             .handle()
             .wipe_fe_state_store_and_restart_until(deadline)
             .context("dispose FE SQLite state and restart from StaticFile")?;
+        let frontend_after = context.process_launch_identities().0;
+        ensure!(
+            frontend_after != &frontend_before,
+            "StaticFile restart did not replace the frontend process"
+        );
+        let restarted_pid = frontend_after.pid;
+        ensure!(
+            fs::read(&snapshot_path).context("read restarted FE snapshot")? == snapshot_contents,
+            "StaticFile launch snapshot contents changed after FE restart"
+        );
         let state_after = context
             .handle()
             .frontend_management_get("/v1/frontend/state", Duration::from_secs(2))?;
         ensure!(
-            static_snapshot_digest(&state_after.body)? == digest_before,
+            state_after.body.contains("\"source_mode\":\"static-file\"")
+                && static_snapshot_digest(&state_after.body)? == digest_before,
             "StaticFile snapshot digest changed after FE disposal"
         );
         let mut connection = {
@@ -280,7 +296,9 @@ impl Scenario for StaticFileDisposableCarrier {
             rebuilt == rows,
             "StaticFile rows changed after FE disposal: {rebuilt:?}"
         );
-        context.action("proved an empty FE SQLite store rebuilt the same StaticFile catalog state");
+        context.action(format!(
+            "FE {restarted_pid} rebuilt StaticFile snapshot {digest_before} from empty SQLite and read the original rows"
+        ));
         Ok(())
     }
 }

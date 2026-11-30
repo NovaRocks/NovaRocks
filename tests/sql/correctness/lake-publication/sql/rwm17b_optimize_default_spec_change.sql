@@ -22,12 +22,12 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA lake_publication_${suite_uuid0}.ns_${uuid0};
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test (id BIGINT, value BIGINT)
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.rows_under_test (id BIGINT, value BIGINT)
 WITH (format_version = 3, max_commit_retry = 3,
       extra_properties = MAP(ARRAY['commit.retry.min-wait-ms', 'commit.retry.max-wait-ms'], ARRAY['0', '0']));
-INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test VALUES (1, 10), (2, 20);
-INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test VALUES (3, 30);
+INSERT INTO ice_rest.ns_${uuid0}.rows_under_test VALUES (1, 10), (2, 20);
+INSERT INTO ice_rest.ns_${uuid0}.rows_under_test VALUES (3, 30);
 
 -- query 2
 -- @result_contains=RWM12_TRAFFIC_BASELINE_OK
@@ -39,7 +39,7 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/lake-public
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 -- The base table starts with spec 0 and the single Spark evolution creates spec 1.
 -- @expect_error=Failed to commit the transaction during optimize: CatalogCommitConflicts, context: { expected: 0, found: 1 } => Requirement failed: Default partition spec id does not match
-ALTER TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test EXECUTE optimize;
+ALTER TABLE ice_rest.ns_${uuid0}.rows_under_test EXECUTE optimize;
 
 -- query 4
 -- @result_contains=RWM17B_OPTIMIZE_SPEC_GUARD_OK
@@ -47,10 +47,10 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/lake-public
 
 -- query 5
 -- @skip_result_check=true
-ALTER TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test EXECUTE optimize;
+ALTER TABLE ice_rest.ns_${uuid0}.rows_under_test EXECUTE optimize;
 
 -- query 6
-SELECT id, value FROM lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test ORDER BY id;
+SELECT id, value FROM ice_rest.ns_${uuid0}.rows_under_test ORDER BY id;
 
 -- query 7
 -- @result_contains=RWM17B_OPTIMIZE_SPEC_READBACK_OK
@@ -59,4 +59,4 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/lake-public
 -- query 8
 -- @cleanup=true
 -- @skip_result_check=true
-DROP SCHEMA IF EXISTS lake_publication_${suite_uuid0}.ns_${uuid0} CASCADE;
+DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0} CASCADE;

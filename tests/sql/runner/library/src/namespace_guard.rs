@@ -24,7 +24,7 @@ use novarocks_parser::ast::{
     Expr, LiteralKind, ObjectName, Relation, TrinoCreateCatalog, TrinoStatement,
 };
 use novarocks_parser::parser;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -32,6 +32,7 @@ use std::time::Instant;
 pub(crate) enum Catalog {
     Rest(String),
     Hadoop(String),
+    ReadyDataset,
     Other,
 }
 #[derive(Debug)]
@@ -107,6 +108,19 @@ pub(crate) struct CatalogFacts(
     Arc<Mutex<BTreeMap<String, RestObjectStoreOwner>>>,
 );
 impl CatalogFacts {
+    pub(crate) fn bind_preconfigured(&self, name: &str, fact: Catalog) -> Result<()> {
+        let mut catalogs = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("SQL catalog facts lock poisoned"))?;
+        ensure!(
+            !catalogs.contains_key(name),
+            "fixture catalog {name} was bound more than once"
+        );
+        catalogs.insert(name.to_owned(), fact);
+        Ok(())
+    }
+
     pub fn bind_fixture_storage(&self, binding: &RestStorageBinding) -> Result<()> {
         self.bind_origins(&binding.rest_uris(), binding.owner())
     }
@@ -159,6 +173,9 @@ pub(crate) struct NamespaceGuard {
     facts: CatalogFacts,
     catalog: Option<String>,
     namespace: Option<String>,
+    case_scope: Option<BTreeSet<(String, String)>>,
+    add_files_targets: BTreeSet<(String, String, String)>,
+    local_views: BTreeSet<(String, String, crate::suite_manifest::LocalViewOperation)>,
     deadline: Instant,
 }
 impl NamespaceGuard {
@@ -175,8 +192,81 @@ impl NamespaceGuard {
             facts,
             catalog: conn.catalog.clone(),
             namespace: conn.db.clone(),
+            case_scope: None,
+            add_files_targets: BTreeSet::new(),
+            local_views: BTreeSet::new(),
             deadline,
         }
+    }
+    pub(crate) fn with_case_scope(mut self, owned: BTreeSet<(String, String)>) -> Self {
+        self.case_scope = Some(owned);
+        self
+    }
+    pub(crate) fn has_case_scope(&self) -> bool {
+        self.case_scope.is_some()
+    }
+
+    pub(crate) fn with_add_files_targets(
+        mut self,
+        targets: BTreeSet<(String, String, String)>,
+    ) -> Self {
+        self.add_files_targets = targets;
+        self
+    }
+
+    pub(crate) fn with_local_views(
+        mut self,
+        targets: BTreeSet<(String, String, crate::suite_manifest::LocalViewOperation)>,
+    ) -> Self {
+        self.local_views = targets;
+        self
+    }
+
+    fn owns_local_view(
+        &self,
+        name: &ObjectName,
+        operation: crate::suite_manifest::LocalViewOperation,
+    ) -> Result<bool> {
+        Ok(self
+            .target(name, false)?
+            .is_some_and(|(catalog, schema, view)| {
+                catalog == novarocks_types::naming::DEFAULT_CATALOG
+                    && view
+                        .is_some_and(|view| self.local_views.contains(&(schema, view, operation)))
+            }))
+    }
+
+    fn require_case_scope(&self, catalog: &str, schema: &str) -> Result<()> {
+        if let Some(owned) = &self.case_scope {
+            ensure!(
+                owned.contains(&(catalog.to_owned(), schema.to_owned())),
+                "case does not own catalog schema {catalog}.{schema}"
+            );
+        }
+        Ok(())
+    }
+    pub(crate) fn require_case_cleanup(
+        &self,
+        connection: &ConnectionConfig,
+        schema: &str,
+    ) -> Result<()> {
+        if self.case_scope.is_some() {
+            ensure!(
+                Instant::now() < self.deadline,
+                "original SQL namespace clock expired"
+            );
+            let catalog = self
+                .catalog
+                .as_deref()
+                .context("case cleanup requires an exact bound catalog")?;
+            ensure!(
+                connection.catalog.as_deref() == Some(catalog),
+                "case cleanup connection differs from its bound catalog"
+            );
+            self.require_case_scope(catalog, schema)?;
+            self.require_writable_catalog(catalog, schema)?;
+        }
+        Ok(())
     }
     pub fn for_cleanup(&self, deadline: Instant) -> Self {
         let mut guard = self.clone();
@@ -253,13 +343,23 @@ impl NamespaceGuard {
     }
     fn ensure_write(&self, name: &ObjectName, database: bool) -> Result<()> {
         let Some((catalog, namespace, _)) = self.target(name, database)? else {
+            ensure!(
+                self.case_scope.is_none(),
+                "case write requires an exact bound catalog and schema"
+            );
             return Ok(());
         };
-        match self.catalog_fact(&catalog)? {
+        self.require_case_scope(&catalog, &namespace)?;
+        self.require_writable_catalog(&catalog, &namespace)
+    }
+
+    fn require_writable_catalog(&self, catalog: &str, namespace: &str) -> Result<()> {
+        match self.catalog_fact(catalog)? {
+            Some(Catalog::ReadyDataset) => anyhow::bail!("prepared Hadoop warehouse is read-only"),
             Some(Catalog::Rest(base)) => {
                 if !self.facts.private_rest(&base)? {
                     ensure!(
-                        self.owned(&namespace),
+                        self.owned(namespace),
                         "shared REST write requires an exact namespace of the admitted run"
                     );
                 }
@@ -294,6 +394,7 @@ impl NamespaceGuard {
     }
 
     fn prepare_statement(&self, parsed: &TrinoStatement) -> Result<PreparedTrinoNamespace> {
+        use crate::suite_manifest::LocalViewOperation;
         use TrinoStatement::*;
         let (name, database) = match parsed {
             CreateCatalog(value) => {
@@ -315,12 +416,30 @@ impl NamespaceGuard {
             }
             CreateSchema(value) => (&value.schema_name, true),
             DropSchema(value) => (&value.schema_name, true),
-            RenameSchema(value) => (&value.source, true),
+            RenameSchema(value) => {
+                if let Some((catalog, _, _)) = self.target(&value.source, true)? {
+                    self.require_case_scope(&catalog, &value.target.value)?;
+                    self.require_writable_catalog(&catalog, &value.target.value)?;
+                }
+                (&value.source, true)
+            }
             CreateTable(value) => return self.prepare_verify(&value.name, "tables"),
             CreateTableAsSelect(value) => return self.prepare_verify(&value.name, "tables"),
+            CreateView(value) if self.owns_local_view(&value.name, LocalViewOperation::View)? => {
+                return Ok(PreparedTrinoNamespace::None);
+            }
             CreateView(value) => return self.prepare_verify(&value.name, "views"),
+            CreateMaterializedView(value)
+                if self
+                    .owns_local_view(&value.name, LocalViewOperation::CreateMaterializedView)? =>
+            {
+                return Ok(PreparedTrinoNamespace::None);
+            }
             CreateMaterializedView(value) => return self.prepare_verify(&value.name, "tables"),
             DropTable(value) => (&value.table_name, false),
+            DropView(value) if self.owns_local_view(&value.name, LocalViewOperation::View)? => {
+                return Ok(PreparedTrinoNamespace::None);
+            }
             DropView(value) => (&value.name, false),
             DropMaterializedView(value) => (&value.name, false),
             RefreshView(value) => (&value.name, false),
@@ -340,7 +459,20 @@ impl NamespaceGuard {
                 };
                 (&table.name, false)
             }
-            TableExecute(value) => (&value.table.name, false),
+            TableExecute(value) => {
+                if !value.procedure_name.quoted
+                    && value.procedure_name.value.eq_ignore_ascii_case("add_files")
+                    && let Some((catalog, schema, Some(table))) =
+                        self.target(&value.table.name, false)?
+                    && self
+                        .add_files_targets
+                        .contains(&(catalog.clone(), schema.clone(), table))
+                {
+                    self.require_writable_catalog(&catalog, &schema)?;
+                    return Ok(PreparedTrinoNamespace::None);
+                }
+                (&value.table.name, false)
+            }
             RenameTable(value) => {
                 self.ensure_write(&value.target, false)?;
                 (&value.source, false)
@@ -468,6 +600,7 @@ impl NamespaceGuard {
         let catalog = catalog
             .or(self.catalog.as_deref())
             .context("orphan fixture has no bound catalog")?;
+        self.require_case_scope(catalog, namespace)?;
         let Some(Catalog::Rest(base)) = self.catalog_fact(catalog)? else {
             anyhow::bail!("orphan fixture catalog {catalog} is not a bound REST catalog");
         };
@@ -507,6 +640,7 @@ impl NamespaceGuard {
             "Iceberg view fixture must address a namespace declared by the original case"
         );
         let catalog = self.view_fixture_catalog(target)?;
+        self.require_case_scope(catalog, namespace)?;
         let Some(Catalog::Rest(base)) = self.catalog_fact(catalog)? else {
             anyhow::bail!("Iceberg view fixture catalog {catalog} is not a bound REST catalog");
         };
@@ -745,6 +879,38 @@ mod tests {
         });
         (base, thread)
     }
+    #[test]
+    fn declared_local_view_does_not_grant_other_objects_or_schema_cleanup() {
+        use crate::suite_manifest::LocalViewOperation;
+        let guard = guard()
+            .with_case_scope(BTreeSet::from([("ice_hadoop".into(), "case_a".into())]))
+            .with_local_views(BTreeSet::from([
+                ("case_a".into(), "view_a".into(), LocalViewOperation::View),
+                (
+                    "case_a".into(),
+                    "mv_a".into(),
+                    LocalViewOperation::CreateMaterializedView,
+                ),
+            ]));
+        for sql in [
+            "CREATE OR REPLACE VIEW default_catalog.case_a.view_a AS SELECT 1",
+            "DROP VIEW default_catalog.case_a.view_a",
+            "CREATE MATERIALIZED VIEW default_catalog.case_a.mv_a AS SELECT 1",
+        ] {
+            assert!(guard.prepare_trino(sql, false).is_ok(), "{sql}");
+        }
+        for sql in [
+            "DROP VIEW default_catalog.case_a.view_b",
+            "DROP VIEW default_catalog.case_b.view_a",
+            "DROP TABLE default_catalog.case_a.view_a",
+            "DROP SCHEMA default_catalog.case_a CASCADE",
+            "CREATE MATERIALIZED VIEW default_catalog.case_a.view_a AS SELECT 1",
+            "DROP MATERIALIZED VIEW default_catalog.case_a.mv_a",
+        ] {
+            assert!(guard.prepare_trino(sql, false).is_err(), "{sql}");
+        }
+    }
+
     #[test]
     fn exact_private_rest_owner_preserves_ordinary_names_and_does_not_relocate_tables() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

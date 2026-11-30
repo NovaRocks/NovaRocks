@@ -38,6 +38,7 @@ mod iceberg_view_fixture;
 mod mv_rest_document_graph;
 mod namespace_guard;
 mod parser;
+mod preconfigured_catalogs;
 mod publication_catalog;
 mod publication_service;
 mod query_stats_contract;
@@ -63,9 +64,9 @@ mod engine_error_codes;
 
 use crate::cluster::{ClusterMode, TestClusterOwner, launch_server, validate_cluster_args};
 use crate::config::{
-    FixtureEndpoints, build_suite_configs, env_optional, list_sql_files, load_runner_config,
-    placeholder_variables, project_fixture_value, resolve_config_path, resolve_path,
-    resolve_repo_root, resolve_target_port, suite_default_query_timeout,
+    FixtureEndpoints, build_suite_configs, env_optional, load_runner_config, placeholder_variables,
+    project_fixture_value, resolve_config_path, resolve_path, resolve_repo_root,
+    resolve_target_port, suite_default_query_timeout,
 };
 use crate::failure_artifacts::{FailureArtifactContext, FailureArtifactRecorder};
 use crate::parser::load_suite_hook;
@@ -77,13 +78,13 @@ use crate::results::{
 };
 use crate::runner::{
     error_message_matches, extract_engine_error_code, extract_sql_error_code,
-    extract_sql_error_location, parse_selector_list, summarize_connection,
+    extract_sql_error_location, summarize_connection,
 };
 use crate::session::TrinoCaseSession;
 use crate::sql_error_codes::{
     SqlErrorDescriptor, SqlErrorPhase, is_sql_error_identity, lookup_sql_error_descriptor,
 };
-use crate::suite_manifest::select_suite_names;
+use crate::suite_manifest::{SuiteManifest, select_suite_names};
 use crate::types::*;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{ArgAction, Parser, ValueEnum};
@@ -512,6 +513,18 @@ pub(crate) struct Cli {
     #[arg(long)]
     results_file: Option<String>,
 
+    /// Freeze the external invocation and write its FE launch settings into this directory.
+    #[arg(long, requires = "external_fe_config", conflicts_with_all = ["external_fixture_proof", "dry_run"])]
+    prepare_fixture_catalogs: Option<PathBuf>,
+
+    /// Launcher-owned base FE config for --prepare-fixture-catalogs.
+    #[arg(long, requires = "prepare_fixture_catalogs")]
+    external_fe_config: Option<PathBuf>,
+
+    /// Launcher receipt binding this invocation to its live FE coordinator.
+    #[arg(long, conflicts_with = "dry_run")]
+    external_fixture_proof: Option<PathBuf>,
+
     #[arg(long)]
     config: Option<String>,
 
@@ -668,6 +681,7 @@ struct SuiteRunContext {
     fixture_storage: Option<novarocks_cluster_harness::fixture_run::RunStorageScope>,
     fixture_writers_settled: Arc<AtomicBool>,
     namespace_catalogs: namespace_guard::CatalogFacts,
+    fixture_manifest: SuiteManifest,
     suite_name: String,
     controls: Option<Arc<control_plan::SqlControlExecution>>,
     mode: Mode,
@@ -1891,6 +1905,12 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
         log,
     } = request;
     let publication_execution = publication_execution_mode(ctx.mode, ctx.convert_legacy);
+    let step_guard = || {
+        target_session
+            .namespace_guard()
+            .map(|guard| guard.for_cleanup(step_deadline))
+            .unwrap_or_else(|| ctx.namespace_guard(case_target_conn, step.meta.cleanup))
+    };
     if shell::is_shell_step(&step.sql) {
         ctx.execute_shell(&step.sql, Some(step_deadline), step.meta.cleanup)
     } else if publication_execution && let Some(hold) = publication_service_hold.as_mut() {
@@ -1900,7 +1920,7 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
         };
         let request = InflightPublicationServiceShell {
             writer_exit: Arc::clone(&ctx.fixture_writers_settled),
-            namespace_guard: ctx.namespace_guard(case_target_conn, step.meta.cleanup),
+            namespace_guard: step_guard(),
             run_context: ctx
                 .fixture_budget
                 .to_json()
@@ -1943,7 +1963,7 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
         execute_target_query_with_inflight_publication_concurrent_shell(
             InflightPublicationConcurrentShell {
                 writer_exit: Arc::clone(&ctx.fixture_writers_settled),
-                namespace_guard: ctx.namespace_guard(case_target_conn, step.meta.cleanup),
+                namespace_guard: step_guard(),
                 run_context: ctx
                     .fixture_budget
                     .to_json()
@@ -1975,7 +1995,7 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
         let mut original_query = None;
         let outcome = execute_target_query_with_inflight_publication_frontend_kill(
             InflightPublicationFrontendKill {
-                namespace_guard: ctx.namespace_guard(case_target_conn, step.meta.cleanup),
+                namespace_guard: step_guard(),
                 meta: &step.meta,
                 cluster_owner: &ctx.cluster_owner,
                 session_config: case_target_conn.clone(),
@@ -3467,10 +3487,79 @@ fn run_case_observed(
         vec![]
     };
     let primary_case_db: Option<&str> = case_dbs.first().map(|s| s.as_str());
+    let case_catalogs = ctx
+        .fixture_manifest
+        .catalogs_for_case(&case.case_id)
+        .map(|purpose| purpose.name().to_owned())
+        .collect::<std::collections::BTreeSet<_>>();
+    let case_catalog = ctx
+        .target_conn_base
+        .catalog
+        .as_ref()
+        .filter(|catalog| case_catalogs.is_empty() || case_catalogs.contains(*catalog))
+        .cloned()
+        .or_else(|| (case_catalogs.len() == 1).then(|| case_catalogs.first().unwrap().clone()));
     let target_case_db_admin_conn = ConnectionConfig {
+        catalog: case_catalog.clone(),
         db: None,
         ..ctx.target_conn_base.clone()
     };
+    let owned_case_schemas = fixture_context::case_owned_schemas(
+        case,
+        &case_catalogs,
+        case_catalog.as_deref(),
+        &case_dbs,
+    );
+    let add_files_targets = ctx
+        .fixture_manifest
+        .fixture_case_add_files_targets
+        .get(&case.case_id)
+        .into_iter()
+        .flatten()
+        .filter_map(|target| {
+            let schema = primary_case_db?;
+            let table = config::substitute_placeholders(
+                &target.table,
+                &case.expected_variables,
+                "fixture ADD FILES comparison table",
+            )
+            .ok()?;
+            Some((target.catalog.name().to_owned(), schema.to_owned(), table))
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    let local_views = ctx
+        .fixture_manifest
+        .fixture_case_local_views
+        .get(&case.case_id)
+        .into_iter()
+        .flatten()
+        .filter_map(|target| {
+            let schema = config::substitute_placeholders(
+                &target.schema,
+                &case.expected_variables,
+                "fixture local view schema",
+            )
+            .ok()?;
+            let view = config::substitute_placeholders(
+                &target.view,
+                &case.expected_variables,
+                "fixture local view name",
+            )
+            .ok()?;
+            Some((schema, view, target.operation))
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    let case_guard = |connection: &ConnectionConfig, cleanup| {
+        let guard = ctx.namespace_guard(connection, cleanup);
+        if case_catalogs.is_empty() {
+            return guard;
+        }
+        guard
+            .with_case_scope(owned_case_schemas.clone())
+            .with_add_files_targets(add_files_targets.clone())
+            .with_local_views(local_views.clone())
+    };
+    let cleanup_guard = case_guard(&target_case_db_admin_conn, true);
 
     // Helper closure: drop all case databases (best-effort).
     let drop_all_case_dbs = |ctx: &SuiteRunContext, dbs: &[String], log: &mut String| {
@@ -3482,6 +3571,7 @@ fn run_case_observed(
                     db,
                     role,
                     Some(ctx.cleanup_deadline()),
+                    Some(cleanup_guard.clone()),
                 ) {
                     let _ = writeln!(
                         log,
@@ -3499,7 +3589,7 @@ fn run_case_observed(
             db_name,
             "target",
             Some(ctx.work_deadline()),
-            Some(ctx.namespace_guard(&target_case_db_admin_conn, false)),
+            Some(case_guard(&target_case_db_admin_conn, false)),
         ) {
             preserve_case_failure_snapshot(ctx, &case.case_id, None, &mut log);
             drop_all_case_dbs(ctx, &case_dbs, &mut log);
@@ -3523,6 +3613,7 @@ fn run_case_observed(
 
     // --- Trino session ---
     let case_target_conn = ConnectionConfig {
+        catalog: case_catalog,
         db: primary_case_db
             .map(|db| Some(db.to_string()))
             .unwrap_or_else(|| ctx.target_conn_base.db.clone()),
@@ -3557,7 +3648,7 @@ fn run_case_observed(
     };
 
     target_session.set_conversion_mode(ctx.convert_legacy);
-    target_session.set_namespace_guard(ctx.namespace_guard(&case_target_conn, false));
+    target_session.set_namespace_guard(case_guard(&case_target_conn, false));
 
     if let Err(error) = execute_target_session_sql_with(
         &mut target_session,
@@ -3828,7 +3919,7 @@ fn run_case_observed(
         let orphan_fixture = match step.meta.iceberg_orphan_fixture.as_deref() {
             Some(table) => match iceberg_orphan_fixture::install(
                 table,
-                &ctx.namespace_guard(&case_target_conn, step.meta.cleanup),
+                &case_guard(&case_target_conn, step.meta.cleanup),
                 step_deadline,
             ) {
                 Ok(fixture) => {
@@ -5408,6 +5499,7 @@ fn run_case_observed(
             db_name,
             "target",
             Some(ctx.cleanup_deadline()),
+            Some(cleanup_guard.clone()),
         ) {
             case_failed = true;
             evidence.record_case_cleanup_failure(
@@ -5508,6 +5600,18 @@ fn run_suite(ps: &PreparedSuite, abort: &AtomicBool, stdout_lock: &Mutex<()>) ->
             .cleanup_hook
             .as_ref()
             .is_some_and(|cleanup| cleanup.path == hook.path);
+        let mut namespace_guard = ps.ctx.namespace_guard(conn, cleanup);
+        if ps.ctx.fixture_manifest.has_preconfigured_catalogs() {
+            let owned = ps
+                .ctx
+                .target_conn_base
+                .catalog
+                .iter()
+                .zip(&ps.ctx.target_conn_base.db)
+                .map(|(catalog, schema)| (catalog.clone(), schema.clone()))
+                .collect();
+            namespace_guard = namespace_guard.with_case_scope(owned);
+        }
         session::run_trino_sql_scoped_until(
             conn,
             timeout,
@@ -5517,7 +5621,7 @@ fn run_suite(ps: &PreparedSuite, abort: &AtomicBool, stdout_lock: &Mutex<()>) ->
             } else {
                 ps.ctx.work_deadline()
             }),
-            Some(ps.ctx.namespace_guard(conn, cleanup)),
+            Some(namespace_guard),
         )
         .with_context(|| format!("{label} suite hook failed: {}", hook.path.display()))
         .map(|_| ())
@@ -6606,47 +6710,128 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         println!("❌ ERROR: {error}");
         return Ok(1);
     }
-    if let Err(error) =
-        validate_selected_suite_cluster(&suite_names, selected_cluster_mode, selected_cluster_size)
+    let multi_suite = suite_names.len() > 1;
+    if multi_suite && (cli.sql_dir.is_some() || cli.result_dir.is_some() || cli.sql_glob.is_some())
     {
-        println!("❌ ERROR: {error}");
+        println!(
+            "❌ ERROR: --sql-dir, --result-dir, --sql-glob cannot be used with multiple suites"
+        );
         return Ok(1);
     }
-    if let Err(error) = validate_lake_publication_preflight(
-        &suite_names,
-        selected_cluster_mode,
-        selected_cluster_size,
-        cli.jobs,
-    ) {
-        println!("❌ ERROR: {error}");
+    if cli.float_epsilon.is_some_and(|epsilon| epsilon <= 0.0) {
+        println!("❌ ERROR: --float-epsilon must be > 0");
         return Ok(1);
     }
-    if let Err(error) = validate_lnp_3c_runtime_cut_preflight(
-        &suite_names,
-        selected_cluster_mode,
-        selected_cluster_size,
-        cli.jobs,
-    ) {
+    let naming_sources =
+        fixture_context::selected_sources(&cli, &base_dir, &suite_names, &suite_configs)?;
+    let meta_re = Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$")?;
+    let marker_re = Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$")?;
+    let mut selected_sources = fixture_context::filter_selected_sources(
+        &cli,
+        &naming_sources,
+        &suite_configs,
+        &meta_re,
+        &marker_re,
+    )?;
+    let all_available_case_ids = &selected_sources.available_case_ids;
+    let selected_suites = suite_names
+        .iter()
+        .filter(|name| !selected_sources.files[*name].is_empty())
+        .cloned()
+        .collect::<Vec<_>>();
+    let validate_selected_topology = (|| -> Result<()> {
+        validate_selected_suite_cluster(
+            &selected_suites,
+            selected_cluster_mode,
+            selected_cluster_size,
+        )?;
+        validate_lake_publication_preflight(
+            &selected_suites,
+            selected_cluster_mode,
+            selected_cluster_size,
+            cli.jobs,
+        )?;
+        validate_lnp_3c_runtime_cut_preflight(
+            &selected_suites,
+            selected_cluster_mode,
+            selected_cluster_size,
+            cli.jobs,
+        )?;
+        validate_lnp_3d_mv_accelerator_preflight(
+            &selected_suites,
+            selected_cluster_mode,
+            selected_cluster_size,
+            cli.jobs,
+        )
+    })();
+    if let Err(error) = validate_selected_topology {
         println!("❌ ERROR: {error}");
+        if cli.prepare_fixture_catalogs.is_some() && selected_cluster_mode == ClusterMode::AllInOne
+        {
+            return Ok(75);
+        }
         return Ok(1);
     }
-    if let Err(error) = validate_lnp_3d_mv_accelerator_preflight(
-        &suite_names,
-        selected_cluster_mode,
-        selected_cluster_size,
-        cli.jobs,
-    ) {
-        println!("❌ ERROR: {error}");
-        return Ok(1);
+    let selected_catalogs = |selected_suites: &[String]| {
+        selected_suites
+            .iter()
+            .flat_map(|name| {
+                let manifest = &suite_configs[name].manifest;
+                selected_sources.files[name]
+                    .iter()
+                    .filter_map(|file| file.file_stem().and_then(|stem| stem.to_str()))
+                    .flat_map(|case| manifest.catalogs_for_case(case))
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    FixtureEndpoints::preflight_cloud(&runner_config, &selected_suites)?;
+    FixtureEndpoints::reject_unsupported_sources(&runner_config, &selected_sources.files)?;
+    let external_proof = cli
+        .external_fixture_proof
+        .as_deref()
+        .map(preconfigured_catalogs::ExternalFixtureProof::load)
+        .transpose()?;
+    let prepare_external = cli.prepare_fixture_catalogs.as_deref();
+    if prepare_external.is_some() || external_proof.is_some() {
+        ensure!(
+            selected_cluster_mode == ClusterMode::AllInOne,
+            "external fixture binding requires --cluster-mode all-in-one"
+        );
+        for suite in &selected_suites {
+            if uses_private_rest(&runner_config, suite)?
+                || publication_catalog_fixture_suite(suite)
+                || suite_configs[suite].manifest.case_input.is_some()
+            {
+                if prepare_external.is_some() {
+                    return Ok(75);
+                }
+                bail!("selected suite {suite} requires a runner-owned fixture and native launch");
+            }
+        }
     }
-    FixtureEndpoints::preflight_cloud(&runner_config, &suite_names)?;
+    ensure!(
+        cli.dry_run
+            || selected_cluster_mode != ClusterMode::AllInOne
+            || selected_suites.is_empty()
+            || prepare_external.is_some()
+            || external_proof.is_some(),
+        "preconfigured catalogs require a live external launch proof in all-in-one mode"
+    );
+    let external_selection = if prepare_external.is_some() || external_proof.is_some() {
+        Some(fixture_context::external_selection_digest(
+            &selected_sources,
+            &naming_sources,
+            &suite_configs,
+        )?)
+    } else {
+        None
+    };
     let owns_fixture_run =
         std::env::var_os(novarocks_cluster_harness::fixture_run::RUN_CONTEXT_ENV).is_none();
     let original_fixture_env = runner_config
         .values
         .get("fixture_env_file")
         .map(PathBuf::from);
-    let server_writers_exited = AtomicBool::new(false);
     let fixture_writers_settled = Arc::new(AtomicBool::new(true));
     let fixture_budget =
         fixture_context::admit(&runner_config, &base_dir, cli.fixture_budget_secs)?;
@@ -6667,15 +6852,16 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         }
         _ => None,
     };
-    let naming_sources =
-        fixture_context::selected_sources(&cli, &base_dir, &suite_names, &suite_configs)?;
-    FixtureEndpoints::reject_unsupported_sources(&runner_config, &naming_sources)?;
     let mut case_input_units = std::collections::BTreeSet::new();
     for (name, suite) in &suite_configs {
         if suite.manifest.case_input.is_some() && suite_names.contains(name) {
             ensure!(
-                name == hms_case_input::SUITE,
-                "HMS input recipe declared outside its suite"
+                name == hms_case_input::SUITE
+                    && suite
+                        .manifest
+                        .catalogs_for_case(hms_case_input::CASE)
+                        .any(|purpose| purpose == preconfigured_catalogs::CatalogPurpose::Hms),
+                "HMS input recipe requires its preconfigured catalog and original suite"
             );
             let files = &naming_sources[name];
             ensure!(
@@ -6686,31 +6872,57 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             case_input_units.insert((name.clone(), hms_case_input::CASE.to_string()));
         }
     }
-    let mut fixture_names = fixture_context::RunNames::prepare_with_case_inputs(
+    let fixture_names = fixture_context::RunNames::prepare_with_case_inputs(
         &fixture_budget,
         &naming_sources,
         &case_input_units,
     )?;
-    fixture_names.seal_catalogs(&runner_config, &naming_sources, &suite_configs)?;
     runner_config.fixture_names = Some(Arc::new(fixture_names));
-    fixture_context::startup_sweep(&runner_config, &base_dir, &fixture_budget)?;
+    if prepare_external.is_none() && external_proof.is_none() {
+        fixture_context::startup_sweep(&runner_config, &base_dir, &fixture_budget)?;
+    }
     // Before the proxy: it forwards to whatever REST Catalog this run uses, and
     // an isolated one has to exist first.
     let results_writer =
         results_record::ResultsWriter::create(&base_dir, cli.results_file.as_deref())?;
-    let fixture_root = isolated_rest_catalog_selection(&runner_config, &suite_names)?
+    let batches = fixture_launch_batches(&runner_config, &suite_names, &selected_suites)?;
+    let multiple_launches = batches.len() > 1;
+    let fixture_root = batches
+        .iter()
+        .any(|batch| batch.private_rest)
         .then(|| base_dir.join("tests/sql/.runtime/isolated-rest"));
-    let resources_before = match &fixture_root {
-        Some(root) => novarocks_cluster_harness::resource_registration::list(root)?,
-        None => Default::default(),
-    };
     let effective_config = results_writer.capture_configuration(&cli, &base_dir, &runner_config)?;
-    let run_record = results_record::run_record(
+    let mut run_record = results_record::run_record(
         &cli,
         &base_dir,
         Some(&effective_config),
         &suite_names,
         fixture_root.as_deref(),
+    )?;
+    run_record["fixture_run"] = serde_json::to_value(fixture_budget.context())?;
+    run_record["selection"]["cases"] = serde_json::to_value(
+        selected_sources
+            .files
+            .iter()
+            .map(|(suite, files)| {
+                let cases = files
+                    .iter()
+                    .filter_map(|file| file.file_stem().and_then(|stem| stem.to_str()))
+                    .chain(
+                        selected_sources.load_failures[suite]
+                            .iter()
+                            .map(|failure| failure.case_id.as_str()),
+                    )
+                    .collect::<std::collections::BTreeSet<_>>();
+                (suite, cases)
+            })
+            .collect::<BTreeMap<_, _>>(),
+    )?;
+    run_record["selection"]["launch_batches"] = serde_json::to_value(
+        batches
+            .iter()
+            .map(|batch| &batch.suites)
+            .collect::<Vec<_>>(),
     )?;
     for key in ["runner", "server", "config"] {
         if let Some(path) = run_record[key]["path"].as_str() {
@@ -6724,1121 +6936,1243 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         }
     }
     results_writer.write(run_record.clone())?;
-    let (mut isolated_rest_catalog, publication_control_uri) = results_record::fixture_start(
-        &results_writer,
-        fixture_root.as_deref(),
-        &resources_before,
-        || start_isolated_rest_catalog(&runner_config, &suite_names, &fixture_budget),
-    )?;
-    let selection_written = AtomicBool::new(false);
-    let server_recorded = AtomicBool::new(false);
-    let totals = Mutex::new((0usize, 0usize, 0usize));
-    let mut suite_facts = BTreeMap::new();
-    let namespace_catalogs = namespace_guard::CatalogFacts::default();
-    let mut publication_catalog_fixture: Option<publication_catalog::PublicationCatalogFixture> =
-        None;
-    let mut hms_case_inputs = Vec::new();
-    let hms_consumers_may_exist = AtomicBool::new(false);
-    let fixture_primary_unwind = hms_case_input::capture_unwind(|| -> Result<i32> {
-        if let Some(fixture) = isolated_rest_catalog.as_ref() {
-            namespace_catalogs.bind_fixture_storage(&fixture.rest_storage_binding())?;
-        }
-        let fixture_endpoints = if let Some(fixture) = isolated_rest_catalog.as_ref() {
-            FixtureEndpoints::from_isolated(
-                fixture.endpoints(),
-                &fixture.static_s3_identity(),
-                fixture.runtime_env_file()?,
-            )?
-        } else {
-            FixtureEndpoints::from_runner_config(&runner_config)?
-        };
-        let mut subprocess_environment = fixture_endpoints.project(&mut runner_config);
-        if let Some(storage) = &fixture_storage {
-            subprocess_environment.insert(
-                novarocks_cluster_harness::fixture_run::RUN_STORAGE_ENV.into(),
-                storage.to_json()?,
-            );
-            if isolated_rest_catalog.is_none() {
-                runner_config.values.insert(
-                    "__shared_rest_run_root".into(),
-                    fixture_budget.identity().scope_root.clone(),
-                );
+    let mut run_totals = (0, 0, 0);
+    let mut suite_exit = 0;
+    let mut all_writers_exited = true;
+    let mut batch_cleanup_ok = true;
+    let mut server_cleanup_observed = false;
+    let fixture_primary = (|| -> Result<i32> {
+        for (index, batch) in batches.into_iter().enumerate() {
+            if cli.fail_fast && suite_exit != 0 {
+                break;
             }
-        }
-        // SAFETY: no runner-owned server, proxy or case worker exists yet.
-        // Publish the physical fixture projection once before starting those threads.
-        unsafe {
-            if fixture_endpoints.is_node_local() {
-                for key in [
-                    "AWS_S3_ACCESS_KEY_ID",
-                    "AWS_S3_SECRET_ACCESS_KEY",
-                    "AWS_ACCESS_KEY_ID",
-                    "AWS_SECRET_ACCESS_KEY",
-                    "AWS_SESSION_TOKEN",
-                    "MINIO_ROOT_USER",
-                    "MINIO_ROOT_PASSWORD",
-                ] {
-                    std::env::remove_var(key);
-                }
-            }
-            for (key, value) in &subprocess_environment {
-                std::env::set_var(key, value);
-            }
-        }
-        let mut dataset_bindings = BTreeMap::new();
-        for suite_name in &suite_names {
-            if let Some(requirement) = &suite_configs[suite_name].manifest.prepared_dataset {
-                let binding = dataset_fixture::bind_prepared_dataset_with_budget(
-                    requirement,
-                    &runner_config,
-                    &base_dir,
-                    &fixture_budget,
-                )?;
-                failure_artifacts.record_provenance(
-                    format!("dataset/{suite_name}"),
-                    serde_json::to_value(&binding)?,
-                );
-                dataset_bindings.insert(suite_name.clone(), binding);
-            }
-        }
-        let publication_service_control = if let Some(control_uri) = publication_control_uri {
-            let fixture = isolated_rest_catalog
-                .as_ref()
-                .context("MV V11 requires a private REST Catalog")?;
-            let identity = fixture.runtime_identity()?;
-            let image = identity
-                .images
-                .get("rest")
-                .context("publication hook image identity is absent")?;
-            println!(
-                "  V11 post-requirements REST hook image={} id={}",
-                image.image_reference, image.image_id
-            );
-            Some(publication_service::Control::new(control_uri)?)
-        } else {
-            None
-        };
-        let publication_downstream = runner_config.values.get("iceberg_rest_uri").cloned();
-        publication_catalog_fixture =
-            start_publication_catalog_fixture(&mut runner_config, &suite_names)?;
-        if isolated_rest_catalog.is_some()
-            && let Some(proxy) = publication_catalog_fixture.as_ref()
-        {
-            namespace_catalogs.bind_owned_proxy_alias(
-                proxy.uri(),
-                publication_downstream
-                    .as_deref()
-                    .context("owned REST proxy omitted its physical downstream")?,
-            )?;
-        }
-        let publication_catalog_control = publication_catalog_fixture
-            .as_ref()
-            .map(publication_catalog::PublicationCatalogFixture::control)
-            .transpose()?;
-
-        // Validate: per-suite path overrides conflict with multi-suite
-        let multi_suite = suite_names.len() > 1;
-        if multi_suite
-            && (cli.sql_dir.is_some() || cli.result_dir.is_some() || cli.sql_glob.is_some())
-        {
-            println!(
-                "❌ ERROR: --sql-dir, --result-dir, --sql-glob cannot be used with multiple suites"
-            );
-            return Ok(1);
-        }
-
-        if let Some(eps) = cli.float_epsilon
-            && eps <= 0.0
-        {
-            println!("❌ ERROR: --float-epsilon must be > 0");
-            return Ok(1);
-        }
-
-        let verify_enabled_override = verify_override(&cli);
-        let actual_artifact_dir = resolve_path(cli.write_actual_dir.as_deref(), &base_dir);
-        let meta_re = Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$")?;
-        let marker_re = Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$")?;
-
-        // Configure thread pool
-        let jobs = if cli.jobs == 0 {
-            std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(4)
-        } else {
-            cli.jobs
-        };
-
-        let mut prepared_inputs: Vec<PreparedSqlInputs> = Vec::new();
-        let mut all_available_case_ids = HashSet::new();
-        for suite_name in &suite_names {
-            let suite = suite_configs
-                .get(suite_name)
-                .expect("suite already validated");
-
-            let sql_dir = if !multi_suite {
-                resolve_path(cli.sql_dir.as_deref(), &base_dir)
-                    .unwrap_or_else(|| suite.sql_dir.clone())
-            } else {
-                suite.sql_dir.clone()
-            };
-            let result_dir = if !multi_suite {
-                resolve_path(cli.result_dir.as_deref(), &base_dir)
-                    .or_else(|| suite.result_dir.clone())
-            } else {
-                suite.result_dir.clone()
-            };
-            let sql_glob = if !multi_suite {
-                cli.sql_glob
-                    .clone()
-                    .unwrap_or_else(|| suite.sql_glob.clone())
-            } else {
-                suite.sql_glob.clone()
-            };
-
-            let mut snapshot_config = suite.clone();
-            snapshot_config.sql_dir = sql_dir.clone();
-            snapshot_config.result_dir = result_dir.clone();
-            snapshot_config.sql_glob = sql_glob.clone();
-            let parse_start = results_record::suite_inputs(&snapshot_config)?;
-            let mut placeholder_vars = placeholder_variables(&runner_config, &suite.name)?;
-            if let Some(binding) = dataset_bindings.get(suite_name) {
-                placeholder_vars.insert(
-                    "dataset_iceberg_catalog_warehouse".to_string(),
-                    binding.exact_warehouse.clone(),
-                );
-                println!(
-                    "dataset_binding suite={} ready={} publication={} warehouse={}",
-                    suite_name,
-                    binding.ready_uri,
-                    binding.publication_identity,
-                    binding.exact_warehouse
-                );
-            }
-            let suite_init_hook =
-                load_suite_hook(suite.init_sql.as_deref(), &meta_re, &placeholder_vars)
-                    .with_context(|| {
-                        format!("failed to load suite init hook for {}", suite.name)
-                    })?;
-            let suite_cleanup_hook =
-                load_suite_hook(suite.cleanup_sql.as_deref(), &meta_re, &placeholder_vars)
-                    .with_context(|| {
-                        format!("failed to load suite cleanup hook for {}", suite.name)
-                    })?;
-
-            let catalog = suite_init_hook
-                .as_ref()
-                .and_then(|hook| hook.catalog.clone())
-                .unwrap_or_else(|| suite.default_catalog.clone());
-            let suite_catalog_override = Some(
-                runner_config
-                    .fixture_names
-                    .as_ref()
-                    .and_then(|names| names.catalogs.lookup(&catalog))
-                    .unwrap_or(&catalog)
-                    .to_string(),
-            );
-            let suite_db_override = suite_init_hook.as_ref().and_then(|hook| hook.db.clone());
-
-            let target_db_default = suite_db_override
-                .clone()
-                .unwrap_or_else(|| suite.default_db.clone());
-
-            let verify_enabled = verify_enabled_override.unwrap_or(suite.verify_default);
-            let query_timeout = cli.query_timeout.unwrap_or_else(|| {
-                env_optional("NOVAROCKS_SQL_TEST_TIMEOUT")
-                    .and_then(|raw| raw.parse().ok())
-                    .unwrap_or_else(|| suite_default_query_timeout(&suite.name))
-            });
-
-            // Load and filter cases
-            if !sql_dir.exists() {
-                println!(
-                    "❌ ERROR: SQL directory not found for suite {}: {}",
-                    suite.name,
-                    sql_dir.display()
-                );
-                return Ok(1);
-            }
-
-            let sql_files = list_sql_files(&sql_dir, &sql_glob)?;
-            if sql_files.is_empty() {
-                println!(
-                    "❌ ERROR: no SQL files found in {} with pattern {} (suite {})",
-                    sql_dir.display(),
-                    sql_glob,
-                    suite.name,
-                );
-                return Ok(1);
-            }
-
-            let mut cases: Vec<SqlCase> = Vec::new();
-            let mut input_definitions = Vec::new();
-            let mut load_failures: Vec<CaseLoadFailure> = Vec::new();
-            for sql_file in sql_files {
-                if suite.manifest.case_input.is_some() {
-                    match hms_case_input::Definition::load(&sql_file, &meta_re, &marker_re) {
-                        Ok(definition) => input_definitions.push(definition),
-                        Err(error) => load_failures.push(CaseLoadFailure {
-                            case_id: hms_case_input::CASE.into(),
-                            source_file: sql_file,
-                            error: format!("HMS input definition: {error:#}"),
-                        }),
-                    }
-                    continue;
-                }
-                let loaded = parser::load_sql_case_from_file(
-                    &sql_file,
-                    &meta_re,
-                    &marker_re,
-                    &placeholder_vars,
-                );
-                match loaded {
-                    Ok(Some(case)) => cases.push(case),
-                    Ok(None) => {
-                        load_failures.push(CaseLoadFailure {
-                            case_id: sql_file
-                                .file_stem()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("<unnamed>")
-                                .to_owned(),
-                            source_file: sql_file.clone(),
-                            error: "SQL case contains no executable steps".to_owned(),
-                        });
-                    }
-                    // An unparseable case file is that case failing, not a
-                    // suite-level abort: keep loading so the remaining cases
-                    // still run and still report.
-                    Err(exc) => {
-                        let case_id = sql_file
-                            .file_stem()
-                            .and_then(|stem| stem.to_str())
-                            .unwrap_or("<unnamed>")
-                            .to_string();
-                        println!("❌ ERROR: {}", exc);
-                        load_failures.push(CaseLoadFailure {
-                            case_id,
-                            source_file: sql_file.clone(),
-                            error: format!("{exc:#}"),
-                        });
-                    }
-                }
-            }
-
-            let available_case_ids: HashSet<String> = cases
+            let mut runner_config = runner_config.clone();
+            let suite_names = batch.suites;
+            let selected_suites = suite_names
                 .iter()
-                .map(|c| c.case_id.clone())
-                .chain(load_failures.iter().map(|f| f.case_id.clone()))
-                .chain(input_definitions.iter().map(|d| d.case_id().to_string()))
-                .collect();
-            all_available_case_ids.extend(available_case_ids.iter().cloned());
-            let only_set = parse_selector_list(cli.only.as_deref(), &available_case_ids, "--only")?;
-            let skip_set = parse_selector_list(cli.skip.as_deref(), &available_case_ids, "--skip")?;
-
-            cases.retain(|case| {
-                if !only_set.is_empty() && !only_set.contains(&case.case_id) {
-                    return false;
-                }
-                !skip_set.contains(&case.case_id)
+                .filter(|name| !selected_sources.files[*name].is_empty())
+                .cloned()
+                .collect::<Vec<_>>();
+            let catalog_purposes = selected_catalogs(&selected_suites);
+            let fixture_root = fixture_root.as_ref().filter(|_| batch.private_rest);
+            results_writer.select_batch(if multiple_launches {
+                (index + 1) as u64
+            } else {
+                0
             });
-            load_failures.retain(|failure| {
-                if !only_set.is_empty() && !only_set.contains(&failure.case_id) {
-                    return false;
-                }
-                !skip_set.contains(&failure.case_id)
-            });
-
-            if let Some(limit) = cli.limit
-                && cases.len() > limit
-            {
-                cases.truncate(limit);
-            }
-
-            input_definitions.retain(|d| {
-                (only_set.is_empty() || only_set.contains(d.case_id()))
-                    && !skip_set.contains(d.case_id())
-            });
-            if let Some(limit) = cli.limit {
-                input_definitions.truncate(limit.saturating_sub(cases.len()));
-            }
-            for definition in input_definitions {
-                let source = sql_dir.join(format!("{}.sql", definition.case_id()));
-                if cli.dry_run {
-                    load_failures.push(CaseLoadFailure {case_id: hms_case_input::CASE.into(),
-                        source_file: source, error: "HMS runtime input is unresolved in dry-run; no producer started; use resource-free declarations for the template".into()});
-                    continue;
-                }
-                let storage = fixture_storage
-                    .as_ref()
-                    .context("HMS input requires original run storage")?;
-                let expected = result_dir
-                    .as_ref()
-                    .context("HMS input expected directory absent")?
-                    .join(format!("{}.result", hms_case_input::CASE));
-                let manifest = suite
-                    .sql_dir
-                    .parent()
-                    .context("HMS suite directory absent")?
-                    .join("suite.toml");
-                hms_case_inputs.push(hms_case_input::Custody::register(
-                    &base_dir,
-                    definition,
-                    &placeholder_vars,
-                    hms_case_input::Registration {
-                        manifest,
-                        expected,
-                        budget: &fixture_budget,
-                        storage,
-                        invocation: run_record.clone(),
-                    },
-                )?);
-                let owner = hms_case_inputs
-                    .last_mut()
-                    .context("registered HMS input absent")?;
-                match owner.prepare_and_bind(
-                    &meta_re,
-                    &marker_re,
-                    &placeholder_vars,
+            let resources_before = match fixture_root {
+                Some(root) => novarocks_cluster_harness::resource_registration::list(root)?,
+                None => Default::default(),
+            };
+            let server_writers_exited = AtomicBool::new(false);
+            let mut original_environment = BTreeMap::new();
+            let (mut isolated_rest_catalog, publication_control_uri) =
+                results_record::fixture_start(
                     &results_writer,
-                ) {
-                    Ok(case) => cases.push(case),
-                    Err(error) => load_failures.push(CaseLoadFailure {
-                        case_id: hms_case_input::CASE.into(),
-                        source_file: source,
-                        error: format!("HMS prepared input: {error:#}"),
-                    }),
+                    fixture_root.map(PathBuf::as_path),
+                    &resources_before,
+                    || {
+                        start_isolated_rest_catalog(
+                            &runner_config,
+                            &selected_suites,
+                            &fixture_budget,
+                        )
+                    },
+                )
+                .inspect_err(|_| batch_cleanup_ok = false)?;
+            let selection_written = AtomicBool::new(false);
+            let server_recorded = AtomicBool::new(false);
+            let totals = Mutex::new((0usize, 0usize, 0usize));
+            let mut suite_facts = BTreeMap::new();
+            let namespace_catalogs = namespace_guard::CatalogFacts::default();
+            let mut publication_catalog_fixture: Option<
+                publication_catalog::PublicationCatalogFixture,
+            > = None;
+            let mut hms_case_inputs = Vec::new();
+            let hms_consumers_may_exist = AtomicBool::new(false);
+            let fixture_primary_unwind = hms_case_input::capture_unwind(|| -> Result<i32> {
+                if let Some(fixture) = isolated_rest_catalog.as_ref() {
+                    namespace_catalogs.bind_fixture_storage(&fixture.rest_storage_binding())?;
                 }
-            }
-            if cases.is_empty() && load_failures.is_empty() {
-                println!("⚠️ WARNING: no queries selected for suite {}", suite.name);
-                continue;
-            }
-
-            for case in &cases {
-                for step in &case.steps {
-                    parser::validate_test_capability_tags(&step.meta.tags)?;
-                    if let Some(directive) = &step.meta.iceberg_view_fixture {
-                        results_writer.track_file(&iceberg_view_fixture::sample_path(
+                let fixture_endpoints = if let Some(fixture) = isolated_rest_catalog.as_ref() {
+                    FixtureEndpoints::from_isolated(
+                        fixture.endpoints(),
+                        &fixture.static_s3_identity(),
+                        fixture.runtime_env_file()?,
+                    )?
+                } else {
+                    FixtureEndpoints::from_runner_config(&runner_config)?
+                };
+                let mut subprocess_environment = fixture_endpoints.project(&mut runner_config);
+                if let Some(storage) = &fixture_storage {
+                    subprocess_environment.insert(
+                        novarocks_cluster_harness::fixture_run::RUN_STORAGE_ENV.into(),
+                        storage.to_json()?,
+                    );
+                    if isolated_rest_catalog.is_none() {
+                        runner_config.values.insert(
+                            "__shared_rest_run_root".into(),
+                            fixture_budget.identity().scope_root.clone(),
+                        );
+                    }
+                }
+                // SAFETY: no runner-owned server, proxy or case worker exists yet.
+                // Publish the physical fixture projection once before starting those threads.
+                unsafe {
+                    if fixture_endpoints.is_node_local() {
+                        for key in [
+                            "AWS_S3_ACCESS_KEY_ID",
+                            "AWS_S3_SECRET_ACCESS_KEY",
+                            "AWS_ACCESS_KEY_ID",
+                            "AWS_SECRET_ACCESS_KEY",
+                            "AWS_SESSION_TOKEN",
+                            "MINIO_ROOT_USER",
+                            "MINIO_ROOT_PASSWORD",
+                        ] {
+                            original_environment
+                                .entry(key.to_owned())
+                                .or_insert_with(|| std::env::var_os(key));
+                            std::env::remove_var(key);
+                        }
+                    }
+                    for (key, value) in &subprocess_environment {
+                        original_environment
+                            .entry(key.clone())
+                            .or_insert_with(|| std::env::var_os(key));
+                        std::env::set_var(key, value);
+                    }
+                }
+                let mut dataset_bindings = BTreeMap::new();
+                for suite_name in &selected_suites {
+                    if let Some(requirement) = &suite_configs[suite_name].manifest.prepared_dataset
+                    {
+                        let binding = dataset_fixture::bind_prepared_dataset_with_budget(
+                            requirement,
+                            &runner_config,
                             &base_dir,
-                            directive.sample,
-                        ))?;
-                    }
-                    if step.meta.cleanup_fault.is_some()
-                        || step.meta.kill_query_at_lifecycle_phase.is_some()
-                        || step.meta.kill_be_at_lifecycle_phase.is_some()
-                    {
-                        bail!(
-                            "suite {} case {} step {} requests an internal cleanup/FE-phase control with no current product owner",
-                            suite.name,
-                            case.case_id,
-                            step.query_number
+                            &fixture_budget,
+                        )?;
+                        failure_artifacts.record_provenance(
+                            format!("dataset/{suite_name}"),
+                            serde_json::to_value(&binding)?,
                         );
-                    }
-
-                    if let Err(error) =
-                        be_log_directive::validate_mode(&step.meta, selected_cluster_mode)
-                    {
-                        println!(
-                            "❌ ERROR: suite {} case {} step {}: {error}",
-                            suite.name, case.case_id, step.query_number
-                        );
-                        return Ok(1);
-                    }
-                    if step.meta.restart_fe_after_step
-                        && selected_cluster_mode != ClusterMode::CrossProcess
-                    {
-                        println!(
-                            "❌ ERROR: suite {} case {} step {}: @restart_fe_after_step requires --cluster-mode cross-process",
-                            suite.name, case.case_id, step.query_number
-                        );
-                        return Ok(1);
+                        dataset_bindings.insert(suite_name.clone(), binding);
                     }
                 }
-            }
-
-            if let Err(exc) = validate_fault_injection_jobs(&cases, jobs) {
-                println!("❌ ERROR: {}", exc);
-                return Ok(1);
-            }
-
-            if let Err(exc) = validate_dml_cluster_jobs(&cases, jobs, selected_cluster_mode) {
-                println!("❌ ERROR: {}", exc);
-                return Ok(1);
-            }
-
-            if let Err(error) = validate_publication_catalog_directives(
-                &suite.name,
-                &cases,
-                publication_catalog_control.is_some(),
-                selected_cluster_mode,
-                cli.mode,
-                cli.convert_legacy,
-            ) {
-                println!("❌ ERROR: suite {}: {error}", suite.name);
-                return Ok(1);
-            }
-
-            if matches!(cli.mode, Mode::Verify | Mode::Record) && result_dir.is_none() {
-                println!(
-                    "❌ ERROR: result_dir is required for verify/record mode (suite {})",
-                    suite.name
-                );
-                return Ok(1);
-            }
-
-            if cli.mode == Mode::Verify
-                && verify_enabled
-                && result_dir.is_some()
-                && !result_dir.as_ref().is_some_and(|p| p.exists())
-            {
-                println!(
-                    "❌ ERROR: result_dir not found for suite {}: {}",
-                    suite.name,
-                    result_dir
+                let publication_service_control = if let Some(control_uri) = publication_control_uri
+                {
+                    let fixture = isolated_rest_catalog
                         .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default()
-                );
-                return Ok(1);
-            }
+                        .context("MV V11 requires a private REST Catalog")?;
+                    let identity = fixture.runtime_identity()?;
+                    let image = identity
+                        .images
+                        .get("rest")
+                        .context("publication hook image identity is absent")?;
+                    println!(
+                        "  V11 post-requirements REST hook image={} id={}",
+                        image.image_reference, image.image_id
+                    );
+                    Some(publication_service::Control::new(control_uri)?)
+                } else {
+                    None
+                };
+                let publication_downstream = runner_config.values.get("iceberg_rest_uri").cloned();
+                publication_catalog_fixture =
+                    start_publication_catalog_fixture(&mut runner_config, &selected_suites)?;
+                if isolated_rest_catalog.is_some()
+                    && let Some(proxy) = publication_catalog_fixture.as_ref()
+                {
+                    namespace_catalogs.bind_owned_proxy_alias(
+                        proxy.uri(),
+                        publication_downstream
+                            .as_deref()
+                            .context("owned REST proxy omitted its physical downstream")?,
+                    )?;
+                }
+                let publication_catalog_control = publication_catalog_fixture
+                    .as_ref()
+                    .map(publication_catalog::PublicationCatalogFixture::control)
+                    .transpose()?;
+                let fixture_catalogs = (!selected_suites.is_empty())
+                    .then(|| {
+                        preconfigured_catalogs::FixtureCatalogs::prepare(
+                            catalog_purposes,
+                            &fixture_endpoints,
+                            &runner_config,
+                            &fixture_budget.identity().scope_root,
+                            &namespace_catalogs,
+                            &dataset_bindings,
+                            prepare_external,
+                        )
+                    })
+                    .transpose()?;
+                if let Some(directory) = prepare_external {
+                    preconfigured_catalogs::prepare_external_fixture(
+                        directory,
+                        cli.external_fe_config
+                            .as_deref()
+                            .context("external base FE config absent")?,
+                        &fixture_budget,
+                        external_selection
+                            .clone()
+                            .context("external selected inputs absent")?,
+                        fixture_catalogs.as_ref(),
+                    )?;
+                    return Ok(0);
+                }
+                if let Some(proof) = &external_proof {
+                    proof.require_prepared(
+                        &fixture_budget,
+                        external_selection
+                            .as_deref()
+                            .context("external selected inputs absent")?,
+                        fixture_catalogs.as_ref(),
+                    )?;
+                }
 
-            if cli.mode == Mode::Record
-                && let Some(dir) = &result_dir
-            {
-                fs::create_dir_all(dir)
-                    .with_context(|| format!("create result_dir failed: {}", dir.display()))?;
-            }
+                let verify_enabled_override = verify_override(&cli);
+                let actual_artifact_dir = resolve_path(cli.write_actual_dir.as_deref(), &base_dir);
 
-            let parse_end = results_record::suite_inputs(&snapshot_config)?;
-            ensure!(
-                parse_start["inputs_sha256"] == parse_end["inputs_sha256"],
-                "suite {} inputs changed during loading",
-                suite.name
-            );
-            suite_facts.insert(suite.name.clone(), (snapshot_config, parse_start));
-            prepared_inputs.push(PreparedSqlInputs {
-                suite_name: suite.name.clone(),
-                sql_dir,
-                result_dir,
-                sql_glob,
-                suite_catalog_override,
-                target_db_default,
+                // Configure thread pool
+                let jobs = if cli.jobs == 0 {
+                    std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(4)
+                } else {
+                    cli.jobs
+                };
 
-                verify_enabled,
-                query_timeout,
-                cases,
-                load_failures,
-                suite_init_hook,
-                suite_cleanup_hook,
-            });
-        }
+                let mut prepared_inputs: Vec<PreparedSqlInputs> = Vec::new();
+                for suite_name in &suite_names {
+                    let suite = suite_configs
+                        .get(suite_name)
+                        .expect("suite already validated");
 
-        for input in &prepared_inputs {
-            let mut effective = suite_configs[&input.suite_name].clone();
-            effective.sql_dir = input.sql_dir.clone();
-            effective.result_dir = input.result_dir.clone();
-            effective.sql_glob = input.sql_glob.clone();
-            let mut fact = suite_facts[&input.suite_name].1.clone();
-            ensure!(
-                fact["inputs_sha256"] == results_record::suite_inputs(&effective)?["inputs_sha256"],
-                "suite {} inputs changed before selection",
-                input.suite_name
-            );
-            let selected_ids = input
-                .cases
-                .iter()
-                .map(|c| c.case_id.as_str())
-                .chain(input.load_failures.iter().map(|c| c.case_id.as_str()))
-                .collect::<HashSet<_>>();
-            for case in fact["cases"].as_array_mut().expect("suite case array") {
-                let id = case["case"].as_str().unwrap();
-                let failure = input.load_failures.iter().find(|f| f.case_id == id);
-                case["loadable"] = serde_json::json!(failure.is_none());
-                case["load_error"] = serde_json::json!(failure.map(|f| f.error.clone()));
-            }
-            fact["cases"]
-                .as_array_mut()
-                .unwrap()
-                .retain(|c| selected_ids.contains(c["case"].as_str().unwrap()));
-            fact["verify_enabled"] = serde_json::json!(input.verify_enabled);
-            fact["query_timeout_secs"] = serde_json::json!(input.query_timeout);
-            suite_facts.insert(input.suite_name.clone(), (effective, fact));
-        }
-        let suite_references = reference_binding::bind_selected(
-            cli.dry_run,
-            prepared_inputs.iter().map(|input| {
-                (
-                    input.suite_name.clone(),
-                    !input.cases.is_empty(),
-                    suite_configs[&input.suite_name]
-                        .manifest
-                        .reference_inputs
-                        .clone(),
-                )
-            }),
-            |needed| {
-                novarocks_cluster_harness::reference_inputs::resolve_until(
-                    &base_dir,
-                    needed,
-                    &fixture_budget,
-                )
-            },
-        )?;
-        for (name, reference) in &suite_references {
-            let fact = &mut suite_facts.get_mut(name).expect("selected suite facts").1;
-            fact["reference"] = serde_json::to_value(reference)?;
-            failure_artifacts.record_provenance(
-                format!("reference:{name}"),
-                serde_json::to_value(reference)?,
-            );
-        }
-        // Selection and normal suite records retain exactly the same reference facts.
-        let selected_suites = prepared_inputs
-            .iter()
-            .map(|input| suite_facts[&input.suite_name].1.clone())
-            .collect::<Vec<_>>();
-        let fixture_env = runner_config
-            .values
-            .get("fixture_env_file")
-            .map(PathBuf::from);
-        if let Some(path) = &fixture_env {
-            results_writer.track_file(path)?;
-        }
-        results_writer.write(serde_json::json!({"kind":"selection",
+                    let sql_dir = if !multi_suite {
+                        resolve_path(cli.sql_dir.as_deref(), &base_dir)
+                            .unwrap_or_else(|| suite.sql_dir.clone())
+                    } else {
+                        suite.sql_dir.clone()
+                    };
+                    let result_dir = if !multi_suite {
+                        resolve_path(cli.result_dir.as_deref(), &base_dir)
+                            .or_else(|| suite.result_dir.clone())
+                    } else {
+                        suite.result_dir.clone()
+                    };
+                    let sql_glob = if !multi_suite {
+                        cli.sql_glob
+                            .clone()
+                            .unwrap_or_else(|| suite.sql_glob.clone())
+                    } else {
+                        suite.sql_glob.clone()
+                    };
+
+                    let mut snapshot_config = suite.clone();
+                    snapshot_config.sql_dir = sql_dir.clone();
+                    snapshot_config.result_dir = result_dir.clone();
+                    snapshot_config.sql_glob = sql_glob.clone();
+                    let parse_start = results_record::suite_inputs(&snapshot_config)?;
+                    let mut placeholder_vars = placeholder_variables(&runner_config, &suite.name)?;
+                    if let Some(warehouse) = fixture_catalogs
+                        .as_ref()
+                        .and_then(|catalogs| catalogs.hadoop_warehouse())
+                    {
+                        placeholder_vars
+                            .insert("iceberg_catalog_warehouse".into(), warehouse.into());
+                    }
+                    if let Some(binding) = dataset_bindings.get(suite_name) {
+                        placeholder_vars.insert(
+                            "dataset_iceberg_catalog_warehouse".to_string(),
+                            binding.exact_warehouse.clone(),
+                        );
+                        println!(
+                            "dataset_binding suite={} ready={} publication={} warehouse={}",
+                            suite_name,
+                            binding.ready_uri,
+                            binding.publication_identity,
+                            binding.exact_warehouse
+                        );
+                    }
+                    let suite_init_hook =
+                        load_suite_hook(suite.init_sql.as_deref(), &meta_re, &placeholder_vars)
+                            .with_context(|| {
+                                format!("failed to load suite init hook for {}", suite.name)
+                            })?;
+                    let suite_cleanup_hook =
+                        load_suite_hook(suite.cleanup_sql.as_deref(), &meta_re, &placeholder_vars)
+                            .with_context(|| {
+                                format!("failed to load suite cleanup hook for {}", suite.name)
+                            })?;
+
+                    let catalog = suite_init_hook
+                        .as_ref()
+                        .and_then(|hook| hook.catalog.clone())
+                        .or_else(|| {
+                            suite
+                                .manifest
+                                .fixture_catalogs
+                                .first()
+                                .map(|purpose| purpose.name().into())
+                        })
+                        .unwrap_or_else(|| suite.default_catalog.clone());
+                    let suite_catalog_override = Some(catalog);
+                    let suite_db_override =
+                        suite_init_hook.as_ref().and_then(|hook| hook.db.clone());
+
+                    let target_db_default = suite_db_override
+                        .clone()
+                        .unwrap_or_else(|| suite.default_db.clone());
+
+                    let verify_enabled = verify_enabled_override.unwrap_or(suite.verify_default);
+                    let query_timeout = cli.query_timeout.unwrap_or_else(|| {
+                        env_optional("NOVAROCKS_SQL_TEST_TIMEOUT")
+                            .and_then(|raw| raw.parse().ok())
+                            .unwrap_or_else(|| suite_default_query_timeout(&suite.name))
+                    });
+
+                    // Load and filter cases
+                    if !sql_dir.exists() {
+                        println!(
+                            "❌ ERROR: SQL directory not found for suite {}: {}",
+                            suite.name,
+                            sql_dir.display()
+                        );
+                        return Ok(1);
+                    }
+
+                    if naming_sources[suite_name].is_empty() {
+                        println!(
+                            "❌ ERROR: no SQL files found in {} with pattern {} (suite {})",
+                            sql_dir.display(),
+                            sql_glob,
+                            suite.name,
+                        );
+                        return Ok(1);
+                    }
+
+                    let mut cases: Vec<SqlCase> = Vec::new();
+                    let mut input_definitions = Vec::new();
+                    let mut load_failures = selected_sources
+                        .load_failures
+                        .remove(suite_name)
+                        .unwrap_or_default();
+                    for sql_file in selected_sources.files[suite_name].iter().cloned() {
+                        if suite.manifest.case_input.is_some() {
+                            match hms_case_input::Definition::load(&sql_file, &meta_re, &marker_re)
+                            {
+                                Ok(definition) => input_definitions.push(definition),
+                                Err(error) => load_failures.push(CaseLoadFailure {
+                                    case_id: hms_case_input::CASE.into(),
+                                    source_file: sql_file,
+                                    error: format!("HMS input definition: {error:#}"),
+                                }),
+                            }
+                            continue;
+                        }
+                        let loaded = parser::load_sql_case_from_file(
+                            &sql_file,
+                            &meta_re,
+                            &marker_re,
+                            &placeholder_vars,
+                        );
+                        match loaded {
+                            Ok(Some(case)) => cases.push(case),
+                            Ok(None) => {
+                                load_failures.push(CaseLoadFailure {
+                                    case_id: sql_file
+                                        .file_stem()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("<unnamed>")
+                                        .to_owned(),
+                                    source_file: sql_file.clone(),
+                                    error: "SQL case contains no executable steps".to_owned(),
+                                });
+                            }
+                            // An unparseable case file is that case failing, not a
+                            // suite-level abort: keep loading so the remaining cases
+                            // still run and still report.
+                            Err(exc) => {
+                                let case_id = sql_file
+                                    .file_stem()
+                                    .and_then(|stem| stem.to_str())
+                                    .unwrap_or("<unnamed>")
+                                    .to_string();
+                                println!("❌ ERROR: {}", exc);
+                                load_failures.push(CaseLoadFailure {
+                                    case_id,
+                                    source_file: sql_file.clone(),
+                                    error: format!("{exc:#}"),
+                                });
+                            }
+                        }
+                    }
+
+                    for definition in input_definitions {
+                        let source = sql_dir.join(format!("{}.sql", definition.case_id()));
+                        if cli.dry_run {
+                            load_failures.push(CaseLoadFailure {case_id: hms_case_input::CASE.into(),
+                        source_file: source, error: "HMS runtime input is unresolved in dry-run; no producer started; use resource-free declarations for the template".into()});
+                            continue;
+                        }
+                        let storage = fixture_storage
+                            .as_ref()
+                            .context("HMS input requires original run storage")?;
+                        let expected = result_dir
+                            .as_ref()
+                            .context("HMS input expected directory absent")?
+                            .join(format!("{}.result", hms_case_input::CASE));
+                        let manifest = suite
+                            .sql_dir
+                            .parent()
+                            .context("HMS suite directory absent")?
+                            .join("suite.toml");
+                        hms_case_inputs.push(hms_case_input::Custody::register(
+                            &base_dir,
+                            definition,
+                            &placeholder_vars,
+                            hms_case_input::Registration {
+                                manifest,
+                                expected,
+                                budget: &fixture_budget,
+                                storage,
+                                invocation: run_record.clone(),
+                            },
+                        )?);
+                        let owner = hms_case_inputs
+                            .last_mut()
+                            .context("registered HMS input absent")?;
+                        match owner.prepare_and_bind(
+                            &meta_re,
+                            &marker_re,
+                            &placeholder_vars,
+                            &results_writer,
+                        ) {
+                            Ok(case) => cases.push(case),
+                            Err(error) => load_failures.push(CaseLoadFailure {
+                                case_id: hms_case_input::CASE.into(),
+                                source_file: source,
+                                error: format!("HMS prepared input: {error:#}"),
+                            }),
+                        }
+                    }
+                    if cases.is_empty() && load_failures.is_empty() {
+                        println!("⚠️ WARNING: no queries selected for suite {}", suite.name);
+                        continue;
+                    }
+
+                    for case in &cases {
+                        for step in &case.steps {
+                            parser::validate_test_capability_tags(&step.meta.tags)?;
+                            if let Some(directive) = &step.meta.iceberg_view_fixture {
+                                results_writer.track_file(&iceberg_view_fixture::sample_path(
+                                    &base_dir,
+                                    directive.sample,
+                                ))?;
+                            }
+                            if step.meta.cleanup_fault.is_some()
+                                || step.meta.kill_query_at_lifecycle_phase.is_some()
+                                || step.meta.kill_be_at_lifecycle_phase.is_some()
+                            {
+                                bail!(
+                                    "suite {} case {} step {} requests an internal cleanup/FE-phase control with no current product owner",
+                                    suite.name,
+                                    case.case_id,
+                                    step.query_number
+                                );
+                            }
+
+                            if let Err(error) =
+                                be_log_directive::validate_mode(&step.meta, selected_cluster_mode)
+                            {
+                                println!(
+                                    "❌ ERROR: suite {} case {} step {}: {error}",
+                                    suite.name, case.case_id, step.query_number
+                                );
+                                return Ok(1);
+                            }
+                            if step.meta.restart_fe_after_step
+                                && selected_cluster_mode != ClusterMode::CrossProcess
+                            {
+                                println!(
+                                    "❌ ERROR: suite {} case {} step {}: @restart_fe_after_step requires --cluster-mode cross-process",
+                                    suite.name, case.case_id, step.query_number
+                                );
+                                return Ok(1);
+                            }
+                        }
+                    }
+
+                    if let Err(exc) = validate_fault_injection_jobs(&cases, jobs) {
+                        println!("❌ ERROR: {}", exc);
+                        return Ok(1);
+                    }
+
+                    if let Err(exc) = validate_dml_cluster_jobs(&cases, jobs, selected_cluster_mode)
+                    {
+                        println!("❌ ERROR: {}", exc);
+                        return Ok(1);
+                    }
+
+                    if let Err(error) = validate_publication_catalog_directives(
+                        &suite.name,
+                        &cases,
+                        publication_catalog_control.is_some(),
+                        selected_cluster_mode,
+                        cli.mode,
+                        cli.convert_legacy,
+                    ) {
+                        println!("❌ ERROR: suite {}: {error}", suite.name);
+                        return Ok(1);
+                    }
+
+                    if matches!(cli.mode, Mode::Verify | Mode::Record) && result_dir.is_none() {
+                        println!(
+                            "❌ ERROR: result_dir is required for verify/record mode (suite {})",
+                            suite.name
+                        );
+                        return Ok(1);
+                    }
+
+                    if cli.mode == Mode::Verify
+                        && verify_enabled
+                        && result_dir.is_some()
+                        && !result_dir.as_ref().is_some_and(|p| p.exists())
+                    {
+                        println!(
+                            "❌ ERROR: result_dir not found for suite {}: {}",
+                            suite.name,
+                            result_dir
+                                .as_ref()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_default()
+                        );
+                        return Ok(1);
+                    }
+
+                    if cli.mode == Mode::Record
+                        && let Some(dir) = &result_dir
+                    {
+                        fs::create_dir_all(dir).with_context(|| {
+                            format!("create result_dir failed: {}", dir.display())
+                        })?;
+                    }
+
+                    let parse_end = results_record::suite_inputs(&snapshot_config)?;
+                    ensure!(
+                        parse_start["inputs_sha256"] == parse_end["inputs_sha256"],
+                        "suite {} inputs changed during loading",
+                        suite.name
+                    );
+                    suite_facts.insert(suite.name.clone(), (snapshot_config, parse_start));
+                    prepared_inputs.push(PreparedSqlInputs {
+                        suite_name: suite.name.clone(),
+                        sql_dir,
+                        result_dir,
+                        sql_glob,
+                        suite_catalog_override,
+                        target_db_default,
+
+                        verify_enabled,
+                        query_timeout,
+                        cases,
+                        load_failures,
+                        suite_init_hook,
+                        suite_cleanup_hook,
+                    });
+                }
+
+                for input in &prepared_inputs {
+                    let mut effective = suite_configs[&input.suite_name].clone();
+                    effective.sql_dir = input.sql_dir.clone();
+                    effective.result_dir = input.result_dir.clone();
+                    effective.sql_glob = input.sql_glob.clone();
+                    let mut fact = suite_facts[&input.suite_name].1.clone();
+                    ensure!(
+                        fact["inputs_sha256"]
+                            == results_record::suite_inputs(&effective)?["inputs_sha256"],
+                        "suite {} inputs changed before selection",
+                        input.suite_name
+                    );
+                    let selected_ids = input
+                        .cases
+                        .iter()
+                        .map(|c| c.case_id.as_str())
+                        .chain(input.load_failures.iter().map(|c| c.case_id.as_str()))
+                        .collect::<HashSet<_>>();
+                    for case in fact["cases"].as_array_mut().expect("suite case array") {
+                        let id = case["case"].as_str().unwrap();
+                        let failure = input.load_failures.iter().find(|f| f.case_id == id);
+                        case["loadable"] = serde_json::json!(failure.is_none());
+                        case["load_error"] = serde_json::json!(failure.map(|f| f.error.clone()));
+                    }
+                    fact["cases"]
+                        .as_array_mut()
+                        .unwrap()
+                        .retain(|c| selected_ids.contains(c["case"].as_str().unwrap()));
+                    fact["verify_enabled"] = serde_json::json!(input.verify_enabled);
+                    fact["query_timeout_secs"] = serde_json::json!(input.query_timeout);
+                    suite_facts.insert(input.suite_name.clone(), (effective, fact));
+                }
+                let suite_references = reference_binding::bind_selected(
+                    cli.dry_run,
+                    prepared_inputs.iter().map(|input| {
+                        (
+                            input.suite_name.clone(),
+                            !input.cases.is_empty(),
+                            suite_configs[&input.suite_name]
+                                .manifest
+                                .reference_inputs
+                                .clone(),
+                        )
+                    }),
+                    |needed| {
+                        novarocks_cluster_harness::reference_inputs::resolve_until(
+                            &base_dir,
+                            needed,
+                            &fixture_budget,
+                        )
+                    },
+                )?;
+                for (name, reference) in &suite_references {
+                    let fact = &mut suite_facts.get_mut(name).expect("selected suite facts").1;
+                    fact["reference"] = serde_json::to_value(reference)?;
+                    failure_artifacts.record_provenance(
+                        format!("reference:{name}"),
+                        serde_json::to_value(reference)?,
+                    );
+                }
+                // Selection and normal suite records retain exactly the same reference facts.
+                let selected_suites = prepared_inputs
+                    .iter()
+                    .map(|input| suite_facts[&input.suite_name].1.clone())
+                    .collect::<Vec<_>>();
+                let fixture_env = runner_config
+                    .values
+                    .get("fixture_env_file")
+                    .map(PathBuf::from);
+                if let Some(path) = &fixture_env {
+                    results_writer.track_file(path)?;
+                }
+                results_writer.write(serde_json::json!({"kind":"selection",
         "fixture":{"env_file":fixture_env,"env_file_sha256":results_record::optional_hash(fixture_env.as_deref())?,
             "isolated_runtime":isolated_rest_catalog.as_ref().map(|f| f.runtime_identity()).transpose()?, "datasets":dataset_bindings},
-        "suites":selected_suites,
+        "suites":selected_suites, "preconfigured_catalogs": fixture_catalogs.as_ref().map(|catalogs| catalogs.evidence()),
         "unresolved_only":cli.only.as_deref().unwrap_or("").split(',').map(str::trim).filter(|id|!id.is_empty() && !all_available_case_ids.contains(*id)).collect::<Vec<_>>(),
         "unresolved_skip":cli.skip.as_deref().unwrap_or("").split(',').map(str::trim).filter(|id|!id.is_empty() && !all_available_case_ids.contains(*id)).collect::<Vec<_>>()}))?;
-        selection_written.store(true, Ordering::Relaxed);
+                selection_written.store(true, Ordering::Relaxed);
 
-        let query_lifecycle_faults_enabled = !cli.dry_run
-            && prepared_inputs
-                .iter()
-                .flat_map(|input| &input.cases)
-                .flat_map(|case| &case.steps)
-                .any(|step| selected_meta_requires_lifecycle(&step.meta));
-        let cleanup_faults_enabled = !cli.dry_run
-            && prepared_inputs
-                .iter()
-                .flat_map(|input| &input.cases)
-                .flat_map(|case| &case.steps)
-                .any(|step| step.meta.cleanup_fault.is_some());
-        let selected_load_failure_count: usize = prepared_inputs
-            .iter()
-            .map(|input| input.load_failures.len())
-            .sum();
-        let launch_profile = select_cluster_launch_profile(
-            cli.cluster_launch_profile,
-            query_lifecycle_faults_enabled,
-            cleanup_faults_enabled,
-        )?;
+                let query_lifecycle_faults_enabled = !cli.dry_run
+                    && prepared_inputs
+                        .iter()
+                        .flat_map(|input| &input.cases)
+                        .flat_map(|case| &case.steps)
+                        .any(|step| selected_meta_requires_lifecycle(&step.meta));
+                let cleanup_faults_enabled = !cli.dry_run
+                    && prepared_inputs
+                        .iter()
+                        .flat_map(|input| &input.cases)
+                        .flat_map(|case| &case.steps)
+                        .any(|step| step.meta.cleanup_fault.is_some());
+                let selected_load_failure_count: usize = prepared_inputs
+                    .iter()
+                    .map(|input| input.load_failures.len())
+                    .sum();
+                let launch_profile = select_cluster_launch_profile(
+                    cli.cluster_launch_profile,
+                    query_lifecycle_faults_enabled,
+                    cleanup_faults_enabled,
+                )?;
 
-        validate_dataset_launch_profile(&suite_names, &suite_configs, launch_profile)?;
-        failure_artifacts.record_build_provenance(
-            &base_dir,
-            launch_profile,
-            selected_cluster_mode,
-            selected_cluster_size,
-        )?;
+                validate_dataset_launch_profile(&suite_names, &suite_configs, launch_profile)?;
+                failure_artifacts.record_build_provenance(
+                    &base_dir,
+                    launch_profile,
+                    selected_cluster_mode,
+                    selected_cluster_size,
+                )?;
 
-        let launch_cluster_mode = if cli.dry_run {
-            ClusterMode::AllInOne
-        } else {
-            selected_cluster_mode
-        };
-        let launch_cluster_size = if cli.dry_run {
-            1
-        } else {
-            selected_cluster_size
-        };
-        let (test_sessions, controls) = if !cli.dry_run && control_plan::required(&prepared_inputs)
-        {
-            ensure!(
-                launch_cluster_mode == ClusterMode::CrossProcess,
-                "internal SQL controls require a runner-owned native cross-process launch"
-            );
-            let binary = cluster::discover_novarocks_binary(&base_dir)?;
-            let auto_case_db = suite_configs
-                .iter()
-                .map(|(name, suite)| (name.clone(), suite.auto_case_db))
-                .collect();
-            match control_plan::build(
-                &prepared_inputs,
-                launch_cluster_size,
-                cluster::startup_timeout(),
-                &binary,
-                &auto_case_db,
-                &cli.target_session_sql,
-                Some(fixture_budget.work_deadline()),
-            )? {
-                Some((plan, execution)) => {
-                    failure_artifacts.record_provenance("selected-control-intents".into(),serde_json::json!({
+                let launch_cluster_mode = if cli.dry_run {
+                    ClusterMode::AllInOne
+                } else {
+                    selected_cluster_mode
+                };
+                let launch_cluster_size = if cli.dry_run {
+                    1
+                } else {
+                    selected_cluster_size
+                };
+                let (test_sessions, controls) = if !cli.dry_run
+                    && control_plan::required(&prepared_inputs)
+                {
+                    ensure!(
+                        launch_cluster_mode == ClusterMode::CrossProcess,
+                        "internal SQL controls require a runner-owned native cross-process launch"
+                    );
+                    let binary = cluster::discover_novarocks_binary(&base_dir)?;
+                    let auto_case_db = suite_configs
+                        .iter()
+                        .map(|(name, suite)| (name.clone(), suite.auto_case_db))
+                        .collect();
+                    match control_plan::build(
+                        &prepared_inputs,
+                        launch_cluster_size,
+                        cluster::startup_timeout(),
+                        &binary,
+                        &auto_case_db,
+                        &cli.target_session_sql,
+                        Some(fixture_budget.work_deadline()),
+                    )? {
+                        Some((plan, execution)) => {
+                            failure_artifacts.record_provenance("selected-control-intents".into(),serde_json::json!({
                     "role_launches":plan.planned_launch_summaries(),
                     "remaining_original_budget_millis":execution.deadline.saturating_duration_since(Instant::now()).as_millis(),
                     "serial_role_order":execution.has_restarts,
                     "status":"frozen-intents-not-action-evidence",
                     "mysql_cumulative_slow_progress_handshake":"excluded-by-explicit-user-decision"}));
-                    (Some(plan), Some(Arc::new(execution)))
-                }
-                None => (None, None),
-            }
-        } else {
-            (None, None)
-        };
-        ensure!(
-            controls
-                .as_ref()
-                .is_none_or(|controls| !controls.has_restarts || jobs == 1),
-            "selected role restart/wipe controls require -j 1"
-        );
-        let fixture_budget = controls.as_ref().map_or_else(
-            || fixture_budget.clone(),
-            |controls| {
-                fixture_budget
-                    .clone()
-                    .with_work_deadline_limit(controls.deadline)
-            },
-        );
-        hms_consumers_may_exist.store(true, Ordering::Release);
-        let cluster_owner = launch_server(
-            launch_cluster_mode,
-            launch_cluster_size,
-            &base_dir,
-            &runner_config,
-            launch_profile,
-            test_sessions,
-            &fixture_budget,
-        )?;
-        let launched_target_port = cluster_owner.target_port();
-        let launched_target_host = cluster_owner.target_host().map(ToOwned::to_owned);
-        let cluster_owner = Arc::new(Mutex::new(cluster_owner));
-        let primary_result = (|| -> Result<i32> {
-            if let Some(evidence) = cluster_owner
-                .lock()
-                .map_err(|_| anyhow::anyhow!("server handle mutex poisoned"))?
-                .actual_build_information_evidence()?
-            {
-                failure_artifacts
-                    .record_provenance("actual-role-build-information".into(), evidence);
-            }
-            // Resolve global connection params
-            let target_port = resolve_effective_target_port(
-                launched_target_port,
-                cli.trino_port.as_deref(),
-                &runner_config,
-            )?;
-            let target_host = launched_target_host
-                .or_else(|| cli.host.clone())
-                .or_else(|| env_optional("NOVAROCKS_SQL_TEST_HOST"))
-                .or_else(|| runner_config.cluster.get("host").cloned())
-                .unwrap_or_else(|| "127.0.0.1".to_string());
-            let target_user = cli
-                .user
-                .clone()
-                .or_else(|| env_optional("NOVAROCKS_SQL_TEST_USER"))
-                .or_else(|| runner_config.cluster.get("user").cloned())
-                .unwrap_or_else(|| "root".to_string());
-            // The execution pool consumes the frozen selection.
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(jobs)
-                .build()
-                .context("failed to build rayon thread pool")?;
-
-            // Prepare all suites
-            let mut prepared_suites: Vec<PreparedSuite> = Vec::new();
-
-            for input in prepared_inputs {
-                let PreparedSqlInputs {
-                    suite_name,
-                    sql_dir,
-                    result_dir,
-                    sql_glob,
-                    suite_catalog_override,
-                    target_db_default,
-
-                    verify_enabled,
-                    query_timeout,
-                    cases,
-                    load_failures,
-                    suite_init_hook,
-                    suite_cleanup_hook,
-                } = input;
-                let suite = suite_configs
-                    .get(&suite_name)
-                    .expect("selected suite already validated");
-                let target_catalog_name = suite_catalog_override
-                    .clone()
-                    .unwrap_or_else(|| suite.default_catalog.clone());
-                let target_conn_base = ConnectionConfig {
-                    time_zone: corpus_session.time_zone.clone(),
-                    host: target_host.clone(),
-                    port: target_port.clone(),
-                    user: target_user.clone(),
-                    catalog: Some(target_catalog_name.clone()),
-                    db: if target_db_default.is_empty() {
-                        None
-                    } else {
-                        Some(target_db_default)
-                    },
-                };
-
-                let target_admin_conn = ConnectionConfig {
-                    catalog: None,
-                    db: None,
-                    ..target_conn_base.clone()
-                };
-
-                // Print suite header
-                println!("{}", "=".repeat(72));
-                println!(
-                    "📋 {} correctness runner (jobs={})",
-                    suite.name.to_uppercase(),
-                    jobs
-                );
-                println!("{}", "=".repeat(72));
-                println!("mode={}", mode_name(cli.mode));
-                println!(
-                    "cluster_mode={}",
-                    match selected_cluster_mode {
-                        ClusterMode::AllInOne => "all-in-one",
-                        ClusterMode::CrossProcess => "cross-process",
+                            (Some(plan), Some(Arc::new(execution)))
+                        }
+                        None => (None, None),
                     }
-                );
-                println!("sql_dir={}", sql_dir.display());
-                println!("sql_glob={}", sql_glob);
-                if let Some(path) = runner_config.path.as_deref() {
-                    println!("config={}", path.display());
-                }
-                if let Some(dir) = &result_dir {
-                    println!("result_dir={}", dir.display());
-                }
-                println!("query_timeout={}s", query_timeout);
-                println!("{}", summarize_connection("target", &target_conn_base));
-
-                if cli.mode == Mode::Verify {
-                    println!("verify_enabled={}", verify_enabled);
-                }
-                if let Some(hook) = suite_init_hook.as_ref() {
-                    println!("suite_init={}", hook.path.display());
-                    if let Some(catalog) = hook.catalog.as_deref() {
-                        println!("suite_env.catalog={}", catalog);
-                    }
-                    if let Some(db) = hook.db.as_deref() {
-                        println!("suite_env.db={}", db);
-                    }
-                }
-                if let Some(hook) = suite_cleanup_hook.as_ref() {
-                    println!("suite_cleanup={}", hook.path.display());
-                }
-                let seq_count = cases.iter().filter(|c| c.sequential).count();
-                if seq_count > 0 {
-                    println!(
-                        "cases={} (parallel={}, sequential={})",
-                        cases.len(),
-                        cases.len() - seq_count,
-                        seq_count
-                    );
                 } else {
-                    println!("cases={}", cases.len());
-                }
-                println!("{}", "=".repeat(72));
+                    (None, None)
+                };
+                ensure!(
+                    controls
+                        .as_ref()
+                        .is_none_or(|controls| !controls.has_restarts || jobs == 1),
+                    "selected role restart/wipe controls require -j 1"
+                );
+                let fixture_budget = controls.as_ref().map_or_else(
+                    || fixture_budget.clone(),
+                    |controls| {
+                        fixture_budget
+                            .clone()
+                            .with_work_deadline_limit(controls.deadline)
+                    },
+                );
+                hms_consumers_may_exist.store(true, Ordering::Release);
+                let cluster_owner = launch_server(
+                    launch_cluster_mode,
+                    launch_cluster_size,
+                    &base_dir,
+                    &runner_config,
+                    launch_profile,
+                    test_sessions,
+                    &fixture_budget,
+                    fixture_catalogs
+                        .as_ref()
+                        .filter(|_| {
+                            !cli.dry_run && selected_cluster_mode == ClusterMode::CrossProcess
+                        })
+                        .map(|catalogs| &catalogs.snapshot),
+                )?;
+                let launched_target_port = cluster_owner.target_port();
+                let launched_target_host = cluster_owner.target_host().map(ToOwned::to_owned);
+                let cluster_owner = Arc::new(Mutex::new(cluster_owner));
+                let primary_result = (|| -> Result<i32> {
+                    if let Some(evidence) = cluster_owner
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("server handle mutex poisoned"))?
+                        .actual_build_information_evidence()?
+                    {
+                        failure_artifacts
+                            .record_provenance("actual-role-build-information".into(), evidence);
+                    }
+                    // Resolve global connection params
+                    let target_port = resolve_effective_target_port(
+                        launched_target_port,
+                        cli.trino_port.as_deref(),
+                        &runner_config,
+                    )?;
+                    let target_host = launched_target_host
+                        .or_else(|| cli.host.clone())
+                        .or_else(|| env_optional("NOVAROCKS_SQL_TEST_HOST"))
+                        .or_else(|| runner_config.cluster.get("host").cloned())
+                        .unwrap_or_else(|| "127.0.0.1".to_string());
+                    let target_user = cli
+                        .user
+                        .clone()
+                        .or_else(|| env_optional("NOVAROCKS_SQL_TEST_USER"))
+                        .or_else(|| runner_config.cluster.get("user").cloned())
+                        .unwrap_or_else(|| "root".to_string());
+                    let fixture_conn = ConnectionConfig {
+                        time_zone: corpus_session.time_zone.clone(),
+                        host: target_host.clone(),
+                        port: target_port.clone(),
+                        user: target_user.clone(),
+                        catalog: None,
+                        db: None,
+                    };
+                    if let Some(proof) = &external_proof {
+                        proof.require_serving(&fixture_conn, fixture_budget.work_deadline())?;
+                    }
+                    if let Some(catalogs) = fixture_catalogs.as_ref().filter(|_| !cli.dry_run) {
+                        catalogs.require_serving(&fixture_conn, fixture_budget.work_deadline())?;
+                    }
+                    // The execution pool consumes the frozen selection.
+                    let pool = rayon::ThreadPoolBuilder::new()
+                        .num_threads(jobs)
+                        .build()
+                        .context("failed to build rayon thread pool")?;
 
-                if cli.dry_run {
-                    println!("selected cases for suite {}:", suite.name);
-                    for case in &cases {
-                        let file_name = case
-                            .source_file
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or_default();
-                        let seq_tag = if case.sequential { " [sequential]" } else { "" };
+                    // Prepare all suites
+                    let mut prepared_suites: Vec<PreparedSuite> = Vec::new();
+
+                    for input in prepared_inputs {
+                        let PreparedSqlInputs {
+                            suite_name,
+                            sql_dir,
+                            result_dir,
+                            sql_glob,
+                            suite_catalog_override,
+                            target_db_default,
+
+                            verify_enabled,
+                            query_timeout,
+                            cases,
+                            load_failures,
+                            suite_init_hook,
+                            suite_cleanup_hook,
+                        } = input;
+                        let suite = suite_configs
+                            .get(&suite_name)
+                            .expect("selected suite already validated");
+                        let target_catalog_name = suite_catalog_override
+                            .clone()
+                            .unwrap_or_else(|| suite.default_catalog.clone());
+                        let target_conn_base = ConnectionConfig {
+                            time_zone: corpus_session.time_zone.clone(),
+                            host: target_host.clone(),
+                            port: target_port.clone(),
+                            user: target_user.clone(),
+                            catalog: Some(target_catalog_name.clone()),
+                            db: if target_db_default.is_empty() {
+                                None
+                            } else {
+                                Some(target_db_default)
+                            },
+                        };
+
+                        let target_admin_conn = ConnectionConfig {
+                            catalog: None,
+                            db: None,
+                            ..target_conn_base.clone()
+                        };
+
+                        // Print suite header
+                        println!("{}", "=".repeat(72));
                         println!(
-                            "  {} ({}, steps={}{})",
-                            case.case_id,
-                            file_name,
-                            case.steps.len(),
-                            seq_tag,
+                            "📋 {} correctness runner (jobs={})",
+                            suite.name.to_uppercase(),
+                            jobs
+                        );
+                        println!("{}", "=".repeat(72));
+                        println!("mode={}", mode_name(cli.mode));
+                        println!(
+                            "cluster_mode={}",
+                            match selected_cluster_mode {
+                                ClusterMode::AllInOne => "all-in-one",
+                                ClusterMode::CrossProcess => "cross-process",
+                            }
+                        );
+                        println!("sql_dir={}", sql_dir.display());
+                        println!("sql_glob={}", sql_glob);
+                        if let Some(path) = runner_config.path.as_deref() {
+                            println!("config={}", path.display());
+                        }
+                        if let Some(dir) = &result_dir {
+                            println!("result_dir={}", dir.display());
+                        }
+                        println!("query_timeout={}s", query_timeout);
+                        println!("{}", summarize_connection("target", &target_conn_base));
+
+                        if cli.mode == Mode::Verify {
+                            println!("verify_enabled={}", verify_enabled);
+                        }
+                        if let Some(hook) = suite_init_hook.as_ref() {
+                            println!("suite_init={}", hook.path.display());
+                            if let Some(catalog) = hook.catalog.as_deref() {
+                                println!("suite_env.catalog={}", catalog);
+                            }
+                            if let Some(db) = hook.db.as_deref() {
+                                println!("suite_env.db={}", db);
+                            }
+                        }
+                        if let Some(hook) = suite_cleanup_hook.as_ref() {
+                            println!("suite_cleanup={}", hook.path.display());
+                        }
+                        let seq_count = cases.iter().filter(|c| c.sequential).count();
+                        if seq_count > 0 {
+                            println!(
+                                "cases={} (parallel={}, sequential={})",
+                                cases.len(),
+                                cases.len() - seq_count,
+                                seq_count
+                            );
+                        } else {
+                            println!("cases={}", cases.len());
+                        }
+                        println!("{}", "=".repeat(72));
+
+                        if cli.dry_run {
+                            println!("selected cases for suite {}:", suite.name);
+                            for case in &cases {
+                                let file_name = case
+                                    .source_file
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or_default();
+                                let seq_tag = if case.sequential { " [sequential]" } else { "" };
+                                println!(
+                                    "  {} ({}, steps={}{})",
+                                    case.case_id,
+                                    file_name,
+                                    case.steps.len(),
+                                    seq_tag,
+                                );
+                            }
+                            continue;
+                        }
+
+                        let ctx = SuiteRunContext {
+                            fixture_budget: fixture_budget.clone(),
+                            fixture_storage: fixture_storage.clone(),
+                            fixture_writers_settled: Arc::clone(&fixture_writers_settled),
+                            namespace_catalogs: namespace_catalogs.clone(),
+                            fixture_manifest: suite.manifest.clone(),
+                            controls: controls.clone(),
+                            suite_name: suite.name.clone(),
+                            mode: cli.mode,
+                            convert_legacy: cli.convert_legacy,
+                            legacy_variant_offset_seconds: cli.legacy_variant_offset_seconds,
+
+                            target_conn_base,
+
+                            target_admin_conn,
+
+                            result_dir,
+                            actual_artifact_dir: actual_artifact_dir.clone(),
+                            verify_enabled,
+                            query_timeout,
+
+                            auto_case_db: suite.auto_case_db,
+                            order_sensitive_default: cli.order_sensitive_default,
+                            float_epsilon: cli.float_epsilon,
+                            preview_lines: cli.preview_lines,
+                            update_expected: cli.update_expected,
+                            session_defaults: suite.manifest.session.clone(),
+                            case_input: suite.manifest.case_input,
+                            reference: suite_references
+                                .get(&suite.name)
+                                .cloned()
+                                .unwrap_or_default(),
+                            target_session_sql: cli.target_session_sql.clone(),
+                            rewrite_explain_contains_as_not_contains: cli
+                                .rewrite_explain_contains_as_not_contains
+                                .clone(),
+                            fail_fast: cli.fail_fast,
+                            cluster_owner: Arc::clone(&cluster_owner),
+                            failure_artifacts: Arc::clone(&failure_artifacts),
+                            publication_catalog_control: publication_catalog_control.clone(),
+                            publication_service_control: publication_service_control.clone(),
+                            results: Some(Arc::new({
+                                let (config, fact) = &suite_facts[&suite.name];
+                                results_record::SuiteRecorder::new(
+                                    Arc::clone(&results_writer),
+                                    config.clone(),
+                                    fact.clone(),
+                                )
+                            })),
+                        };
+
+                        prepared_suites.push(PreparedSuite {
+                            ctx,
+                            cases,
+                            load_failures,
+                            init_hook: suite_init_hook,
+                            cleanup_hook: suite_cleanup_hook,
+                        });
+                    }
+
+                    if cli.dry_run {
+                        // --dry-run is the case-validation path: unloadable case files must
+                        // fail it rather than being reported and then exiting zero.
+                        let unloadable = selected_load_failure_count;
+                        if unloadable > 0 {
+                            println!("❌ ERROR: {unloadable} case file(s) failed to load");
+                            return Ok(1);
+                        }
+                        return Ok(0);
+                    }
+
+                    if prepared_suites.is_empty() {
+                        println!("❌ ERROR: no suites to run");
+                        return Ok(1);
+                    }
+
+                    // Global abort flag for fail-fast
+                    let abort = AtomicBool::new(false);
+                    let stdout_lock = Mutex::new(());
+
+                    // Run suites (parallel via rayon thread pool)
+                    let suite_outcomes: Vec<SuiteOutcome> = pool.install(|| {
+                        if controls.is_some() && jobs == 1 {
+                            // Frozen role generations follow the selected serial suite order.
+                            prepared_suites
+                                .iter()
+                                .map(|ps| run_suite(ps, &abort, &stdout_lock))
+                                .collect()
+                        } else {
+                            prepared_suites
+                                .par_iter()
+                                .map(|ps| run_suite(ps, &abort, &stdout_lock))
+                                .collect()
+                        }
+                    });
+
+                    // Aggregate results
+                    let mut grand_total = 0usize;
+                    let mut grand_passed = 0usize;
+                    let mut grand_failed = 0usize;
+                    let mut grand_skipped = 0usize;
+                    let mut all_case_timings: Vec<CaseTiming> = Vec::new();
+                    let mut all_failed_cases: Vec<(String, String)> = Vec::new();
+                    let mut all_cleanup_errors: Vec<String> = Vec::new();
+
+                    for so in &suite_outcomes {
+                        grand_total += so.total;
+                        for co in &so.outcomes {
+                            match co.status {
+                                CaseStatus::Pass => grand_passed += 1,
+                                CaseStatus::Fail => {
+                                    grand_failed += 1;
+                                    all_failed_cases
+                                        .push((so.suite_name.clone(), co.case_id.clone()));
+                                }
+                                CaseStatus::Skipped => grand_skipped += 1,
+                            }
+                            all_case_timings.push(CaseTiming {
+                                suite_name: so.suite_name.clone(),
+                                case_id: co.case_id.clone(),
+                                status: co.status,
+                                elapsed: co.elapsed,
+                            });
+                        }
+                        if !so.cleanup_errors.is_empty() {
+                            failure_artifacts.record_provenance(
+                                format!("suite-cleanup/{}", so.suite_name),
+                                serde_json::json!(so.cleanup_errors),
+                            );
+                        }
+                        all_cleanup_errors.extend(so.cleanup_errors.iter().cloned());
+                    }
+
+                    let total_cpu_time: Duration =
+                        all_case_timings.iter().map(|timing| timing.elapsed).sum();
+
+                    // Print summary
+                    println!("\n{}", "=".repeat(72));
+                    if suite_outcomes.len() == 1 {
+                        println!(
+                            "summary ({}, mode={})",
+                            suite_outcomes[0].suite_name,
+                            mode_name(cli.mode)
+                        );
+                    } else {
+                        let names: Vec<&str> = suite_outcomes
+                            .iter()
+                            .map(|s| s.suite_name.as_str())
+                            .collect();
+                        println!(
+                            "summary ({} suites: {}, mode={})",
+                            names.len(),
+                            names.join(", "),
+                            mode_name(cli.mode)
                         );
                     }
-                    continue;
-                }
-
-                let ctx = SuiteRunContext {
-                    fixture_budget: fixture_budget.clone(),
-                    fixture_storage: fixture_storage.clone(),
-                    fixture_writers_settled: Arc::clone(&fixture_writers_settled),
-                    namespace_catalogs: namespace_catalogs.clone(),
-                    controls: controls.clone(),
-                    suite_name: suite.name.clone(),
-                    mode: cli.mode,
-                    convert_legacy: cli.convert_legacy,
-                    legacy_variant_offset_seconds: cli.legacy_variant_offset_seconds,
-
-                    target_conn_base,
-
-                    target_admin_conn,
-
-                    result_dir,
-                    actual_artifact_dir: actual_artifact_dir.clone(),
-                    verify_enabled,
-                    query_timeout,
-
-                    auto_case_db: suite.auto_case_db,
-                    order_sensitive_default: cli.order_sensitive_default,
-                    float_epsilon: cli.float_epsilon,
-                    preview_lines: cli.preview_lines,
-                    update_expected: cli.update_expected,
-                    session_defaults: suite.manifest.session.clone(),
-                    case_input: suite.manifest.case_input,
-                    reference: suite_references
-                        .get(&suite.name)
-                        .cloned()
-                        .unwrap_or_default(),
-                    target_session_sql: cli.target_session_sql.clone(),
-                    rewrite_explain_contains_as_not_contains: cli
-                        .rewrite_explain_contains_as_not_contains
-                        .clone(),
-                    fail_fast: cli.fail_fast,
-                    cluster_owner: Arc::clone(&cluster_owner),
-                    failure_artifacts: Arc::clone(&failure_artifacts),
-                    publication_catalog_control: publication_catalog_control.clone(),
-                    publication_service_control: publication_service_control.clone(),
-                    results: Some(Arc::new({
-                        let (config, fact) = &suite_facts[&suite.name];
-                        results_record::SuiteRecorder::new(
-                            Arc::clone(&results_writer),
-                            config.clone(),
-                            fact.clone(),
-                        )
-                    })),
-                };
-
-                prepared_suites.push(PreparedSuite {
-                    ctx,
-                    cases,
-                    load_failures,
-                    init_hook: suite_init_hook,
-                    cleanup_hook: suite_cleanup_hook,
-                });
-            }
-
-            if cli.dry_run {
-                // --dry-run is the case-validation path: unloadable case files must
-                // fail it rather than being reported and then exiting zero.
-                let unloadable = selected_load_failure_count;
-                if unloadable > 0 {
-                    println!("❌ ERROR: {unloadable} case file(s) failed to load");
-                    return Ok(1);
-                }
-                return Ok(0);
-            }
-
-            if prepared_suites.is_empty() {
-                println!("❌ ERROR: no suites to run");
-                return Ok(1);
-            }
-
-            // Global abort flag for fail-fast
-            let abort = AtomicBool::new(false);
-            let stdout_lock = Mutex::new(());
-
-            // Run suites (parallel via rayon thread pool)
-            let suite_outcomes: Vec<SuiteOutcome> = pool.install(|| {
-                if controls.is_some() && jobs == 1 {
-                    // Frozen role generations follow the selected serial suite order.
-                    prepared_suites
-                        .iter()
-                        .map(|ps| run_suite(ps, &abort, &stdout_lock))
-                        .collect()
-                } else {
-                    prepared_suites
-                        .par_iter()
-                        .map(|ps| run_suite(ps, &abort, &stdout_lock))
-                        .collect()
-                }
-            });
-
-            // Aggregate results
-            let mut grand_total = 0usize;
-            let mut grand_passed = 0usize;
-            let mut grand_failed = 0usize;
-            let mut grand_skipped = 0usize;
-            let mut all_case_timings: Vec<CaseTiming> = Vec::new();
-            let mut all_failed_cases: Vec<(String, String)> = Vec::new();
-            let mut all_cleanup_errors: Vec<String> = Vec::new();
-
-            for so in &suite_outcomes {
-                grand_total += so.total;
-                for co in &so.outcomes {
-                    match co.status {
-                        CaseStatus::Pass => grand_passed += 1,
-                        CaseStatus::Fail => {
-                            grand_failed += 1;
-                            all_failed_cases.push((so.suite_name.clone(), co.case_id.clone()));
-                        }
-                        CaseStatus::Skipped => grand_skipped += 1,
+                    println!("{}", "=".repeat(72));
+                    println!("total={}", grand_total);
+                    println!("pass={}", grand_passed);
+                    println!("fail={}", grand_failed);
+                    if grand_skipped > 0 {
+                        println!("skipped={}", grand_skipped);
                     }
-                    all_case_timings.push(CaseTiming {
-                        suite_name: so.suite_name.clone(),
-                        case_id: co.case_id.clone(),
-                        status: co.status,
-                        elapsed: co.elapsed,
+                    println!("cpu_time={:.2}s", total_cpu_time.as_secs_f64());
+                    for so in &suite_outcomes {
+                        println!(
+                            "  suite {} wall_time={:.2}s",
+                            so.suite_name,
+                            so.wall_time.as_secs_f64()
+                        );
+                    }
+
+                    let mut slowest_case_timings = all_case_timings.clone();
+                    slowest_case_timings.sort_by_key(|timing| std::cmp::Reverse(timing.elapsed));
+                    println!("\nslowest cases (top 5):");
+                    for timing in slowest_case_timings.iter().take(5) {
+                        println!(
+                            "  [{}] {}: {:.2}s",
+                            timing.suite_name,
+                            timing.case_id,
+                            timing.elapsed.as_secs_f64()
+                        );
+                    }
+
+                    all_case_timings.sort_by(|a, b| {
+                        a.suite_name
+                            .cmp(&b.suite_name)
+                            .then_with(|| b.elapsed.cmp(&a.elapsed))
+                            .then_with(|| a.case_id.cmp(&b.case_id))
                     });
-                }
-                if !so.cleanup_errors.is_empty() {
-                    failure_artifacts.record_provenance(
-                        format!("suite-cleanup/{}", so.suite_name),
-                        serde_json::json!(so.cleanup_errors),
-                    );
-                }
-                all_cleanup_errors.extend(so.cleanup_errors.iter().cloned());
-            }
+                    print!("{}", format_case_timings(&all_case_timings));
 
-            let total_cpu_time: Duration =
-                all_case_timings.iter().map(|timing| timing.elapsed).sum();
+                    if !all_failed_cases.is_empty() {
+                        println!("\nfailed cases:");
+                        for (suite, case_id) in &all_failed_cases {
+                            println!("  [{}] {}", suite, case_id);
+                        }
+                    }
+                    if !all_cleanup_errors.is_empty() {
+                        println!("\ncleanup errors:");
+                        for err in &all_cleanup_errors {
+                            println!("  {}", err);
+                        }
+                    }
+                    println!("{}", "=".repeat(72));
 
-            // Print summary
-            println!("\n{}", "=".repeat(72));
-            if suite_outcomes.len() == 1 {
-                println!(
-                    "summary ({}, mode={})",
-                    suite_outcomes[0].suite_name,
-                    mode_name(cli.mode)
-                );
-            } else {
-                let names: Vec<&str> = suite_outcomes
-                    .iter()
-                    .map(|s| s.suite_name.as_str())
-                    .collect();
-                println!(
-                    "summary ({} suites: {}, mode={})",
-                    names.len(),
-                    names.join(", "),
-                    mode_name(cli.mode)
-                );
-            }
-            println!("{}", "=".repeat(72));
-            println!("total={}", grand_total);
-            println!("pass={}", grand_passed);
-            println!("fail={}", grand_failed);
-            if grand_skipped > 0 {
-                println!("skipped={}", grand_skipped);
-            }
-            println!("cpu_time={:.2}s", total_cpu_time.as_secs_f64());
-            for so in &suite_outcomes {
-                println!(
-                    "  suite {} wall_time={:.2}s",
-                    so.suite_name,
-                    so.wall_time.as_secs_f64()
-                );
-            }
+                    *totals.lock().unwrap() = (grand_passed, grand_failed, grand_skipped);
+                    results_writer.check()?;
+                    if grand_failed > 0
+                        || !all_cleanup_errors.is_empty()
+                        || Instant::now() >= fixture_budget.deadline()
+                    {
+                        return Ok(1);
+                    }
 
-            let mut slowest_case_timings = all_case_timings.clone();
-            slowest_case_timings.sort_by_key(|timing| std::cmp::Reverse(timing.elapsed));
-            println!("\nslowest cases (top 5):");
-            for timing in slowest_case_timings.iter().take(5) {
-                println!(
-                    "  [{}] {}: {:.2}s",
-                    timing.suite_name,
-                    timing.case_id,
-                    timing.elapsed.as_secs_f64()
+                    Ok(0)
+                })();
+                let result = finish_run_with_server_cleanup_recorded(
+                    cluster_owner,
+                    primary_result,
+                    failure_artifacts.as_ref(),
+                    Some(&results_writer),
+                    selected_cluster_mode == ClusterMode::AllInOne,
+                    Some(&server_writers_exited),
                 );
-            }
-
-            all_case_timings.sort_by(|a, b| {
-                a.suite_name
-                    .cmp(&b.suite_name)
-                    .then_with(|| b.elapsed.cmp(&a.elapsed))
-                    .then_with(|| a.case_id.cmp(&b.case_id))
+                server_recorded.store(true, Ordering::Relaxed);
+                result
             });
-            print!("{}", format_case_timings(&all_case_timings));
-
-            if !all_failed_cases.is_empty() {
-                println!("\nfailed cases:");
-                for (suite, case_id) in &all_failed_cases {
-                    println!("  [{}] {}", suite, case_id);
+            let fixture_primary = match fixture_primary_unwind {
+                Ok(result) => result,
+                Err(payload) if hms_case_inputs.is_empty() => std::panic::resume_unwind(payload),
+                Err(_) => Err(anyhow::anyhow!(
+                    "runner panicked after HMS input registration; original panic diagnostics retained"
+                )),
+            };
+            let mut fixture_failures = Vec::new();
+            for owner in &mut hms_case_inputs {
+                match owner.finish(
+                    (!hms_consumers_may_exist.load(Ordering::Acquire)
+                        || server_writers_exited.load(Ordering::Acquire))
+                        && fixture_writers_settled.load(Ordering::Acquire),
+                ) {
+                    Ok(receipt) => failure_artifacts
+                        .record_provenance("hms-case-input-cleanup".into(), receipt),
+                    Err(error) => {
+                        fixture_failures.push(format!("HMS input owner cleanup: {error:#}"))
+                    }
                 }
             }
-            if !all_cleanup_errors.is_empty() {
-                println!("\ncleanup errors:");
-                for err in &all_cleanup_errors {
-                    println!("  {}", err);
-                }
-            }
-            println!("{}", "=".repeat(72));
-
-            *totals.lock().unwrap() = (grand_passed, grand_failed, grand_skipped);
-            results_writer.check()?;
-            if grand_failed > 0
-                || !all_cleanup_errors.is_empty()
-                || Instant::now() >= fixture_budget.deadline()
+            if let Some(fixture) = publication_catalog_fixture.as_mut()
+                && let Err(error) = fixture.shutdown()
             {
-                return Ok(1);
+                fixture_failures.push(format!("join publication fixture: {error:#}"));
             }
-
-            Ok(0)
-        })();
-        let result = finish_run_with_server_cleanup_recorded(
-            cluster_owner,
-            primary_result,
-            failure_artifacts.as_ref(),
-            Some(&results_writer),
-            selected_cluster_mode == ClusterMode::AllInOne,
-            Some(&server_writers_exited),
-        );
-        server_recorded.store(true, Ordering::Relaxed);
-        result
-    });
-    let fixture_primary = match fixture_primary_unwind {
-        Ok(result) => result,
-        Err(payload) if hms_case_inputs.is_empty() => std::panic::resume_unwind(payload),
-        Err(_) => Err(anyhow::anyhow!(
-            "runner panicked after HMS input registration; original panic diagnostics retained"
-        )),
-    };
-    let mut fixture_failures = Vec::new();
-    for owner in &mut hms_case_inputs {
-        match owner.finish(
-            (!hms_consumers_may_exist.load(Ordering::Acquire)
-                || server_writers_exited.load(Ordering::Acquire))
-                && fixture_writers_settled.load(Ordering::Acquire),
-        ) {
-            Ok(receipt) => {
-                failure_artifacts.record_provenance("hms-case-input-cleanup".into(), receipt)
-            }
-            Err(error) => fixture_failures.push(format!("HMS input owner cleanup: {error:#}")),
-        }
-    }
-    if let Some(fixture) = publication_catalog_fixture.as_mut()
-        && let Err(error) = fixture.shutdown()
-    {
-        fixture_failures.push(format!("join publication fixture: {error:#}"));
-    }
-    // Consumers and proxy actors have actually exited before the physical fixture is reclaimed.
-    if let Some(fixture) = isolated_rest_catalog.as_mut() {
-        let workspace = fixture.workspace_root().to_path_buf();
-        match fixture.shutdown() {
-            Ok(()) => {
-                if let Err(error) = fs::remove_dir_all(&workspace)
-                    && error.kind() != std::io::ErrorKind::NotFound
-                {
-                    fixture_failures.push(format!(
-                        "remove isolated fixture workspace {}: {error}",
-                        workspace.display()
-                    ));
+            // Consumers and proxy actors have actually exited before the physical fixture is reclaimed.
+            if let Some(fixture) = isolated_rest_catalog.as_mut() {
+                let workspace = fixture.workspace_root().to_path_buf();
+                match fixture.shutdown() {
+                    Ok(()) => {
+                        if let Err(error) = fs::remove_dir_all(&workspace)
+                            && error.kind() != std::io::ErrorKind::NotFound
+                        {
+                            fixture_failures.push(format!(
+                                "remove isolated fixture workspace {}: {error}",
+                                workspace.display()
+                            ));
+                        }
+                    }
+                    Err(error) => {
+                        fixture_failures.push(format!("stop isolated fixture: {error:#}"))
+                    }
                 }
             }
-            Err(error) => fixture_failures.push(format!("stop isolated fixture: {error:#}")),
+            if selection_written.load(Ordering::Relaxed) && !server_recorded.load(Ordering::Relaxed)
+            {
+                results_writer.write(serde_json::json!({"kind":"server","cleanup":{"status":"not_launched","error":null,"residual_pids":[]}}))?;
+            }
+            let resources = match &fixture_root {
+                Some(root) => novarocks_cluster_harness::resource_registration::collect(
+                    root,
+                    &resources_before,
+                    std::process::id(),
+                )?,
+                None => Vec::new(),
+            };
+            results_writer.write(serde_json::json!({"kind":"fixture","start":if isolated_rest_catalog.is_some(){"ok"}else{"not_needed"},"error":null,
+        "shutdown":{"status":if fixture_failures.is_empty(){"ok"}else{"failed"},"errors":fixture_failures},"resources":resources}))?;
+            results_writer.check()?;
+            let (pass, fail, not_run) = *totals.lock().unwrap();
+            run_totals.0 += pass;
+            run_totals.1 += fail;
+            run_totals.2 += not_run;
+            server_cleanup_observed |= server_recorded.load(Ordering::Acquire);
+            all_writers_exited &= !hms_consumers_may_exist.load(Ordering::Acquire)
+                || server_writers_exited.load(Ordering::Acquire);
+            if !fixture_failures.is_empty() {
+                batch_cleanup_ok = false;
+                failure_artifacts.record_provenance(
+                    "fixture-cleanup".into(),
+                    serde_json::json!(&fixture_failures),
+                );
+                bail!("fixture cleanup failed: {}", fixture_failures.join("; "));
+            }
+            let code = fixture_primary?;
+            suite_exit = suite_exit.max(code);
+            // No consumer of the batch environment remains after its owners join.
+            // A failed join ends the invocation without starting another batch.
+            if multiple_launches {
+                ensure!(
+                    all_writers_exited && fixture_writers_settled.load(Ordering::Acquire),
+                    "batch writer exit is unconfirmed; refusing to start a new role batch"
+                );
+                // SAFETY: batch actors, suite workers and child roles have joined.
+                unsafe {
+                    for (key, prior) in original_environment {
+                        match prior {
+                            Some(prior) => std::env::set_var(key, prior),
+                            None => std::env::remove_var(key),
+                        }
+                    }
+                }
+            }
         }
-    }
+        Ok(suite_exit)
+    })();
+    results_writer.select_batch(0);
+    let mut fixture_failures = Vec::new();
+    let mut scratch_cleanup = "not_needed";
     if let (Some(storage), Some(env_file)) = (&fixture_storage, &original_fixture_env) {
         if owns_fixture_run && !cli.dry_run && selected_cluster_mode != ClusterMode::AllInOne {
-            if server_writers_exited.load(Ordering::Acquire)
+            if all_writers_exited
                 && fixture_writers_settled.load(Ordering::Acquire)
-                && fixture_failures.is_empty()
+                && batch_cleanup_ok
             {
                 match fixture_context::cleanup_run(&base_dir, env_file, &fixture_budget, storage) {
                     Ok(report) => {
+                        scratch_cleanup = "ok";
                         failure_artifacts
                             .record_provenance("fixture-scratch-cleanup".into(), report);
                         if let Some(material) = original_fixture_material.take() {
@@ -7856,38 +8190,31 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             }
                         }
                     }
-                    Err(error) => fixture_failures.push(format!("run scratch cleanup: {error:#}")),
+                    Err(error) => {
+                        scratch_cleanup = "failed";
+                        fixture_failures.push(format!("run scratch cleanup: {error:#}"));
+                    }
                 }
-            } else if server_recorded.load(Ordering::Acquire) {
+            } else if server_cleanup_observed {
+                scratch_cleanup = "failed";
                 fixture_failures.push("run scratch files retained: writer exit or private/proxy cleanup was not confirmed".into());
             }
         } else {
+            scratch_cleanup = "deferred";
             failure_artifacts.record_provenance("fixture-scratch-cleanup".into(), serde_json::json!({
                 "status":"deferred", "owner":if cli.dry_run {"dry-run"} else if !owns_fixture_run {"original-outer-run"} else {"external-server"}, "objects_reclaimed":false
             }));
         }
     }
-    if selection_written.load(Ordering::Relaxed) && !server_recorded.load(Ordering::Relaxed) {
-        results_writer.write(serde_json::json!({"kind":"server","cleanup":{"status":"not_launched","error":null,"residual_pids":[]}}))?;
-    }
-    let resources = match &fixture_root {
-        Some(root) => novarocks_cluster_harness::resource_registration::collect(
-            root,
-            &resources_before,
-            std::process::id(),
-        )?,
-        None => Vec::new(),
+
+    let exit_code = if fixture_failures.is_empty() {
+        fixture_primary.as_ref().copied().unwrap_or(1)
+    } else {
+        1
     };
-    results_writer.write(serde_json::json!({"kind":"fixture","start":if isolated_rest_catalog.is_some(){"ok"}else{"not_needed"},"error":null,
-        "shutdown":{"status":if fixture_failures.is_empty(){"ok"}else{"failed"},"errors":fixture_failures},"resources":resources}))?;
-    results_writer.check()?;
+    let (pass, fail, not_run) = run_totals;
+    results_writer.write(serde_json::json!({"kind":"end","completed":true,"exit_code":exit_code,"totals":{"pass":pass,"fail":fail,"not_run":not_run},"scratch_cleanup":{"status":scratch_cleanup,"errors":&fixture_failures},"ended_at":results_record::now()}))?;
     if fixture_failures.is_empty() {
-        let code = match &fixture_primary {
-            Ok(code) => *code,
-            Err(_) => 1,
-        };
-        let (pass, fail, not_run) = *totals.lock().unwrap();
-        results_writer.write(serde_json::json!({"kind":"end","completed":true,"exit_code":code,"totals":{"pass":pass,"fail":fail,"not_run":not_run},"ended_at":results_record::now()}))?;
         return fixture_primary;
     }
     failure_artifacts.record_provenance(
@@ -7895,8 +8222,6 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         serde_json::json!(&fixture_failures),
     );
     let cleanup = fixture_failures.join("; ");
-    let (pass, fail, not_run) = *totals.lock().unwrap();
-    results_writer.write(serde_json::json!({"kind":"end","completed":true,"exit_code":1,"totals":{"pass":pass,"fail":fail,"not_run":not_run},"ended_at":results_record::now()}))?;
     match fixture_primary {
         Ok(code) => Err(anyhow::anyhow!(
             "run exited with code {code}; fixture cleanup failed: {cleanup}"
@@ -7950,21 +8275,87 @@ const LOCAL_ISOLATED_REST_CATALOG_SUITES: &[&str] = &[
     "statistics",
 ];
 
+fn uses_private_rest(config: &RunnerConfig, suite: &str) -> Result<bool> {
+    use crate::config::FixtureStorageKind;
+    Ok(isolated_rest_catalog_suite(suite)
+        || (FixtureEndpoints::storage_kind(config)? == FixtureStorageKind::Minio
+            && LOCAL_ISOLATED_REST_CATALOG_SUITES.contains(&suite)))
+}
+
+struct FixtureLaunchBatch {
+    private_rest: bool,
+    suites: Vec<String>,
+}
+
+fn fixture_launch_batches(
+    config: &RunnerConfig,
+    suite_names: &[String],
+    executable_suites: &[String],
+) -> Result<Vec<FixtureLaunchBatch>> {
+    #[derive(PartialEq, Eq)]
+    enum DiscoveryDomain {
+        Shared { private: bool },
+        Publication(String),
+    }
+    let mut batches: Vec<(DiscoveryDomain, FixtureLaunchBatch)> = Vec::new();
+    let mut without_executable_input = Vec::new();
+    for suite in suite_names {
+        if !executable_suites.contains(suite) {
+            without_executable_input.push(suite.clone());
+            continue;
+        }
+        let private_rest = uses_private_rest(config, suite)?;
+        let domain = if publication_catalog_fixture_suite(suite) {
+            DiscoveryDomain::Publication(suite.clone())
+        } else {
+            DiscoveryDomain::Shared {
+                private: private_rest,
+            }
+        };
+        if let Some((_, batch)) = batches.iter_mut().find(|(key, _)| *key == domain) {
+            batch.suites.push(suite.clone());
+        } else {
+            batches.push((
+                domain,
+                FixtureLaunchBatch {
+                    private_rest,
+                    suites: vec![suite.clone()],
+                },
+            ));
+        }
+    }
+    let mut batches = batches
+        .into_iter()
+        .map(|(_, batch)| batch)
+        .collect::<Vec<_>>();
+    if let Some(first) = batches.first_mut() {
+        first.suites.append(&mut without_executable_input);
+    } else {
+        batches.push(FixtureLaunchBatch {
+            private_rest: false,
+            suites: without_executable_input,
+        });
+    }
+    Ok(batches)
+}
+
 fn isolated_rest_catalog_selection(
     config: &RunnerConfig,
     selected_suites: &[String],
 ) -> Result<bool> {
-    use crate::config::FixtureStorageKind;
     FixtureEndpoints::preflight_cloud(config, selected_suites)?;
-    let local = FixtureEndpoints::storage_kind(config)? == FixtureStorageKind::Minio;
-    let selected = |suite: &str| {
-        isolated_rest_catalog_suite(suite)
-            || (local && LOCAL_ISOLATED_REST_CATALOG_SUITES.contains(&suite))
-    };
-    if !selected_suites.iter().any(|suite| selected(suite)) {
+    let selection = selected_suites
+        .iter()
+        .map(|suite| uses_private_rest(config, suite))
+        .collect::<Result<Vec<_>>>()?;
+    if !selection.iter().any(|private| *private) {
         return Ok(false);
     }
-    if let Some(disallowed) = selected_suites.iter().find(|suite| !selected(suite)) {
+    if let Some(disallowed) = selection
+        .iter()
+        .position(|private| !private)
+        .map(|index| &selected_suites[index])
+    {
         bail!(
             "an isolated REST catalog replaces the shared one for the whole run; selected suite {disallowed} expects the shared docker/iceberg-rest environment and cannot share this run"
         );
@@ -9748,6 +10139,7 @@ mod tests {
             fixture_storage: None,
             fixture_writers_settled: Arc::new(AtomicBool::new(true)),
             namespace_catalogs: crate::namespace_guard::CatalogFacts::default(),
+            fixture_manifest: super::SuiteManifest::default(),
             fixture_budget: novarocks_cluster_harness::fixture_run::RunBudget::from_environment(
                 3600,
             )

@@ -29,20 +29,19 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG ice_ivm_upd_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA ice_ivm_upd_${uuid0}.ns_${uuid0};
-CREATE TABLE ice_ivm_upd_${uuid0}.ns_${uuid0}.sales_${uuid0} (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.sales_${uuid0} (
   id     BIGINT NOT NULL,
   region VARCHAR,
   amount BIGINT
 ) WITH (format_version = 3);
-USE ice_ivm_upd_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
 -- Insert 1000 base rows (in a separate step so catalog metadata is refreshed)
 -- id 1..1000, region alternates APAC/EMEA, amount cycles via id*7%1000+1
-INSERT INTO ice_ivm_upd_${uuid0}.ns_${uuid0}.sales_${uuid0}
+INSERT INTO ice_rest.ns_${uuid0}.sales_${uuid0}
 SELECT
   generate_series AS id,
   CASE WHEN generate_series % 3 = 0 THEN 'EMEA' ELSE 'APAC' END AS region,
@@ -53,7 +52,7 @@ FROM TABLE(sequence(1, 1000)) AS generate_series(generate_series);
 -- @skip_result_check=true
 -- Initial full refresh
 CREATE MATERIALIZED VIEW sales_mv_${uuid0} AS SELECT id, region, amount
-FROM ice_ivm_upd_${uuid0}.ns_${uuid0}.sales_${uuid0}
+FROM ice_rest.ns_${uuid0}.sales_${uuid0}
 WHERE amount > 300;
 REFRESH MATERIALIZED VIEW sales_mv_${uuid0};
 
@@ -67,7 +66,7 @@ ORDER BY region;
 -- query 5
 -- Ground truth from base must match MV
 SELECT region, COUNT(*) AS cnt, SUM(amount) AS total
-FROM ice_ivm_upd_${uuid0}.ns_${uuid0}.sales_${uuid0}
+FROM ice_rest.ns_${uuid0}.sales_${uuid0}
 WHERE amount > 300
 GROUP BY region
 ORDER BY region;
@@ -76,7 +75,7 @@ ORDER BY region;
 -- @skip_result_check=true
 -- UPDATE 50 rows (ids 1..50): set amount=999 (all pass filter regardless of original value)
 -- Iceberg produces new data file + position-delete (merge-on-read path)
-UPDATE ice_ivm_upd_${uuid0}.ns_${uuid0}.sales_${uuid0}
+UPDATE ice_rest.ns_${uuid0}.sales_${uuid0}
 SET amount = 999
 WHERE id >= 1 AND id <= 50;
 
@@ -101,7 +100,7 @@ ORDER BY region;
 -- query 10
 -- Ground truth from base after UPDATE must match MV
 SELECT region, COUNT(*) AS cnt, SUM(amount) AS total
-FROM ice_ivm_upd_${uuid0}.ns_${uuid0}.sales_${uuid0}
+FROM ice_rest.ns_${uuid0}.sales_${uuid0}
 WHERE amount > 300
 GROUP BY region
 ORDER BY region;
@@ -110,6 +109,5 @@ ORDER BY region;
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW sales_mv_${uuid0};
-DROP TABLE ice_ivm_upd_${uuid0}.ns_${uuid0}.sales_${uuid0} ;
-DROP SCHEMA ice_ivm_upd_${uuid0}.ns_${uuid0};
-DROP CATALOG ice_ivm_upd_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.sales_${uuid0} ;
+DROP SCHEMA ice_rest.ns_${uuid0};

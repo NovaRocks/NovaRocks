@@ -21,7 +21,7 @@
 
 -- query 1
 -- @skip_result_check=true
-USE iceberg_compat_${suite_uuid0}.${case_db};
+USE ice_rest_add_files.${case_db};
 SET SESSION enable_materialized_view_rewrite = false;
 CREATE TABLE recovery_source (rid BIGINT, k BIGINT, visible BOOLEAN, payload VARCHAR)
 WITH (format_version = 3);
@@ -187,7 +187,7 @@ REFRESH MATERIALIZED VIEW retired_mv;
 -- query 17
 -- @cleanup=true
 -- @skip_result_check=true
-DROP MATERIALIZED VIEW IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.retired_mv;
-DROP MATERIALIZED VIEW IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.pending_changed_mv;
-DROP MATERIALIZED VIEW IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.pending_equivalent_mv;
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.recovery_source;
+DROP MATERIALIZED VIEW IF EXISTS ice_rest_add_files.${case_db}.retired_mv;
+DROP MATERIALIZED VIEW IF EXISTS ice_rest_add_files.${case_db}.pending_changed_mv;
+DROP MATERIALIZED VIEW IF EXISTS ice_rest_add_files.${case_db}.pending_equivalent_mv;
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.recovery_source;

@@ -6,6 +6,8 @@
 - `trino-interop/official-cli`：镜像内 `/usr/bin/trino` 走 host 网络访问原 FE，验证超过 1 MiB 的 96 行结果、`--catalog`/`--schema`、USE 和 `sql_mode` 在下一条语句生效、DDL `updateType`、可从 SQL 构造的 LargeInt/宽 Decimal D13 拒绝，以及对原 CLI PID 的 SIGINT。中断必须同时观察原查询活跃数回落和 `client_cancel` 结算恰好增加一次；原 FE/BE 全量结果资源收束由 System 原有 `await_idle` 另行确认。
 - `trino-interop/jdbc-probe` 使用声明的 JDBC 驱动，以只读方式挂载到镜像的 `/probe/trino-jdbc.jar`，通过镜像 Java 的源码模式运行探针。连接启用 `validateConnection=true`，让建立连接与 `isValid` 验证 `HEAD /v1/statement`。用 `TrinoConnection.getServerVersion()` 核对 `/v1/info` 返回非空版本。检查 JSON 列的 JDBC 类型与 Java 类、重复键和顺序、嵌套数组、SQL NULL 及 JSON null。随后用两种 `explicitPrepare` 设置核对参数、结果类型和精度，执行重复绑定查询，并向原 REST fixture 中的独占表插入后读回。成功记录连接、JSON 结果和两种执行方式。
 
+原生启动前从同一 fixture publication 预置 NovaRocks 的 `ice_rest`，探针通过 `--nova-catalog` 获取对应 alias 并在写入前核对可用性。Spark 和 Trino 仍以各自的 catalog 访问同一 REST 端点与本次独占 schema。Spark 清理该 schema 和所属对象，FE 退出时释放本地 catalog 投影。
+
 G1a 对签名相同的列逐值比较：JSON 数字用十进制解析，字符串字节不做规范化，浮点 JSON 必须带小数点或指数。map 键按精确字符串比较，array/row/map/Variant 递归检查 JSON 类型。签名相同而值不同不能登记成未来任务。G1b 只接收场景内 `DIFFERENCE_OWNERS` 明确登记的类型差异或拒绝；该表目前仅允许 TRC-6c 的时间类型边界。
 
 参照由 `docker/fixture-inputs/versions.json` 唯一声明。场景通过 `reference_inputs()` 公布所需构件：编码与 CLI 只需要镜像，JDBC 另外需要驱动。System runner 在选中场景之后、任何集群启动之前，按构件并集解析一次；解析结果随场景结算记录的 `reference` 保存，只包含该场景使用的构件。缺失输入由 fixture builder 按声明创建，已有镜像别名直接复用，创建时才核对版本；builder 失败在入口报出，不转为 BLOCKED。

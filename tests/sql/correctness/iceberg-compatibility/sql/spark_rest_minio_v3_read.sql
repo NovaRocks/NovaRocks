@@ -50,8 +50,8 @@ printf 'SPARK_SQL_OK\n'
 
 -- query 2
 SELECT id, data, metric
-FROM iceberg_compat_${suite_uuid0}.${case_db}.spark_v3_read_${uuid0}
+FROM ice_rest_add_files.${case_db}.spark_v3_read_${uuid0}
 ORDER BY id;
 
 -- query 3
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.spark_v3_read_${uuid0} ;
+DROP TABLE ice_rest_add_files.${case_db}.spark_v3_read_${uuid0} ;

@@ -29,20 +29,19 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG ice_ivm_dep_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA ice_ivm_dep_${uuid0}.dep_${uuid0};
-CREATE TABLE ice_ivm_dep_${uuid0}.dep_${uuid0}.orders_${uuid0} (
+CREATE SCHEMA ice_rest.dep_${uuid0};
+CREATE TABLE ice_rest.dep_${uuid0}.orders_${uuid0} (
   id BIGINT,
   region VARCHAR,
   amount BIGINT
 ) WITH (format_version = 3);
-INSERT INTO ice_ivm_dep_${uuid0}.dep_${uuid0}.orders_${uuid0} VALUES
+INSERT INTO ice_rest.dep_${uuid0}.orders_${uuid0} VALUES
   ROW(1, 'east', 10),
   ROW(2, 'west', 20);
 
 -- query 2
 -- @skip_result_check=true
-USE ice_ivm_dep_${uuid0}.dep_${uuid0};
+USE ice_rest.dep_${uuid0};
 
 -- query 3
 -- @skip_result_check=true
@@ -66,7 +65,7 @@ GROUP BY region;
 -- @result_rows_where=name=mv_region_${uuid0}
 -- @result_rows_count=1
 -- @result_rows_expect=upstream_identity_matches=true
-SELECT name, TRY(upstream_materialized_views[1]) = concat(catalog_name, '.', schema_name, '.mv_orders_${uuid0}') AS upstream_identity_matches FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_ivm_dep_${uuid0}';
+SELECT name, TRY(upstream_materialized_views[1]) = concat(catalog_name, '.', schema_name, '.mv_orders_${uuid0}') AS upstream_identity_matches FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'dep_${uuid0}';
 
 -- query 7
 -- @skip_result_check=true
@@ -78,7 +77,7 @@ SELECT region, total_amount, row_count FROM mv_region_${uuid0} ORDER BY region;
 
 -- query 9
 -- @skip_result_check=true
-INSERT INTO ice_ivm_dep_${uuid0}.dep_${uuid0}.orders_${uuid0} VALUES
+INSERT INTO ice_rest.dep_${uuid0}.orders_${uuid0} VALUES
   ROW(3, 'east', 7);
 
 -- query 10
@@ -103,6 +102,5 @@ DROP MATERIALIZED VIEW mv_orders_${uuid0};
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS mv_region_${uuid0};
 DROP MATERIALIZED VIEW mv_orders_${uuid0};
-DROP TABLE ice_ivm_dep_${uuid0}.dep_${uuid0}.orders_${uuid0} ;
-DROP SCHEMA ice_ivm_dep_${uuid0}.dep_${uuid0};
-DROP CATALOG ice_ivm_dep_${uuid0};
+DROP TABLE ice_rest.dep_${uuid0}.orders_${uuid0} ;
+DROP SCHEMA ice_rest.dep_${uuid0};
