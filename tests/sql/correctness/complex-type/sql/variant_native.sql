@@ -60,7 +60,8 @@ SELECT CAST(DOUBLE '0.5' AS VARIANT) = CAST(DECIMAL '0.5' AS VARIANT) AS exact_e
 WITH source(id,v) AS (
    SELECT n, CASE WHEN n = 1 THEN CAST(JSON '{"x":[3]}' AS VARIANT)
                  ELSE CAST(JSON '[4]' AS VARIANT) END
-   FROM UNNEST(ARRAY[1,2]) AS t(n)
+   FROM (VALUES (0)) AS seed(dummy)
+   CROSS JOIN UNNEST(ARRAY[1,2]) AS t(n)
 )
 SELECT id, CASE WHEN id = 1 THEN CAST(v['x'][1] AS BIGINT)
                 ELSE CAST(v[1] AS BIGINT) END AS guarded
