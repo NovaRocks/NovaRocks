@@ -172,6 +172,98 @@ fn ordinary_commitment_does_not_consume_shared_funding_and_prefund_refusal_is_lo
 }
 
 #[test]
+fn sibling_unused_stock_bounds_prefund_refusal_and_guaranteed_success() {
+    const KIB: u64 = 1024;
+    const LIVE_PER_THREAD: u64 = 32 * KIB;
+    const SIBLINGS: usize = 4;
+    const H: u64 = 100 * MIB;
+    const GUARANTEED: u64 = H - H / 16;
+    for (live_commitment, growth, unused_per_thread, should_grant) in [
+        (90 * MIB, 5 * MIB, 1536 * KIB, false),
+        (GUARANTEED, 0, 1600 * KIB, true),
+        (GUARANTEED - 512 * KIB, 512 * KIB, 1600 * KIB, true),
+    ] {
+        let authority = common::authority(160 * MIB);
+        let work = authority
+            .create_governed_work_with_slots(
+                ExternalRef::NONE,
+                NonZeroU64::new(H).unwrap(),
+                SIBLINGS,
+            )
+            .unwrap();
+        let original_funding = live_commitment - SIBLINGS as u64 * LIVE_PER_THREAD;
+        work.prefund(original_funding).unwrap();
+        let allocator = AttributingAllocator::new(System);
+        // At H=100 MiB and N=4 each first refill holds 800 KiB. Transfer two
+        // older blocks into each thread's stock, without transferring custody.
+        let release = (unused_per_thread - (800 * KIB - LIVE_PER_THREAD)) / 2;
+        let prior = Layout::from_size_align((release - 8) as usize, 8).unwrap();
+        let live = Layout::from_size_align((LIVE_PER_THREAD - 8) as usize, 8).unwrap();
+        let ready = Barrier::new(SIBLINGS + 1);
+        let checked = Barrier::new(SIBLINGS + 1);
+        std::thread::scope(|scope| {
+            for _ in 0..SIBLINGS {
+                scope.spawn(|| {
+                    let older = work
+                        .run_work_scope(|| {
+                            [unsafe { allocator.alloc(prior) }, unsafe {
+                                allocator.alloc(prior)
+                            }]
+                        })
+                        .unwrap();
+                    assert!(older.iter().all(|pointer| !pointer.is_null()));
+                    work.run_work_scope(|| {
+                        let backing = unsafe { allocator.alloc(live) };
+                        assert!(!backing.is_null());
+                        for original in older {
+                            unsafe { allocator.dealloc(original, prior) };
+                        }
+                        ready.wait();
+                        checked.wait();
+                        unsafe { allocator.dealloc(backing, live) };
+                    })
+                    .unwrap();
+                });
+            }
+            ready.wait();
+            let expected = live_commitment + SIBLINGS as u64 * unused_per_thread;
+            let before = work.work_committed_bytes();
+            let publication = work.check_work_publication();
+            let peak = work.work_peak_committed_bytes();
+            let grant = work.prefund(growth);
+            let after = work.work_committed_bytes();
+            let after_peak = work.work_peak_committed_bytes();
+            let funded = work.committed_bytes();
+            let stopped = work.work_terminal_failure();
+            checked.wait();
+
+            assert_eq!(before, Some(expected));
+            publication.unwrap();
+            if should_grant {
+                grant.unwrap();
+                assert_eq!(after, Some(H));
+            } else {
+                let failure = grant.unwrap_err();
+                assert!(matches!(failure, CapacityError::QueryLimit(refusal)
+                    if refusal.committed == 101 * MIB
+                        && refusal.limit == H
+                        && refusal.required_growth == growth));
+                assert_eq!(after, Some(96 * MIB));
+                assert_eq!(after_peak, peak);
+                assert_eq!(funded, original_funding);
+                assert_eq!(stopped, None);
+            }
+        });
+        let accepted_growth = if should_grant { growth } else { 0 };
+        assert_eq!(
+            work.work_committed_bytes(),
+            Some(original_funding + accepted_growth)
+        );
+        assert_eq!(allocator.snapshot().live_bytes, 0);
+    }
+}
+
+#[test]
 fn shared_pressure_refuses_new_funding_but_preserves_work_publication() {
     let authority = common::authority(65_536);
     let work = governed(&authority, 4_096);
