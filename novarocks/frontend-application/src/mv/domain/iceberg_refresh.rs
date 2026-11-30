@@ -363,7 +363,9 @@ pub(crate) fn prepare_mv_create_properties(
     shape: &MvCreateShape,
     control: &novarocks_sql::compiler::SqlCompileControl,
 ) -> Result<RefreshFragmentProperty, novarocks_sql::compiler::SqlCompileError> {
-    derive_fragment_property(&shape.analysis, control)
+    let property = derive_fragment_property(&shape.analysis, control)?;
+    property.validate_stateless_create_contract(control)?;
+    Ok(property)
 }
 
 pub(crate) fn finish_mv_create_preparation(

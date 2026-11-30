@@ -86,13 +86,12 @@ USE ice_rest.ns_${uuid0};
 SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 12
--- Dropping it is a management write, and management is closed for the same
--- reason a refresh would be: the process that committed is gone and its
--- dispatch cannot be accounted for from here. The declaration is what opens
--- it, which is also the shape of the cleanup an operator would have to do.
--- @mv_resume_management=orders_total,catalog=ice_rest,database=ns_${uuid0}
+-- Refresh the exact named publication through the replacement FE at the same
+-- source endpoint. The published data and management remain observable.
+-- @mv_rest_document_graph=ns_${uuid0}.orders_total,publications=1,slot-changes=0,full-refreshes=1
+-- @expect_update_count=0
 -- @skip_result_check=true
-SELECT 1;
+REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.orders_total;
 
 -- query 13
 -- @skip_result_check=true

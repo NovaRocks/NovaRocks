@@ -19,9 +19,9 @@ use bytes::Bytes;
 use novarocks_spi::connector::{
     ConnectorCommittedVersion, ConnectorDocumentDiscoveryPage, ConnectorDocumentDiscoveryRequest,
     ConnectorDocumentStorageObservation, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceDescriptor, ConnectorTableObjectId, KeyedDocumentDefinition,
-    KeyedDocumentDefinitionRequest, KeyedDocumentObservationRequest, KeyedDocumentReadError,
-    ProviderBindingEpoch,
+    ConnectorInstanceDescriptor, ConnectorTableObjectBindingFailure, ConnectorTableObjectId,
+    KeyedDocumentDefinition, KeyedDocumentDefinitionRequest, KeyedDocumentObservationRequest,
+    KeyedDocumentReadError, ProviderBindingEpoch,
 };
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -81,11 +81,24 @@ pub(crate) fn validate_expected_object(
 ) -> Result<(), ConnectorError> {
     if &table_object_id(metadata)? != expected {
         return Err(ConnectorError::table_object_binding(
-            novarocks_spi::connector::ConnectorTableObjectBindingFailure::Replaced,
+            ConnectorTableObjectBindingFailure::Replaced,
             "Iceberg table name now resolves to a different table UUID",
         ));
     }
     Ok(())
+}
+
+fn aggregate_state_load_error(error: ConnectorError) -> ConnectorError {
+    // An exact catalog load of the name from the durable T binding established
+    // absence. Leave permission, control and transient failures with their author.
+    if error.kind() == ConnectorErrorKind::NotFound && !error.is_table_object_binding_failure() {
+        ConnectorError::table_object_binding(
+            ConnectorTableObjectBindingFailure::Missing,
+            "Iceberg aggregate state table no longer resolves for its durable object binding",
+        )
+    } else {
+        error
+    }
 }
 
 impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStorage {
@@ -145,8 +158,9 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         >,
     > {
         Box::pin(async move {
-            let table =
-                load_keyed_table_async(self, request, crate::catalog::SnapshotLoading::All).await?;
+            let table = load_keyed_table_async(self, request, crate::catalog::SnapshotLoading::All)
+                .await
+                .map_err(aggregate_state_load_error)?;
             let current =
                 super::keyed::project_view(table.metadata(), request, committed_version(&table)?)?;
             super::keyed::aggregate_state::observe(
@@ -705,14 +719,13 @@ async fn load_keyed_table_async(
     // an unknown commit, and a partial load must never enter that cache.
     let table = storage
         .runtime()
-        .observe_table_classified_for_request_with_snapshots_async(
+        .observe_table_original_for_request_with_snapshots_async(
             &request.target.namespace,
             &request.target.table,
             &request.context,
             mode,
         )
-        .await
-        .map_err(|(kind, message)| ConnectorError::new(kind, message))?
+        .await?
         .into_table();
     validate_expected_object(&request.object_id, table.metadata())?;
     Ok(table)
@@ -721,7 +734,6 @@ async fn load_keyed_table_async(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::ConnectorTableObjectBindingFailure;
     use std::collections::HashMap;
     fn metadata(properties: HashMap<String, String>) -> crate::iceberg::spec::TableMetadata {
         let schema = crate::iceberg::spec::Schema::builder()
@@ -748,6 +760,30 @@ mod tests {
         .build()
         .unwrap()
         .metadata
+    }
+
+    #[test]
+    fn exact_aggregate_state_load_distinguishes_absence_from_other_failures() {
+        let missing = aggregate_state_load_error(ConnectorError::new(
+            ConnectorErrorKind::NotFound,
+            "table load reports absence",
+        ));
+        assert_eq!(
+            missing.table_object_binding_failure(),
+            Some(ConnectorTableObjectBindingFailure::Missing)
+        );
+        assert!(!missing.retryable_before_progress());
+
+        for kind in [
+            ConnectorErrorKind::PermissionDenied,
+            ConnectorErrorKind::Cancelled,
+            ConnectorErrorKind::DeadlineExceeded,
+            ConnectorErrorKind::Unavailable,
+            ConnectorErrorKind::CorruptData,
+        ] {
+            let original = ConnectorError::new(kind, "table load reports another failure");
+            assert_eq!(aggregate_state_load_error(original.clone()), original);
+        }
     }
 
     #[test]

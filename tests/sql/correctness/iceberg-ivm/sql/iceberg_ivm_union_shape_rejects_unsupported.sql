@@ -21,12 +21,13 @@
 -- Test Point: Iceberg IMV UNION shape validation rejects unsupported
 -- neighboring shapes at CREATE time.
 -- Scope: UNION DISTINCT, mixed projection/aggregate branches, incompatible
--- aggregate branches, reserved branch-id output names, and
--- heterogeneous-base composed branch-union aggregates (aggregate-over-join
+-- aggregate branches, and heterogeneous-base composed branch-union
+-- aggregates (aggregate-over-join
 -- branches whose two branches join DIFFERENT base sets). Also pins the
 -- join-of-aggregate boundary: joins with aggregate subquery sides remain
 -- outside this phase. Repeated base-table names remain distinct relation
--- occurrences and are accepted.
+-- occurrences and are accepted. The visible __branch_id__ name remains
+-- available to both projection and aggregate branches.
 
 -- query 1
 -- @skip_result_check=true
@@ -126,13 +127,18 @@ SELECT __branch_id__, region FROM union_reserved_branch_id_mv_${uuid0}
 ORDER BY __branch_id__, region;
 
 -- query 10
--- @expect_error=reserved for internal branch id
+-- @skip_result_check=true
 CREATE MATERIALIZED VIEW union_aggregate_reserved_branch_id_mv_${uuid0} AS
 SELECT region, COUNT(*) AS __branch_id__ FROM t1 GROUP BY region
 UNION ALL
 SELECT region, COUNT(*) AS __branch_id__ FROM t1 GROUP BY region;
+REFRESH MATERIALIZED VIEW union_aggregate_reserved_branch_id_mv_${uuid0};
 
 -- query 11
+SELECT region, __branch_id__ FROM union_aggregate_reserved_branch_id_mv_${uuid0}
+ORDER BY region, __branch_id__;
+
+-- query 12
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS union_aggregate_reserved_branch_id_mv_${uuid0};

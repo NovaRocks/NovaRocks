@@ -33,35 +33,71 @@ async fn aggregate_state_layout_transition_commits_one_snapshot_with_both_specs_
     verify_aggregate_layout_retention(fixture).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires a fresh owned docker/iceberg-rest fixture manifest"]
-async fn aggregate_state_layout_retention_on_real_rest() {
-    let fixture = rest_aggregate_fixture().await;
-    verify_aggregate_layout_retention(fixture).await;
+#[test]
+#[ignore = "starts a private Docker Iceberg REST and MinIO fixture"]
+fn aggregate_state_layout_retention_on_real_rest() {
+    use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
+
+    if let Some(manifest) = std::env::var_os("NOVA_UEA7B4_REST_FIXTURE_MANIFEST") {
+        let manifest =
+            serde_json::from_slice(&std::fs::read(manifest).expect("read REST fixture manifest"))
+                .expect("decode isolated fixture endpoints and credentials");
+        verify_rest_aggregate_fixture(manifest);
+        return;
+    }
+
+    let root = tempfile::tempdir().expect("create isolated REST fixture root");
+    let mut fixture = IsolatedIcebergRestFixture::start(root.path())
+        .expect("start isolated Iceberg REST and MinIO");
+    let endpoints = fixture.endpoints();
+    let identity = fixture.static_s3_identity();
+    verify_rest_aggregate_fixture(FixtureManifest {
+        minio: FixtureMinio {
+            endpoint: endpoints.minio_endpoint.clone(),
+            access_key_id: identity.access_key_id,
+            secret_access_key: identity.secret_access_key,
+        },
+        iceberg_rest: FixtureRest {
+            uri: endpoints.rest_uri.clone(),
+            warehouse: endpoints.rest_warehouse.clone(),
+        },
+    });
+    fixture
+        .shutdown()
+        .expect("close isolated Iceberg REST and MinIO");
 }
 
-async fn rest_aggregate_fixture() -> Fixture {
-    #[derive(serde::Deserialize)]
-    struct FixtureManifest {
-        minio: FixtureMinio,
-        iceberg_rest: FixtureRest,
-    }
-    #[derive(serde::Deserialize)]
-    struct FixtureMinio {
-        endpoint: String,
-        access_key_id: String,
-        secret_access_key: String,
-    }
-    #[derive(serde::Deserialize)]
-    struct FixtureRest {
-        uri: String,
-        warehouse: String,
-    }
+#[derive(serde::Deserialize)]
+struct FixtureManifest {
+    minio: FixtureMinio,
+    iceberg_rest: FixtureRest,
+}
 
-    let manifest = std::env::var_os("NOVA_UEA7B4_REST_FIXTURE_MANIFEST")
-        .expect("set NOVA_UEA7B4_REST_FIXTURE_MANIFEST to the fresh fixture's manifest.json");
-    let manifest: FixtureManifest = serde_json::from_slice(&std::fs::read(manifest).unwrap())
-        .expect("decode isolated fixture endpoints and credentials");
+#[derive(serde::Deserialize)]
+struct FixtureMinio {
+    endpoint: String,
+    access_key_id: String,
+    secret_access_key: String,
+}
+
+#[derive(serde::Deserialize)]
+struct FixtureRest {
+    uri: String,
+    warehouse: String,
+}
+
+fn verify_rest_aggregate_fixture(manifest: FixtureManifest) {
+    // Keep fixture management outside the async connector runtime.
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("start connector test runtime")
+        .block_on(async {
+            verify_aggregate_layout_retention(rest_aggregate_fixture(manifest).await).await;
+        });
+}
+
+async fn rest_aggregate_fixture(manifest: FixtureManifest) -> Fixture {
     let store = novarocks_fs::ObjectStoreConfig {
         endpoint: manifest.minio.endpoint,
         access_key_id: novarocks_fs::SecretValue::new(manifest.minio.access_key_id),

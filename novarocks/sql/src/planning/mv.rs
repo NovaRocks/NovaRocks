@@ -580,6 +580,42 @@ mod refresh_property_facade_tests {
     }
 
     #[test]
+    fn stateless_create_uses_the_original_join_refresh_boundary() {
+        let control = crate::optimizer::test_optimizer_control();
+        for (sql, expected) in [
+            (
+                "SELECT l.id FROM fact_east l CROSS JOIN fact_west r",
+                "requires at least one equi-join predicate",
+            ),
+            (
+                "SELECT l.id FROM fact_east l JOIN fact_west r ON l.id = r.id \
+                 JOIN fact_east x ON r.id = x.id",
+                "requires 2 Iceberg base relation occurrences, got 3",
+            ),
+        ] {
+            let property = analyzed_refresh_input(sql)
+                .refresh_property(control)
+                .unwrap();
+            let error = property
+                .validate_stateless_create_contract(control)
+                .unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+        for sql in [
+            "SELECT l.id FROM fact_east l JOIN fact_west r ON l.id = r.id",
+            "SELECT l.region, count(*) AS n FROM fact_east l \
+             CROSS JOIN fact_west r GROUP BY l.region",
+        ] {
+            let property = analyzed_refresh_input(sql)
+                .refresh_property(control)
+                .unwrap();
+            property
+                .validate_stateless_create_contract(control)
+                .unwrap();
+        }
+    }
+
+    #[test]
     fn facade_derives_join_aggregate_contract_from_analyzed_input() {
         let facts = analyzed_refresh_input(
             "SELECT l.region, count(*) AS c, sum(r.amount) AS s \
@@ -5308,6 +5344,24 @@ impl RefreshFragmentProperty {
                  (identity={identity:?}, state={state:?})"
             )),
         }
+    }
+
+    /// CREATE retains the proven projection refresh surface. Aggregate
+    /// definitions are admitted by their independent private state layout.
+    pub fn validate_stateless_create_contract(
+        &self,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), SqlCompileError> {
+        if self.state != StateContract::Stateless {
+            return Ok(());
+        }
+        let work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
+        let result = self
+            .clone()
+            .into_refresh_contract()
+            .map(|_| ())
+            .map_err(SqlCompileError::from);
+        finish_refresh_identity(result, work)
     }
 
     /// The number of *distinct* Iceberg base table refs this structure

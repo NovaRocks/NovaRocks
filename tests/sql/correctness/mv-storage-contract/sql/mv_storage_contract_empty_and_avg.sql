@@ -24,8 +24,8 @@
 --      must still publish: the view exists, is readable, and has a
 --      publication to be rewritten against. A target left without a snapshot
 --      would have no version to report and nothing to refresh from later.
---   2. AVG. The published columns are the state the view stores, not the
---      value it shows, so the read has to come back as an average.
+--   2. AVG. Private aggregate state must yield the exact published averages
+--      from the visible columns.
 
 -- query 1
 -- @skip_result_check=true
@@ -80,8 +80,10 @@ SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_
 INSERT INTO ice_rest.ns_${uuid0}.readings VALUES ROW('a', 10), ROW('a', 20), ROW('b', 7);
 
 -- query 11
+-- The appended rows are the entire visible source. This small fixture uses
+-- an ordinary cost-selected complete refresh for its second publication.
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.readings_total,publications=2,slot-changes=0,full-refreshes=1
+-- @mv_rest_document_graph=ns_${uuid0}.readings_total,publications=2,slot-changes=0,full-refreshes=2,full-refresh-last=true,logical-rows=2,total-records=2
 REFRESH MATERIALIZED VIEW readings_total;
 
 -- query 12
@@ -107,7 +109,8 @@ INSERT INTO ice_rest.ns_${uuid0}.readings VALUES ROW('a', 60), ROW('b', 3);
 
 -- query 17
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.readings_avg,publications=2,slot-changes=0,full-refreshes=1
+-- The entire original AVG To remains cheaper than a signed change plus repair.
+-- @mv_rest_document_graph=ns_${uuid0}.readings_avg,publications=2,slot-changes=0,full-refreshes=2,full-refresh-last=true,logical-rows=2,total-records=2
 REFRESH MATERIALIZED VIEW readings_avg;
 
 -- query 18
