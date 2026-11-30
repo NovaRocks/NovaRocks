@@ -45,6 +45,9 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[path = "exchange_flow_cte_retained.rs"]
+mod cte_retained;
+
 const CATALOG: &str = "exchange_flow";
 const DATABASE: &str = "native_flow";
 const TABLE: &str = "exchange_flow.native_flow.rows";
@@ -324,6 +327,15 @@ impl QueryJob {
     }
 
     fn finish(&mut self, context: &mut ScenarioContext, expected: Outcome) -> Result<Value> {
+        self.finish_with_rows(context, expected, ROWS)
+    }
+
+    fn finish_with_rows(
+        &mut self,
+        context: &mut ScenarioContext,
+        expected: Outcome,
+        expected_rows: i64,
+    ) -> Result<Value> {
         let receiver = self
             .result
             .take()
@@ -340,15 +352,15 @@ impl QueryJob {
                     let mut rows = sql::integer_column(&result)?;
                     rows.sort_unstable();
                     ensure!(
-                        rows.len() == ROWS as usize,
+                        rows.len() == expected_rows as usize,
                         "Exchange result row cardinality changed"
                     );
                     ensure!(
-                        rows.iter().copied().eq(1..=ROWS),
+                        rows.iter().copied().eq(1..=expected_rows),
                         "Exchange result contains a missing, repeated or wrong row"
                     );
                     Ok(
-                        json!({"outcome":"rows","client_query_id":self.client_query_id,"rows":ROWS,"independent_oracle":"every integer 1..=24576 exactly once"}),
+                        json!({"outcome":"rows","client_query_id":self.client_query_id,"rows":expected_rows,"independent_oracle":"every integer from one through the fixture cardinality exactly once"}),
                     )
                 }
                 (Outcome::Deadline, Err(failure)) => {
@@ -366,6 +378,14 @@ impl QueryJob {
                     // the same-query Native observation proves owner exit.
                     Ok(
                         json!({"outcome":"query_cancelled","client_query_id":self.client_query_id,
+                        "trino_error_code":error.error_code,"trino_error_name":error.error_name,
+                        "trino_error_type":error.error_type,"message":error.message}),
+                    )
+                }
+                (Outcome::WorkLimit(..), Err(failure)) => {
+                    let error = expected_failure(failure, expected)?;
+                    Ok(
+                        json!({"outcome":"query_work_limit","client_query_id":self.client_query_id,
                         "trino_error_code":error.error_code,"trino_error_name":error.error_name,
                         "trino_error_type":error.error_type,"message":error.message}),
                     )
@@ -398,7 +418,35 @@ impl QueryJob {
                 matches!(expected, Outcome::Rows) && primary.is_ok(),
                 self.deadline,
             );
-        cleanup = combine(cleanup, terminal.map(|_| ()));
+        cleanup = combine(cleanup, terminal.and_then(|terminal| {
+            if let Outcome::WorkLimit(limit, expected_backend) = expected {
+                ensure!(
+                    matches!(
+                        terminal.failure_site.as_ref(),
+                        Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task { identity, .. })
+                            if identity.backend_process_id() == expected_backend
+                    ),
+                    "the original Work limit did not originate on the held probe sender's BE: {terminal:?}"
+                );
+                let fact = terminal.failure_fact.context("original Work limit fact is absent")?;
+                super::execution_failure::assert_query_work_limit_fact(fact, limit)?;
+                let resource = fact.resource().expect("checked Work limit resources");
+                ensure!(
+                    resource.requested.is_none()
+                        && resource.required_growth.is_none()
+                        && resource.live.is_none()
+                        && terminal.worker_participations_converged,
+                    "the retained query did not report an ordinary post-production refusal: {terminal:?}"
+                );
+                retain(context, "cte-retained-original-work-limit.json", &json!({
+                    "failure_site": format!("{:?}", terminal.failure_site),
+                    "committed_bytes": resource.committed,
+                    "limit_bytes": resource.limit,
+                    "worker_participations_converged": terminal.worker_participations_converged,
+                }))?;
+            }
+            Ok(())
+        }));
         cleanup = combine(
             cleanup,
             context
@@ -488,6 +536,14 @@ fn expected_failure(failure: StatementFailure, expected: Outcome) -> Result<Trin
                         && error.error_name == "USER_CANCELED"
                         && error.error_type == "USER_ERROR"
                 }
+                Outcome::WorkLimit(..) => {
+                    error.error_code == 131072
+                        && error.error_name == "GENERIC_INSUFFICIENT_RESOURCES"
+                        && error.error_type == "INSUFFICIENT_RESOURCES"
+                        && error
+                            .message
+                            .starts_with("[query.execution.resource_exhausted] ")
+                }
                 Outcome::Rows => false,
             } =>
         {
@@ -501,6 +557,7 @@ fn expected_failure(failure: StatementFailure, expected: Outcome) -> Result<Trin
 #[derive(Clone, Copy)]
 enum Outcome {
     Rows,
+    WorkLimit(u64, novarocks_types::BackendProcessId),
     Deadline,
     Cancelled,
 }
@@ -692,6 +749,7 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
             intent: SqlIntentOwner::default(),
         }) as Box<dyn Scenario>
     })
+    .chain(cte_retained::scenarios())
     .collect()
 }
 
@@ -711,6 +769,31 @@ impl ExchangeFlow {
             Case::Replay | Case::Rebuild => vec![gather_sql()],
         }
     }
+}
+
+fn exchange_launch_config() -> Result<ScenarioLaunchConfig> {
+    let mut config = connector_launch_config();
+    let original = config
+        .config_overlay
+        .be
+        .take()
+        .context("connector runtime overlay is absent")?;
+    ensure!(
+        original.contains("[runtime]\n"),
+        "connector overlay has no runtime table"
+    );
+    config.config_overlay.be = Some(original.replacen("[runtime]\n", &format!(
+        "[runtime]\nexchange_instance_floor_slots = 1\nexchange_instance_max_slots = 2\nexchange_floating_slots = 1\nexchange_stream_window = 2\nexchange_transport_timeout_ms = {TRANSPORT_MILLIS}\nexchange_io_max_inflight_bytes = 262144\nexchange_max_transmit_batched_bytes = 8192\n"
+    ), 1));
+    config.native_root_reply_fault = Some(CrossProcessRootReplyFaultConfig {
+        backend_indices: (0..3).collect(),
+        bounds: RootReplyFaultBounds::default(),
+    });
+    config.native_fault_proxies = CrossProcessNativeFaultProxyConfig {
+        // Keep the existing Root actor's separate Control TCP budget.
+        backend_retained_byte_limits: (0..3).map(|index| (index, 1024 * 1024)).collect(),
+    };
+    Ok(config)
 }
 
 impl Scenario for ExchangeFlow {
@@ -738,28 +821,7 @@ impl Scenario for ExchangeFlow {
     }
 
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
-        let mut config = connector_launch_config();
-        let original = config
-            .config_overlay
-            .be
-            .take()
-            .context("connector runtime overlay is absent")?;
-        ensure!(
-            original.contains("[runtime]\n"),
-            "connector overlay has no runtime table"
-        );
-        config.config_overlay.be = Some(original.replacen("[runtime]\n", &format!(
-            "[runtime]\nexchange_instance_floor_slots = 1\nexchange_instance_max_slots = 2\nexchange_floating_slots = 1\nexchange_stream_window = 2\nexchange_transport_timeout_ms = {TRANSPORT_MILLIS}\nexchange_io_max_inflight_bytes = 262144\nexchange_max_transmit_batched_bytes = 8192\n"
-        ), 1));
-        config.native_root_reply_fault = Some(CrossProcessRootReplyFaultConfig {
-            backend_indices: (0..3).collect(),
-            bounds: RootReplyFaultBounds::default(),
-        });
-        config.native_fault_proxies = CrossProcessNativeFaultProxyConfig {
-            // Keep the existing Root actor's separate Control TCP budget.
-            backend_retained_byte_limits: (0..3).map(|index| (index, 1024 * 1024)).collect(),
-        };
-        Ok(config)
+        exchange_launch_config()
     }
 
     fn test_session_plan(
@@ -946,7 +1008,23 @@ fn receiver_contract(plan: &str, node: i32) -> Result<ExplainedReceiver> {
         receivers.len() == 1,
         "original receiver node is ambiguous across frozen fragments"
     );
-    let receiver = receivers[0];
+    receiver_contract_at(plan, receivers[0].fragment, node)
+}
+
+fn receiver_contract_at(plan: &str, fragment: u32, node: i32) -> Result<ExplainedReceiver> {
+    let nodes = plan_nodes(plan)?;
+    let mut receivers = nodes.iter().filter(|actual| {
+        actual.fragment == fragment
+            && actual.node == node
+            && actual.header.contains("(EXCHANGE ID:")
+    });
+    let receiver = receivers
+        .next()
+        .context("missing exact original receiver")?;
+    ensure!(
+        receivers.next().is_none(),
+        "duplicate exact original receiver"
+    );
     let edge = number_after::<u32>(receiver.header, "(EXCHANGE ID: ")?;
     let edges: Vec<_> = plan
         .lines()
@@ -1107,6 +1185,10 @@ where
 /// EXPLAIN is an independent shape oracle; the actor later binds the actual
 /// Task/query/BE identities. A node number alone never supplies Task authority.
 fn build_receiver_node(plan: &str) -> Result<i32> {
+    Ok(build_receiver_input(plan)?.1)
+}
+
+fn build_receiver_input(plan: &str) -> Result<(u32, i32)> {
     let lines: Vec<_> = plan.lines().collect();
     let nodes = plan_nodes(plan)?;
     let joins: Vec<_> = nodes
@@ -1148,7 +1230,7 @@ fn build_receiver_node(plan: &str) -> Result<i32> {
             *offset == 0 || (node.fragment == branch.fragment && node.depth > branch.depth)
         })
         .filter(|(_, node)| node.header.contains("(EXCHANGE ID:"))
-        .map(|(_, node)| node.node)
+        .map(|(_, node)| (node.fragment, node.node))
         .collect();
     ensure!(
         exchanges.len() == 1,
