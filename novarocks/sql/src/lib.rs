@@ -68,7 +68,7 @@ mod common_tests {
     use super::column_id::ColumnId;
     use super::common::{
         ApplyKind, BinOp, CteId, ImvVersionRef, ImvVersionRole, JoinKind, LambdaParam,
-        LiteralValue, OutputColumn, ScanVariantColumn, WindowBound, WindowFrame, WindowFrameType,
+        LiteralValue, OutputColumn, WindowBound, WindowFrame, WindowFrameType,
     };
 
     #[test]
@@ -107,19 +107,6 @@ mod common_tests {
             ApplyKind::In { negated: true },
             ApplyKind::In { negated: true }
         );
-
-        let variant = ScanVariantColumn::test_fixture(
-            ColumnId::new_for_test(4),
-            "v".to_string(),
-            ColumnId::new_for_test(5),
-            "v.a".to_string(),
-            "$.a".to_string(),
-            DataType::Int32,
-            "int".to_string(),
-            true,
-            novarocks_type_contract::FunctionValueType::new(DataType::LargeBinary, true),
-        );
-        assert_eq!(variant.canonical_path(), "$.a");
 
         assert_eq!(ImvVersionRef::from_snapshot().role, ImvVersionRole::From);
         assert_eq!(ImvVersionRef::default().role, ImvVersionRole::To);

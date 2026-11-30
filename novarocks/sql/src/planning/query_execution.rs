@@ -387,7 +387,6 @@ fn finish_synthetic_scan_plan(
                 columns: output_columns.clone(),
                 predicates: Vec::new(),
                 required_columns: None,
-                variant_columns: Vec::new(),
                 mv_rewritten_from: None,
             }
             .into(),

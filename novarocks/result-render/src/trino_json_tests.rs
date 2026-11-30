@@ -245,7 +245,7 @@ fn scalar_type_values_and_nulls_follow_trino() {
         Arc::new(BinaryArray::from(vec![Some([0, 255].as_slice()), None])),
         Arc::new(Date32Array::from(vec![Some(0), None])),
         Arc::new(LargeBinaryArray::from(vec![
-            Some(b"\x01\x80\x05\x01\x01k\x42\x01".as_slice()),
+            Some(b"\x02\x80\x05\x01\x01k\x42\x01".as_slice()),
             None,
         ])),
     ];

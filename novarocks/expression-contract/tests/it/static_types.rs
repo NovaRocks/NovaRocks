@@ -599,7 +599,7 @@ fn checked_nonempty_list_constant_cannot_gain_json_identity_in_live_or_unused_ca
         DataType::LargeBinary,
         true,
     )));
-    binary.values().append_value(b"\x01\x20");
+    binary.values().append_value(b"\x02\x20");
     binary.append(true);
     let target = cast_json_list_type(true, true);
     let arrays: [(ArrayRef, bool); 2] = [

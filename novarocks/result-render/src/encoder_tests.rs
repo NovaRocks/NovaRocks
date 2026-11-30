@@ -298,7 +298,7 @@ fn typed_root_cursor_keeps_the_actual_input_type_owner_and_rejects_another_schem
     let batch = RecordBatch::try_new(
         schema.clone(),
         vec![Arc::new(LargeBinaryArray::from(vec![
-            b"\x01\x80\x01\x00".as_slice(),
+            b"\x02\x80\x01\x00".as_slice(),
         ]))],
     )
     .unwrap();

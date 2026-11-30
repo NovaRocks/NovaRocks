@@ -1827,8 +1827,7 @@ impl From<novarocks_functions::FunctionBindingError> for SqlCompileError {
     fn from(error: novarocks_functions::FunctionBindingError) -> Self {
         match error {
             novarocks_functions::FunctionBindingError::Control(error) => error.into(),
-            error @ (novarocks_functions::FunctionBindingError::VariantTargetType(_)
-            | novarocks_functions::FunctionBindingError::InvalidArguments(_)) => {
+            error @ novarocks_functions::FunctionBindingError::InvalidArguments(_) => {
                 Self::Analyze(AnalyzeError::function_binding(error))
             }
             error @ novarocks_functions::FunctionBindingError::UnavailableImplementation(_) => {

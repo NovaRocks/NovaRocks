@@ -2893,7 +2893,6 @@ fn render_node_contract(
             relation,
             provider_outputs,
             residuals,
-            derived_values,
             ..
         } => {
             let relation_kind = match relation.as_ref() {
@@ -2956,12 +2955,6 @@ fn render_node_contract(
             for residual in residuals {
                 lines.push(format_args!("{pad}  residual root={}", RootRef(node.id, *residual)));
             }
-            if !derived_values.is_empty() {
-                lines.push(format_args!(
-                    "{pad}  variant columns: {}",
-                    joined(derived_values, ", ", |value: &ValueId, output: &mut fmt::Formatter<'_>| context.value_name(fragment_id, *value).fmt(output))
-                ));
-            }
             if let Some(materialized_view) = context.annotations.value(
                 AnnotationSubject::Node(fragment_id, node.id),
                 "sql.mv_rewritten_from",
@@ -2975,11 +2968,10 @@ fn render_node_contract(
                 lines.push(format_args!("{pad}  mv rewrite provenance: {provenance}"));
             }
             lines.push(format_args!(
-                "{pad}  provider-outputs=[{}], guarantees=[{}], residuals=[{}], derived-values=[{}]",
+                "{pad}  provider-outputs=[{}], guarantees=[{}], residuals=[{}]",
                 joined(provider_outputs, ", ", |(_, value): &(novarocks_physical_plan::ProviderColumnReference, ValueId), output: &mut fmt::Formatter<'_>| write!(output, "v{}", value.get())),
                 joined(relation.predicate_guarantees(), ", ", |guarantee: &novarocks_physical_plan::PredicateGuarantee, output: &mut fmt::Formatter<'_>| write!(output, "{}:{}", RootRef(node.id, guarantee.predicate), predicate_guarantee_kind(guarantee.kind))),
-                format_root_refs(node.id, residuals),
-                format_value_ids(derived_values)
+                format_root_refs(node.id, residuals)
             ));
         }
         NodeKind::Filter { predicates } => {

@@ -30,8 +30,8 @@ fn value(policy: ConstantValidation, control: &SqlCompileControl) -> ConstantVal
         ValueLogicalType::Variant,
     )
     .unwrap();
-    let bytes =
-        novarocks_types::value::variant_encode::encode_json_text_to_variant_bytes("null").unwrap();
+    // Empty Parquet metadata followed by the Variant null primitive.
+    let bytes = [4, 0, 0, 0, 0x11, 0, 0, 0];
     ConstantValue::from_binary(
         Arc::new(arrow::datatypes::Field::new(
             "",
@@ -118,7 +118,7 @@ fn actual_analyzer_preserves_encoded_json_null_and_original_sql_null() {
             ValueLogicalType::Json,
         )
         .unwrap(),
-        LargeBinaryArray::from(vec![b"\x01\x20".as_slice()]).to_data(),
+        LargeBinaryArray::from(vec![b"\x02\x20".as_slice()]).to_data(),
         policy,
         CompilePhase::Validate,
         &control,
@@ -148,7 +148,7 @@ fn actual_analyzer_preserves_encoded_json_null_and_original_sql_null() {
         panic!("checked constant")
     };
     assert_eq!(value.pool().backing_identity(), identity);
-    assert_eq!(value.try_binary().unwrap(), Some(b"\x01\x20".as_slice()));
+    assert_eq!(value.try_binary().unwrap(), Some(b"\x02\x20".as_slice()));
     assert_eq!(
         values.rows[0][1].value_type.logical_type(),
         ValueLogicalType::Json

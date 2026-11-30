@@ -2071,10 +2071,10 @@ mod typed_sender_header_tests {
         .unwrap();
         let binding = ValueTypeRef::try_new(ValueKind::List(item), false, pure).unwrap();
         let documents = [
-            Some(b"\x01\x80\x01\x00".as_slice()),
+            Some(b"\x02\x80\x01\x00".as_slice()),
             None,
-            Some(b"\x01\x60\x01\x00".as_slice()),
-            Some(b"\x01\x20".as_slice()),
+            Some(b"\x02\x60\x01\x00".as_slice()),
+            Some(b"\x02\x20".as_slice()),
         ];
         let list = ListArray::try_new(
             Arc::new(Field::new("item", DataType::LargeBinary, true)),

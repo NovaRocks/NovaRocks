@@ -1558,13 +1558,9 @@ impl BuiltinScalarResolver {
         if matches!(
             self.function_id.as_str(),
             "builtin.scalar/get_json_bool/v1"
-                | "builtin.scalar/get_variant_bool/v1"
                 | "builtin.scalar/get_json_int/v1"
-                | "builtin.scalar/get_variant_int/v1"
                 | "builtin.scalar/get_json_double/v1"
-                | "builtin.scalar/get_variant_double/v1"
                 | "builtin.scalar/get_json_string/v1"
-                | "builtin.scalar/get_variant_string/v1"
                 | "builtin.scalar/get_json_object/v1"
                 | "builtin.scalar/json_query/v1"
                 | "builtin.scalar/json_extract/v1"
@@ -1583,23 +1579,10 @@ impl BuiltinScalarResolver {
                             DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8
                         )
                     }
-                    ValueLogicalType::Json | ValueLogicalType::Variant => true,
+                    ValueLogicalType::Json => true,
                     _ => false,
                 };
             if !admitted {
-                return Err(FunctionBindingError::NoMatchingOverload);
-            }
-        }
-
-        if self.function_id.as_str() == "builtin.scalar/variant_typeof/v1" {
-            let [document] = argument_types.as_slice() else {
-                return Err(FunctionBindingError::NoMatchingOverload);
-            };
-            if !matches!(
-                (document.logical_type(), document.data_type()),
-                (ValueLogicalType::Json, DataType::LargeBinary)
-                    | (ValueLogicalType::Variant, DataType::LargeBinary)
-            ) {
                 return Err(FunctionBindingError::NoMatchingOverload);
             }
         }
@@ -2074,8 +2057,6 @@ const DYNAMIC_SCALAR_FUNCTIONS: &[&str] = &[
     "round",
     "row",
     "truncate",
-    "try_variant_get",
-    "variant_get",
 ];
 
 /// Names whose result shape is bound from precise arguments or constants.
@@ -2356,7 +2337,6 @@ fn dynamic_scalar_data_type_with_construction<E>(
 
             DataType::Struct(fields.into())
         }
-        "try_variant_get" | "variant_get" => DataType::LargeBinary,
         _ => return Ok(None),
     }))
 }
@@ -2650,7 +2630,7 @@ fn bind_dynamic_scalar_result_with_creation<H>(
     let argument_types =
         dynamic_argument_data_types_with_creation(request, work, borrow_creator(&mut creation))?;
     validate_builtin_selected_domain(name, ScalarCarriers::from_data_types(&argument_types), work)?;
-    let mut result = match name {
+    let result = match name {
         "__struct_subfield" => {
             let Some(field_name) = utf8_constant(request.arguments.get(1), work)? else {
                 return Err(FunctionBindingError::NoMatchingOverload.into());
@@ -2726,34 +2706,6 @@ fn bind_dynamic_scalar_result_with_creation<H>(
             result.ok_or(FunctionBindingError::UnknownFunction)?
         }
     };
-    if matches!(name, "variant_get" | "try_variant_get") {
-        let count = request.arguments.len();
-        if !(2..=3).contains(&count) {
-            return Err(FunctionBindingError::InvalidArguments(
-                format!("{name} expects 2 or 3 arguments, got {count}").into(),
-            )
-            .into());
-        }
-        if utf8_constant(request.arguments.get(1), work)?.is_none() {
-            return Err(FunctionBindingError::InvalidArguments(
-                format!("{name} path argument must be a string literal").into(),
-            )
-            .into());
-        }
-        if count == 3 {
-            let Some(target) = utf8_constant(request.arguments.get(2), work)? else {
-                return Err(FunctionBindingError::InvalidArguments(
-                    format!("{name} type argument must be a string literal").into(),
-                )
-                .into());
-            };
-            with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                cx.array::<u8>(target.trim().len())
-            })?;
-            result = novarocks_type_contract::variant_get_target_type(target)
-                .map_err(FunctionBindingError::VariantTargetType)?;
-        }
-    }
     let nullable = match name {
         "named_struct" => false,
         "__struct_subfield" | "__array_struct_subfield" => true,
@@ -2904,41 +2856,6 @@ fn bind_dynamic_scalar_result_with_creation<H>(
                 )?;
             } else {
                 full_result = projected;
-            }
-        }
-        "variant_get" | "try_variant_get" => {
-            // The original runner has two input modes: nominal Variant bytes,
-            // or JSON text parsed and validated by json_to_variant. Text
-            // keeps its actual Physical/Json domain; it never signs Variant.
-            let document = value(0)?;
-            let admitted = match document.logical_type() {
-                ValueLogicalType::Variant => document.data_type() == &DataType::LargeBinary,
-                ValueLogicalType::Json => document.data_type() == &DataType::LargeBinary,
-                ValueLogicalType::Physical => {
-                    matches!(
-                        document.data_type(),
-                        DataType::Utf8 | DataType::Utf8View | DataType::Null
-                    )
-                }
-                _ => false,
-            };
-            if !admitted {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            }
-            if value(1)?.logical_type() != ValueLogicalType::Physical
-                || (request.arguments.len() == 3
-                    && value(2)?.logical_type() != ValueLogicalType::Physical)
-            {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            }
-            if request.arguments.len() == 2 {
-                full_result = dynamic_value(
-                    full_result.data_type().clone(),
-                    full_result.nullable(),
-                    ValueLogicalType::Variant,
-                    work,
-                    borrow_creator(&mut creation),
-                )?;
             }
         }
         _ => {}
@@ -4637,33 +4554,6 @@ mod tests {
             scalar_result(&rounded).data_type().clone(),
             DataType::Decimal128(19, 6)
         );
-
-        let variant = resolve_exact_scalar(
-            &catalog,
-            "variant_get",
-            &[
-                FunctionArgument::Value {
-                    value_type: FunctionValueType::try_with_logical_type(
-                        DataType::LargeBinary,
-                        false,
-                        ValueLogicalType::Variant,
-                    )
-                    .unwrap(),
-                    constant: None,
-                },
-                value_argument(
-                    DataType::Utf8,
-                    false,
-                    Some(constant_binding_tests::utf8("$.x", false)),
-                ),
-                value_argument(
-                    DataType::Utf8,
-                    false,
-                    Some(constant_binding_tests::utf8("BIGINT", false)),
-                ),
-            ],
-        );
-        assert_eq!(scalar_result(&variant).data_type().clone(), DataType::Int64);
     }
 
     #[test]

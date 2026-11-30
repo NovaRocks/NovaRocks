@@ -17,14 +17,10 @@
 
 //! Iceberg/Parquet VARIANT physical wire conversion.
 
-use std::sync::Arc;
-
 use arrow::array::{Array, ArrayRef, BinaryArray, BinaryViewArray, LargeBinaryArray, StructArray};
 use arrow::error::ArrowError;
 use novarocks_failure_contract::{FailureClass, FailureProjection, RepresentationBoundary};
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-#[cfg(test)]
-use novarocks_types::value::variant::VariantValue;
 use novarocks_value_arrays::{
     ByteLayout, ValueError, ValueFailure,
     build::{ValueBuilder, WriteFailure},
@@ -235,10 +231,9 @@ mod tests {
     use super::*;
     use arrow::array::{RecordBatch, StringArray};
     use arrow::datatypes::{DataType, Field, Schema};
-    use novarocks_types::value::variant::{
-        parse_variant_path, variant_query, variant_to_i64, variant_to_string,
-    };
+    use novarocks_value_arrays::variant::{Primitive, ValueKind};
     use parquet::variant::{ShreddedSchemaBuilder, json_to_variant, shred_variant};
+    use std::sync::Arc;
     fn collapse_fn(source: &ArrayRef, name: &str) -> Result<ArrayRef, ConnectorError> {
         collapse_variant_struct_to_largebinary(source, name, &mut || Ok(()))
     }
@@ -274,20 +269,30 @@ mod tests {
         )
     }
 
-    fn get_a_int(serialized: &[u8]) -> Option<i64> {
-        let v = VariantValue::from_serialized(serialized).ok()?;
-        let path = parse_variant_path("$.a").ok()?;
-        let sub = variant_query(&v, &path).ok()?;
-        variant_to_i64(&sub).ok()
+    fn get_a_primitive(serialized: &[u8]) -> Option<Primitive<'_>> {
+        let value = VariantRef::from_serialized(serialized).ok()?;
+        let field = value
+            .field_observed("a", |_| Ok::<(), VariantError>(()))
+            .ok()??;
+        match field.value().kind() {
+            ValueKind::Primitive(primitive) => Some(primitive),
+            _ => None,
+        }
     }
 
-    /// Extract the string content of `$.a` when the sub-value is a variant string.
-    /// Returns `None` when `$.a` is absent or is not a string (e.g. an int).
+    fn get_a_int(serialized: &[u8]) -> Option<i64> {
+        match get_a_primitive(serialized)? {
+            Primitive::Int8(value) => Some(i64::from(value)),
+            Primitive::Int16(value) => Some(i64::from(value)),
+            Primitive::Int32(value) => Some(i64::from(value)),
+            Primitive::Int64(value) => Some(value),
+            _ => None,
+        }
+    }
+
     fn get_a_str(serialized: &[u8]) -> Option<String> {
-        let v = VariantValue::from_serialized(serialized).ok()?;
-        let path = parse_variant_path("$.a").ok()?;
-        let sub = variant_query(&v, &path).ok()?;
-        variant_to_string(&sub).ok()
+        let result = get_a_primitive(serialized)?.as_text().ok()??;
+        Some(result.to_owned())
     }
 
     #[test]

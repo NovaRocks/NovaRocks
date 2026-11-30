@@ -266,8 +266,8 @@ fn write_source_description_retains_admitted_nominal_materialization() {
         ValueLogicalType::Variant,
     )
     .unwrap();
-    let bytes =
-        novarocks_types::value::variant_encode::encode_json_text_to_variant_bytes("null").unwrap();
+    // Empty Parquet metadata followed by the Variant null primitive.
+    let bytes = [4, 0, 0, 0, 0x11, 0, 0, 0];
     let value = ConstantValue::from_binary(
         Arc::new(Field::new("", DataType::LargeBinary, false)),
         ty.clone(),

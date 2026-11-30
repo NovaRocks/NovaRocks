@@ -254,12 +254,15 @@ fn source() -> p::PhysicalNode {
         read: read(),
 
         selection_digest: [255; 32],
-        schema: Box::from([p::RelationField {
-            column: p::ProviderColumnReference {
-                column_payload: payload(ConnectorCodecCategory::ReadColumn, b"column / \xc3\xa9"),
-            },
-            ty,
-        }]),
+        schema: [b"column / \xc3\xa9".as_slice(), b"other field"]
+            .into_iter()
+            .map(|bytes| p::RelationField {
+                column: p::ProviderColumnReference {
+                    column_payload: payload(ConnectorCodecCategory::ReadColumn, bytes),
+                },
+                ty: ty.clone(),
+            })
+            .collect(),
         predicate_guarantees: Box::from([p::PredicateGuarantee {
             predicate: RootOrdinal::new(1),
             kind: p::PredicateGuaranteeKind::PruningOnly,
@@ -268,7 +271,10 @@ fn source() -> p::PhysicalNode {
     });
     // Same contents, deliberately distinct original outer owner (the actual FE
     // author clones schema and provider output columns independently).
-    let column = relation.schema()[0].column.clone();
+    let columns = [
+        relation.schema()[0].column.clone(),
+        relation.schema()[1].column.clone(),
+    ];
     p::PhysicalNode {
         expressions: None,
         id: p::NodeId::new(u32::MAX),
@@ -282,13 +288,15 @@ fn source() -> p::PhysicalNode {
         kind: p::NodeKind::Scan {
             occurrence: p::ProviderReadOccurrenceId::new(0),
             relation: Box::new(relation),
-            provider_outputs: Box::from([(column, p::ValueId::new(u32::MAX))]),
+            provider_outputs: columns
+                .into_iter()
+                .zip([p::ValueId::new(u32::MAX), p::ValueId::new(0)])
+                .collect(),
             residuals: Box::from([
                 RootOrdinal::new(1),
                 RootOrdinal::new(0),
                 RootOrdinal::new(1),
             ]),
-            derived_values: Box::from([p::ValueId::new(0), p::ValueId::new(u32::MAX)]),
         },
     }
 }
@@ -315,12 +323,17 @@ fn expected() -> wire::PhysicalNode {
         kind: Some(wire::physical_node::Kind::Scan(wire::ScanNode {
             occurrence_id: Some(0),
             relation_id: Some(u32::MAX),
-            provider_outputs: vec![wire::ProviderOutput {
-                column_payload_id: Some(u32::MAX),
-                value_id: Some(u32::MAX),
-            }],
+            provider_outputs: vec![
+                wire::ProviderOutput {
+                    column_payload_id: Some(u32::MAX),
+                    value_id: Some(u32::MAX),
+                },
+                wire::ProviderOutput {
+                    column_payload_id: Some(u32::MAX - 1),
+                    value_id: Some(0),
+                },
+            ],
             residual_roots: vec![1, 0, 1],
-            derived_value_ids: vec![0, u32::MAX],
         })),
     }
 }
@@ -406,6 +419,7 @@ fn with_token_payload_mode<R>(
         (0, scan.relation.read().relation.table()),
         (1, scan.relation.read().relation.view()),
         (7, &scan.relation.schema()[0].column.column_payload),
+        (8, &scan.relation.schema()[1].column.column_payload),
     ];
     let foreign_columns = if foreign_payload_owner {
         Some(
@@ -438,7 +452,7 @@ fn with_token_payload_mode<R>(
         read_limits(),
     )
     .unwrap();
-    let type_ids = [0];
+    let type_ids = [0, 0];
     let relation_inputs = [RelationSource {
         id: u32::MAX,
         relation: scan.relation,
@@ -566,20 +580,21 @@ fn scan_independent_wire_preserves_distinct_equal_column_owners() {
                 wire::relation_definition::Kind::Data(v) => &v.schema,
                 _ => unreachable!(),
             };
-            assert_eq!(schema[0].column_payload_id, Some(7));
-            assert_eq!(
-                wire_scan(&mut expected()).provider_outputs[0].column_payload_id,
-                Some(u32::MAX)
-            );
+            let mut raw = expected();
             let body = physical(&node).unwrap();
-            assert!(!std::ptr::eq(
-                &body.columns[0].0.column_payload,
-                &body.relation.schema()[0].column.column_payload
-            ));
-            assert_eq!(
-                body.columns[0].0.column_payload,
-                body.relation.schema()[0].column.column_payload
-            );
+            for (i, (schema_id, output_id)) in
+                [(7, u32::MAX), (8, u32::MAX - 1)].into_iter().enumerate()
+            {
+                assert_eq!(schema[i].column_payload_id, Some(schema_id));
+                assert_eq!(
+                    wire_scan(&mut raw).provider_outputs[i].column_payload_id,
+                    Some(output_id)
+                );
+                let output_payload = &body.columns[i].0.column_payload;
+                let schema_payload = &body.relation.schema()[i].column.column_payload;
+                assert!(!std::ptr::eq(output_payload, schema_payload));
+                assert_eq!(output_payload, schema_payload);
+            }
             c.arm(None);
             let decoded = decode_scan_node(&expected(), rdrelations, rdexpr, SOURCE, limits())
                 .unwrap()
@@ -772,19 +787,19 @@ fn scan_independent_layout_selected_child_and_all_seven_caps_in_both_directions(
             let (_, d) = decode_scan_node(&raw, rdrelations, rdexpr, SOURCE, limits()).unwrap();
             for f in [e, d] {
                 assert_eq!(f.input_node_count, 1);
-                assert_eq!(f.value_reference_count, 5);
-                assert_eq!(f.list_item_count, 9);
+                assert_eq!(f.value_reference_count, 4);
+                assert_eq!(f.list_item_count, 8);
                 assert_eq!(
                     f.coexisting_source_and_request_bytes_upper_bound,
                     SOURCE + f.allocation_request_bytes_upper_bound
                 );
             }
-            assert_eq!(e.allocation_requests_upper_bound, 6);
+            assert_eq!(e.allocation_requests_upper_bound, 5);
             assert_eq!(
                 e.allocation_request_bytes_upper_bound,
-                8 * std::mem::size_of::<u32>()
+                6 * std::mem::size_of::<u32>()
                     + std::mem::size_of::<wire::PhysicalProperties>()
-                    + std::mem::size_of::<wire::ProviderOutput>()
+                    + 2 * std::mem::size_of::<wire::ProviderOutput>()
             );
             c.arm(None);
             let child = crate::physical_relation_v2::prepare_relation_materialization(
@@ -798,21 +813,21 @@ fn scan_independent_layout_selected_child_and_all_seven_caps_in_both_directions(
             let shared = independent_shared_request();
             let child_bytes = std::alloc::Layout::array::<usize>(1).unwrap().size()
                 + std::mem::size_of::<p::Relation>()
-                + 2 * std::mem::size_of::<p::RelationField>()
+                + 4 * std::mem::size_of::<p::RelationField>()
                 + 2 * std::mem::size_of::<p::PredicateGuarantee>()
-                + 3 * shared;
-            assert_eq!(child.allocation_requests_upper_bound, 9);
+                + 4 * shared;
+            assert_eq!(child.allocation_requests_upper_bound, 10);
             assert_eq!(child.allocation_request_bytes_upper_bound, child_bytes);
-            assert_eq!(d.allocation_requests_upper_bound, 14 + 9);
+            assert_eq!(d.allocation_requests_upper_bound, 13 + 10);
             assert_eq!(
                 d.allocation_request_bytes_upper_bound,
                 2 * (std::mem::size_of::<p::NodeId>()
                     + std::mem::size_of::<p::PhysicalProperties>()
-                    + 4 * std::mem::size_of::<p::ValueId>()
+                    + 2 * std::mem::size_of::<p::ValueId>()
                     + 3 * std::mem::size_of::<RootOrdinal>()
-                    + std::mem::size_of::<(p::ProviderColumnReference, p::ValueId)>())
+                    + 2 * std::mem::size_of::<(p::ProviderColumnReference, p::ValueId)>())
                     + std::mem::size_of::<p::Relation>()
-                    + shared
+                    + 2 * shared
                     + child_bytes
             );
             for decode in [false, true] {

@@ -412,11 +412,9 @@ pub(crate) fn validate_node_output_closure(
     }
     let exact = match &node.kind {
         NodeKind::Scan {
-            provider_outputs,
-            derived_values,
-            ..
+            provider_outputs, ..
         } => {
-            validate_scan_output_coverage(node, provider_outputs, derived_values, path, errors);
+            validate_scan_output_coverage(node, provider_outputs, path, errors);
             None
         }
         NodeKind::Filter { .. }
@@ -556,7 +554,6 @@ pub(crate) fn validate_node_output_closure(
 pub(crate) fn validate_scan_output_coverage(
     node: &PhysicalNode,
     provider_outputs: &[(ProviderColumnReference, ValueId)],
-    derived_values: &[ValueId],
     path: &str,
     errors: &mut ValidationContext,
 ) {
@@ -564,14 +561,13 @@ pub(crate) fn validate_scan_output_coverage(
         &provider_outputs
             .iter()
             .map(|(_, value)| *value)
-            .chain(derived_values.iter().copied())
             .collect::<Vec<_>>(),
     );
     let actual = ValuePortIndex::new(&node.output.columns);
     if actual.occurrences != expected.occurrences {
         errors.push(ValidationError::new(
             path,
-            "scan output port does not exactly cover its provider and derived value occurrences",
+            "scan output port does not exactly cover its provider value occurrences",
         ));
     }
 }
@@ -845,7 +841,6 @@ pub(crate) fn validate_node_semantics(
             relation,
             provider_outputs,
             residuals,
-            derived_values,
             ..
         } => {
             validate_relation(fragment, node, relation, path, errors);
@@ -873,17 +868,6 @@ pub(crate) fn validate_node_semantics(
                     Some(_) => errors.push(ValidationError::new(
                         path,
                         "provider output value has inconsistent type or origin",
-                    )),
-                    None => require_value(fragment, *value, path, errors),
-                }
-            }
-            for value in derived_values {
-                match fragment.values().get(value) {
-                    Some(definition) if matches!(definition.origin, ValueOrigin::Expr { node: owner, .. } if owner == node.id) =>
-                        {}
-                    Some(_) => errors.push(ValidationError::new(
-                        path,
-                        "derived scan value does not have this scan as its expression owner",
                     )),
                     None => require_value(fragment, *value, path, errors),
                 }

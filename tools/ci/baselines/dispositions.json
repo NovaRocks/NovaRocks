@@ -702,16 +702,6 @@
       "expires": "2026-12-15"
     },
     {
-      "unit": "sql-case:optimizer/variant_path_pushdown",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "Missing installed pure implementation for builtin.scalar/variant_get/dynamic-v1; owner B7; remove after capability repair and native verification",
-      "owner": "B7",
-      "expires": "2026-12-15"
-    },
-    {
       "unit": "sql-case:runtime-filter/runtime_filter_multi_columns",
       "failure": {
         "class": "error_code",

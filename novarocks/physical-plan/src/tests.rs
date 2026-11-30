@@ -296,7 +296,6 @@ fn finish_scan_relation_at(
                 relation: Box::new(relation),
                 provider_outputs: Box::from([(column, value)]),
                 residuals: Box::default(),
-                derived_values: Box::default(),
             },
         })
         .unwrap();
@@ -425,7 +424,6 @@ fn finish_scan_predicate_contract(
                 residuals: std::iter::repeat_n(predicate, residual_count)
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),
-                derived_values: Box::default(),
             },
         })
         .unwrap();
@@ -1108,7 +1106,6 @@ fn metadata_relation_retains_its_closed_source_contract() {
                     relation: Box::new(relation),
                     provider_outputs: Box::from([(column.clone(), value)]),
                     residuals: Box::default(),
-                    derived_values: Box::default(),
                 },
             })
             .unwrap();

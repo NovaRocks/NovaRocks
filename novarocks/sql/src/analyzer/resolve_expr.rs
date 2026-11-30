@@ -8247,62 +8247,32 @@ mod tests {
         }
     }
 
-    fn analyze_variant_input(sql: &str) -> Result<TypedExpr, String> {
-        analyze_projection_expr_with_catalog(
-            sql,
-            &UnaryInputCatalog {
-                key_type: DataType::LargeBinary,
-                nullable: false,
-                logical_type: Some(novarocks_types::schema::SqlType::Variant),
-            },
-            crate::functions::builtin_sql_function_catalog(),
-        )
-    }
-
     #[test]
-    fn variant_get_two_arg_static_type_is_variant_binary() {
-        let expr = analyze_variant_input("select variant_get(k, '$.a') from unary_input")
-            .expect("variant_get should analyze");
+    fn retired_variant_functions_are_unknown_to_public_analysis() {
+        use crate::analyze_error::AnalyzeErrorKind;
 
-        assert_eq!(expr.value_type.data_type().clone(), DataType::LargeBinary);
-        assert_eq!(
-            expr.value_type.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Variant
-        );
-    }
-
-    #[test]
-    fn variant_get_rejects_non_literal_path_argument() {
-        let err =
-            analyze_variant_input("select variant_get(k, concat('$.', 'a')) from unary_input")
-                .expect_err("path argument should be a string literal");
-
-        assert_eq!(err, "variant_get path argument must be a string literal");
-    }
-
-    #[test]
-    fn variant_get_literal_type_argument_sets_static_type() {
-        let expr = analyze_variant_input("select variant_get(k, '$.a', 'bigint') from unary_input")
-            .expect("variant_get should analyze");
-
-        assert_eq!(expr.value_type.data_type().clone(), DataType::Int64);
-        assert_eq!(
-            expr.value_type.logical_type(),
-            novarocks_type_contract::ValueLogicalType::Physical
-        );
-    }
-
-    #[test]
-    fn try_variant_get_rejects_non_literal_type_argument() {
-        let err = analyze_variant_input(
-            "select try_variant_get(k, '$.a', concat('big', 'int')) from unary_input",
-        )
-        .expect_err("type argument should be a string literal");
-
-        assert_eq!(
-            err,
-            "try_variant_get type argument must be a string literal"
-        );
+        for call in [
+            "variant_get(NULL, '$.a')",
+            "try_variant_get(NULL, '$.a')",
+            "variant_typeof(NULL)",
+            "get_variant_bool(NULL, '$.a')",
+            "get_variant_int(NULL, '$.a')",
+            "get_variant_double(NULL, '$.a')",
+            "get_variant_string(NULL, '$.a')",
+            "get_variant_date(NULL, '$.a')",
+            "get_variant_datetime(NULL, '$.a')",
+            "get_variant_time(NULL, '$.a')",
+        ] {
+            let sql = format!("SELECT {call}");
+            let query = novarocks_parser::parser::parse_query(&sql).unwrap();
+            let error = super::super::analyze(&query, &EmptyCatalog, "default").unwrap_err();
+            assert_eq!(
+                error.kind(),
+                AnalyzeErrorKind::UnknownFunction,
+                "{sql}: {error}"
+            );
+            assert!(error.span().is_some(), "{sql}");
+        }
     }
 
     #[test]

@@ -314,7 +314,6 @@ pub(crate) fn add_typed_scan_with_residual(
                 })),
                 provider_outputs: columns.into_iter().zip(values.iter().copied()).collect(),
                 residuals,
-                derived_values: Box::default(),
             },
             values.clone().into_boxed_slice(),
         )
@@ -424,7 +423,6 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
                     .zip(provider.iter().copied())
                     .collect(),
                 residuals: residuals.into_boxed_slice(),
-                derived_values: Box::default(),
             },
             provider.clone().into_boxed_slice(),
         )

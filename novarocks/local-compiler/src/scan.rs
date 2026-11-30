@@ -53,7 +53,6 @@ pub(crate) fn admit_scan(
         relation,
         provider_outputs,
         residuals,
-        derived_values,
         ..
     } = &node.kind
     else {
@@ -81,9 +80,6 @@ pub(crate) fn admit_scan(
             }
         }
     }
-    if !derived_values.is_empty() {
-        return Err(unsupported("derived or VARIANT scan value"));
-    }
     for guarantee in relation.predicate_guarantees().iter() {
         let evaluated = residuals.contains(&guarantee.predicate);
         work.step()?;
@@ -103,7 +99,7 @@ pub(crate) fn admit_scan(
         }
     }
     // The compiled layout is the public schema itself, so the output port
-    // must be the provider outputs in their exact order, with nothing derived.
+    // must be the provider outputs in their exact order.
     if node.output.columns.len() != provider_outputs.len() {
         return Err(unsupported(
             "scan output differs from its ordered provider outputs",

@@ -939,7 +939,6 @@ pub enum NodeKind {
         /// contain an `Exact` provider guarantee when deliberate rechecking is
         /// required, and may contain predicates that were never pushed down.
         residuals: Box<[RootOrdinal]>,
-        derived_values: Box<[ValueId]>,
     },
     /// Retains rows for which every predicate holds.
     ///
@@ -1085,8 +1084,7 @@ impl NodeKind {
             _ => None,
         }
     }
-    /// Ordered root references stored directly in this node kind. Scan-derived
-    /// roots are separately carried by their exact ValueOrigin declarations.
+    /// Ordered root references stored directly in this node kind.
     /// Metadata guarantee references do not request another runtime evaluation.
     pub fn root_references(&self, output: &mut Vec<RootOrdinal>) {
         match self {

@@ -240,7 +240,7 @@ fn float_sign_nan_payload_and_infinity_bits_survive_without_text_conversion() {
 fn variable_bytes_preserve_utf8_binary_variant_and_each_opaque_identity() {
     let raw = [0, 0xff, 0x80, b'\'', b'\\'];
     let text = "雪\0'\\";
-    let json = b"\x01\x80\x08\x01\x01v\x44\x03\xe9\x9b\xaa";
+    let json = b"\x02\x80\x08\x01\x01v\x44\x03\xe9\x9b\xaa";
     for (ty, value, declaration, payload) in [
         (
             T::String,
@@ -374,7 +374,7 @@ fn native_json_scalar_frame_preserves_its_marker_and_exact_record_limit() {
         // The tested lengths use exactly three ULEB128 bytes.
         let bytes = len - 5;
         let mut payload = vec![
-            1,
+            2,
             0x44,
             (bytes as u8 & 0x7f) | 0x80,
             ((bytes >> 7) as u8 & 0x7f) | 0x80,
@@ -393,7 +393,7 @@ fn native_json_scalar_frame_preserves_its_marker_and_exact_record_limit() {
     );
     rejects(&schema, V::Json(&over), E::ValueLimit);
     rejects(&schema, V::Json(&[]), E::MalformedRecord);
-    let json_null = [1, 0x20];
+    let json_null = [2, 0x20];
     assert_eq!(
         V::decode(&schema, &golden([18, 0, 0, 0, 0, 0, 0, 0], &json_null)).unwrap(),
         V::Json(&json_null)
@@ -401,12 +401,13 @@ fn native_json_scalar_frame_preserves_its_marker_and_exact_record_limit() {
     for (tag, bytes) in [
         (12, json_null.as_slice()),
         (18, b"null".as_slice()),
-        (18, &[1]),
-        (18, &[1, 0x42]),
-        (18, &[1, 0x80, 2, 0]),
-        (18, &[1, 0x20, 0x20]),
-        (18, &[1, 0xff]),
-        (18, &[1, 0x44, 0x80, 0]),
+        (18, &[1, 0x20]), // Expired document version.
+        (18, &[2]),
+        (18, &[2, 0x42]),
+        (18, &[2, 0x80, 2, 0]),
+        (18, &[2, 0x20, 0x20]),
+        (18, &[2, 0xff]),
+        (18, &[2, 0x44, 0x80, 0]),
     ] {
         assert_eq!(
             V::decode(&schema, &golden([tag, 0, 0, 0, 0, 0, 0, 0], bytes)),
@@ -442,7 +443,7 @@ fn absent_and_null_are_distinct_and_frozen_nullability_is_enforced() {
 #[test]
 fn semantic_type_width_precision_unit_and_opaque_mismatches_refuse() {
     for (ty, value) in [
-        (T::String, V::Json(&[1, 0x20])),
+        (T::String, V::Json(&[2, 0x20])),
         (T::Json, V::String("same")),
         (T::Binary, V::Variant(b"same")),
         (T::Variant, V::Binary(b"same")),
@@ -755,7 +756,7 @@ fn decoder_variable_results_borrow_exact_original_payload_and_preserve_identity(
     let raw = [0xff, 0, 0x80, b'\\'];
     let cases = [
         (T::String, [7, 0, 0, 0, 0, 0, 0, 0], text.as_bytes()),
-        (T::Json, [18, 0, 0, 0, 0, 0, 0, 0], &[1, 0x20]),
+        (T::Json, [18, 0, 0, 0, 0, 0, 0, 0], &[2, 0x20]),
         (T::Binary, [8, 0, 0, 0, 0, 0, 0, 0], raw.as_slice()),
         (T::Variant, [13, 0, 0, 0, 0, 0, 0, 0], raw.as_slice()),
         (T::Opaque(O::Hll), [14, 0, 0, 0, 0, 0, 0, 1], raw.as_slice()),

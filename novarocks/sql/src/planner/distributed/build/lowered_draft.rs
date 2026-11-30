@@ -191,23 +191,6 @@ impl SqlAuthoredPhysicalPlan {
         )
     }
 
-    /// A derived descriptor's original request at its exact emission site.
-    pub(crate) fn checked_variant_source_observed<'a>(
-        &'a self,
-        fragment: &'a Fragment,
-        node: &'a PhysicalNode,
-        source: &'a novarocks_expression_contract::ExprNode,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<CheckedExpressionLogicalSourceEntry<'a>, SqlSourceJournalError> {
-        self.checked_expression_source_observed(
-            fragment,
-            node,
-            source,
-            Some(SqlExpressionCallKind::DerivedVariant),
-            work,
-        )
-    }
-
     /// Authenticate the real Window call slot and its original capture.
     pub(crate) fn checked_window_source_observed<'a>(
         &'a self,
@@ -712,7 +695,7 @@ impl<'a> CheckedExpressionLogicalSourceEntry<'a> {
         self.entry.kind
     }
     pub(crate) fn captured(&self) -> &'a CapturedLogicalCallArguments {
-        self.entry.captured.captured()
+        &self.entry.captured
     }
     pub(crate) fn definitions(&self) -> super::unit_source::UnitDefinitions<'a> {
         self.definitions.clone()
@@ -744,25 +727,6 @@ pub(super) fn check_original_unit_source_observed<'a>(
     source: &'a novarocks_expression_contract::ExprNode,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<CheckedExpressionLogicalSourceEntry<'a>, SqlSourceJournalError> {
-    check_original_unit_source_with_kind_observed(loan, source, None, work)
-}
-
-#[cfg(test)]
-pub(super) fn check_original_unit_source_kind_for_test<'a>(
-    loan: &super::contract_lowering::SqlUnitSourceLoan<'a>,
-    source: &'a novarocks_expression_contract::ExprNode,
-    kind: SqlExpressionCallKind,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<CheckedExpressionLogicalSourceEntry<'a>, SqlSourceJournalError> {
-    check_original_unit_source_with_kind_observed(loan, source, Some(kind), work)
-}
-
-fn check_original_unit_source_with_kind_observed<'a>(
-    loan: &super::contract_lowering::SqlUnitSourceLoan<'a>,
-    source: &'a novarocks_expression_contract::ExprNode,
-    kind: Option<SqlExpressionCallKind>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<CheckedExpressionLogicalSourceEntry<'a>, SqlSourceJournalError> {
     if loan.definitions().owner() != loan.owner() {
         return Err(SqlSourceJournalError::InvalidSource(
             "original unit loan has a different node",
@@ -774,7 +738,7 @@ fn check_original_unit_source_with_kind_observed<'a>(
         loan.site(),
         loan.definitions(),
         source,
-        kind,
+        None,
         work,
     )
 }
@@ -825,30 +789,12 @@ pub(super) fn validate_expression_source_entry_observed(
     source: &novarocks_expression_contract::ExprNode,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), SqlSourceJournalError> {
-    let same_origin = matches!(
-        (&entry.captured, entry.kind),
-        (
-            LoweredExpressionLogicalSource::DerivedVariant(_),
-            SqlExpressionCallKind::DerivedVariant
-        ) | (
-            LoweredExpressionLogicalSource::Owned(_),
-            SqlExpressionCallKind::Scalar | SqlExpressionCallKind::ValueConversion
-        )
-    );
-    work.step()?;
-    if !same_origin {
-        return Err(SqlSourceJournalError::InvalidSource(
-            "expression journal has a different source producer",
-        ));
-    }
     let same_scope = owner == entry.owner && source.lambda_scope == entry.lambda_scope;
     work.step()?;
     let args = match (&source.kind, entry.kind) {
         (
             novarocks_expression_contract::ExprKind::FunctionCall { args, .. },
-            SqlExpressionCallKind::Scalar
-            | SqlExpressionCallKind::ValueConversion
-            | SqlExpressionCallKind::DerivedVariant,
+            SqlExpressionCallKind::Scalar | SqlExpressionCallKind::ValueConversion,
         ) => args.as_ref(),
         _ => {
             return Err(SqlSourceJournalError::InvalidSource(
@@ -1207,7 +1153,6 @@ pub enum SqlExpressionCallKind {
     Scalar,
     Window,
     ValueConversion,
-    DerivedVariant,
 }
 #[derive(Debug)]
 pub(super) struct LoweredWindowSourceEntry {
@@ -1224,34 +1169,11 @@ pub(super) struct LoweredTableSourceEntry {
     pub(super) arguments: Box<[ExprId]>,
     pub(super) channels: Box<[LoweredOperationalChannel]>,
 }
-pub(super) enum LoweredExpressionLogicalSource {
-    Owned(CapturedLogicalCallArguments),
-    DerivedVariant(Arc<crate::common::variant_source::DerivedVariantSource>),
-}
-impl LoweredExpressionLogicalSource {
-    pub(super) fn captured(&self) -> &CapturedLogicalCallArguments {
-        match self {
-            Self::Owned(original) => original,
-            Self::DerivedVariant(source) => source.captured(),
-        }
-    }
-    pub(super) fn request(&self) -> novarocks_functions::FunctionBindingRequest<'_> {
-        self.captured().request()
-    }
-}
-impl std::fmt::Debug for LoweredExpressionLogicalSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Owned(source) => f.debug_tuple("Owned").field(source).finish(),
-            Self::DerivedVariant(_) => f.write_str("DerivedVariantSource"),
-        }
-    }
-}
 #[derive(Debug)]
 pub(super) struct LoweredExpressionSourceEntry {
     pub(super) kind: SqlExpressionCallKind,
     pub(super) canonical_operational: Option<Arc<CanonicalCallOperationalRequest>>,
-    pub(super) captured: LoweredExpressionLogicalSource,
+    pub(super) captured: CapturedLogicalCallArguments,
     pub(super) owner: ScalarUnitOwner,
     pub(super) lambda_scope: Option<ExprId>,
     pub(super) arguments: Box<[ExprId]>,

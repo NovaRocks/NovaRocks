@@ -106,12 +106,12 @@ use super::lowered_draft::{
     AggregateRuntimeDemand, AggregateSourceTarget, AggregateStateEndpoint, AggregateStateLink,
     AggregateStateTransport, CanonicalAggregateOperationalRequest, CanonicalCallOperationalRequest,
     CapturedOperationalSource, EmittedOperationalCall, LoweredAggregateLogicalSource,
-    LoweredAggregateSourceEntry, LoweredExpressionLogicalSource, LoweredExpressionSourceEntry,
-    LoweredOperationalChannel, LoweredSqlPhysicalDraft, LoweredTableSourceEntry,
-    LoweredWindowSourceEntry, SqlExpressionCallKind, SqlLogicalSourceJournal,
-    SqlOperationalChannelRole, SqlOperationalProjectionError,
-    project_emitted_call_arguments_observed, project_emitted_writer_value_observed,
-    validate_expression_source_entry_observed, validate_table_source_entry_observed,
+    LoweredAggregateSourceEntry, LoweredExpressionSourceEntry, LoweredOperationalChannel,
+    LoweredSqlPhysicalDraft, LoweredTableSourceEntry, LoweredWindowSourceEntry,
+    SqlExpressionCallKind, SqlLogicalSourceJournal, SqlOperationalChannelRole,
+    SqlOperationalProjectionError, project_emitted_call_arguments_observed,
+    project_emitted_writer_value_observed, validate_expression_source_entry_observed,
+    validate_table_source_entry_observed,
 };
 use crate::analysis::cte::CteId;
 use crate::analysis::{ExprKind, LiteralValue, OutputColumn, TypedExpr};
@@ -3421,17 +3421,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         Ok(sequence)
     }
 
-    fn lower_derived_variant_expression(
-        &mut self,
-        owner: NodeId,
-        source_value: ValueId,
-        source: &Arc<crate::common::variant_source::DerivedVariantSource>,
-        expected_result: &ValueType,
-    ) -> Result<ExprId, ContractLoweringError> {
-        self.scalar_emission(owner)
-            .lower_derived_variant_expression(source_value, source, expected_result)
-    }
-
     fn lower_scan(
         &mut self,
         plan: &PhysicalPlanNode,
@@ -3464,29 +3453,10 @@ impl<'a> ContractLoweringVisitor<'a> {
                 ),
             });
         }
-        let mut variant_by_output = BTreeMap::new();
-        for descriptor in &scan.variant_columns {
-            if descriptor.synthetic_column_id() == descriptor.source_column_id()
-                || variant_by_output
-                    .insert(descriptor.synthetic_column_id(), descriptor)
-                    .is_some()
-            {
-                return Err(ContractLoweringError::InvalidFunctionBinding {
-                    detail:
-                        "scan VARIANT descriptor has a repeated or self-referential output identity"
-                            .to_string(),
-                });
-            }
-        }
-        let provider_columns = plan
-            .output_columns
-            .iter()
-            .filter(|column| !variant_by_output.contains_key(&column.column_id))
-            .collect::<Vec<_>>();
-        if contract.schema.len() != provider_columns.len() {
+        if contract.schema.len() != plan.output_columns.len() {
             return Err(ContractLoweringError::ArityMismatch {
                 context: "Scan provider projection",
-                expected: provider_columns.len(),
+                expected: plan.output_columns.len(),
                 actual: contract.schema.len(),
             });
         }
@@ -3497,9 +3467,9 @@ impl<'a> ContractLoweringVisitor<'a> {
         let mut provider_outputs = Vec::with_capacity(contract.schema.len());
         let mut relation_schema = Vec::with_capacity(contract.schema.len());
         let mut provider_values_by_request_ordinal = BTreeMap::new();
-        for (ordinal, (column, field)) in provider_columns
+        for (ordinal, (column, field)) in plan
+            .output_columns
             .iter()
-            .copied()
             .zip(contract.schema.iter())
             .enumerate()
         {
@@ -3562,117 +3532,12 @@ impl<'a> ContractLoweringVisitor<'a> {
                 });
             }
             insert_output_column("Scan", ordinal, column, value, &mut columns)?;
+            output.push(value);
             provider_outputs.push((provider_column.clone(), value));
             relation_schema.push(RelationField {
                 column: provider_column,
                 ty: execution_type,
             });
-        }
-
-        let mut derived_values = Vec::with_capacity(scan.variant_columns.len());
-        for descriptor in &scan.variant_columns {
-            let output_ordinal = plan
-                .output_columns
-                .iter()
-                .position(|column| column.column_id == descriptor.synthetic_column_id())
-                .ok_or(ContractLoweringError::UnknownColumnReference(
-                    descriptor.synthetic_column_id(),
-                ))?;
-            let output_column = &plan.output_columns[output_ordinal];
-            if output_column.name != descriptor.synthetic_column()
-                || *output_column.value_type.data_type() != *descriptor.requested_type()
-                || !output_column.value_type.nullable()
-            {
-                return Err(ContractLoweringError::OutputColumnMismatch {
-                    node: "Scan",
-                    ordinal: output_ordinal,
-                    detail: "derived VARIANT output differs from its exact descriptor".to_string(),
-                });
-            }
-            let source_column = plan
-                .output_columns
-                .iter()
-                .find(|column| column.column_id == descriptor.source_column_id())
-                .ok_or(ContractLoweringError::UnknownColumnReference(
-                    descriptor.source_column_id(),
-                ))?;
-            if source_column.name != descriptor.source_column() {
-                return Err(ContractLoweringError::OutputColumnMismatch {
-                    node: "Scan",
-                    ordinal: output_ordinal,
-                    detail: "derived VARIANT source display identity differs from its descriptor"
-                        .to_string(),
-                });
-            }
-            let source_value = columns.get(&descriptor.source_column_id()).copied().ok_or(
-                ContractLoweringError::UnknownColumnReference(descriptor.source_column_id()),
-            )?;
-            let binding = descriptor.binding();
-            let expected_result = value_type(output_column);
-            let expected_arguments: Box<[FunctionArgumentType]> = Box::from([
-                FunctionArgumentType::Value(value_type(source_column)),
-                FunctionArgumentType::Value(
-                    descriptor.source().canonical_path().value_type().clone(),
-                ),
-                FunctionArgumentType::Value(
-                    descriptor.source().type_literal().value_type().clone(),
-                ),
-            ]);
-            if novarocks_types::value::variant::variant_get_target_type(
-                descriptor.requested_type_literal(),
-            )
-            .as_ref()
-                != Ok(descriptor.requested_type())
-            {
-                return Err(ContractLoweringError::InvalidFunctionBinding {
-                    detail: format!(
-                        "derived VARIANT output {} has inconsistent requested type metadata",
-                        descriptor.synthetic_column_id()
-                    ),
-                });
-            }
-            if binding.kind != novarocks_physical_plan::FunctionKind::Scalar
-                || binding.logical_argument_count != 3
-                || binding.selected.argument_types.as_slice() != expected_arguments.as_ref()
-                || binding.selected.aggregate.is_some()
-                || binding.selected.result_type
-                    != novarocks_functions::FunctionResultType::Scalar(expected_result.clone())
-            {
-                return Err(ContractLoweringError::InvalidFunctionBinding {
-                    detail: format!(
-                        "derived VARIANT output {} has an inconsistent exact scalar binding",
-                        descriptor.synthetic_column_id()
-                    ),
-                });
-            }
-            let expression = self.lower_derived_variant_expression(
-                node,
-                source_value,
-                descriptor.source(),
-                &expected_result,
-            )?;
-            let root = self.root_definition(
-                node,
-                expression,
-                EvaluationDemand::Value,
-                RootScope::Port(0),
-            )?;
-            let result_type = self.expression_value_type(node, expression)?;
-            let value = self
-                .fragment_mut()
-                .add_value(result_type, ValueOrigin::Expr { node, root })?;
-            insert_output_column("Scan", output_ordinal, output_column, value, &mut columns)?;
-            derived_values.push(value);
-        }
-        for (ordinal, column) in plan.output_columns.iter().enumerate() {
-            output.push(columns.get(&column.column_id).copied().ok_or(
-                ContractLoweringError::OutputColumnMismatch {
-                    node: "Scan",
-                    ordinal,
-                    detail:
-                        "output has neither a provider field nor a derived expression".to_string(),
-                },
-            )?);
         }
 
         let mut predicate_expressions = Vec::with_capacity(scan.predicates.len());
@@ -3803,7 +3668,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                 relation: Box::new(relation),
                 provider_outputs: provider_outputs.into_boxed_slice(),
                 residuals: residuals.into_boxed_slice(),
-                derived_values: derived_values.into_boxed_slice(),
             },
             output.clone().into_boxed_slice(),
         )?;
@@ -7785,20 +7649,37 @@ impl<'a> ContractLoweringVisitor<'a> {
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let group_types = keys.iter()
+                let group_types = keys
+                    .iter()
                     .map(|key| self.value_declared_type_in(child.fragment, *key))
                     .collect::<Result<Vec<_>, _>>()?;
                 let identity = PartitionHashAlgorithm::for_grouping_value_types(&group_types);
                 let colocated = match (&child.properties.distribution, identity) {
-                    (Distribution::Hash { keys: placed, scheme }, PartitionHashAlgorithm::NativeVariantGroupingV1) =>
-                        placed.as_ref() == keys.as_slice() && scheme.definition.algorithm == identity,
+                    (
+                        Distribution::Hash {
+                            keys: placed,
+                            scheme,
+                        },
+                        PartitionHashAlgorithm::NativeVariantGroupingV1,
+                    ) => {
+                        placed.as_ref() == keys.as_slice()
+                            && scheme.definition.algorithm == identity
+                    }
                     (Distribution::Singleton, _) => true,
                     (_, PartitionHashAlgorithm::NativeVariantGroupingV1) => false,
-                    (Distribution::Hash { keys: placed, scheme }, _) => {
-                        let placement_types = placed.iter()
+                    (
+                        Distribution::Hash {
+                            keys: placed,
+                            scheme,
+                        },
+                        _,
+                    ) => {
+                        let placement_types = placed
+                            .iter()
                             .map(|key| self.value_declared_type_in(child.fragment, *key))
                             .collect::<Result<Vec<_>, _>>()?;
-                        let placement = PartitionHashAlgorithm::for_grouping_value_types(&placement_types);
+                        let placement =
+                            PartitionHashAlgorithm::for_grouping_value_types(&placement_types);
                         (placement != PartitionHashAlgorithm::NativeExchangeV2
                             || scheme.definition.algorithm == placement)
                             && distribution_colocates(&child.properties.distribution, &keys)
@@ -9737,8 +9618,8 @@ impl<'a> ContractLoweringVisitor<'a> {
         self.work.flush()?;
         let channels = channels.into_boxed_slice();
         self.work.step()?;
-        let canonical = self
-            .author_canonical_call_selection(node, &captured, None, None, &arguments, &channels)?;
+        let canonical =
+            self.author_canonical_call_selection(node, &captured, None, &arguments, &channels)?;
         let selected = canonical.selected();
         let novarocks_functions::FunctionResultType::Relation(result_types) = &selected.result_type
         else {
@@ -10365,7 +10246,6 @@ impl<'a> ContractLoweringVisitor<'a> {
             owner,
             &captured,
             Some(SqlExpressionCallKind::Window),
-            None,
             &selection_arguments,
             &channels,
         )?;
@@ -10798,15 +10678,6 @@ impl<'a> ContractLoweringVisitor<'a> {
             .lower_boolean_connective(root, connective, visible)
     }
 
-    fn local_derived_value_expression(
-        &mut self,
-        owner: NodeId,
-        value: ValueId,
-    ) -> Result<Option<ExprId>, ContractLoweringError> {
-        self.scalar_emission(owner)
-            .local_derived_value_expression(value)
-    }
-
     fn lower_expression(
         &mut self,
         owner: NodeId,
@@ -10835,12 +10706,11 @@ impl<'a> ContractLoweringVisitor<'a> {
         owner: NodeId,
         captured: &CapturedLogicalCallArguments,
         kind: Option<SqlExpressionCallKind>,
-        derived: Option<&crate::common::variant_source::DerivedVariantSource>,
         arguments: &[ExprId],
         channels: &[LoweredOperationalChannel],
     ) -> Result<Arc<CanonicalCallOperationalRequest>, ContractLoweringError> {
         self.scalar_emission(owner)
-            .author_canonical_call_selection(captured, kind, derived, arguments, channels)
+            .author_canonical_call_selection(captured, kind, arguments, channels)
     }
 
     fn select_canonical_operational_request(
@@ -10907,7 +10777,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                 lambda_scope: None,
                 kind: None,
                 captured: CapturedOperationalSource::aggregate(captured),
-                derived: None,
                 arguments: &arguments,
                 channels,
             },
@@ -11037,25 +10906,6 @@ impl<'a> ContractLoweringVisitor<'a> {
             channels,
             canonical_operational,
         )
-    }
-
-    fn record_expression_source_with_data(
-        &mut self,
-        owner: NodeId,
-        emitted: ExprId,
-        captured: LoweredExpressionLogicalSource,
-        kind: SqlExpressionCallKind,
-        channels: Box<[LoweredOperationalChannel]>,
-        canonical_operational: Option<Arc<CanonicalCallOperationalRequest>>,
-    ) -> Result<(), ContractLoweringError> {
-        self.scalar_emission(owner)
-            .record_expression_source_with_data(
-                emitted,
-                captured,
-                kind,
-                channels,
-                canonical_operational,
-            )
     }
 
     fn lower_captured_scalar_argument(
@@ -12844,7 +12694,10 @@ fn distribution_colocates(distribution: &Distribution, keys: &[ValueId]) -> bool
     match distribution {
         Distribution::Singleton => true,
         Distribution::Hash { scheme, .. }
-            if scheme.definition.algorithm == PartitionHashAlgorithm::NativeVariantGroupingV1 => false,
+            if scheme.definition.algorithm == PartitionHashAlgorithm::NativeVariantGroupingV1 =>
+        {
+            false
+        }
         Distribution::Hash {
             keys: distribution_keys,
             ..
@@ -16804,7 +16657,7 @@ mod tests {
     }
 
     #[test]
-    fn scan_finish_preserves_interleaved_provider_and_derived_occurrences() {
+    fn scan_finish_preserves_provider_output_order_and_property_ordinals() {
         let binding = crate::binding::SqlTableBindingId::new_for_test(71);
         let mut payload = column(1, "payload", DataType::LargeBinary, false);
         payload.value_type = ValueType::try_with_logical_type(
@@ -16813,8 +16666,6 @@ mod tests {
             novarocks_type_contract::ValueLogicalType::Variant,
         )
         .unwrap();
-        let mut synthetic = column(2, "__variant_payload_0", DataType::Utf8View, true);
-        synthetic.is_internal = true;
         let mut row_id = column(3, "_row_id", DataType::Int64, false);
         row_id.is_internal = true;
         let identity = crate::planner::table::SqlTableIdentity::try_new(
@@ -16849,71 +16700,6 @@ mod tests {
                 ),
             ),
         };
-        let string_literal = |value: &str| TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::String(value.to_string())),
-            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Utf8View, false),
-        };
-        let binding_args = [
-            column_ref(&payload),
-            string_literal("$.k"),
-            string_literal("string"),
-        ];
-        // This metadata fixture uses the real installed VARIANT resolver and
-        // nominal source. It does not claim a pure execution attachment.
-        let source_control = crate::compiler::SqlCompileControl::unbounded();
-        let constant_policy = crate::constant::test_constant_policy();
-        let arguments = binding_args
-            .iter()
-            .map(|argument| {
-                crate::analysis::function_argument(argument, constant_policy, &source_control)
-                    .unwrap()
-            })
-            .collect::<Vec<_>>();
-        let resolved = crate::functions::builtin_sql_function_catalog()
-            .resolve_scalar_binding("variant_get", &arguments, &source_control)
-            .unwrap();
-        let original_binding = SqlFunctionBinding::from_plan(
-            crate::planner::BINDING_AUTHORITY,
-            resolved,
-            novarocks_type_contract::DecimalOverflowPolicy::ReportError,
-        );
-        let captured = capture_logical_call_arguments(
-            &original_binding,
-            3,
-            &binding_args,
-            constant_policy,
-            &source_control,
-        )
-        .unwrap();
-        let constant = |ordinal| match &captured.request().arguments[ordinal] {
-            novarocks_functions::FunctionArgument::Value {
-                constant: Some(value),
-                ..
-            } => value.clone(),
-            _ => panic!("original path/type constant source"),
-        };
-        let path = constant(1);
-        let target = constant(2);
-        let original_source = crate::common::variant_source::DerivedVariantSource::new_observed(
-            captured,
-            path,
-            target,
-            &source_control,
-        )
-        .unwrap();
-        let descriptor = crate::common::ScanVariantColumn::new_observed(
-            payload.column_id,
-            payload.name.clone(),
-            synthetic.column_id,
-            synthetic.name.clone(),
-            "$.k".into(),
-            DataType::Utf8View,
-            "string".into(),
-            true,
-            Arc::new(original_source),
-            &source_control,
-        )
-        .unwrap();
         let plan = PhysicalPlanNode {
             kind: PhysicalPlanKind::Scan(
                 crate::planner::physical::PhysicalScanNode::from(
@@ -16921,14 +16707,9 @@ mod tests {
                         database: "db".to_string(),
                         table,
                         alias: None,
-                        columns: vec![payload.clone(), synthetic.clone(), row_id.clone()],
+                        columns: vec![payload.clone(), row_id.clone()],
                         predicates: Vec::new(),
-                        required_columns: Some(vec![
-                            payload.column_id,
-                            synthetic.column_id,
-                            row_id.column_id,
-                        ]),
-                        variant_columns: vec![descriptor],
+                        required_columns: Some(vec![payload.column_id, row_id.column_id]),
                         mv_rewritten_from: None,
                     },
                 )
@@ -16936,7 +16717,7 @@ mod tests {
                 .expect("test scan occurrence"),
             ),
             children: Vec::new(),
-            output_columns: vec![payload.clone(), synthetic, row_id.clone()],
+            output_columns: vec![payload.clone(), row_id.clone()],
             stats: stats(),
             probe_runtime_filters: Vec::new(),
         };
@@ -17039,7 +16820,7 @@ mod tests {
                 let mut trace = self.trace.lock().unwrap();
                 let at = trace.len();
                 if let Some((stop, _)) = self.refusal {
-                    assert!(at <= stop, "callback after original derived-source refusal");
+                    assert!(at <= stop, "callback after original Scan refusal");
                 }
                 trace.push((phase, units));
                 match self.refusal.clone() {
@@ -17048,24 +16829,19 @@ mod tests {
                 }
             }
         }
-        use super::super::lowered_draft::{
-            SqlExpressionCallKind, SqlSourceJournalError, check_original_unit_source_kind_for_test,
-        };
         use super::original_emission_test_observer::{
             OriginalEmissionObserver, OriginalEmissionView,
             lower_read_with_original_emission_observer,
         };
-        struct ScanEmission<'a> {
+        struct ScanEmission {
             calls: usize,
-            plan: &'a PhysicalPlanNode,
-            original_binding: &'a SqlFunctionBinding,
             bucket: bool,
         }
-        impl OriginalEmissionObserver for ScanEmission<'_> {
+        impl OriginalEmissionObserver for ScanEmission {
             fn observe(
                 &mut self,
                 view: OriginalEmissionView<'_>,
-                work: &mut CompileCheckpoints<'_>,
+                _: &mut CompileCheckpoints<'_>,
             ) -> Result<(), ContractLoweringError> {
                 self.calls += 1;
                 let builder = view.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
@@ -17078,155 +16854,40 @@ mod tests {
                     .construction_values()
                     .map(|(&id, value)| (id, value))
                     .collect::<BTreeMap<_, _>>();
-                assert_eq!(root.output.columns.len(), 3);
-                assert!(matches!(
-                    values[&root.output.columns[0]].origin,
-                    ValueOrigin::ProviderField { .. }
-                ));
-                assert!(matches!(
-                    values[&root.output.columns[1]].origin,
-                    ValueOrigin::Expr { .. }
-                ));
-                assert!(matches!(
-                    values[&root.output.columns[2]].origin,
-                    ValueOrigin::ProviderField { .. }
-                ));
-                let ValueOrigin::Expr {
-                    node: emitted_node,
-                    root: emitted_root,
-                } = values[&root.output.columns[1]].origin
+                assert_eq!(root.output.columns.len(), 2);
+                let NodeKind::Scan {
+                    provider_outputs,
+                    relation,
+                    ..
+                } = &root.kind
                 else {
                     unreachable!()
                 };
-                let emitted =
-                    super::super::unit_source::UnitDefinitions::from_draft(builder, emitted_node)
-                        .root_definition(emitted_root)
-                        .unwrap();
-                let loan = view.scalar_loan(ROOT_FRAGMENT_ID, emitted_node)?;
-                let checked = check_original_unit_source_kind_for_test(
-                    &loan,
-                    emitted,
-                    SqlExpressionCallKind::DerivedVariant,
-                    work,
-                )?;
-                let PhysicalPlanKind::Scan(scan) = &self.plan.kind else {
-                    unreachable!()
-                };
-                let original = scan.variant_columns[0].source();
-                assert!(std::ptr::eq(checked.captured(), original.captured()));
-                assert!(std::ptr::eq(
-                    checked.captured().binding().resolved(),
-                    scan.variant_columns[0].binding().resolved()
-                ));
-                assert!(matches!(
-                    &checked.captured().request().arguments[0],
-                    novarocks_functions::FunctionArgument::Value { constant: None, .. }
-                ));
-                work.flush()?;
-                let mut projection_work = CompileCheckpoints::try_new(
-                    work.control(),
-                    CompilePhase::FunctionSpecialization,
-                )?;
-                let projected = checked
-                    .operational_arguments_observed(view.constants(), &mut projection_work)?;
-                let selected = checked
-                    .canonical_selection()
-                    .expect("same-emission derived selection");
+                assert_eq!(provider_outputs.len(), root.output.columns.len());
+                assert_eq!(relation.schema().len(), root.output.columns.len());
                 assert_eq!(
-                    selected.argument_types.as_ref(),
-                    projected
-                        .iter()
-                        .map(novarocks_functions::FunctionArgument::argument_type)
-                        .collect::<Vec<_>>()
-                        .as_slice()
+                    values[&root.output.columns[0]].ty.logical_type(),
+                    novarocks_type_contract::ValueLogicalType::Variant
                 );
                 assert_eq!(
-                    selected.result_type,
-                    novarocks_functions::FunctionResultType::Scalar(ValueType::new(
-                        DataType::Utf8View,
-                        true
-                    ))
+                    values[&root.output.columns[1]].ty.data_type(),
+                    &DataType::Int64
                 );
-                assert!(selected.aggregate.is_none());
-                assert_eq!(emitted.ty, ValueType::new(DataType::Utf8View, true));
-                let ContractExprKind::FunctionCall { function, .. } = &emitted.kind else {
-                    unreachable!()
-                };
-                assert_eq!(function.function_id, self.original_binding.function_id);
-                assert_eq!(function.overload, selected.overload);
-                assert_eq!(function.argument_types, selected.argument_types);
-                assert_eq!(function.result_type, emitted.ty);
-                // One actual pre-admission source can be loaned repeatedly.
-                // This is not a clone of an unsupported published SQL owner;
-                // the real supported LOWER clone contract remains elsewhere.
-                let again = check_original_unit_source_kind_for_test(
-                    &loan,
-                    emitted,
-                    SqlExpressionCallKind::DerivedVariant,
-                    work,
-                )?;
-                assert!(Arc::ptr_eq(selected, again.canonical_selection().unwrap()));
-                assert!(std::ptr::eq(checked.captured(), again.captured()));
-                projection_work.finish()?;
-                assert!(matches!(
-                    &projected[0],
-                    novarocks_functions::FunctionArgument::Value { constant: None, .. }
-                ));
-                for (argument, original_value) in projected[1..]
-                    .iter()
-                    .zip([original.canonical_path(), original.type_literal()])
+                for (ordinal, ((column, value), field)) in
+                    provider_outputs.iter().zip(relation.schema()).enumerate()
                 {
-                    let novarocks_functions::FunctionArgument::Value {
-                        constant: Some(value),
-                        ..
-                    } = argument
-                    else {
-                        panic!("actual canonical descriptor request");
-                    };
-                    assert_eq!(value.value_type(), original_value.value_type());
-                    assert_eq!(value.ordinal(), original_value.ordinal());
-                    assert_eq!(
-                        value.pool().backing_identity(),
-                        original_value.pool().backing_identity()
-                    );
-                }
-                for (argument, original_value) in checked.arguments()[1..]
-                    .iter()
-                    .zip([original.canonical_path(), original.type_literal()])
-                {
-                    let ContractExprKind::Constant(reference) =
-                        loan.definitions().definition(*argument).unwrap().kind
-                    else {
-                        unreachable!()
-                    };
-                    let actual = view.constants().resolve_source_observed(reference, work)?;
-                    assert_eq!(actual.ordinal(), original_value.ordinal());
-                    assert_eq!(
-                        actual.pool().backing_identity(),
-                        original_value.pool().backing_identity()
-                    );
-                    assert!(Arc::ptr_eq(
-                        actual.pool().field_ref(),
-                        original_value.pool().field_ref()
+                    assert_eq!(*value, root.output.columns[ordinal]);
+                    assert_eq!(column, &field.column);
+                    assert!(matches!(
+                        &values[value].origin,
+                        ValueOrigin::ProviderField { scan_node, field }
+                            if *scan_node == root.id && field == column
                     ));
                 }
-                match check_original_unit_source_kind_for_test(
-                    &loan,
-                    emitted,
-                    SqlExpressionCallKind::Scalar,
-                    work,
-                ) {
-                    Err(SqlSourceJournalError::InvalidSource(
-                        "expression journal loan uses a different call lifecycle",
-                    )) => {}
-                    Err(SqlSourceJournalError::Control(cause)) => return Err(cause.into()),
-                    _ => panic!("ordinary Scalar cannot authenticate a DerivedVariant producer"),
-                }
-                work.flush()?;
                 match (&root.output_properties.distribution, self.bucket) {
                     (Distribution::Hash { keys, .. }, false)
                     | (Distribution::BucketShuffle { keys, .. }, true) => {
-                        assert_eq!(keys.as_ref(), &[root.output.columns[2]])
+                        assert_eq!(keys.as_ref(), &[root.output.columns[1]])
                     }
                     _ => panic!("expected the provider's actual hash/bucket-shuffle distribution"),
                 }
@@ -17236,19 +16897,14 @@ mod tests {
                         .iter()
                         .map(|key| key.value)
                         .collect::<Vec<_>>(),
-                    vec![root.output.columns[2]]
+                    vec![root.output.columns[1]]
                 );
                 Ok(())
             }
         }
         let functions = crate::functions::builtin_sql_function_catalog().snapshot();
         let capture = |control: &dyn PureCompileControl, bucket: bool| {
-            let mut observer = ScanEmission {
-                calls: 0,
-                plan: &plan,
-                original_binding: &original_binding,
-                bucket,
-            };
+            let mut observer = ScanEmission { calls: 0, bucket };
             let reads = FinalizedProviderReadSet::single_for_test(
                 binding,
                 ProviderReadOccurrenceId::new(0),
@@ -17275,7 +16931,9 @@ mod tests {
             let (result, calls) = capture(&baseline, bucket);
             assert_eq!(calls, 1);
             assert!(
-                matches!(result, Err(ContractLoweringError::FunctionBinding(novarocks_functions::FunctionBindingError::UnavailableImplementation(ref overload))) if overload.as_str() == "builtin.scalar/variant_get/dynamic-v1")
+                result.is_ok(),
+                "ordinary Scan must finish: {:?}",
+                result.err()
             );
             let trace = baseline.trace.lock().unwrap().clone();
             for stop in 0..trace.len() {

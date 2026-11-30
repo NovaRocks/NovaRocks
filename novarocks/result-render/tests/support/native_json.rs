@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Valid v1 documents for the result renderer's independent text fixtures.
+//! Valid native JSON documents for the result renderer's independent text fixtures.
 use novarocks_functions::KernelFailure;
 use novarocks_functions::json_value::{JsonWork, parse};
 

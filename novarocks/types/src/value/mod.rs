@@ -20,4 +20,3 @@
 pub mod bitmap;
 pub mod hll;
 pub mod variant;
-pub mod variant_encode;

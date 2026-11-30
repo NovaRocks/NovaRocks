@@ -428,13 +428,6 @@ fn lower_column(
     let ExprKind::ColumnRef { column_id, .. } = &source.kind else {
         return None;
     };
-    if scan
-        .variant_columns
-        .iter()
-        .any(|column| column.synthetic_column_id() == *column_id)
-    {
-        return None;
-    }
     let output = scan
         .columns
         .iter()
@@ -822,7 +815,6 @@ mod tests {
             columns: vec![column()],
             predicates,
             required_columns: None,
-            variant_columns: Vec::new(),
             mv_rewritten_from: None,
         }
     }

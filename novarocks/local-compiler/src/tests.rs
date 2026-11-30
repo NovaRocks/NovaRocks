@@ -166,7 +166,6 @@ fn add_scan(
                     .map(|value| (column.clone(), *value))
                     .collect(),
                 residuals: Box::default(),
-                derived_values: Box::default(),
             },
             output.clone().into_boxed_slice(),
         )

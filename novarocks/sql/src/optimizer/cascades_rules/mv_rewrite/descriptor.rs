@@ -1201,7 +1201,6 @@ mod tests {
             columns: cols.to_vec(),
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         }
     }

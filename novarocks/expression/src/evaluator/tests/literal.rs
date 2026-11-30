@@ -436,11 +436,11 @@ fn actual_compiled_literal_offset_view_and_nominal_bytes_keep_payload_and_typed_
     )
     .unwrap();
     cases.push(literal_case(
-        checked_value!(json_type, from_binary(b"\x01\x80\x01\x00")),
+        checked_value!(json_type, from_binary(b"\x02\x80\x01\x00")),
         |array, rows| {
             let values = array.as_any().downcast_ref::<LargeBinaryArray>().unwrap();
             for row in 0..rows {
-                assert_eq!(values.value(row), b"\x01\x80\x01\x00");
+                assert_eq!(values.value(row), b"\x02\x80\x01\x00");
             }
         },
     ));

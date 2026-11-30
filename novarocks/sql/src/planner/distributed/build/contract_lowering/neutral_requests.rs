@@ -204,7 +204,7 @@ pub(super) fn transfer_expression_request_observed(
         &mut CompileCheckpoints<'_>,
     ) -> Result<ConstantReference, ContractLoweringError>,
 ) -> Result<PhysicalCallRequest, ContractLoweringError> {
-    let captured = entry.captured.captured();
+    let captured = &entry.captured;
     let canonical = entry.canonical_operational.as_ref();
     work.step()?;
     let canonical = canonical

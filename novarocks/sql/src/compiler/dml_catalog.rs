@@ -472,9 +472,8 @@ mod tests {
             ValueLogicalType::Variant,
         )
         .unwrap();
-        let bytes =
-            novarocks_types::value::variant_encode::encode_json_text_to_variant_bytes("null")
-                .unwrap();
+        // Empty Parquet metadata followed by the Variant null primitive.
+        let bytes = [4, 0, 0, 0, 0x11, 0, 0, 0];
         ConstantValue::from_binary(
             Arc::new(arrow::datatypes::Field::new(
                 "",

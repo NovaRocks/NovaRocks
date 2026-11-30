@@ -182,7 +182,7 @@ fn diagnostic_keeps_typed_null_json_and_provider_metadata() {
     .unwrap();
     let p = typed_pool(
         Arc::new(arrow_array::LargeBinaryArray::from(vec![
-            Some(b"\x01\x20".as_slice()),
+            Some(b"\x02\x20".as_slice()),
             None,
         ])),
         ty.clone(),

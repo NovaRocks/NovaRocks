@@ -1502,7 +1502,7 @@ fn final_owner_checks_unmapped_runtime_fields_with_a_canonical_value_subset() {
             vec![
                 Arc::new(Int64Array::from(vec![7])),
                 Arc::new(arrow_array::LargeBinaryArray::from(vec![
-                    b"\x01\x20".as_slice(),
+                    b"\x02\x20".as_slice(),
                 ])),
             ],
         )

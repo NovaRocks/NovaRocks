@@ -820,11 +820,6 @@ impl AnalyzeError {
                 error.kind = AnalyzeErrorKind::UnknownType;
                 error
             }
-            novarocks_functions::FunctionBindingError::VariantTargetType(source) => {
-                let mut error = Self::domain_source(source);
-                error.kind = AnalyzeErrorKind::InvalidLiteral;
-                error
-            }
             error @ novarocks_functions::FunctionBindingError::InvalidArguments(_) => Self {
                 kind: AnalyzeErrorKind::InvalidArgument,
                 ..Self::internal(error.to_string())

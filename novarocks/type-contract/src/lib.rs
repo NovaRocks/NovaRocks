@@ -193,9 +193,7 @@ pub use value_arithmetic::{
     arithmetic_result_value_shape_with_op, arithmetic_result_value_type_with_op,
     is_integer_value_type, is_numeric_value_type,
 };
-pub use value_projection::{
-    VariantTargetTypeError, arrow_type_equals_ignoring_metadata, variant_get_target_type,
-};
+pub use value_projection::arrow_type_equals_ignoring_metadata;
 
 pub use window::{WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameUnits};
 

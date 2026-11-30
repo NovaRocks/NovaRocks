@@ -1010,12 +1010,11 @@ pub(crate) fn observe_dml_catalog_qualifications(
     clippy::too_many_arguments,
     reason = "The async write boundary retains the original statement, binding store and sealed session explicitly."
 )]
-pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_and_constants_async(
+pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
     state: &domain::DmlExecutionKernel,
     current_catalog: Option<&str>,
     current_database: &str,
     query: &Query,
-    constants: Option<novarocks_sql::compiler::SqlExpressionConstants>,
     sink: novarocks_sql::planning::dml::DmlWritePlanInput,
     table_bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
     query_opts: Option<QueryOptions>,
@@ -1071,17 +1070,8 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_and_consta
         state.catalog_application().map(Arc::as_ref),
     )
     .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    let mut statement = match constants {
-        Some(constants) => {
-            novarocks_sql::compiler::SqlStatementInput::query_with_expression_constants(
-                Box::new(prepared),
-                constants,
-                &compile_control,
-            )
-            .map_err(crate::dml::error::DmlExecutionError::from_compile)?
-        }
-        None => novarocks_sql::compiler::SqlStatementInput::parsed_query(Box::new(prepared)),
-    };
+    let mut statement =
+        novarocks_sql::compiler::SqlStatementInput::parsed_query(Box::new(prepared));
     if let Some(parameters) = execution.prepared_parameters() {
         statement = statement.with_prepared_parameters(parameters.clone());
     }

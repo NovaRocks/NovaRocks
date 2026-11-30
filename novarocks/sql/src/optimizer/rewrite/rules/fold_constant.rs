@@ -51,33 +51,6 @@ use crate::optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNod
 mod admission;
 mod evaluation;
 
-/// Functions that are classified `Immutable` by the SQL function catalog but
-/// whose execution kernel still reads the *host process* environment — the
-/// session/process timezone or the wall clock.
-///
-/// Folding those on the frontend would silently move the environment read from
-/// BE to FE, so the same query could produce a different answer depending on
-/// which process happened to evaluate it. The list is intentionally
-/// conservative: a name is denied whenever its kernel touches
-/// `chrono::Local`, `chrono_tz`, or "now", even when only one argument shape
-/// actually hits that path.
-///
-/// These functions consult the process clock or timezone for at least one
-/// admitted argument shape.
-///
-const ENVIRONMENT_SENSITIVE_FUNCTIONS: &[&str] = &[
-    "get_variant_date",
-    "get_variant_datetime",
-    "get_variant_time",
-];
-
-fn is_environment_sensitive_function(name: &str) -> bool {
-    let lowered = name.to_ascii_lowercase();
-    ENVIRONMENT_SENSITIVE_FUNCTIONS
-        .iter()
-        .any(|denied| *denied == lowered)
-}
-
 /// Output types a folded literal is allowed to have.
 ///
 /// Temporal constants carry their complete declaration through the original
@@ -756,12 +729,11 @@ fn try_fold_node_current(
         ScalarNode::BooleanConnective { left, right, .. } => &[*left, *right][..],
         ScalarNode::Cast { child, .. } => std::slice::from_ref(child),
         ScalarNode::FunctionCall {
-            name,
             args,
             distinct: false,
             volatility: FunctionVolatility::Immutable,
             ..
-        } if !is_environment_sensitive_function(name) => args,
+        } => args,
         _ => return Ok(None),
     };
     if let Some(outcome) = ctx.cached_fold(id) {

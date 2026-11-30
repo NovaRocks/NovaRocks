@@ -686,7 +686,8 @@ message ScanNode {
   reserved 5;
   reserved "residual_expr_ids";
   repeated uint32 residual_roots = 7;
-  repeated uint32 derived_value_ids = 6;
+  reserved 6;
+  reserved "derived_value_ids";
 }
 message ProviderOutput {
   optional uint32 column_payload_id = 1;

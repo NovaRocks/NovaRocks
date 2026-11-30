@@ -92,7 +92,6 @@ impl<'source> OriginalWindowEmission<'source> {
                 lambda_scope: None,
                 kind: Some(SqlExpressionCallKind::Window),
                 captured: CapturedOperationalSource::call(&self.entry.captured),
-                derived: None,
                 arguments: &self.entry.arguments,
                 channels: &self.entry.channels,
             },

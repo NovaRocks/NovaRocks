@@ -27,23 +27,18 @@ id	extracted_value
 id
 2
 
--- query 8
--- types	integer
-id
-2
-
--- query 10
+-- query 7
 -- types	integer	varchar
 id	child_type
 1	variant
 2	variant
 
--- query 11
+-- query 8
 -- types	integer
 id
 2
 
--- query 12
+-- query 9
 -- types	integer	varchar
 id	string_value
 1	x
