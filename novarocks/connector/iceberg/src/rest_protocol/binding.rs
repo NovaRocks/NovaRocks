@@ -74,6 +74,12 @@ pub(crate) struct BoundHeader {
     provenance: HeaderProvenance,
 }
 
+pub(crate) fn valid_rest_endpoint(uri: &str) -> bool {
+    reqwest::Url::parse(uri).is_ok_and(|parsed| {
+        matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
+    })
+}
+
 impl BoundHeader {
     pub(crate) fn name(&self) -> &HeaderName {
         &self.name
@@ -209,8 +215,7 @@ impl SessionBinding {
             .get(PROP_URI)
             .cloned()
             .ok_or(BindingFailure::InvalidServerConfig)?;
-        let parsed = reqwest::Url::parse(&uri).map_err(|_| BindingFailure::InvalidServerConfig)?;
-        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        if !valid_rest_endpoint(&uri) {
             return Err(BindingFailure::InvalidServerConfig);
         }
         Ok(Self {

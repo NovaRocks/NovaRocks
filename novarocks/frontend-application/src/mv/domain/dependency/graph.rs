@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use novarocks_mv_application::dependency::{MvDependencyObjectRef, MvDependencyObjectType};
 
+#[cfg(test)]
 pub(crate) fn validate_no_cycle_for_edges(
     new_target: &MvDependencyObjectRef,
     new_upstreams: &[MvDependencyObjectRef],
@@ -67,6 +68,7 @@ pub(crate) fn validate_no_cycle_for_edges(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn topological_upstream_order_for_edges(
     target: &MvDependencyObjectRef,
     existing_edges: &[(MvDependencyObjectRef, Vec<MvDependencyObjectRef>)],

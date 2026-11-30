@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 novarocks-attempt-protocol.workspace = true
+novarocks-config-value.workspace = true
 novarocks-connector-contract.workspace = true
 novarocks-connector-iceberg.workspace = true
 novarocks-connector-paimon.workspace = true

@@ -16,6 +16,17 @@
 # under the License.
 
 explicit_only = false
+fixture_catalogs = ["ice_hadoop"]
+
+[fixture_case_local_views]
+decimal_error_policy_contract = [
+    { schema = "${case_db}", view = "decimal_error_uncaptured_v" },
+    { schema = "${case_db}", view = "decimal_error_allowed_v" },
+    { schema = "${case_db}", view = "decimal_error_inherited_v" },
+]
+decimal_overflow_promotion_contract = [
+    { schema = "${case_db}", view = "decimal_replay_control_view" },
+]
 
 [impact]
 paths = [

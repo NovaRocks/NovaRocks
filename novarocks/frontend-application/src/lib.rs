@@ -46,8 +46,6 @@ pub(crate) mod connector;
 mod dml;
 pub(crate) mod metrics;
 mod mv;
-pub use mv::management_audit::FileManagementAuditSink;
-pub use mv::startup_isolation_file::StartupIsolationSource;
 mod native;
 pub use query_execution::package_freeze::CompiledPackageCarrier;
 

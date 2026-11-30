@@ -82,7 +82,6 @@ pub(crate) struct EffectiveLaunchConfigInput<'a> {
     pub frontend_config: &'a str,
     pub backend_configs: &'a [String],
     pub frontend_environment: &'a BTreeMap<String, String>,
-    pub frontend_runtime_log_dir: Option<&'a Path>,
     pub backend_environments: &'a [BTreeMap<String, String>],
     pub native_proxy_config: &'a CrossProcessNativeFaultProxyConfig,
     pub native_root_reply_fault: Option<&'a CrossProcessRootReplyFaultConfig>,
@@ -124,6 +123,7 @@ struct EnvironmentBinding {
 #[serde(rename_all = "kebab-case")]
 enum EnvironmentClassification {
     SecretPresence,
+    HarnessRuntimeDiagnostics,
     NonFormalUnsealed,
 }
 
@@ -178,12 +178,25 @@ pub(crate) fn build_effective_launch_config_evidence(
         "effective launch config requires one config, environment, runtime, and advertised endpoint per backend"
     );
 
+    let frontend_runtime = if input.frontend_environment.contains_key("NOVAROCKS_LOG_DIR") {
+        input
+            .runtime_dir
+            .canonicalize()
+            .context("resolve FE runtime directory for log evidence")?
+    } else {
+        input.runtime_dir.to_path_buf()
+    };
+    let frontend_log_dir = frontend_runtime.join("fe-server-log");
     let child_environment = ChildEnvironmentContract {
-        frontend: environment_contract(input.launch_profile, input.frontend_environment)?,
+        frontend: environment_contract(
+            input.launch_profile,
+            input.frontend_environment,
+            Some(&frontend_log_dir),
+        )?,
         backends: input
             .backend_environments
             .iter()
-            .map(|environment| environment_contract(input.launch_profile, environment))
+            .map(|environment| environment_contract(input.launch_profile, environment, None))
             .collect::<Result<Vec<_>>>()?,
     };
     let native_proxy = NativeProxyContract {
@@ -315,9 +328,6 @@ fn normalize_role_config(
                 &input.runtime_dir.join("frontend-state.sqlite"),
                 "$RUNTIME/frontend-state.sqlite",
             )?;
-            if let Some(directory) = input.frontend_runtime_log_dir {
-                replace_exact_path(root, &["sys_log_dir"], directory, "$RUNTIME/fe-server-log")?;
-            }
         }
         Some(index) => {
             replace_exact_integer(
@@ -441,6 +451,7 @@ fn normalize_role_config(
 fn environment_contract(
     launch_profile: LaunchProfile,
     environment: &BTreeMap<String, String>,
+    frontend_log_dir: Option<&Path>,
 ) -> Result<Vec<EnvironmentBinding>> {
     environment
         .iter()
@@ -450,12 +461,16 @@ fn environment_contract(
                 "child environment {name} must not be empty"
             );
             let classification = match launch_profile {
-                LaunchProfile::Performance => classify_performance_environment(name)
-                    .with_context(|| {
-                        format!(
-                            "performance child environment {name} has no typed allowlist classification"
-                        )
-                    })?,
+                LaunchProfile::Performance => classify_performance_environment(
+                    name,
+                    value,
+                    frontend_log_dir,
+                )
+                .with_context(|| {
+                    format!(
+                        "performance child environment {name} has no typed allowlist classification"
+                    )
+                })?,
                 LaunchProfile::FaultScenario => EnvironmentClassification::NonFormalUnsealed,
             };
             Ok(EnvironmentBinding {
@@ -467,10 +482,24 @@ fn environment_contract(
         .collect()
 }
 
-fn classify_performance_environment(name: &str) -> Option<EnvironmentClassification> {
-    FORMAL_SECRET_ENVIRONMENT
-        .contains(&name)
-        .then_some(EnvironmentClassification::SecretPresence)
+fn classify_performance_environment(
+    name: &str,
+    value: &str,
+    frontend_log_dir: Option<&Path>,
+) -> Option<EnvironmentClassification> {
+    if FORMAL_SECRET_ENVIRONMENT.contains(&name) {
+        return Some(EnvironmentClassification::SecretPresence);
+    }
+    let frontend_log_dir = frontend_log_dir?;
+    match name {
+        "NOVAROCKS_LOG_DIR" if Path::new(value) == frontend_log_dir => {
+            Some(EnvironmentClassification::HarnessRuntimeDiagnostics)
+        }
+        "NOVAROCKS_LOG_BASENAME" if value == "novarocks" => {
+            Some(EnvironmentClassification::HarnessRuntimeDiagnostics)
+        }
+        _ => None,
+    }
 }
 
 fn replace_exact_integer(
@@ -594,7 +623,7 @@ fn canonical_toml(value: Value) -> CanonicalToml {
     }
 }
 
-fn sha256_bytes(bytes: &[u8]) -> String {
+pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -698,7 +727,7 @@ mod tests {
         };
         let advertised_port = proxy_limit.map(|_| ports.4 + 1);
         let advertised_control_port = proxy_limit.map(|_| ports.5 + 1);
-        let mut frontend = config(TestRoleConfig {
+        let frontend = config(TestRoleConfig {
             role: "fe",
             http: ports.0,
             grpc: ports.1,
@@ -712,16 +741,6 @@ mod tests {
             advertised_port: None,
             advertised_control_port: None,
         });
-        let frontend_runtime_log_dir =
-            (profile == LaunchProfile::Performance).then(|| root.join("fe-server-log"));
-        if let Some(directory) = &frontend_runtime_log_dir {
-            let mut config: Value = frontend.parse().unwrap();
-            config.as_table_mut().unwrap().insert(
-                "sys_log_dir".into(),
-                Value::String(directory.to_string_lossy().into_owned()),
-            );
-            frontend = toml::to_string(&config).unwrap();
-        }
         let backend = config(TestRoleConfig {
             role: "be",
             http: ports.3,
@@ -758,7 +777,6 @@ mod tests {
             frontend_config: &frontend,
             backend_configs: &[backend],
             frontend_environment: &environments,
-            frontend_runtime_log_dir: frontend_runtime_log_dir.as_deref(),
             backend_environments: &[environments.clone()],
             native_proxy_config: &native_proxy_config,
             native_root_reply_fault: None,
@@ -796,7 +814,6 @@ mod tests {
         let artifact = String::from_utf8(first.artifact_bytes().to_vec()).unwrap();
         assert!(artifact.contains("$ROLE_CONTROL_GRPC"));
         assert!(artifact.contains("$FE_TRINO"));
-        assert!(artifact.contains("$RUNTIME/fe-server-log"));
         assert!(!artifact.contains("1106"));
         assert!(!artifact.contains("secret-canary"));
         assert!(!artifact.contains(first_root.to_string_lossy().as_ref()));
@@ -910,7 +927,8 @@ mod tests {
     fn unknown_performance_environment_fails_closed() {
         for name in ["RUST_LOG", "NOVAROCKS_LOG_DIR", "NOVAROCKS_LOG_BASENAME"] {
             let environment = BTreeMap::from([(name.to_string(), "caller-value".to_string())]);
-            let error = environment_contract(LaunchProfile::Performance, &environment).unwrap_err();
+            let error =
+                environment_contract(LaunchProfile::Performance, &environment, None).unwrap_err();
             assert!(error.to_string().contains(name));
             assert!(
                 error
@@ -918,6 +936,30 @@ mod tests {
                     .contains("no typed allowlist classification")
             );
         }
+    }
+
+    #[test]
+    fn performance_environment_accepts_only_the_harness_frontend_log_sink() {
+        let runtime = tempfile::tempdir().unwrap();
+        let log_dir = runtime.path().join("fe-server-log");
+        let mut environment = BTreeMap::from([
+            ("NOVAROCKS_LOG_DIR".into(), log_dir.to_str().unwrap().into()),
+            ("NOVAROCKS_LOG_BASENAME".into(), "novarocks".into()),
+        ]);
+        let bindings =
+            environment_contract(LaunchProfile::Performance, &environment, Some(&log_dir)).unwrap();
+        assert!(bindings.iter().all(|binding| matches!(
+            binding.classification,
+            EnvironmentClassification::HarnessRuntimeDiagnostics
+        )));
+        assert!(environment_contract(LaunchProfile::Performance, &environment, None).is_err());
+        environment.insert(
+            "NOVAROCKS_LOG_DIR".into(),
+            runtime.path().to_str().unwrap().into(),
+        );
+        assert!(
+            environment_contract(LaunchProfile::Performance, &environment, Some(&log_dir)).is_err()
+        );
     }
 
     #[test]
@@ -940,7 +982,8 @@ mod tests {
                 "secret-canary".to_string(),
             ),
         ]);
-        let bindings = environment_contract(LaunchProfile::Performance, &environment).unwrap();
+        let bindings =
+            environment_contract(LaunchProfile::Performance, &environment, None).unwrap();
         let encoded = serde_json::to_string(&bindings).unwrap();
         assert!(bindings.iter().all(|binding| binding.present));
         assert!(bindings.iter().all(|binding| matches!(
@@ -1025,7 +1068,6 @@ mod tests {
             frontend_config: &frontend,
             backend_configs: std::slice::from_ref(&backend),
             frontend_environment: &environment,
-            frontend_runtime_log_dir: None,
             backend_environments: std::slice::from_ref(&environment),
             native_proxy_config: &proxy,
             native_root_reply_fault: None,
@@ -1088,13 +1130,13 @@ mod tests {
 
     #[test]
     fn static_catalog_attachment_binds_content_not_runtime_path() {
-        let runtime_dir = std::env::temp_dir().join(format!(
-            "novarocks-effective-config-static-{}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&runtime_dir).unwrap();
+        use crate::preconfigured_catalog::{PreconfiguredCatalog, PreconfiguredCatalogSnapshot};
+
+        let private_dir = tempfile::tempdir().unwrap();
+        let runtime_dir = private_dir.path().join("runtime");
+        fs::create_dir(&runtime_dir).unwrap();
         let catalog_path = runtime_dir.join("catalogs.toml");
-        fs::write(&catalog_path, "format_version = 1\ncatalogs = []\n").unwrap();
+        let initial = PreconfiguredCatalogSnapshot::prepare(&catalog_path, &[]).unwrap();
         let runtime = CrossProcessRuntime {
             be: vec![BePorts {
                 http: 1104,
@@ -1152,7 +1194,6 @@ mod tests {
             frontend_config: &frontend,
             backend_configs: &backend_configs,
             frontend_environment: &environments,
-            frontend_runtime_log_dir: None,
             backend_environments: std::slice::from_ref(&environments),
             native_proxy_config: &proxy,
             native_root_reply_fault: None,
@@ -1168,11 +1209,17 @@ mod tests {
             &input,
         )
         .unwrap();
-        fs::write(
-            &catalog_path,
-            "format_version = 1\n[[catalogs]]\nname = \"changed\"\n",
+        assert_eq!(first.attachments[0].sha256, initial.sha256());
+        let changed_path = private_dir.path().join("replacement.toml");
+        let changed = PreconfiguredCatalog::new(
+            "changed",
+            "iceberg",
+            BTreeMap::from([("type".into(), "iceberg".into())]),
+            Vec::new(),
         )
         .unwrap();
+        let changed = PreconfiguredCatalogSnapshot::prepare(&changed_path, &[changed]).unwrap();
+        fs::copy(&changed_path, &catalog_path).unwrap();
         let second = normalize_role_config(
             RoleConfigInput {
                 role: "fe",
@@ -1182,10 +1229,13 @@ mod tests {
             &input,
         )
         .unwrap();
+        assert_eq!(second.attachments[0].sha256, changed.sha256());
         assert_ne!(
             serde_json::to_vec(&first).unwrap(),
             serde_json::to_vec(&second).unwrap()
         );
-        fs::remove_dir_all(runtime_dir).unwrap();
+        let evidence = serde_json::to_string(&second).unwrap();
+        assert!(!evidence.contains("replacement.toml"));
+        assert!(!evidence.contains("instance_id"));
     }
 }

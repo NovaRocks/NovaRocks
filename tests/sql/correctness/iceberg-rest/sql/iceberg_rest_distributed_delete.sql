@@ -23,11 +23,11 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_del_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_rest_del_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_del_db_${uuid0}.t_del_${uuid0} (
+CREATE TABLE ice_rest.iceberg_rest_del_db_${uuid0}.t_del_${uuid0} (
   id INT,
   region VARCHAR,
   amount INT
@@ -35,55 +35,55 @@ CREATE TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_del_db_${uuid0}.t_del_${uu
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO iceberg_rest_${suite_uuid0}.iceberg_rest_del_db_${uuid0}.t_del_${uuid0}
+INSERT INTO ice_rest.iceberg_rest_del_db_${uuid0}.t_del_${uuid0}
 VALUES ROW(1, 'east', 10), ROW(2, 'east', 20), ROW(3, 'west', 30);
 
 -- query 4
 -- @skip_result_check=true
-DELETE FROM iceberg_rest_${suite_uuid0}.iceberg_rest_del_db_${uuid0}.t_del_${uuid0}
+DELETE FROM ice_rest.iceberg_rest_del_db_${uuid0}.t_del_${uuid0}
 WHERE region = 'east' AND amount = 10;
 
 -- query 5
 SELECT id, region, amount
-  FROM iceberg_rest_${suite_uuid0}.iceberg_rest_del_db_${uuid0}.t_del_${uuid0}
+  FROM ice_rest.iceberg_rest_del_db_${uuid0}.t_del_${uuid0}
   ORDER BY id;
 
 -- query 6
 -- @skip_result_check=true
-CREATE TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_del_db_${uuid0}.t_del_v3_${uuid0} (
+CREATE TABLE ice_rest.iceberg_rest_del_db_${uuid0}.t_del_v3_${uuid0} (
   id INT,
   region VARCHAR
 ) WITH (format_version = 3);
 
 -- query 7
 -- @skip_result_check=true
-INSERT INTO iceberg_rest_${suite_uuid0}.iceberg_rest_del_db_${uuid0}.t_del_v3_${uuid0}
+INSERT INTO ice_rest.iceberg_rest_del_db_${uuid0}.t_del_v3_${uuid0}
 VALUES ROW(1, 'east');
 
 -- query 8
 -- @skip_result_check=true
-DELETE FROM iceberg_rest_${suite_uuid0}.iceberg_rest_del_db_${uuid0}.t_del_v3_${uuid0}
+DELETE FROM ice_rest.iceberg_rest_del_db_${uuid0}.t_del_v3_${uuid0}
 WHERE id = 1;
 
 -- query 9
 SELECT id, region
-  FROM iceberg_rest_${suite_uuid0}.iceberg_rest_del_db_${uuid0}.t_del_v3_${uuid0}
+  FROM ice_rest.iceberg_rest_del_db_${uuid0}.t_del_v3_${uuid0}
   ORDER BY id;
 
 -- query 10
 SELECT region, COUNT(*) AS cnt
-  FROM iceberg_rest_${suite_uuid0}.iceberg_rest_del_db_${uuid0}.t_del_${uuid0}
+  FROM ice_rest.iceberg_rest_del_db_${uuid0}.t_del_${uuid0}
   GROUP BY region
   ORDER BY region;
 
 -- query 11
 -- @skip_result_check=true
-DROP TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_del_db_${uuid0}.t_del_v3_${uuid0};
+DROP TABLE ice_rest.iceberg_rest_del_db_${uuid0}.t_del_v3_${uuid0};
 
 -- query 12
 -- @skip_result_check=true
-DROP TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_del_db_${uuid0}.t_del_${uuid0};
+DROP TABLE ice_rest.iceberg_rest_del_db_${uuid0}.t_del_${uuid0};
 
 -- query 13
 -- @skip_result_check=true
-DROP SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_del_db_${uuid0};
+DROP SCHEMA ice_rest.iceberg_rest_del_db_${uuid0};

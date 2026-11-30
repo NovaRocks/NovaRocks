@@ -21,9 +21,8 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG ivm_whole_file_delete_ice_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA ivm_whole_file_delete_ice_${uuid0}.ns_${uuid0};
-USE ivm_whole_file_delete_ice_${uuid0}.ns_${uuid0};
+CREATE SCHEMA ice_rest.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 SET SESSION enable_materialized_view_rewrite = false;
 CREATE TABLE row_delete_base (id BIGINT NOT NULL, customer VARCHAR, amount BIGINT)
 WITH (format_version = 3);
@@ -121,7 +120,6 @@ SELECT customer, amount FROM truncate_mv ORDER BY customer, amount;
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS row_delete_mv;
 DROP MATERIALIZED VIEW IF EXISTS truncate_mv;
-DROP TABLE IF EXISTS ivm_whole_file_delete_ice_${uuid0}.ns_${uuid0}.row_delete_base;
-DROP TABLE IF EXISTS ivm_whole_file_delete_ice_${uuid0}.ns_${uuid0}.truncate_base;
-DROP SCHEMA IF EXISTS ivm_whole_file_delete_ice_${uuid0}.ns_${uuid0};
-DROP CATALOG IF EXISTS ivm_whole_file_delete_ice_${uuid0};
+DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.row_delete_base;
+DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.truncate_base;
+DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};

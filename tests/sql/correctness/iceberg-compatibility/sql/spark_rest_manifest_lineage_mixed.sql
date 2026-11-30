@@ -22,7 +22,7 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA IF NOT EXISTS iceberg_compat_${suite_uuid0}.${case_db};
+CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
 
 -- query 2
 -- @result_contains=UEA4G_FIXTURE_OK
@@ -35,21 +35,21 @@ receipt_dir="$(mktemp -d "$repo/logs/rwm14/mixed-${uuid0}-XXXXXX")"
 -- query 3
 SELECT value, COUNT(*) AS rows_in_file, MIN(_row_id) AS first_id, MAX(_row_id) AS last_id,
        MIN(_last_updated_sequence_number) AS sequence_number
-FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm14_${uuid0}_manifest_mixed
+FROM ice_rest_add_files.${case_db}.rwm14_${uuid0}_manifest_mixed
 WHERE id > 0 GROUP BY value ORDER BY value;
 
 -- query 4
 SELECT status, data_file.record_count AS record_count, sequence_number, file_sequence_number
-FROM iceberg_compat_${suite_uuid0}.${case_db}."rwm14_${uuid0}_manifest_mixed$entries"
+FROM ice_rest_add_files.${case_db}."rwm14_${uuid0}_manifest_mixed$entries"
 WHERE data_file.record_count IN (10, 25, 50) ORDER BY record_count;
 
 -- query 5
 SELECT record_count, first_row_id
-FROM iceberg_compat_${suite_uuid0}.${case_db}."rwm14_${uuid0}_manifest_mixed$files"
+FROM ice_rest_add_files.${case_db}."rwm14_${uuid0}_manifest_mixed$files"
 WHERE record_count IN (10, 25, 50) ORDER BY record_count;
 
 -- Reclaim directly after successful verification. Early failures leave the
 -- owned scratch namespace to the runner's actual-exit cleanup.
 -- query 6
 -- @skip_result_check=true
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.rwm14_${uuid0}_manifest_mixed ;
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.rwm14_${uuid0}_manifest_mixed ;

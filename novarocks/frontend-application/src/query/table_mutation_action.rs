@@ -987,6 +987,7 @@ mod tests {
                 },
                 operation: if guard.is_some() {
                     ConnectorCatalogMutationOperation::SetTableProperties {
+                        expected_mv: None,
                         table: ConnectorTableIdentity {
                             instance_id: self.descriptor.instance_id.clone(),
                             namespace: Arc::from("db"),

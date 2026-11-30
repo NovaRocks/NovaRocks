@@ -1175,9 +1175,8 @@ async fn real_keyed_incremental_row_mutation_prepares_begins_and_finishes_one_ex
         false,
     )
     .await;
-    let expected_base = crate::commit::write_shared::position_mutation_base(
+    let expected_base = crate::commit::write_shared::mv_content_position_base(
         before.metadata(),
-        before.metadata_location(),
         "main",
         prepared.base_snapshot_id,
     )

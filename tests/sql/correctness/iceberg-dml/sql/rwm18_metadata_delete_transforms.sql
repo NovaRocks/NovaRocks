@@ -213,8 +213,7 @@ SELECT id FROM ${case_db}.rwm18_date_month ORDER BY id;
 
 -- query 31
 -- @skip_result_check=true
-CREATE CATALOG "c3_ice_${uuid0}" USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA c3_ice_${uuid0}.c3_nano_${uuid0};
+CREATE SCHEMA ice_rest.c3_nano_${uuid0};
 
 -- query 32
 -- @skip_result_check=true
@@ -319,22 +318,22 @@ grep -Fx 'RWM18_YEAR9_FIXTURE_OK' "$receipt/seed.log"
 -- @result_contains=TableDelete
 -- @result_contains=rows:bigint
 -- @result_contains=constraint on [
-EXPLAIN DELETE FROM c3_ice_${uuid0}.c3_nano_${uuid0}.rwm18_zoned_year9 WHERE ts >= TIMESTAMP '2024-01-01 08:00:00.000000000 Asia/Shanghai' AND ts < TIMESTAMP '2025-01-01 00:00:00.000000000 UTC';
+EXPLAIN DELETE FROM ice_rest.c3_nano_${uuid0}.rwm18_zoned_year9 WHERE ts >= TIMESTAMP '2024-01-01 08:00:00.000000000 Asia/Shanghai' AND ts < TIMESTAMP '2025-01-01 00:00:00.000000000 UTC';
 
 -- query 34
 -- @skip_result_check=true
 -- @expect_update_count=2
 -- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
 -- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
-DELETE FROM c3_ice_${uuid0}.c3_nano_${uuid0}.rwm18_zoned_year9 WHERE ts >= TIMESTAMP '2024-01-01 08:00:00.000000000 Asia/Shanghai' AND ts < TIMESTAMP '2025-01-01 00:00:00.000000000 UTC';
+DELETE FROM ice_rest.c3_nano_${uuid0}.rwm18_zoned_year9 WHERE ts >= TIMESTAMP '2024-01-01 08:00:00.000000000 Asia/Shanghai' AND ts < TIMESTAMP '2025-01-01 00:00:00.000000000 UTC';
 
 -- query 35
 SELECT s.operation,
        CAST(element_at(s.summary, 'deleted-records') AS BIGINT) AS physical_rows,
        CAST(element_at(s.summary, 'deleted-data-files') AS BIGINT) > 0 AS removed_data_files,
        element_at(s.summary, 'added-delete-files') IS NULL AS no_new_delete_files
-FROM c3_ice_${uuid0}.c3_nano_${uuid0}."rwm18_zoned_year9$snapshots" AS s
-JOIN c3_ice_${uuid0}.c3_nano_${uuid0}."rwm18_zoned_year9$refs" AS r ON s.snapshot_id = r.snapshot_id
+FROM ice_rest.c3_nano_${uuid0}."rwm18_zoned_year9$snapshots" AS s
+JOIN ice_rest.c3_nano_${uuid0}."rwm18_zoned_year9$refs" AS r ON s.snapshot_id = r.snapshot_id
 WHERE r.name = 'main';
 
 -- query 36
@@ -342,27 +341,27 @@ WHERE r.name = 'main';
 -- @result_contains=RowLevelDelete
 -- @result_contains=DeletionVector
 -- @result_not_contains=TableDelete
-EXPLAIN DELETE FROM c3_ice_${uuid0}.c3_nano_${uuid0}.rwm18_zoned_year9 WHERE ts >= TIMESTAMP '2025-01-01 00:00:00.000000001 UTC' AND ts < TIMESTAMP '2026-01-01 00:00:00.000000000 UTC';
+EXPLAIN DELETE FROM ice_rest.c3_nano_${uuid0}.rwm18_zoned_year9 WHERE ts >= TIMESTAMP '2025-01-01 00:00:00.000000001 UTC' AND ts < TIMESTAMP '2026-01-01 00:00:00.000000000 UTC';
 
 -- query 37
 -- @skip_result_check=true
 -- @expect_update_count=1
 -- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
 -- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
-DELETE FROM c3_ice_${uuid0}.c3_nano_${uuid0}.rwm18_zoned_year9 WHERE ts >= TIMESTAMP '2025-01-01 00:00:00.000000001 UTC' AND ts < TIMESTAMP '2026-01-01 00:00:00.000000000 UTC';
+DELETE FROM ice_rest.c3_nano_${uuid0}.rwm18_zoned_year9 WHERE ts >= TIMESTAMP '2025-01-01 00:00:00.000000001 UTC' AND ts < TIMESTAMP '2026-01-01 00:00:00.000000000 UTC';
 
 -- query 38
 SELECT CAST(element_at(s.summary, 'added-position-deletes') AS BIGINT) > 0 AS added_positions
-FROM c3_ice_${uuid0}.c3_nano_${uuid0}."rwm18_zoned_year9$snapshots" AS s
-JOIN c3_ice_${uuid0}.c3_nano_${uuid0}."rwm18_zoned_year9$refs" AS r ON s.snapshot_id = r.snapshot_id
+FROM ice_rest.c3_nano_${uuid0}."rwm18_zoned_year9$snapshots" AS s
+JOIN ice_rest.c3_nano_${uuid0}."rwm18_zoned_year9$refs" AS r ON s.snapshot_id = r.snapshot_id
 WHERE r.name = 'main';
 
 -- query 39
-SELECT count(*) > 0 AS has_delete_file FROM c3_ice_${uuid0}.c3_nano_${uuid0}."rwm18_zoned_year9$files"
+SELECT count(*) > 0 AS has_delete_file FROM ice_rest.c3_nano_${uuid0}."rwm18_zoned_year9$files"
 WHERE content = 1 AND file_format = 'PUFFIN';
 
 -- query 40
-SELECT id FROM c3_ice_${uuid0}.c3_nano_${uuid0}.rwm18_zoned_year9 ORDER BY id;
+SELECT id FROM ice_rest.c3_nano_${uuid0}.rwm18_zoned_year9 ORDER BY id;
 
 -- query 41
 -- @skip_result_check=true
@@ -504,7 +503,6 @@ SELECT id FROM ${case_db}.rwm18_bucket ORDER BY id;
 DROP TABLE IF EXISTS ${case_db}.rwm18_day6;
 DROP TABLE IF EXISTS ${case_db}.rwm18_hour6;
 DROP TABLE IF EXISTS ${case_db}.rwm18_date_month;
-DROP SCHEMA IF EXISTS c3_ice_${uuid0}.c3_nano_${uuid0} CASCADE;
-DROP CATALOG IF EXISTS c3_ice_${uuid0};
+DROP SCHEMA IF EXISTS ice_rest.c3_nano_${uuid0} CASCADE;
 DROP TABLE IF EXISTS ${case_db}.rwm18_integer_truncate;
 DROP TABLE IF EXISTS ${case_db}.rwm18_bucket;

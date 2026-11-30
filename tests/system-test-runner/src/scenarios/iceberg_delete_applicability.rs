@@ -21,6 +21,9 @@ use super::connector::{
     await_resource_convergence, connector_reader_environment, require_three_backends,
     resource_baseline,
 };
+use super::mv_uea7::{
+    install_static_catalogs, preconfigured_rest_catalog, require_preconfigured_catalog,
+};
 use crate::actors::sql::{SqlSession, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
@@ -30,6 +33,7 @@ use novarocks_cluster_harness::fixture_run::{RUN_CONTEXT_ENV, RUN_STORAGE_ENV, R
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -142,25 +146,36 @@ pub(super) fn produce_delete_receipt(
 }
 
 pub(super) fn delete_launch_config(
+    root: &Path,
     rest: &IsolatedIcebergRestFixture,
     cache: bool,
-) -> ScenarioLaunchConfig {
+    s3_endpoint: &str,
+    properties: BTreeMap<String, String>,
+) -> Result<ScenarioLaunchConfig> {
     let identity = rest.static_s3_identity();
     let mut child = connector_reader_environment();
     for role in [&mut child.fe, &mut child.be] {
         role.insert(ACCESS_ENV.to_owned(), identity.access_key_id.clone());
         role.insert(SECRET_ENV.to_owned(), identity.secret_access_key.clone());
     }
-    ScenarioLaunchConfig {
+    let mut launch = ScenarioLaunchConfig {
         child_environment: child,
         config_overlay: credential_overlay_with_cache(cache),
         ..Default::default()
-    }
+    };
+    let endpoints = rest.endpoints();
+    let catalog = preconfigured_rest_catalog(
+        CATALOG,
+        &endpoints.rest_uri,
+        &endpoints.rest_warehouse,
+        s3_endpoint,
+        ("uea4g-fixture", "v1"),
+        properties,
+    )?;
+    install_static_catalogs(root, &mut launch, &[catalog])?;
+    Ok(launch)
 }
 
-fn escaped(value: &str) -> String {
-    value.replace('\'', "''")
-}
 pub(super) fn table_name(raw: &str) -> Result<String> {
     let parts: Vec<_> = raw.split('.').collect();
     ensure!(parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')), "fixture table must contain three exact identifiers");
@@ -183,23 +198,6 @@ fn credential_overlay_with_cache(enabled: bool) -> CrossProcessConfigOverlay {
         ..Default::default()
     }
 }
-pub(super) fn create_catalog_sql_from_parts(
-    rest_uri: &str,
-    warehouse: &str,
-    s3_endpoint: &str,
-) -> String {
-    format!(
-        r#"CREATE CATALOG {CATALOG} USING iceberg WITH (
-"iceberg.catalog.type" = 'rest', "uri" = '{}', "warehouse" = '{}',
-"aws.s3.endpoint" = '{}', "aws.s3.region" = 'us-east-1', "aws.s3.enable_path_style_access" = 'true',
-"credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = 'static', "credential.object-store-metadata.name" = 'uea4g-fixture', "credential.object-store-metadata.generation" = 'v1',
-"credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = 'static', "credential.object-store-data.name" = 'uea4g-fixture', "credential.object-store-data.generation" = 'v1')"#,
-        escaped(rest_uri),
-        escaped(warehouse),
-        escaped(s3_endpoint)
-    )
-}
-
 type ExpectedRow = (Option<i64>, Option<i64>, Option<String>);
 
 fn row_bag(case: &Value) -> Result<Vec<ExpectedRow>> {
@@ -351,13 +349,18 @@ impl Scenario for IcebergDeleteApplicability {
                 .context("fixture object must be S3")?;
             proxy.label_object(&format!("/{key}"), &format!("corpus_{index}"))?;
         }
-        let launch = delete_launch_config(rest, false);
-        fixture.input = Some(PreparedInput {
+        let input = fixture.input.insert(PreparedInput {
             corpus,
             anomaly,
             proxy,
         });
-        Ok(launch)
+        delete_launch_config(
+            root,
+            &fixture.rest,
+            false,
+            input.proxy.endpoint(),
+            BTreeMap::new(),
+        )
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -394,12 +397,7 @@ impl Scenario for IcebergDeleteApplicability {
         context.remaining("connect delete oracle session")?;
         let mut connection =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-        let endpoints = fixture.rest.endpoints();
-        connection.execute(create_catalog_sql_from_parts(
-            &endpoints.rest_uri,
-            &endpoints.rest_warehouse,
-            input.proxy.endpoint(),
-        ))?;
+        require_preconfigured_catalog(&mut connection, CATALOG, context.deadline())?;
         connection.execute("SET SESSION enable_scan_datacache = false")?;
         let mut observations = Vec::new();
         for case in input.corpus.value["cases"]
@@ -435,7 +433,6 @@ impl Scenario for IcebergDeleteApplicability {
                 "observations": observations, "resource_converged": true, "object_reads": events,
             }))?,
         )?;
-        connection.execute(format!("DROP CATALOG {CATALOG}"))?;
         context.action("verified 23 independently generated delete row bags with object-range and resource-exit evidence");
         Ok(())
     }

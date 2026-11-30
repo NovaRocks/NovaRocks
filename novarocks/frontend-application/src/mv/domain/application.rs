@@ -19,7 +19,6 @@
 
 use std::{fmt, sync::Arc};
 
-use novarocks_mv_application::engine_properties::MvRefreshPropertyChanges;
 use novarocks_mv_application::persistence::definition::CreateMvDefinitionRequest;
 use novarocks_mv_application::persistence::dependency::CreateMvDependencyRequest;
 use novarocks_mv_application::repository::InitialMvRefreshConfiguration;
@@ -35,12 +34,6 @@ pub struct MvDropStatement {
 /// Frontend-owned admitted materialized-view alteration.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MvAlterAction {
-    Refresh(MvRefreshPropertyChanges),
-    RefreshAndStorage {
-        changes: MvRefreshPropertyChanges,
-        owner: ConnectorProviderBindingKey,
-        properties: Arc<[(Arc<str>, DdlPropertyChange)]>,
-    },
     Storage {
         owner: ConnectorProviderBindingKey,
         properties: Arc<[(Arc<str>, DdlPropertyChange)]>,
@@ -53,7 +46,6 @@ pub(crate) struct MvRepartitionFields {
     pub(crate) owner: ConnectorProviderBindingKey,
     pub(crate) properties: Arc<[(Arc<str>, DdlPropertyChange)]>,
     pub(crate) partitioning_index: usize,
-    pub(crate) configuration: Option<MvRefreshPropertyChanges>,
 }
 
 /// Frontend-owned request for altering one admitted materialized view.
@@ -68,10 +60,6 @@ pub struct MvAlterStatement {
 pub enum MvRefreshRequestMode {
     IncrementalAllowed,
     Full,
-    #[expect(
-        dead_code,
-        reason = "Only the governed explicit rebuild operation can construct this mode."
-    )]
     ExplicitRebuild,
 }
 

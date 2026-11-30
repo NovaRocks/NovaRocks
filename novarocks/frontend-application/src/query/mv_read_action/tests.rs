@@ -431,7 +431,7 @@ impl Fixture {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn explain_original_uses_the_same_sqlite_qb1_reader_and_keeps_its_typed_failure() {
+async fn explain_original_keeps_the_same_reader_and_its_named_catalog_failure() {
     let mut fixture =
         Fixture::for_explain(Some(novarocks_sql::compiler::ExplainLevel::Costs)).await;
     let original = fixture
@@ -445,13 +445,8 @@ async fn explain_original_uses_the_same_sqlite_qb1_reader_and_keeps_its_typed_fa
         .clone();
     let error = match fixture.business().await {
         Err(error) => error,
-        Ok(_) => panic!("the real empty repository has no target definition to explain"),
+        Ok(_) => panic!("the missing catalog has no target definition to explain"),
     };
-    assert!(
-        error
-            .to_string()
-            .contains("ice.db.missing_mv has no MV definition")
-    );
     let state = fixture.state.as_ref().unwrap();
     let explain = state.explain.as_ref().unwrap();
     assert!(Arc::ptr_eq(&original, &explain.reader));
@@ -460,7 +455,15 @@ async fn explain_original_uses_the_same_sqlite_qb1_reader_and_keeps_its_typed_fa
     };
     assert_eq!(
         domain.kind(),
-        crate::mv::domain::application::MvApplicationErrorKind::InvalidRequest
+        crate::mv::domain::application::MvApplicationErrorKind::Engine
+    );
+    assert_eq!(
+        domain
+            .original_failure()
+            .and_then(|cause| cause.downcast_ref::<novarocks_spi::connector::ConnectorError>())
+            .expect("the original catalog lookup failure remains typed")
+            .kind(),
+        novarocks_spi::connector::ConnectorErrorKind::NotFound
     );
     assert_eq!(error, domain_error(domain.clone()));
     assert!(state.local_health().is_none());

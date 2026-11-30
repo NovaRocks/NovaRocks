@@ -426,7 +426,7 @@ fn preparation_plan(
                 },
                 ..CommandPlan::write(AddEqualityDelete, true)
             },
-            None => CommandPlan::management(Call, UndeterminedCall),
+            Some(Procedure::Rebuild) | None => CommandPlan::management(Call, UndeterminedCall),
         },
         Prep::Analyze(_) => CommandPlan::write(Analyze, false),
         Prep::CreateBranch(_) => management(CreateBranch),
@@ -452,6 +452,15 @@ fn preparation_plan(
         }
         Prep::CreateMaterializedView(_) => management(CreateMaterializedView),
         Prep::DropMaterializedView(_) => management(DropMaterializedView),
+        Prep::MaterializedViewExecute(_) => CommandPlan {
+            admission: StatementAdmission {
+                kind: AlterMaterializedViewExecute,
+                shape: ResultSet,
+            },
+            work_class: WorkClass::Management,
+            window_class: ResultWindowClass::Internal,
+            waits_for_topology: false,
+        },
         Prep::RefreshMaterializedView(_) => CommandPlan {
             admission: StatementAdmission {
                 kind: RefreshMaterializedView,
@@ -996,6 +1005,21 @@ impl FrontendQuerySession {
                 return self
                     .execute_trino_explain_delete(source, node, CommandEntry { statement, input })
                     .await;
+            }
+            Prep::MaterializedViewExecute(node) => {
+                let control = novarocks_sql::compiler::SqlCompileControl::new(
+                    input.deadline,
+                    crate::query_execution::planning::sql_cancellation_observation(
+                        input.cancellation.clone(),
+                    ),
+                );
+                let action = self
+                    .service
+                    .command_executor
+                    .mv_call
+                    .prepare_trino_execute(&source, &node, &input.request, &input.command, &control)
+                    .map_err(product_command_service_error);
+                return self.run_trino_action(statement, action).await;
             }
             Prep::RefreshMaterializedView(node) | Prep::ExplainRefreshMaterializedView(node, _) => {
                 let action = self
@@ -1797,15 +1821,22 @@ mod call_routing_tests {
     }
 
     #[test]
-    fn registered_management_and_development_calls_keep_their_owner() {
+    fn retired_management_calls_and_development_calls_resolve_independently() {
         for procedure in [
             "novarocks_mv_management_status",
             "novarocks_mv_resume_management",
             "novarocks_mv_set_owner",
         ] {
-            assert!(MvCommandExecutor::owns_typed_call(&name(&format!(
-                "CALL {procedure}()"
-            ))));
+            let name = name(&format!("CALL {procedure}()"));
+            assert!(!MvCommandExecutor::owns_typed_call(&name));
+            assert_eq!(
+                procedure_not_registered(&name)
+                    .user_error()
+                    .unwrap()
+                    .code()
+                    .as_str(),
+                "sql.admit.procedure_not_found"
+            );
         }
         for procedure in [
             "novarocks_mv_document_expiry",

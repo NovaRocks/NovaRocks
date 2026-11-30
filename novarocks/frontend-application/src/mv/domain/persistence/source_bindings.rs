@@ -36,7 +36,6 @@ use novarocks_mv_application::persistence::{
     exact_revision::persist_exact_connector_revision,
     identity::{FieldIdentity, ObjectIdentity},
 };
-use novarocks_mv_application::state_store_repository::keyed::LoadedKeyedMvProjection;
 use novarocks_spi::connector::{
     ConnectorExactSemanticRevision, ConnectorReadSelector, ConnectorRequestContext,
     MvSourceFieldCoordinate, MvSourceFieldKind, MvSourceFieldPath, MvSourceObjectKind,
@@ -89,7 +88,7 @@ pub(crate) fn observe_mv_binding(
     observer: &dyn MvStorageObservationPort,
     sql_facts: &SqlMvCreatePersistenceFacts,
     bindings: &QueryTableBindingStore,
-    upstream: &[LoadedKeyedMvProjection],
+    require_current_nested_publication: bool,
     context: ConnectorRequestContext,
 ) -> Result<MvObservedBinding, MvApplicationError> {
     let mut dependencies = sql_facts
@@ -169,7 +168,32 @@ pub(crate) fn observe_mv_binding(
             .map_err(invalid)?,
         );
         if fact.object_kind == MvSourceObjectKind::MaterializedView {
-            dependencies.push(nested_dependency(upstream, &fact, &schema, &object_id)?);
+            let current = super::super::lake_rebuild::current_from_named_table(
+                &lease,
+                metadata,
+                context.clone(),
+            )
+            .map_err(
+                crate::query_execution::mv_assembly::refresh_preparation::io_gate::document_error,
+            )?;
+            if current.view.object_id != fact.object_id
+                || current.view.current_snapshot != schema.selected_snapshot_id()
+                || (require_current_nested_publication
+                    && (current.servable_publication().is_none()
+                        || current.publication_snapshot != schema.selected_snapshot_id()))
+            {
+                return Err(upstream_unavailable(&format!(
+                    "{}.{}.{}",
+                    metadata.identity.instance_id.as_str(),
+                    metadata.identity.namespace,
+                    metadata.identity.table,
+                )));
+            }
+            dependencies.push(nested_dependency(
+                &fact,
+                &object_id,
+                current.versions.definition_revision(),
+            ));
         }
         let mut paths = fact
             .paths
@@ -304,44 +328,89 @@ pub(crate) fn observe_mv_binding(
     })
 }
 
+pub(crate) fn validate_saved_nested_sources(
+    saved: &BindingDocument,
+    bindings: &QueryTableBindingStore,
+) -> Result<(), MvApplicationError> {
+    use crate::catalog_application::query_bindings::QueryTableBindingKey;
+    use novarocks_mv_application::persistence::exact_revision::restore_persisted_object;
+
+    let captured = bindings.captured_bindings();
+    for occurrence in &saved.occurrences {
+        if !saved.dependencies.iter().any(|dependency| matches!(
+            dependency, BindingDependency::NestedMv { object_id, .. } if object_id == &occurrence.object_id
+        )) {
+            continue;
+        }
+        let target = format!(
+            "{}.{}.{}",
+            occurrence.catalog_at_binding,
+            occurrence.namespace_at_binding,
+            occurrence.relation_at_binding,
+        );
+        let key = QueryTableBindingKey::strict_base(
+            &occurrence.catalog_at_binding,
+            &occurrence.namespace_at_binding,
+            &occurrence.relation_at_binding,
+        );
+        let resolved = bindings
+            .resolved_lookup(&key)
+            .and_then(Result::ok)
+            .and_then(|id| bindings.binding(id).ok());
+        let binding = resolved
+            .as_ref()
+            .or_else(|| {
+                captured.iter().find_map(|(_, binding)| {
+                    let identity = &binding.source_metadata.as_ref()?.identity;
+                    (identity.instance_id.as_str() == occurrence.catalog_at_binding
+                        && identity.namespace.as_ref() == occurrence.namespace_at_binding
+                        && identity.table.as_ref() == occurrence.relation_at_binding)
+                        .then_some(binding)
+                })
+            })
+            .ok_or_else(|| upstream_unavailable(&target))?;
+        let metadata = binding
+            .source_metadata
+            .as_ref()
+            .ok_or_else(|| upstream_unavailable(&target))?;
+        let lease = binding.admission.exact_planning_pin().map_err(invalid)?;
+        let exact = lease
+            .binding()
+            .metadata()
+            .exact_semantic_revision(&metadata.table, ConnectorReadSelector::Current)
+            .map_err(|error| provider(error, "observe original nested MV identity"))?;
+        let expected = restore_persisted_object(&occurrence.object_id)
+            .map_err(|error| provider(error, "decode saved nested MV identity"))?;
+        if exact.object_identity().value() != expected.as_bytes() {
+            return Err(upstream_unavailable(&target));
+        }
+    }
+    Ok(())
+}
+
+fn upstream_unavailable(target: &impl std::fmt::Display) -> MvApplicationError {
+    MvApplicationError::new(
+        MvApplicationErrorKind::Unavailable,
+        format!("Nested materialized view {target} has no usable publication for the bound object"),
+    )
+}
+
 fn nested_dependency(
-    candidates: &[LoadedKeyedMvProjection],
     fact: &novarocks_spi::connector::MvSourceBindingObservation,
-    schema: &MvSourceSchemaObservation,
     object_id: &ObjectIdentity,
-) -> Result<BindingDependency, MvApplicationError> {
-    let matches = candidates
-        .iter()
-        .filter(|candidate| {
-            let source = candidate.projection.facts.source_revision();
-            source.target.instance_id == fact.catalog_instance
-                && source.target_object_id == fact.object_id
-                && candidate.projection.facts.metadata_version().snapshot_id()
-                    == schema.selected_snapshot_id()
-        })
-        .collect::<Vec<_>>();
-    let [upstream] = matches.as_slice() else {
-        return Err(MvApplicationError::new(
-            MvApplicationErrorKind::Unavailable,
-            "An observed upstream materialized view has no unambiguous current definition",
-        ));
-    };
-    let definition_revision = upstream
-        .projection
-        .facts
-        .source_revision()
-        .definition_revision;
+    definition_revision: novarocks_mv_application::persistence::identity::DocumentRevision,
+) -> BindingDependency {
     let mut canonical = CanonicalFactWriter::new("novarocks.mv.nested-mv-binding", 1);
     canonical.text(fact.catalog_instance.as_str());
     canonical.bytes(object_id.as_bytes());
     canonical.bytes(definition_revision.as_bytes());
     canonical.text("trino");
-    Ok(BindingDependency::NestedMv {
+    BindingDependency::NestedMv {
         object_id: object_id.clone(),
         definition_revision,
         dialect: QueryDialect::Trino,
         canonical: canonical.finish().into(),
-    })
+    }
 }
 
 fn invalid(message: impl Into<String>) -> crate::mv::domain::application::MvApplicationError {

@@ -9,30 +9,29 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mvclean_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
 
 -- query 2
 -- @skip_result_check=true
-CREATE SCHEMA mvclean_${uuid0}.ns_${uuid0};
+CREATE SCHEMA ice_rest.ns_${uuid0};
 
 -- query 3
 -- @skip_result_check=true
-CREATE TABLE mvclean_${uuid0}.ns_${uuid0}.fact (k VARCHAR, v BIGINT) WITH (format_version = 3);
+CREATE TABLE ice_rest.ns_${uuid0}.fact (k VARCHAR, v BIGINT) WITH (format_version = 3);
 
 -- query 4
 -- @skip_result_check=true
-INSERT INTO mvclean_${uuid0}.ns_${uuid0}.fact VALUES ROW('east', 10);
+INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east', 10);
 
 -- query 5
 -- @skip_result_check=true
-USE mvclean_${uuid0}.ns_${uuid0};
-CREATE MATERIALIZED VIEW cleanup_mv WITH (partitioning = ARRAY['bucket(k, 4)'], refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
+USE ice_rest.ns_${uuid0};
+CREATE MATERIALIZED VIEW cleanup_mv WITH (partitioning = ARRAY['bucket(k, 4)']) AS SELECT k, v FROM fact;
 REFRESH MATERIALIZED VIEW cleanup_mv;
 INSERT INTO fact VALUES ROW('west', 20);
 -- Populate a fixed three-publication FULL history for the expiry exercise.
-SET SESSION mvclean_${uuid0}.incremental_refresh_enabled = false;
+SET SESSION ice_rest.incremental_refresh_enabled = false;
 REFRESH MATERIALIZED VIEW cleanup_mv;
-RESET SESSION mvclean_${uuid0}.incremental_refresh_enabled;
+RESET SESSION ice_rest.incremental_refresh_enabled;
 ALTER MATERIALIZED VIEW cleanup_mv SET PROPERTIES partitioning = ARRAY['truncate(k, 2)'];
 
 -- query 6
@@ -90,11 +89,12 @@ printf '%s\n' "$spark_out" | grep -F MV_EXTERNAL_CLEANUP_OK
 -- @result_rows_where=name=cleanup_mv
 -- @result_rows_count=1
 -- @result_rows_expect=manageability=MANAGEABLE
-SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'mvclean_${uuid0}';
+SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 8
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.cleanup_mv,publications=2,slot-changes=0,table-commits=5
+-- @expect_update_count=0
+-- @mv_rest_document_graph=ns_${uuid0}.cleanup_mv,publications=1,slot-changes=0,table-commits=4
 REFRESH MATERIALIZED VIEW cleanup_mv;
 
 -- query 9
@@ -104,12 +104,12 @@ SELECT k, v FROM cleanup_mv ORDER BY k;
 -- The second MV will have no current P after an external data rewrite. The action
 -- must replace at least one file and advance main.
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW rewrite_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
+CREATE MATERIALIZED VIEW rewrite_mv AS SELECT k, v FROM fact;
 REFRESH MATERIALIZED VIEW rewrite_mv;
 INSERT INTO fact VALUES ROW('north', 30);
-SET SESSION "mvclean_${uuid0}".incremental_refresh_enabled = false;
+SET SESSION "ice_rest".incremental_refresh_enabled = false;
 REFRESH MATERIALIZED VIEW rewrite_mv;
-RESET SESSION "mvclean_${uuid0}".incremental_refresh_enabled;
+RESET SESSION "ice_rest".incremental_refresh_enabled;
 
 -- query 11
 -- @result_contains=MV_EXTERNAL_REWRITE_NO_RECORD
@@ -150,9 +150,8 @@ SELECT k, v FROM rewrite_mv ORDER BY k, v;
 -- query 15
 -- @cleanup=true
 -- @skip_result_check=true
-USE mvclean_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS rewrite_mv;
 DROP MATERIALIZED VIEW IF EXISTS cleanup_mv;
-DROP TABLE mvclean_${uuid0}.ns_${uuid0}.fact ;
-DROP SCHEMA mvclean_${uuid0}.ns_${uuid0};
-DROP CATALOG mvclean_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.fact ;
+DROP SCHEMA ice_rest.ns_${uuid0};

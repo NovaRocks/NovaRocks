@@ -323,7 +323,12 @@ pub(crate) fn present_catalog_mutation_command_result(
         ResolvedCatalogMutation::KnownUncommitted { failure, .. } => {
             (mutation_failure_cause(failure), Some(D::KnownUncommitted))
         }
-        ResolvedCatalogMutation::CommitUnknown { failure, .. } => {
+        ResolvedCatalogMutation::CommitUnknown { failure, evidence } => {
+            tracing::debug!(
+                operation_id = ?evidence.operation_id(),
+                operation_kind = ?evidence.operation_kind(),
+                "Catalog mutation commit remains unknown after reconciliation"
+            );
             (mutation_failure_cause(failure), Some(D::CommitUnknown))
         }
         ResolvedCatalogMutation::ContractFailure { error, dispatch } => (

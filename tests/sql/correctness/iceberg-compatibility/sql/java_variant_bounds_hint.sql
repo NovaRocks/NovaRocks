@@ -36,9 +36,9 @@ grep -E '^IRU9_(BOUNDS_OK|FIXTURE_COMPLETE)' "$receipt_dir/run.log"
 -- @expect_sql_code=query.execution.dependency
 -- @expect_sql_phase=Execution
 -- @expect_error=(reason 4:8)
-SELECT id FROM iceberg_compat_${suite_uuid0}.${case_db}.java_variant_bounds_${uuid0};
+SELECT id FROM ice_rest_add_files.${case_db}.java_variant_bounds_${uuid0};
 
 -- query 3
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.java_variant_bounds_${uuid0} ;
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.java_variant_bounds_${uuid0} ;

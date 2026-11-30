@@ -19,20 +19,20 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.rwm13_roll_${uuid0};
-CREATE TABLE iceberg_rest_${suite_uuid0}.rwm13_roll_${uuid0}.t (p BIGINT, id BIGINT) WITH (partitioning = ARRAY['p'], target_max_file_size = '1024B', parquet_writer_row_group_size = '512B');
-INSERT INTO iceberg_rest_${suite_uuid0}.rwm13_roll_${uuid0}.t
+CREATE SCHEMA ice_rest.rwm13_roll_${uuid0};
+CREATE TABLE ice_rest.rwm13_roll_${uuid0}.t (p BIGINT, id BIGINT) WITH (partitioning = ARRAY['p'], target_max_file_size = '1024B', parquet_writer_row_group_size = '512B');
+INSERT INTO ice_rest.rwm13_roll_${uuid0}.t
 SELECT CAST(1 AS BIGINT), generate_series FROM TABLE(sequence(1, 20000)) AS generate_series(generate_series);
 
 -- query 2
 SELECT count(*) > 1 AS rolled, sum(record_count) AS rows_in_files
-FROM iceberg_rest_${suite_uuid0}.rwm13_roll_${uuid0}."t$files" WHERE content = 0;
+FROM ice_rest.rwm13_roll_${uuid0}."t$files" WHERE content = 0;
 
 -- query 3
-SELECT count(*) AS n, sum(id) AS id_sum FROM iceberg_rest_${suite_uuid0}.rwm13_roll_${uuid0}.t;
+SELECT count(*) AS n, sum(id) AS id_sum FROM ice_rest.rwm13_roll_${uuid0}.t;
 
 -- query 4
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE IF EXISTS iceberg_rest_${suite_uuid0}.rwm13_roll_${uuid0}.t ;
-DROP SCHEMA IF EXISTS iceberg_rest_${suite_uuid0}.rwm13_roll_${uuid0};
+DROP TABLE IF EXISTS ice_rest.rwm13_roll_${uuid0}.t ;
+DROP SCHEMA IF EXISTS ice_rest.rwm13_roll_${uuid0};

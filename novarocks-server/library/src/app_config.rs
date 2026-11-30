@@ -468,86 +468,6 @@ pub struct NovaRocksConfig {
 
     #[serde(default, deserialize_with = "deserialize_native_trust_config")]
     pub native_trust: Option<NativeTrustConfig>,
-
-    /// What this deployment can honestly say about its own recovery.
-    ///
-    /// Absent means the conservative answer: no remote-effect guarantee, so a
-    /// lost effect outcome is continued only by an operator's declaration.
-    #[serde(default)]
-    pub mv_management: MvManagementConfig,
-}
-
-/// Deployment facts MV management continuation depends on.
-///
-/// Every field here is a claim about something outside this process, which is
-/// why none of them has a useful default beyond "we cannot claim that".
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MvManagementConfig {
-    /// Where operator declarations are recorded. Relative paths resolve under
-    /// `sys_log_dir`. Without a sink, the declaration commands refuse: an
-    /// unrecorded declaration must not take effect.
-    #[serde(default)]
-    pub audit_log: Option<String>,
-
-    /// The bound this deployment can prove on how long a catalog commit
-    /// request can still be applied after it was dispatched.
-    #[serde(default)]
-    pub catalog_commit_guarantee: Option<RemoteEffectGuaranteeConfig>,
-
-    /// The same bound for object deletion. A catalog-commit bound says nothing
-    /// about this one, so it is configured separately or not at all.
-    #[serde(default)]
-    pub object_deletion_guarantee: Option<RemoteEffectGuaranteeConfig>,
-
-    /// Where this deployment states that the previous process is isolated,
-    /// so a restart can continue its own MVs without an operator statement
-    /// per target. Absent means every barrier a restart leaves waits for an
-    /// operator, which is the default.
-    #[serde(default)]
-    pub startup_isolation: Option<StartupIsolationConfig>,
-}
-
-/// How a deployment supplies its startup isolation statement.
-///
-/// The statement itself lives in a file the orchestration writes, because it
-/// is per-restart and is not the same fact twice: what the configuration
-/// holds is only where to read it and which launch it must name.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StartupIsolationConfig {
-    /// Absolute path to the statement. It must be protected the way this
-    /// configuration file is: it carries operator authority.
-    pub evidence_file: String,
-
-    /// A token the orchestration generates per launch and writes into both
-    /// this process's environment and the statement. A file left behind by an
-    /// earlier start names an earlier token and cannot readmit anything here.
-    /// Use `${ENV:...}` so it varies per launch without editing this file.
-    pub launch_nonce: String,
-}
-
-/// One remote-effect lifetime guarantee, with the basis that makes it a
-/// guarantee rather than an observation.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RemoteEffectGuaranteeConfig {
-    /// How long after dispatch the external system can still apply the
-    /// request.
-    pub lifetime_ms: u64,
-
-    /// Extra time for clock skew and scheduling, added to the lifetime.
-    #[serde(default)]
-    pub safety_margin_ms: u64,
-
-    /// What makes this a bound rather than a hope. Only a provider service
-    /// contract or a deployment-enforced bound is accepted; a client timeout
-    /// describes when this process gave up waiting, not when the other side
-    /// stopped acting.
-    pub basis: String,
-
-    /// Where the claim comes from, for the person who later has to check it.
-    pub source: String,
 }
 
 impl NovaRocksConfig {
@@ -701,6 +621,10 @@ fn reject_retired_configuration(value: &toml::Value) -> Result<()> {
         .and_then(toml::Value::as_table)
         .is_some_and(|server| server.contains_key("mysql_port"));
     anyhow::ensure!(!has_mysql_port, RETIRED_MYSQL_PORT_CONFIG_ERROR);
+    anyhow::ensure!(
+        value.get("mv_management").is_none(),
+        "[mv_management] is retired"
+    );
     Ok(())
 }
 
@@ -770,7 +694,6 @@ impl Default for NovaRocksConfig {
             connector: ConnectorConfig::default(),
             cluster: ClusterConfig::default(),
             native_trust: None,
-            mv_management: MvManagementConfig::default(),
         }
     }
 }
@@ -1078,34 +1001,12 @@ pub struct StandaloneServerConfig {
     pub trino_query_max_length: novarocks_trino_adapter::QueryTextLimit,
     #[serde(default = "default_standalone_server_user")]
     pub user: String,
-    #[serde(default)]
-    pub mv_refresh_scheduler_enabled: bool,
-    #[serde(default = "default_standalone_mv_refresh_scheduler_interval_ms")]
-    pub mv_refresh_scheduler_interval_ms: u64,
-    #[serde(default = "default_standalone_mv_refresh_scheduler_max_concurrent")]
-    pub mv_refresh_scheduler_max_concurrent: usize,
-    #[serde(default = "default_standalone_mv_refresh_scheduler_failure_backoff_ms")]
-    pub mv_refresh_scheduler_failure_backoff_ms: i64,
-    #[serde(default = "default_standalone_mv_refresh_scheduler_max_failure_backoff_ms")]
-    pub mv_refresh_scheduler_max_failure_backoff_ms: i64,
     #[serde(default = "default_standalone_mv_refresh_max_touched_groups")]
     pub mv_refresh_max_touched_groups: usize,
     #[serde(default = "default_standalone_mv_refresh_max_affected_partitions")]
     pub mv_refresh_max_affected_partitions: usize,
     #[serde(default = "default_standalone_mv_partition_state_max_entries")]
     pub mv_partition_state_max_entries: usize,
-    #[serde(default = "default_standalone_iceberg_maintenance_enabled")]
-    pub iceberg_maintenance_enabled: bool,
-    #[serde(default = "default_standalone_iceberg_maintenance_tick_interval_ms")]
-    pub iceberg_maintenance_tick_interval_ms: u64,
-    #[serde(default = "default_standalone_iceberg_maintenance_max_concurrent")]
-    pub iceberg_maintenance_max_concurrent: usize,
-    #[serde(default = "default_standalone_iceberg_maintenance_compaction_min_data_files")]
-    pub iceberg_maintenance_compaction_min_data_files: u64,
-    #[serde(default = "default_standalone_iceberg_maintenance_action_cooldown_ms")]
-    pub iceberg_maintenance_action_cooldown_ms: i64,
-    #[serde(default = "default_standalone_iceberg_maintenance_max_consecutive_failures")]
-    pub iceberg_maintenance_max_consecutive_failures: u32,
 }
 
 fn default_trino_time_zone() -> String {
@@ -1123,22 +1024,6 @@ fn default_standalone_server_user() -> String {
     "root".to_string()
 }
 
-fn default_standalone_mv_refresh_scheduler_interval_ms() -> u64 {
-    30_000
-}
-
-fn default_standalone_mv_refresh_scheduler_max_concurrent() -> usize {
-    1
-}
-
-fn default_standalone_mv_refresh_scheduler_failure_backoff_ms() -> i64 {
-    60_000
-}
-
-fn default_standalone_mv_refresh_scheduler_max_failure_backoff_ms() -> i64 {
-    1_800_000
-}
-
 fn default_standalone_mv_refresh_max_touched_groups() -> usize {
     100_000
 }
@@ -1149,30 +1034,6 @@ fn default_standalone_mv_refresh_max_affected_partitions() -> usize {
 
 fn default_standalone_mv_partition_state_max_entries() -> usize {
     10_000
-}
-
-fn default_standalone_iceberg_maintenance_enabled() -> bool {
-    true
-}
-
-fn default_standalone_iceberg_maintenance_tick_interval_ms() -> u64 {
-    600_000
-}
-
-fn default_standalone_iceberg_maintenance_max_concurrent() -> usize {
-    1
-}
-
-fn default_standalone_iceberg_maintenance_compaction_min_data_files() -> u64 {
-    100
-}
-
-fn default_standalone_iceberg_maintenance_action_cooldown_ms() -> i64 {
-    3_600_000
-}
-
-fn default_standalone_iceberg_maintenance_max_consecutive_failures() -> u32 {
-    4
 }
 
 impl StandaloneServerConfig {
@@ -1192,29 +1053,10 @@ impl Default for StandaloneServerConfig {
             trino_client_timeout_ms: default_trino_client_timeout_ms(),
             trino_query_max_length: novarocks_trino_adapter::QueryTextLimit::default(),
             user: default_standalone_server_user(),
-            mv_refresh_scheduler_enabled: false,
-            mv_refresh_scheduler_interval_ms: default_standalone_mv_refresh_scheduler_interval_ms(),
-            mv_refresh_scheduler_max_concurrent:
-                default_standalone_mv_refresh_scheduler_max_concurrent(),
-            mv_refresh_scheduler_failure_backoff_ms:
-                default_standalone_mv_refresh_scheduler_failure_backoff_ms(),
-            mv_refresh_scheduler_max_failure_backoff_ms:
-                default_standalone_mv_refresh_scheduler_max_failure_backoff_ms(),
             mv_refresh_max_touched_groups: default_standalone_mv_refresh_max_touched_groups(),
             mv_refresh_max_affected_partitions:
                 default_standalone_mv_refresh_max_affected_partitions(),
             mv_partition_state_max_entries: default_standalone_mv_partition_state_max_entries(),
-            iceberg_maintenance_enabled: default_standalone_iceberg_maintenance_enabled(),
-            iceberg_maintenance_tick_interval_ms:
-                default_standalone_iceberg_maintenance_tick_interval_ms(),
-            iceberg_maintenance_max_concurrent:
-                default_standalone_iceberg_maintenance_max_concurrent(),
-            iceberg_maintenance_compaction_min_data_files:
-                default_standalone_iceberg_maintenance_compaction_min_data_files(),
-            iceberg_maintenance_action_cooldown_ms:
-                default_standalone_iceberg_maintenance_action_cooldown_ms(),
-            iceberg_maintenance_max_consecutive_failures:
-                default_standalone_iceberg_maintenance_max_consecutive_failures(),
         }
     }
 }
@@ -3412,6 +3254,65 @@ password = "${ENV:RETIRED_STARROCKS_SECRET_MUST_NOT_BE_RESOLVED}"
     }
 
     #[test]
+    fn retired_mv_configuration_is_rejected_by_file_loading() {
+        let config = tempfile::NamedTempFile::new().expect("temporary config");
+        for section in [
+            "[mv_management]\n",
+            "[mv_management.startup_isolation]\n",
+            "[mv_management]\naudit_log = '/var/log/mv.log'\n\
+             [mv_management.startup_isolation]\nevidence_file = '/var/lib/mv.toml'\n",
+        ] {
+            std::fs::write(config.path(), section).expect("write retired config");
+            let error = NovaRocksConfig::load_from_file(config.path())
+                .err()
+                .expect("retired MV configuration must be rejected");
+            assert!(format!("{error:#}").contains("[mv_management] is retired"));
+        }
+
+        for (key, value) in [
+            ("mv_refresh_scheduler_enabled", "true"),
+            ("mv_refresh_scheduler_interval_ms", "1"),
+            ("mv_refresh_scheduler_max_concurrent", "1"),
+            ("mv_refresh_scheduler_failure_backoff_ms", "1"),
+            ("mv_refresh_scheduler_max_failure_backoff_ms", "1"),
+            ("iceberg_maintenance_enabled", "true"),
+            ("iceberg_maintenance_tick_interval_ms", "1"),
+            ("iceberg_maintenance_max_concurrent", "1"),
+            ("iceberg_maintenance_compaction_min_data_files", "1"),
+            ("iceberg_maintenance_action_cooldown_ms", "1"),
+            ("iceberg_maintenance_max_consecutive_failures", "1"),
+        ] {
+            std::fs::write(
+                config.path(),
+                format!("[standalone_server]\n{key} = {value}\n"),
+            )
+            .expect("write retired config key");
+            let error = NovaRocksConfig::load_from_file(config.path())
+                .err()
+                .expect("retired MV configuration must be rejected");
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("unknown field") && message.contains(key),
+                "{message}"
+            );
+        }
+
+        std::fs::write(
+            config.path(),
+            "[standalone_server]\nmv_refresh_max_touched_groups = 2\n",
+        )
+        .expect("write active config");
+        let config = NovaRocksConfig::load_from_file(config.path()).expect("load active config");
+        assert_eq!(
+            config
+                .standalone_server
+                .unwrap()
+                .mv_refresh_max_touched_groups,
+            2
+        );
+    }
+
+    #[test]
     fn connector_credentials_parse_node_local_role_sources_without_acquiring_material() {
         for (role, purpose, cluster_role) in [
             ("fe", "object-store-metadata", ClusterRole::Fe),
@@ -4379,20 +4280,9 @@ grpc_port = 19080
                 trino_client_timeout_ms: 300_000,
                 trino_query_max_length: novarocks_trino_adapter::QueryTextLimit::default(),
                 user: "root".to_string(),
-                mv_refresh_scheduler_enabled: false,
-                mv_refresh_scheduler_interval_ms: 30_000,
-                mv_refresh_scheduler_max_concurrent: 1,
-                mv_refresh_scheduler_failure_backoff_ms: 60_000,
-                mv_refresh_scheduler_max_failure_backoff_ms: 1_800_000,
                 mv_refresh_max_touched_groups: 100_000,
                 mv_refresh_max_affected_partitions: 4_096,
                 mv_partition_state_max_entries: 10_000,
-                iceberg_maintenance_enabled: true,
-                iceberg_maintenance_tick_interval_ms: 600_000,
-                iceberg_maintenance_max_concurrent: 1,
-                iceberg_maintenance_compaction_min_data_files: 100,
-                iceberg_maintenance_action_cooldown_ms: 3_600_000,
-                iceberg_maintenance_max_consecutive_failures: 4,
             })
         );
     }
@@ -4424,15 +4314,9 @@ grpc_port = 19080
     }
 
     #[test]
-    fn standalone_server_config_iceberg_maintenance_defaults() {
+    fn standalone_server_config_mv_refresh_pruning_defaults() {
         let cfg: StandaloneServerConfig =
             toml::from_str("").expect("empty standalone_server section parses");
-        assert!(cfg.iceberg_maintenance_enabled);
-        assert_eq!(cfg.iceberg_maintenance_tick_interval_ms, 600_000);
-        assert_eq!(cfg.iceberg_maintenance_max_concurrent, 1);
-        assert_eq!(cfg.iceberg_maintenance_compaction_min_data_files, 100);
-        assert_eq!(cfg.iceberg_maintenance_action_cooldown_ms, 3_600_000);
-        assert_eq!(cfg.iceberg_maintenance_max_consecutive_failures, 4);
         assert_eq!(cfg.mv_refresh_max_touched_groups, 100_000);
         assert_eq!(cfg.mv_refresh_max_affected_partitions, 4_096);
         assert_eq!(cfg.mv_partition_state_max_entries, 10_000);

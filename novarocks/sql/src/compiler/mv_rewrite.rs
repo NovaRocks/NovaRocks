@@ -2617,7 +2617,7 @@ impl SqlMvRewriteSourceOccurrenceFacts {
 
 /// Immutable D/P inputs for candidate preparation. The exact query input
 /// receipts remain a separate query-owned proof, never persisted in this value.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct SqlMvRewriteDefinitionFacts {
     mv_id: i64,
     definition_revision: [u8; 32],
@@ -2628,6 +2628,7 @@ pub struct SqlMvRewriteDefinitionFacts {
     sources: Vec<SqlMvRewriteSourceOccurrenceFacts>,
     selection: Option<SqlMvRewriteSelectionFacts>,
     selection_unavailable: Option<String>,
+    target_scan: Option<Arc<crate::planner::table::TableDef>>,
 }
 
 impl SqlMvRewriteDefinitionFacts {
@@ -2671,6 +2672,7 @@ impl SqlMvRewriteDefinitionFacts {
             sources,
             selection: None,
             selection_unavailable: None,
+            target_scan: None,
         })
     }
 
@@ -2707,6 +2709,44 @@ impl SqlMvRewriteDefinitionFacts {
         }
         self.selection = Some(selection);
         self.selection_unavailable = None;
+        self.target_scan = None;
+        Ok(self)
+    }
+
+    /// Install the independently materialized SQL scan for this publication.
+    /// The application retains the corresponding exact Provider binding.
+    pub fn with_frozen_target(
+        mut self,
+        target: crate::catalog::ResolvedAnalyzerTable,
+        revision: &ConnectorExactSemanticRevision,
+    ) -> Result<Self, String> {
+        use crate::planner::table::{ScanSource, SqlScanKind, SqlTableVersionSelector};
+        use novarocks_spi::connector::ConnectorCanonicalReadPoint;
+
+        let publication = &self
+            .selection
+            .as_ref()
+            .ok_or("MV rewrite target needs an applicable publication")?
+            .publication_target;
+        let ScanSource::Sql(scan) = &target.planner.source;
+        if &publication.revision != revision
+            || target.catalog.identity.fqn() != publication.table_fqn
+            || scan.table.catalog != target.catalog.identity.catalog
+            || scan.table.namespace != target.catalog.identity.namespace
+            || scan.table.table != target.catalog.identity.table
+            || !matches!(
+                (revision.canonical_read_point(), &scan.kind),
+                (
+                    Some(ConnectorCanonicalReadPoint::Snapshot(Some(expected))),
+                    SqlScanKind::FrozenInputSet {
+                        version: SqlTableVersionSelector::Snapshot(actual),
+                    },
+                ) if expected == *actual
+            )
+        {
+            return Err("MV rewrite scan differs from the publication output".into());
+        }
+        self.target_scan = Some(Arc::new(target.planner));
         Ok(self)
     }
 
@@ -2720,6 +2760,7 @@ impl SqlMvRewriteDefinitionFacts {
         }
         self.selection = None;
         self.selection_unavailable = Some(message);
+        self.target_scan = None;
         Ok(self)
     }
 
@@ -2766,6 +2807,14 @@ impl SqlMvRewriteDefinitionFacts {
         if let Some(message) = &self.selection_unavailable {
             bytes.add(message.capacity());
         }
+        if let Some(target) = &self.target_scan {
+            bytes.add(
+                target
+                    .completion_retained_bytes()
+                    .and_then(|size| usize::try_from(size).ok())
+                    .ok_or(SqlCompileError::ResourceExhausted)?,
+            );
+        }
         bytes.finish()
     }
 
@@ -2797,7 +2846,6 @@ impl SqlMvRewriteDefinitionFacts {
         self.sources
             .iter()
             .map(|source| source.table.clone())
-            .chain(self.target.iter().cloned())
             .collect()
     }
 }
@@ -3479,7 +3527,7 @@ impl Visit for CompletionRetainedBytes {
 pub(crate) type MvRewriteDefinition = SqlMvRewriteDefinitionFacts;
 
 /// Repository-order-preserving MV definition snapshot for one compiler request.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct MvRewriteDefinitionIndex {
     definitions: Vec<MvRewriteDefinition>,
 }
@@ -3789,10 +3837,11 @@ fn build_candidate(
     let Some(target) = &definition.target else {
         return Ok(None);
     };
-    let target_table = analyzer_catalog
-        .resolve_table_for_analysis(Some(&target.catalog), &target.namespace, &target.table)
-        .map_err(SqlCompileError::Compilation)?
-        .planner;
+    let target_table = definition
+        .target_scan
+        .as_deref()
+        .ok_or_else(|| SqlCompileError::Compilation("MV rewrite has no exact target scan".into()))?
+        .clone();
     let visible_roots = root_columns
         .iter()
         .filter(|column| !column.is_internal)
@@ -4337,6 +4386,12 @@ mod tests {
             SqlMvRewriteBaseTableFacts::resolved(revision),
         )
         .unwrap();
+        let target_revision = selection.publication_target().revision().clone();
+        let mut target_table = CandidateCatalog::table("mv_target", 2);
+        let crate::planner::table::ScanSource::Sql(scan) = &mut target_table.source;
+        scan.kind = crate::planner::table::SqlScanKind::FrozenInputSet {
+            version: crate::planner::table::SqlTableVersionSelector::Snapshot(201),
+        };
         MvRewriteDefinitionIndex::try_new(vec![
             SqlMvRewriteDefinitionFacts::try_new(
                 1,
@@ -4353,7 +4408,16 @@ mod tests {
             )
             .expect("candidate definition")
             .with_selection_facts(selection)
-            .expect("candidate publication proof"),
+            .expect("candidate publication proof")
+            .with_frozen_target(
+                crate::catalog::ResolvedAnalyzerTable::from_planner(
+                    Some("iceberg"),
+                    "db",
+                    target_table,
+                ),
+                &target_revision,
+            )
+            .expect("candidate's exact snapshot scan"),
         ])
         .expect("candidate index")
     }
@@ -4877,7 +4941,7 @@ mod tests {
     }
 
     #[test]
-    fn phase_one_materializes_mv_base_and_target_before_statistics_attachment() {
+    fn phase_one_keeps_the_exact_mv_target_without_a_second_catalog_lookup() {
         let catalog = CandidateCatalog::new();
         let (logical, factory) = main_candidate_query(&catalog);
         let constant_policy = crate::constant::test_constant_validation(37);
@@ -4901,8 +4965,8 @@ mod tests {
         }));
         assert_eq!(
             catalog.resolutions.load(Ordering::Acquire),
-            3,
-            "main base, candidate base, and candidate target must all materialize in phase one"
+            2,
+            "only the main and candidate base relations enter catalog lookup"
         );
 
         let statistics = crate::planning::dml::DmlStatisticsSnapshot::from_evidence([
@@ -4930,7 +4994,16 @@ mod tests {
             prepared.candidates[0].mv_scalars.constant_policy(),
             constant_policy
         );
-        assert_eq!(catalog.resolutions.load(Ordering::Acquire), 3);
+        let crate::planner::table::ScanSource::Sql(scan) =
+            &prepared.candidates[0].target_table.source;
+        assert!(matches!(
+            scan.kind,
+            crate::planner::table::SqlScanKind::FrozenInputSet {
+                version: crate::planner::table::SqlTableVersionSelector::Snapshot(201),
+            }
+        ));
+        assert_eq!(scan.binding, SqlTableBindingId::new_for_test(2));
+        assert_eq!(catalog.resolutions.load(Ordering::Acquire), 2);
 
         let analysis = analyze_candidates(
             &candidate_index(),
@@ -5012,6 +5085,81 @@ mod tests {
             1,
             "only the base query may enter catalog analysis"
         );
+    }
+
+    #[test]
+    fn mv_rewrite_never_substitutes_a_same_name_scan_for_the_publication() {
+        use crate::catalog::ResolvedAnalyzerTable;
+        use crate::planner::table::{ScanSource, SqlScanKind, SqlTableVersionSelector};
+
+        let mut index = candidate_index();
+        let candidate = &index.definitions()[0];
+        let expected = candidate
+            .selection
+            .as_ref()
+            .unwrap()
+            .publication_target()
+            .revision();
+        let resolved = |version| {
+            let mut table = CandidateCatalog::table("mv_target", 3);
+            let ScanSource::Sql(scan) = &mut table.source;
+            scan.kind = SqlScanKind::FrozenInputSet { version };
+            ResolvedAnalyzerTable::from_planner(Some("iceberg"), "db", table)
+        };
+        assert!(
+            candidate
+                .clone()
+                .with_frozen_target(resolved(SqlTableVersionSelector::Snapshot(202)), expected,)
+                .is_err()
+        );
+        assert!(
+            candidate
+                .clone()
+                .with_frozen_target(
+                    resolved(SqlTableVersionSelector::Snapshot(201)),
+                    &test_revision("replacement-target", 201),
+                )
+                .is_err()
+        );
+        assert!(
+            candidate
+                .clone()
+                .with_frozen_target(resolved(SqlTableVersionSelector::Current), expected,)
+                .is_err()
+        );
+
+        // Publication evidence survived, but the optional exact scan did not.
+        index.definitions[0].target_scan = None;
+        let catalog = CandidateCatalog::new();
+        let (logical, factory) = main_candidate_query(&catalog);
+        let analysis = analyze_candidates(
+            &index,
+            &catalog,
+            "db",
+            &logical,
+            &factory,
+            crate::functions::builtin_sql_function_catalog(),
+            &crate::optimizer::options::SessionOptimizerSettings::default(),
+            crate::constant::test_constant_policy(),
+            &crate::compiler::SqlCompileControl::unbounded(),
+            false,
+        )
+        .unwrap();
+        let (preparation, _) = attach_candidate_statistics(
+            analysis,
+            &crate::planning::dml::DmlStatisticsSnapshot::empty(),
+            &mut SqlStatisticsPlan::empty(),
+            factory,
+        )
+        .unwrap();
+        assert!(preparation.candidates.is_empty());
+        assert!(
+            preparation
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("no exact target scan"))
+        );
+        assert_eq!(catalog.resolutions.load(Ordering::Acquire), 2);
     }
 
     #[test]

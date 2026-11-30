@@ -32,17 +32,6 @@ use std::sync::Arc;
 
 const RETIRED_MV_REASON: &str = "Retired MV persistence format supports DROP only";
 
-fn refresh_policy(
-    policy: novarocks_mv_application::persistence::codec::RefreshPolicy,
-) -> &'static str {
-    use novarocks_mv_application::persistence::codec::RefreshPolicy;
-    match policy {
-        RefreshPolicy::Manual => "MANUAL",
-        RefreshPolicy::AsyncOnChange => "ON_CHANGE",
-        RefreshPolicy::AsyncInterval => "INTERVAL",
-    }
-}
-
 pub(crate) fn materialized_view_states_registration()
 -> novarocks_query_application::system_tables::SystemTableRegistration {
     use arrow::datatypes::{DataType, Field, TimeUnit};
@@ -54,9 +43,6 @@ pub(crate) fn materialized_view_states_registration()
         ("catalog_name", DataType::Utf8View, false),
         ("schema_name", DataType::Utf8View, false),
         ("name", DataType::Utf8View, false),
-        ("refresh_policy", DataType::Utf8View, false),
-        ("refresh_interval_ms", DataType::Int64, true),
-        ("refresh_paused", DataType::Boolean, false),
         (
             "last_refresh_time",
             DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into())),
@@ -67,6 +53,9 @@ pub(crate) fn materialized_view_states_registration()
         ("manageability_reason", DataType::Utf8View, true),
         ("base_tables", text_list.clone(), false),
         ("upstream_materialized_views", text_list, true),
+        ("target_uuid", DataType::Utf8View, true),
+        ("data_eligibility", DataType::Utf8View, true),
+        ("unsettled_effects", DataType::Int64, true),
     ]
     .into_iter()
     .map(|(name, ty, nullable)| SystemTableColumn {
@@ -202,7 +191,12 @@ impl SystemTableProvider for FrontendSystemTableProvider {
             (SystemTableBinding::System, "metadata", "materialized_views") => {
                 let mut inventory = self
                     .source
-                    .materialized_views(request.requires(6), request.requires(9), request.context)
+                    .materialized_views(
+                        request.requires(6),
+                        request.requires(9),
+                        &request.key_constraint,
+                        request.context,
+                    )
                     .await?;
                 while let Some(facts) = inventory.next().await? {
                     if !request.key_constraint.allows(0, &facts.catalog)
@@ -242,12 +236,8 @@ impl SystemTableProvider for FrontendSystemTableProvider {
                             Some(&facts.name),
                             freshness,
                             None,
-                            Some(if facts.retired.is_some() {
-                                RETIRED_MV_REASON
-                            } else {
-                                ""
-                            }),
-                            facts.retired.is_none().then_some(facts.definition.as_str()),
+                            Some(if facts.retired { RETIRED_MV_REASON } else { "" }),
+                            (!facts.retired).then_some(facts.definition.as_str()),
                         ])
                         .await?;
                 }
@@ -255,7 +245,7 @@ impl SystemTableProvider for FrontendSystemTableProvider {
             (SystemTableBinding::System, "runtime", "materialized_view_states") => {
                 let mut inventory = self
                     .source
-                    .materialized_view_states(request.context)
+                    .materialized_view_states(&request.key_constraint, request.context)
                     .await?;
                 while let Some(facts) = inventory.next().await? {
                     if !request.key_constraint.allows(0, &facts.catalog)
@@ -264,25 +254,20 @@ impl SystemTableProvider for FrontendSystemTableProvider {
                     {
                         continue;
                     }
-                    if let Some(configuration) = &facts.retired {
-                        let interval = configuration
-                            .refresh_interval_ms
-                            .filter(|_| request.requires(4))
-                            .map(|value| signed_fact(value, "refresh interval"))
-                            .transpose()?;
+                    if facts.retired {
                         batches
                             .push_values(&[
                                 SystemValueRef::Utf8(&facts.catalog),
                                 SystemValueRef::Utf8(&facts.schema),
                                 SystemValueRef::Utf8(&facts.name),
-                                SystemValueRef::Utf8(refresh_policy(configuration.refresh_policy)),
-                                interval.map_or(SystemValueRef::Null, SystemValueRef::Int64),
-                                SystemValueRef::Boolean(configuration.paused),
                                 SystemValueRef::Null,
                                 SystemValueRef::Null,
                                 SystemValueRef::Utf8("RETIRED"),
                                 SystemValueRef::Utf8(RETIRED_MV_REASON),
                                 SystemValueRef::Utf8List(&[]),
+                                SystemValueRef::Null,
+                                SystemValueRef::Utf8(&facts.target_uuid),
+                                SystemValueRef::Null,
                                 SystemValueRef::Null,
                             ])
                             .await?;
@@ -293,29 +278,16 @@ impl SystemTableProvider for FrontendSystemTableProvider {
                             "materialized-view inventory omitted requested state facts".into(),
                         )
                     })?;
-                    let projection = &state.loaded.projection.facts;
-                    let configuration = projection.configuration();
-                    use novarocks_mv_application::persistence::codec::RefreshPolicy;
-                    let policy = refresh_policy(configuration.refresh_policy);
-                    let interval = if request.requires(4)
-                        && configuration.refresh_policy == RefreshPolicy::AsyncInterval
-                    {
-                        configuration
-                            .refresh_interval_ms
-                            .map(|v| signed_fact(v, "refresh interval"))
-                            .transpose()?
-                    } else {
-                        None
-                    };
+                    let projection = &state.projection;
                     let published = projection.publication();
                     let last_time = published
-                        .filter(|_| request.requires(6))
+                        .filter(|_| request.requires(3))
                         .map(|p| {
                             signed_fact(p.publication_prepared_at_ms, "publication prepared time")
                         })
                         .transpose()?;
                     let last_rows = published
-                        .filter(|_| request.requires(7))
+                        .filter(|_| request.requires(4))
                         .and_then(|p| p.logical_result_rows)
                         .map(|v| signed_fact(v, "publication row count"))
                         .transpose()?;
@@ -329,7 +301,7 @@ impl SystemTableProvider for FrontendSystemTableProvider {
                         })
                     });
                     let mut bases = Vec::new();
-                    if request.requires(10) {
+                    if request.requires(7) {
                         let mut seen = std::collections::BTreeSet::new();
                         for occurrence in &projection.binding().occurrences {
                             let name = format!(
@@ -347,17 +319,23 @@ impl SystemTableProvider for FrontendSystemTableProvider {
                             }
                         }
                     }
-                    let upstream = if request.requires(11) && state.manageability == novarocks_mv_application::readiness::MvListedManageability::Manageable {
-                        Some(self.source.upstream_materialized_views(&state.loaded, request.context).await?)
-                    } else { None };
+                    let upstream = if request.requires(8) {
+                        Some(
+                            self.source
+                                .upstream_materialized_views(
+                                    &projection.binding().occurrences,
+                                    request.context,
+                                )
+                                .await?,
+                        )
+                    } else {
+                        None
+                    };
                     batches
                         .push_values(&[
                             SystemValueRef::Utf8(&facts.catalog),
                             SystemValueRef::Utf8(&facts.schema),
                             SystemValueRef::Utf8(&facts.name),
-                            SystemValueRef::Utf8(policy),
-                            interval.map_or(SystemValueRef::Null, SystemValueRef::Int64),
-                            SystemValueRef::Boolean(configuration.paused),
                             last_time.map_or(SystemValueRef::Null, SystemValueRef::TimestampMillis),
                             last_rows.map_or(SystemValueRef::Null, SystemValueRef::Int64),
                             SystemValueRef::Utf8(manageability),
@@ -366,6 +344,14 @@ impl SystemTableProvider for FrontendSystemTableProvider {
                             upstream
                                 .as_deref()
                                 .map_or(SystemValueRef::Null, SystemValueRef::Utf8List),
+                            SystemValueRef::Utf8(&facts.target_uuid),
+                            projection
+                                .data_eligibility()
+                                .map(|value| value.as_str())
+                                .into(),
+                            state
+                                .unsettled_effects
+                                .map_or(SystemValueRef::Null, SystemValueRef::Int64),
                         ])
                         .await?;
                 }

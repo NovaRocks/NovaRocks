@@ -15,6 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#[cfg(test)]
 pub(crate) mod graph;
-pub mod refresh;
 pub(crate) mod scope;

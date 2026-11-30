@@ -16,6 +16,14 @@
 # under the License.
 
 explicit_only = false
+fixture_catalogs = ["ice_rest"]
+
+fixture_case_catalogs = { iceberg_rest_view_materialized_view_guard = ["ice_rest_mv"] }
+
+[fixture_case_local_views]
+iceberg_rest_mv_target_catalog = [
+    { schema = "default", view = "mv_bad_${uuid0}", operation = "create-materialized-view" },
+]
 
 [impact]
 paths = [

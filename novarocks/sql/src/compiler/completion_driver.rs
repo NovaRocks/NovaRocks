@@ -490,8 +490,9 @@ pub(super) fn resume_materialized_view(
     }
     let additional_relations = definitions
         .iter()
-        // Keep rejected definitions for the late eligibility diagnostic, but
-        // never publish their additional source/target catalog obligations.
+        // Keep rejected definitions for the late eligibility diagnostic.
+        // Eligible definitions already carry their exact target scan and
+        // only contribute source relations to catalog completion.
         .filter(|definition| definition.completion_query_semantics_supported())
         .flat_map(SqlMvRewriteDefinitionFacts::completion_catalog_relations)
         .collect::<Vec<_>>();

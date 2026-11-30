@@ -341,17 +341,7 @@ pub struct PublicationStatistics {
     pub processed_input_rows: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConfigurationDocument {
-    pub refresh_policy: RefreshPolicy,
-    pub paused: bool,
-    pub refresh_interval_ms: Option<u64>,
     pub max_staleness_ms: Option<u64>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RefreshPolicy {
-    Manual,
-    AsyncOnChange,
-    AsyncInterval,
 }

@@ -899,10 +899,10 @@ class SweepTests(unittest.TestCase):
         self.backend.objects = set(files)
         native = self.sweeper._folder_component
         checked = []
-        def component(row):
+        def component(row, target):
             checked.append(row["key"])
             self.clock.advance(0.01)
-            return native(row)
+            return native(row, target)
         with tempfile.TemporaryDirectory() as directory:
             self.continuation(directory, [value.scope_root for value in values])
             with patch.object(self.sweeper, "_folder_component", side_effect=component):
@@ -928,16 +928,48 @@ class SweepTests(unittest.TestCase):
         native = self.backend.run_mc
         self.backend.objects = {self.old.scope_root + "/file"}
 
-        def malformed(record, script, *, deadline):
-            if "store/novarocks/" in script and "rm " not in script:
-                return '{"status":"success","type":"folder","key":"../outside/"}\nNOVA_SCRATCH_MC_EXIT=0'
-            return native(record, script, deadline=deadline)
+        for row in (
+            dict(key="../outside/"),
+            dict(key="/"),
+            dict(key="/", size=1, url="http://minio:9000/novarocks/"),
+            dict(key="/", size=0, url="http://minio:9000/novarocks/other/"),
+        ):
+            with self.subTest(row=row):
+                def malformed(record, script, *, deadline):
+                    if "mc --json ls store/novarocks/" in script:
+                        value = dict(status="success", type="folder", **row)
+                        return json.dumps(value) + "\nNOVA_SCRATCH_MC_EXIT=0"
+                    return native(record, script, deadline=deadline)
 
-        with patch.object(self.backend, "run_mc", side_effect=malformed):
-            result = self.sweep(False)
-        self.assertFalse(result["complete"])
-        self.assertTrue(self.backend.objects)
-        self.assertEqual(result["errors"][0]["code"], "InvalidMcResponse")
+                with patch.object(self.backend, "run_mc", side_effect=malformed):
+                    result = self.sweep(False)
+                self.assertFalse(result["complete"])
+                self.assertTrue(self.backend.objects)
+                self.assertEqual(result["errors"][0]["code"], "InvalidMcResponse")
+
+    def test_sweep_accepts_current_prefix_marker_without_treating_it_as_a_child(self):
+        native = self.backend.run_mc
+        staging = "s3://warehouse/old-service/_novarocks/ctas-staging/v1/operation/"
+        target = "store/" + staging.removeprefix("s3://")
+        provenance = staging + "_novarocks.ctas.provenance.v1.json"
+        child = staging + "metadata/version.json"
+        self.backend.objects = {provenance, child, self.old.scope_root + "/file"}
+
+        def listing_with_marker(record, script, *, deadline):
+            result = native(record, script, deadline=deadline)
+            if f"mc --json ls {target} " in script:
+                marker = dict(status="success", type="folder", key="/", size=0,
+                              url="http://minio:9000/" + target.removeprefix("store/"))
+                return json.dumps(marker) + "\n" + result
+            return result
+
+        with patch.object(self.backend, "run_mc", side_effect=listing_with_marker):
+            result = self.sweep()
+
+        self.assertTrue(result["complete"], result["errors"])
+        self.assertEqual(self.backend.objects, {provenance, child})
+        self.assertEqual(self.backend.calls.count(("ls", target)), 1)
+        self.assertIn(("ls", target + "metadata/"), self.backend.calls)
 
     def test_partial_iam_failure_remains_failure_and_does_not_leak_diagnostics(self):
         user = self.old.iam_name("init")

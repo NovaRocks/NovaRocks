@@ -578,7 +578,8 @@ impl ClusterTestSessionPlan {
     /// Validate this finite MV action against the current authenticated FE
     /// launch. Planned declarations and an observation's self-report are not
     /// substitutes for the active process receipt.
-    pub(crate) fn mv_scheduler_outcome_binding(
+    #[cfg(test)]
+    fn mv_document_expiry_binding(
         &self,
         grant_id: &str,
         catalog: &str,
@@ -588,41 +589,41 @@ impl ClusterTestSessionPlan {
     ) -> Result<RoleProcessReceipt> {
         ensure!(
             Instant::now() < self.deadline,
-            "MV scheduler observation original deadline expired"
+            "MV expiry observation original deadline expired"
         );
         let active = self
             .active
             .get(&RoleSlot::Frontend)
-            .context("MV scheduler observation has no active FE session")?;
+            .context("MV expiry observation has no active FE session")?;
         let mut matching = active
             .grants
             .iter()
             .filter(|grant| grant.domain == "mv" && grant.grant_id == grant_id);
         let grant = matching
             .next()
-            .context("MV scheduler observation grant is not active on this FE")?;
+            .context("MV expiry observation grant is not active on this FE")?;
         ensure!(
             matching.next().is_none(),
-            "ambiguous active MV scheduler observation grant"
+            "ambiguous active MV expiry observation grant"
         );
         ensure!(
             grant.parameters
-                == serde_json::json!({"action":"scheduler-outcome","catalog":catalog,"namespace":namespace,"mv":mv,"directory":directory}),
-            "MV scheduler observation does not match its exact declared action/target/directory"
+                == serde_json::json!({"action":"document-expiry","token":"expiry-proof","catalog":catalog,"namespace":namespace,"mv":mv,"directory":directory}),
+            "MV expiry observation does not match its exact declared action/target/directory"
         );
         let process = active
             .runner
             .bound_process()?
-            .context("MV scheduler observation precedes authenticated FE Hello")?;
+            .context("MV expiry observation precedes authenticated FE Hello")?;
         let receipt = self
             .process_receipt(RoleSlot::Frontend)?
-            .context("MV scheduler observation has no current FE process receipt")?;
+            .context("MV expiry observation has no current FE process receipt")?;
         ensure!(
             receipt.role == SessionRole::Fe
                 && receipt.session_id == active.runner.declaration().session_id
                 && receipt.launch_id == active.runner.declaration().launch_id
                 && receipt.process_id == process,
-            "MV scheduler observation receipt differs from the current authenticated FE launch"
+            "MV expiry observation receipt differs from the current authenticated FE launch"
         );
         Ok(receipt)
     }
@@ -1408,21 +1409,21 @@ mod tests {
         peer
     }
     #[test]
-    fn mv_scheduler_binding_requires_current_authenticated_fe_and_exact_grant() {
+    fn mv_expiry_binding_requires_current_authenticated_fe_and_exact_grant() {
         let mut plan =
             ClusterTestSessionPlan::new(Instant::now() + Duration::from_secs(10)).unwrap();
         let directory = plan.reserve_transport("mv-outcome-test").unwrap();
         let reference = plan.reserve_launch(RoleSlot::Frontend).unwrap();
         plan.authorize_launch(&reference, vec![DomainGrant { domain:"mv".into(), grant_id:"outcome-a".into(),
-            parameters:serde_json::json!({"action":"scheduler-outcome","catalog":"ice","namespace":"ns","mv":"orders","directory":directory}) }], vec![]).unwrap();
+            parameters:serde_json::json!({"action":"document-expiry","token":"expiry-proof","catalog":"ice","namespace":"ns","mv":"orders","directory":directory}) }], vec![]).unwrap();
         // Merely planning a matching grant is insufficient.
         assert!(
-            plan.mv_scheduler_outcome_binding("outcome-a", "ice", "ns", "orders", &directory)
+            plan.mv_document_expiry_binding("outcome-a", "ice", "ns", "orders", &directory)
                 .is_err()
         );
         let peer = start_role_hello_at(&mut plan, RoleSlot::Frontend);
         let receipt = plan
-            .mv_scheduler_outcome_binding("outcome-a", "ice", "ns", "orders", &directory)
+            .mv_document_expiry_binding("outcome-a", "ice", "ns", "orders", &directory)
             .unwrap();
         assert_eq!(receipt.session_id, reference.session_id);
         assert_eq!(
@@ -1437,26 +1438,26 @@ mod tests {
             ("outcome-a", "ice", "ns", "orders", directory.join("other")),
         ] {
             assert!(
-                plan.mv_scheduler_outcome_binding(grant, catalog, namespace, mv, &path)
+                plan.mv_document_expiry_binding(grant, catalog, namespace, mv, &path)
                     .is_err()
             );
         }
         plan.active.get_mut(&RoleSlot::Frontend).unwrap().grants[0].domain =
             "another-domain".into();
         assert!(
-            plan.mv_scheduler_outcome_binding("outcome-a", "ice", "ns", "orders", &directory)
+            plan.mv_document_expiry_binding("outcome-a", "ice", "ns", "orders", &directory)
                 .is_err()
         );
         plan.active.get_mut(&RoleSlot::Frontend).unwrap().grants[0].domain = "mv".into();
         plan.active.get_mut(&RoleSlot::Frontend).unwrap().grants[0].parameters["action"] =
-            serde_json::json!("scheduler-hold");
+            serde_json::json!("recovery-hold");
         assert!(
-            plan.mv_scheduler_outcome_binding("outcome-a", "ice", "ns", "orders", &directory)
+            plan.mv_document_expiry_binding("outcome-a", "ice", "ns", "orders", &directory)
                 .is_err()
         );
         plan.end_role(RoleSlot::Frontend).unwrap();
         assert!(
-            plan.mv_scheduler_outcome_binding("outcome-a", "ice", "ns", "orders", &directory)
+            plan.mv_document_expiry_binding("outcome-a", "ice", "ns", "orders", &directory)
                 .is_err()
         );
         drop(peer);
@@ -1621,7 +1622,7 @@ mod tests {
         let grant = |name: &str| DomainGrant {
             domain: "mv".into(),
             grant_id: format!("outcome-{name}"),
-            parameters: serde_json::json!({"action":"scheduler-outcome","catalog":"ice","namespace":"ns","mv":name,"directory":directory}),
+            parameters: serde_json::json!({"action":"document-expiry","token":"expiry-proof","catalog":"ice","namespace":"ns","mv":name,"directory":directory}),
         };
         let a = plan
             .declare_launch(RoleSlot::Frontend, vec![grant("a")], vec![])
@@ -1704,13 +1705,13 @@ mod tests {
             RoleLaunchProgress::Reserved
         );
         assert!(
-            plan.mv_scheduler_outcome_binding("outcome-b", "ice", "ns", "b", &directory)
+            plan.mv_document_expiry_binding("outcome-b", "ice", "ns", "b", &directory)
                 .is_err()
         );
         // The original next-role author binds B, never A's skipped declaration.
         let peer = start_role_hello_at(plan, RoleSlot::Frontend);
         let receipt = plan
-            .mv_scheduler_outcome_binding("outcome-b", "ice", "ns", "b", &directory)
+            .mv_document_expiry_binding("outcome-b", "ice", "ns", "b", &directory)
             .unwrap();
         assert_eq!(receipt.session_id, b.session_id);
         assert_eq!(
@@ -1718,7 +1719,7 @@ mod tests {
             RoleLaunchProgress::Issued
         );
         assert!(
-            plan.mv_scheduler_outcome_binding("outcome-a", "ice", "ns", "a", &directory)
+            plan.mv_document_expiry_binding("outcome-a", "ice", "ns", "a", &directory)
                 .is_err()
         );
         assert!(
@@ -1730,7 +1731,7 @@ mod tests {
             receipt
         );
         assert_eq!(
-            plan.mv_scheduler_outcome_binding("outcome-b", "ice", "ns", "b", &directory)
+            plan.mv_document_expiry_binding("outcome-b", "ice", "ns", "b", &directory)
                 .unwrap(),
             receipt
         );
@@ -1740,7 +1741,7 @@ mod tests {
                 .is_err()
         );
         assert!(
-            plan.mv_scheduler_outcome_binding("outcome-b", "ice", "ns", "b", &directory)
+            plan.mv_document_expiry_binding("outcome-b", "ice", "ns", "b", &directory)
                 .is_err()
         );
         assert!(

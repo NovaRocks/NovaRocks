@@ -21,8 +21,8 @@
 -- user-visible strict/no-op behavior and confirms that the winner remains usable.
 
 -- query 1
-CREATE SCHEMA iceberg_ddl_cat_${suite_uuid0}.hadoop_fence_${uuid0};
-USE iceberg_ddl_cat_${suite_uuid0}.hadoop_fence_${uuid0};
+CREATE SCHEMA ice_hadoop.hadoop_fence_${uuid0};
+USE ice_hadoop.hadoop_fence_${uuid0};
 CREATE TABLE events (
   id BIGINT,
   payload VARCHAR
@@ -46,5 +46,5 @@ INSERT INTO events VALUES ROW(1, 'winner');
 SELECT * FROM events ORDER BY id;
 
 -- query 5
-DROP TABLE iceberg_ddl_cat_${suite_uuid0}.hadoop_fence_${uuid0}.events ;
-DROP SCHEMA iceberg_ddl_cat_${suite_uuid0}.hadoop_fence_${uuid0};
+DROP TABLE ice_hadoop.hadoop_fence_${uuid0}.events ;
+DROP SCHEMA ice_hadoop.hadoop_fence_${uuid0};

@@ -485,7 +485,7 @@ fn phase_work_matches(audit: &Value, expected_loads: Option<u64>) -> Result<bool
     if let Some(expected) = expected_loads {
         ensure!(
             loads <= expected,
-            "actual REST discovery duplicated metadata loads"
+            "actual REST received more metadata loads than expected"
         );
     }
     Ok(expected_loads.is_none_or(|expected| loads == expected))
@@ -603,9 +603,8 @@ impl PreparedListing {
             failures.push(format!("immediate observer snapshot failed: {error:#}"));
         }
         if outcome.is_ok() {
-            // CREATE can return before discovery starts. Keep the original
-            // expected loads and two matching observations 100ms apart before
-            // closing idle keepalive transports. This is not an owner join.
+            // Observe drained work and the expected metadata loads twice
+            // before closing and joining the original transports.
             if let Err(error) = self.await_observation(post_deadline, expected_loads, work_drained)
             {
                 failures.push(format!("observer work drain failed: {error:#}"));
@@ -745,40 +744,14 @@ impl Scenario for RealRestListing {
             context,
             "real-rest-catalog-admission",
             || {
-                let result = fixture.phase("catalog_admission", timeout, Some(16384), || {
+                let result = fixture.phase("catalog_admission", timeout, Some(0), || {
                     listing_sql(&mut control, &admission, deadline)?;
                     Ok(json!({"catalog":"cl_normal"}))
                 })?;
                 ensure!(
-                    actual_count(&result["provider"], "mutations")? == 0,
-                    "catalog admission mutated provider state"
-                );
-                Ok(result)
-            },
-        )?);
-        ensure!(
-            admission
-                .matches("CREATE CATALOG cl_normal USING iceberg ")
-                .count()
-                == 1,
-            "discovery catalog replacement must have one exact name"
-        );
-        let discovery = admission.replacen(
-            "CREATE CATALOG cl_normal USING iceberg ",
-            "CREATE CATALOG cl_discovery USING iceberg ",
-            1,
-        );
-        phases.push(record_listing_phase(
-            context,
-            "real-rest-lake-discovery",
-            || {
-                let result = fixture.phase("lake_discovery", timeout, Some(16384), || {
-                    listing_sql(&mut control, &discovery, deadline)?;
-                    Ok(json!({"catalog":"cl_discovery"}))
-                })?;
-                ensure!(
-                    actual_count(&result["provider"], "mutations")? == 0,
-                    "lake discovery mutated provider state"
+                    actual_count(&result["provider"], "listing_active_peak")? == 0
+                        && actual_count(&result["provider"], "mutations")? == 0,
+                    "catalog admission listed or mutated provider state"
                 );
                 Ok(result)
             },
@@ -904,7 +877,8 @@ impl Scenario for RealRestListing {
                 .join("real-rest-listing-functional-evidence.json"),
             &json!({
                 "native_freeze":freeze,"fixture":"stock private Iceberg REST; actual external metadata, no row data",
-                "scope":"functional real REST pagination, complete mutation and independent survivor verification; no allocator measurement or capacity proof", "native_freeze_qualification":"historical workload/deadline declaration retained unchanged; no memory measurement is claimed",
+                "scope":"functional real REST pagination, complete mutation and independent survivor verification; no allocator measurement or capacity proof",
+                "native_freeze_qualification":"historical workload/deadline declaration retained; RWM-10d replaces eager MV discovery with zero listing and metadata loads on attachment",
                 "phases":phases,"verification":"real-rest-preparation/verify-after-drop/VERIFICATION_PASS.json"
             }),
         )?;

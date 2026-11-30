@@ -27,20 +27,19 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG ice_ivm_mmbool_db_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA ice_ivm_mmbool_db_${uuid0}.ns_${uuid0};
-CREATE TABLE ice_ivm_mmbool_db_${uuid0}.ns_${uuid0}.events (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.events (
   id BIGINT,
   region VARCHAR,
   flag BOOLEAN
 ) WITH (format_version = 3);
-USE ice_ivm_mmbool_db_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
 -- Mix of true / false / NULL. NULL is skipped from MIN/MAX (standard SQL)
 -- but counted in COUNT(*).
-INSERT INTO ice_ivm_mmbool_db_${uuid0}.ns_${uuid0}.events VALUES
+INSERT INTO ice_rest.ns_${uuid0}.events VALUES
   ROW(1, 'east', false),
   ROW(2, 'east', true),
   ROW(3, 'east', true),
@@ -51,7 +50,7 @@ CREATE MATERIALIZED VIEW mmbool_mv_${uuid0} AS SELECT region,
        MIN(flag) AS mn,
        MAX(flag) AS mx,
        COUNT(*) AS c
-FROM ice_ivm_mmbool_db_${uuid0}.ns_${uuid0}.events
+FROM ice_rest.ns_${uuid0}.events
 GROUP BY region;
 REFRESH MATERIALIZED VIEW mmbool_mv_${uuid0};
 
@@ -67,7 +66,7 @@ SELECT region,
        MIN(flag) AS mn,
        MAX(flag) AS mx,
        COUNT(*) AS c
-FROM ice_ivm_mmbool_db_${uuid0}.ns_${uuid0}.events
+FROM ice_rest.ns_${uuid0}.events
 GROUP BY region
 ORDER BY region;
 
@@ -76,7 +75,7 @@ ORDER BY region;
 -- DELETE id=1 (the only false row in 'east'). REFRESH. Boundary DELETE
 -- forces MIN to be re-derived from the detail map: MIN flips to true
 -- (no false entries left).
-DELETE FROM ice_ivm_mmbool_db_${uuid0}.ns_${uuid0}.events WHERE id = 1;
+DELETE FROM ice_rest.ns_${uuid0}.events WHERE id = 1;
 REFRESH MATERIALIZED VIEW mmbool_mv_${uuid0};
 
 -- query 6
@@ -90,14 +89,14 @@ SELECT region,
        MIN(flag) AS mn,
        MAX(flag) AS mx,
        COUNT(*) AS c
-FROM ice_ivm_mmbool_db_${uuid0}.ns_${uuid0}.events
+FROM ice_rest.ns_${uuid0}.events
 GROUP BY region
 ORDER BY region;
 
 -- query 8
 -- @skip_result_check=true
 -- Re-INSERT a false row into 'east'. MIN flips back to false.
-INSERT INTO ice_ivm_mmbool_db_${uuid0}.ns_${uuid0}.events VALUES
+INSERT INTO ice_rest.ns_${uuid0}.events VALUES
   ROW(7, 'east', false);
 REFRESH MATERIALIZED VIEW mmbool_mv_${uuid0};
 
@@ -111,7 +110,7 @@ ORDER BY region;
 -- @skip_result_check=true
 -- DELETE all true rows from 'west'. With no rows left, the 'west' group
 -- disappears from the MV entirely (P5 §3.7 empty-group elimination).
-DELETE FROM ice_ivm_mmbool_db_${uuid0}.ns_${uuid0}.events WHERE region = 'west';
+DELETE FROM ice_rest.ns_${uuid0}.events WHERE region = 'west';
 REFRESH MATERIALIZED VIEW mmbool_mv_${uuid0};
 
 -- query 11
@@ -125,7 +124,7 @@ SELECT region,
        MIN(flag) AS mn,
        MAX(flag) AS mx,
        COUNT(*) AS c
-FROM ice_ivm_mmbool_db_${uuid0}.ns_${uuid0}.events
+FROM ice_rest.ns_${uuid0}.events
 GROUP BY region
 ORDER BY region;
 
@@ -133,6 +132,5 @@ ORDER BY region;
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW mmbool_mv_${uuid0};
-DROP TABLE ice_ivm_mmbool_db_${uuid0}.ns_${uuid0}.events ;
-DROP SCHEMA ice_ivm_mmbool_db_${uuid0}.ns_${uuid0};
-DROP CATALOG ice_ivm_mmbool_db_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.events ;
+DROP SCHEMA ice_rest.ns_${uuid0};

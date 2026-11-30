@@ -29,9 +29,9 @@ use crate::mv::domain::{
     staged_create::{CurrentMetadataCapture, CurrentProjectionMetadataCpu},
 };
 use crate::system_tables::{
-    FrontendSystemTableProvider, ListableMaterializedViews, MaterializedViewFacts,
-    MaterializedViewInventory, MetadataNames, PinnedCatalogListing, RowStage,
-    StatementSystemTableSource, repository_error,
+    FrontendSystemTableProvider, MaterializedViewFacts, MaterializedViewInventory,
+    MaterializedViewStateFacts, MetadataNames, PinnedCatalogListing, RowStage,
+    StatementSystemTableSource,
 };
 use crate::wake::NotifyWake;
 use novarocks_mv_application::{
@@ -47,10 +47,12 @@ use novarocks_query_application::{
 };
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorOperationControl,
-    ConnectorTableIdentity, DiscoveredColumn, DiscoveredRelation, DiscoveryProjection,
-    DiscoveryRelationKind, ProviderMetadataCpuPort,
+    ConnectorTableIdentity, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
+    ConnectorTableObjectSelector, ConnectorTableResolution, DiscoveredColumn, DiscoveredRelation,
+    DiscoveryProjection, DiscoveryRelationKind, ProviderMetadataCpuPort,
 };
 use novarocks_sql::compiler::{SqlCompileError, SystemTableSnapshotFact, SystemTableSnapshotNeed};
+use novarocks_sql::system_table::{SystemTableKeyConstraint, SystemTableKeyValues};
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -60,34 +62,12 @@ use std::{
 };
 
 type Inventory = Box<dyn MaterializedViewInventory>;
-#[derive(Default)]
-struct OwnedStore {
-    owner: Option<crate::state_store::execution::StateStoreOriginalOwner>,
-    requests: Option<Arc<dyn novarocks_state_store_api::StateStoreExecutionRequests>>,
-}
-struct StoreLoan<'a> {
-    receiver: &'a FrontendSystemTableFacts,
-    body: Option<OwnedStore>,
-}
-impl Drop for StoreLoan<'_> {
-    fn drop(&mut self) {
-        let mut slot = self
-            .receiver
-            .store
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        assert!(slot.is_none(), "one original system StateStore loan");
-        *slot = self.body.take();
-    }
-}
-
 type Operation = Pin<Box<dyn Future<Output = Response> + Send>>;
 enum Response {
     Names(Result<Vec<String>, SystemTableError>),
     MetadataNames(Result<MetadataNames, SystemTableError>),
     Discovery(Result<Option<Box<DiscoveredRelation>>, SystemTableError>),
     Exists(Result<bool, SystemTableError>),
-    Open(Result<Inventory, SystemTableError>),
     // Keep one loaded row with the original response without inflating every
     // other receiving variant. The Box changes layout, not payload custody.
     Next(
@@ -183,8 +163,6 @@ pub(super) struct FrontendSystemTableFacts {
     // Strong custody of the original admitted I/O owner; context itself is weak.
     _io: Option<Arc<dyn novarocks_spi::connector::ConnectorIoAdmissionPort>>,
     io: Mutex<IoState>,
-    store: Mutex<Option<OwnedStore>>,
-    store_foreign: std::sync::atomic::AtomicBool,
     capture: Arc<CurrentMetadataCapture>,
     self_ref: std::sync::Weak<FrontendSystemTableFacts>,
     show: Mutex<Option<show::ShowFacts>>,
@@ -210,36 +188,20 @@ impl FrontendSystemTableFacts {
         include_freshness: bool,
         include_definition: bool,
         states: bool,
+        keys: &SystemTableKeyConstraint,
     ) -> Result<Inventory, SystemTableError> {
-        let requests = self.store_requests()?;
-        let readiness = Arc::clone(&self.owners.mv_readiness);
-        let management = self.owners.materialized_view_management();
-        self.install(Box::pin(async move {
-            Response::Open(
-                readiness
-                    .in_requests(requests)
-                    .local_projection_inventory()
-                    .await
-                    .map(|inventory| {
-                        let inventory = ListableMaterializedViews::new(
-                            inventory,
-                            include_freshness,
-                            include_definition,
-                        )
-                        .with_retired(readiness.retired_mv_statuses());
-                        Box::new(if states {
-                            inventory.with_state_facts(management)
-                        } else {
-                            inventory
-                        }) as Inventory
-                    })
-                    .map_err(repository_error),
-            )
-        }))?;
-        let Response::Open(result) = self.receive().await else {
-            panic!("original MV inventory open response");
-        };
-        let inventory = result?;
+        let source = self.self_ref.clone();
+        let catalog_names = self.catalog_names()?;
+        let inventory = Box::new(LakeMaterializedViews {
+            source,
+            keys: keys.clone(),
+            catalogs: catalog_names,
+            catalog_index: 0,
+            scopes: None,
+            include_freshness,
+            include_definition,
+            states,
+        }) as Inventory;
         // The exhausted previous cursor is retired outside the original mutex.
         let retired = self
             .io
@@ -273,8 +235,6 @@ impl FrontendSystemTableFacts {
             notify: Arc::new(tokio::sync::Notify::new()),
             _io: io,
             io: Mutex::new(IoState::default()),
-            store: Mutex::new(Some(OwnedStore::default())),
-            store_foreign: std::sync::atomic::AtomicBool::new(false),
             capture: crate::mv::domain::staged_create::new_current_metadata_capture(),
             self_ref: this.clone(),
             show: Mutex::new(None),
@@ -389,112 +349,7 @@ impl FrontendSystemTableFacts {
         state.exited = false;
         Ok(())
     }
-    fn store_requests(
-        &self,
-    ) -> Result<Arc<dyn novarocks_state_store_api::StateStoreExecutionRequests>, SystemTableError>
-    {
-        match &self.scope.state_store {
-            StatementStateStore::Governed(Some(requests)) => return Ok(Arc::clone(requests)),
-            StatementStateStore::Governed(None) => {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::Unsupported,
-                    "system materialized-view listing has no original StateStore execution",
-                )
-                .into());
-            }
-            StatementStateStore::Legacy => {}
-        }
-        let mut slot = self.store.lock().unwrap_or_else(|p| p.into_inner());
-        let body = slot
-            .as_mut()
-            .expect("original system StateStore is not loaned during admission");
-        if let Some(requests) = &body.requests {
-            return Ok(Arc::clone(requests));
-        }
-        let binding = self.owners.state_store.as_ref().ok_or_else(|| {
-            ConnectorError::new(
-                ConnectorErrorKind::Unsupported,
-                "system materialized-view listing requires original StateStore execution",
-            )
-        })?;
-        let owner = binding
-            .for_root(self.scope.capacity.root_scope().clone())
-            .map_err(|error| ConnectorError::from_domain(ConnectorErrorKind::Internal, error))?;
-        let requests: Arc<dyn novarocks_state_store_api::StateStoreExecutionRequests> = Arc::new(
-            owner
-                .execution_requests(
-                    binding.transaction_deadline,
-                    Some(self.scope.connector_context.deadline()),
-                )
-                .map_err(|error| {
-                    ConnectorError::from_domain(ConnectorErrorKind::Internal, error)
-                })?,
-        );
-        body.owner = Some(owner);
-        body.requests = Some(Arc::clone(&requests));
-        Ok(requests)
-    }
-    fn poll_store_progress(&self, cx: &mut Context<'_>) {
-        let progress = self
-            .store
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .and_then(|body| body.owner.as_ref())
-            .map(|owner| owner.progress_handle());
-        if let Some(progress) = progress
-            && let Err(error) = progress.poll_progress(cx)
-        {
-            self.io
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .health
-                .get_or_insert_with(|| {
-                    StatementNativeHealthFailure::actual_exit_unproven(
-                        "system StateStore original exit is unproven",
-                        Arc::new(error),
-                    )
-                });
-        }
-    }
-    fn poll_store_closed(&self, cx: &mut Context<'_>) -> Poll<()> {
-        use std::sync::atomic::Ordering;
-        if self.store_foreign.swap(true, Ordering::AcqRel) {
-            return Poll::Pending;
-        }
-        let body = self.store.lock().unwrap_or_else(|p| p.into_inner()).take();
-        let mut loan = StoreLoan {
-            receiver: self,
-            body,
-        };
-        let result = match loan
-            .body
-            .as_mut()
-            .expect("original StateStore body")
-            .owner
-            .as_mut()
-        {
-            Some(owner) => owner.poll_closed(cx),
-            None => Poll::Ready(Ok(())),
-        };
-        if let Poll::Ready(Err(error)) = &result {
-            self.io
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .health
-                .get_or_insert_with(|| {
-                    StatementNativeHealthFailure::actual_exit_unproven(
-                        "system StateStore original close failed",
-                        Arc::new(error.clone()),
-                    )
-                });
-        }
-        drop(loan);
-        self.store_foreign.store(false, Ordering::Release);
-        result.map(|_| ())
-    }
     fn poll_progress(&self, cx: &mut Context<'_>) -> Poll<()> {
-        self.poll_store_progress(cx);
         let future = {
             let mut state = self.io.lock().unwrap_or_else(|p| p.into_inner());
             if state.in_foreign {
@@ -561,13 +416,7 @@ impl FrontendSystemTableFacts {
             )
         };
         retained
-            .or_else(|| {
-                (foreign
-                    || self
-                        .store_foreign
-                        .load(std::sync::atomic::Ordering::Acquire))
-                .then(|| self.unproven.clone())
-            })
+            .or_else(|| foreign.then(|| self.unproven.clone()))
             .or_else(|| self.capture.local_health_failure())
             .or_else(|| {
                 ports.iter().find_map(|p| p.local_failure()).map(|cause| {
@@ -590,7 +439,6 @@ impl FrontendSystemTableFacts {
                 () = &mut notified => {}
             }
         }
-        std::future::poll_fn(|cx| self.poll_store_closed(cx)).await;
         let ports = self
             .io
             .lock()
@@ -664,6 +512,269 @@ impl MaterializedViewInventory for InventoryBorrow {
         self.source.next_inventory().await
     }
 }
+/// The cursor holds only the named catalog, namespace and one table-name
+/// window. Individual table observations use the original statement ports.
+struct LakeMaterializedViews {
+    source: std::sync::Weak<FrontendSystemTableFacts>,
+    keys: SystemTableKeyConstraint,
+    catalogs: MetadataNames,
+    catalog_index: usize,
+    scopes: Option<LakeCatalogScope>,
+    include_freshness: bool,
+    include_definition: bool,
+    states: bool,
+}
+
+struct LakeCatalogScope {
+    pin: Arc<PinnedCatalogListing>,
+    schemas: MetadataNames,
+    schema_index: usize,
+    tables: Option<(MetadataNames, usize)>,
+}
+
+fn system_mv_document_error(
+    error: novarocks_mv_application::persistence::documents::MvDocumentError,
+) -> SystemTableError {
+    use novarocks_mv_application::persistence::documents::MvDocumentError;
+    use novarocks_spi::connector::KeyedDocumentReadError;
+
+    match error {
+        MvDocumentError::Connector(error)
+        | MvDocumentError::KeyedStorage(KeyedDocumentReadError::Invalid(error)) => error.into(),
+        error => ConnectorError::new(ConnectorErrorKind::CorruptData, error.to_string()).into(),
+    }
+}
+
+fn lake_inventory_closed() -> SystemTableError {
+    SystemTableError::Internal("original system MV inventory is closed".into())
+}
+
+#[async_trait]
+impl MaterializedViewInventory for LakeMaterializedViews {
+    async fn next(&mut self) -> Result<Option<MaterializedViewFacts>, SystemTableError> {
+        let source = self.source.upgrade().ok_or_else(lake_inventory_closed)?;
+        let context = &source.scope.connector_context;
+        let window = source
+            .scope
+            .capacity
+            .try_window_alias()
+            .map_err(work_error)?;
+        loop {
+            context.original_operation_control().check_active()?;
+            let Some(scope) = self.scopes.as_mut() else {
+                let Some(catalog) = self.catalogs.get(self.catalog_index) else {
+                    return Ok(None);
+                };
+                self.catalog_index += 1;
+                if !self.keys.allows(0, catalog)
+                    || matches!(
+                        catalog.as_str(),
+                        novarocks_types::naming::DEFAULT_CATALOG
+                            | novarocks_types::naming::SYSTEM_CATALOG
+                    )
+                {
+                    continue;
+                }
+                let pin = source.pin(catalog)?;
+                if pin.pin().binding().descriptor().provider_id.as_str() != "iceberg" {
+                    continue;
+                }
+                let schemas =
+                    if let Some(SystemTableKeyValues::Values(values)) = self.keys.values_for(1) {
+                        MetadataNames::copy(&window, context, || values.iter().map(|s| s.as_str()))?
+                    } else {
+                        pin.schema_names(&window).await?
+                    };
+                self.scopes = Some(LakeCatalogScope {
+                    pin,
+                    schemas,
+                    schema_index: 0,
+                    tables: None,
+                });
+                continue;
+            };
+            let Some(schema) = scope.schemas.get(scope.schema_index) else {
+                self.scopes = None;
+                continue;
+            };
+            if scope.tables.is_none() {
+                let tables =
+                    if let Some(SystemTableKeyValues::Values(values)) = self.keys.values_for(2) {
+                        MetadataNames::copy(&window, context, || values.iter().map(|s| s.as_str()))?
+                    } else {
+                        scope.pin.table_names(schema, &window).await?
+                    };
+                scope.tables = Some((tables, 0));
+            }
+            let (tables, table_index) = scope.tables.as_mut().expect("active namespace");
+            let Some(name) = tables.get(*table_index) else {
+                scope.tables = None;
+                scope.schema_index += 1;
+                continue;
+            };
+            *table_index += 1;
+            let binding = match source.capture_named_table(&scope.pin, schema, name).await {
+                Err(SystemTableError::Provider(error))
+                    if error.kind() == ConnectorErrorKind::PermissionDenied
+                        && self.keys.values_for(2).is_none() =>
+                {
+                    continue;
+                }
+                binding => binding?,
+            };
+            let Some(binding) = binding else {
+                continue;
+            };
+            let Some(view) = source.project_mv_view(&scope.pin, &binding)? else {
+                continue;
+            };
+            return source
+                .materialized_view_facts(
+                    &scope.pin,
+                    view,
+                    self.include_freshness,
+                    self.include_definition,
+                    self.states,
+                )
+                .map(Some);
+        }
+    }
+}
+
+impl FrontendSystemTableFacts {
+    async fn capture_named_table(
+        &self,
+        pin: &PinnedCatalogListing,
+        schema: &str,
+        table: &str,
+    ) -> Result<Option<ConnectorTableObjectBinding>, SystemTableError> {
+        use crate::mv::domain::staged_create::CaptureFailure;
+
+        let result = self
+            .capture
+            .capture(
+                pin.pin(),
+                &self.factory()?,
+                ConnectorTableObjectCaptureRequest {
+                    table: ConnectorTableIdentity {
+                        instance_id: pin.pin().binding().descriptor().instance_id.clone(),
+                        namespace: schema.into(),
+                        table: table.into(),
+                    },
+                    resolution: ConnectorTableResolution::StrictBaseTable,
+                    selector: ConnectorTableObjectSelector::Current,
+                    context: self.scope.connector_context.clone(),
+                },
+            )
+            .await;
+        match result {
+            Ok(binding) => Ok(Some(binding)),
+            Err(CaptureFailure::Provider(error))
+                if error.kind() == ConnectorErrorKind::NotFound =>
+            {
+                Ok(None)
+            }
+            Err(CaptureFailure::Provider(error)) => Err(error.into()),
+            Err(CaptureFailure::Admission(error)) => Err(work_error(error)),
+        }
+    }
+
+    fn project_mv_view(
+        &self,
+        pin: &PinnedCatalogListing,
+        binding: &ConnectorTableObjectBinding,
+    ) -> Result<Option<novarocks_spi::connector::KeyedDocumentView>, SystemTableError> {
+        crate::mv::domain::lake_rebuild::named_document_view(
+            pin.pin(),
+            &binding.metadata,
+            self.scope.connector_context.clone(),
+        )
+        .map_err(system_mv_document_error)
+    }
+
+    fn materialized_view_facts(
+        &self,
+        pin: &PinnedCatalogListing,
+        view: novarocks_spi::connector::KeyedDocumentView,
+        freshness: bool,
+        definition: bool,
+        states: bool,
+    ) -> Result<MaterializedViewFacts, SystemTableError> {
+        use novarocks_mv_application::{
+            management::MvManagementPhase,
+            persistence::{
+                documents::MvDocumentError,
+                keyed_documents::{MvKeyedDocumentProjection, resolve_current_keyed_documents},
+            },
+            readiness::MvListedManageability,
+        };
+        use novarocks_spi::connector::KeyedDocumentReadError;
+
+        let catalog = pin.pin().binding().catalog_handle()?.clone();
+        let mut row = MaterializedViewFacts {
+            catalog: view.table.instance_id.as_str().to_owned(),
+            schema: view.table.namespace.to_string(),
+            name: view.table.table.to_string(),
+            target_uuid: std::str::from_utf8(view.object_id.as_bytes())
+                .map_err(|_| SystemTableError::Internal("invalid MV object UUID".into()))?
+                .to_owned(),
+            definition: String::new(),
+            unavailable: false,
+            occurrences: Vec::new(),
+            publication: None,
+            state: None,
+            retired: false,
+        };
+        let current = match resolve_current_keyed_documents(view, catalog) {
+            Ok(current) => current,
+            Err(MvDocumentError::KeyedStorage(KeyedDocumentReadError::LegacyFormat { .. })) => {
+                row.unavailable = true;
+                row.retired = true;
+                return Ok(row);
+            }
+            Err(error) => {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::CorruptData,
+                    error.to_string(),
+                )
+                .into());
+            }
+        };
+        if definition {
+            row.definition = current.definition.query.effective_sql.clone();
+        }
+        if freshness {
+            row.occurrences = current.versions.binding_document.occurrences.clone();
+            row.publication = current.servable_publication().map(|p| p.inputs.clone());
+        }
+        if states {
+            let manageability = if current.interpretation.is_aggregate() {
+                MvListedManageability::ReadOnly("Aggregate maintenance is unavailable".into())
+            } else {
+                MvListedManageability::Manageable
+            };
+            let unsettled_effects = self
+                .owners
+                .materialized_view_management()
+                .observed_unsettled_effect_count(&current.management_target)
+                .map(i64::try_from)
+                .transpose()
+                .map_err(|_| {
+                    SystemTableError::Internal("MV unsettled effect count exceeds BIGINT".into())
+                })?;
+            let projection = MvKeyedDocumentProjection::try_from_current(current)
+                .map_err(SystemTableError::Internal)?;
+            row.state = Some(MaterializedViewStateFacts {
+                projection,
+                manageability,
+                phase: MvManagementPhase::NotObserved,
+                unsettled_effects,
+            });
+        }
+        Ok(row)
+    }
+}
+
 struct CurrentSources {
     pins: BTreeMap<String, Arc<PinnedCatalogListing>>,
     factory: CurrentProjectionMetadataCpu,
@@ -951,61 +1062,62 @@ impl StatementSystemTableSource for FrontendSystemTableFacts {
         &self,
         include_freshness: bool,
         include_definition: bool,
+        keys: &SystemTableKeyConstraint,
         _: &ConnectorRequestContext,
     ) -> Result<Inventory, SystemTableError> {
-        self.open_materialized_views(include_freshness, include_definition, false)
+        self.open_materialized_views(include_freshness, include_definition, false, keys)
             .await
     }
     async fn materialized_view_states(
         &self,
+        keys: &SystemTableKeyConstraint,
         _: &ConnectorRequestContext,
     ) -> Result<Inventory, SystemTableError> {
-        self.open_materialized_views(false, false, true).await
+        self.open_materialized_views(false, false, true, keys).await
     }
     async fn upstream_materialized_views(
         &self,
-        projection: &novarocks_mv_application::state_store_repository::keyed::LoadedKeyedMvProjection,
+        occurrences: &[BindingOccurrence],
         _: &ConnectorRequestContext,
     ) -> Result<Vec<String>, SystemTableError> {
-        let requests = self.store_requests()?;
-        let readiness = Arc::clone(&self.owners.mv_readiness);
-        let projection = projection.clone();
+        let source = self.self_ref.clone();
+        let occurrences = occurrences.to_vec();
         self.install(Box::pin(async move {
-            Response::Names(
-                async {
-                    let dependencies = readiness
-                        .in_requests(requests)
-                        .list_ready_dependencies_by_downstream(&projection)
-                        .await
-                        .map_err(repository_error)?;
-                    let mut names = Vec::new();
-                    let mut seen = std::collections::BTreeSet::new();
-                    for dependency in &dependencies {
-                        use novarocks_mv_application::dependency::MvDependencyObjectType;
-                        if dependency.upstream.object_type
-                            != MvDependencyObjectType::MaterializedView
-                        {
-                            continue;
-                        }
-                        let upstream = &dependency.upstream;
-                        let catalog = upstream.catalog.as_deref().ok_or_else(|| {
-                            SystemTableError::Provider(ConnectorError::new(
-                                ConnectorErrorKind::CorruptData,
-                                "materialized-view dependency has no catalog identity",
-                            ))
-                        })?;
-                        let name = format!(
-                            "{catalog}.{}.{}",
-                            upstream.database_or_namespace, upstream.name
-                        );
-                        if seen.insert((catalog, &upstream.database_or_namespace, &upstream.name)) {
-                            names.push(name);
-                        }
+            let result = async {
+                use novarocks_mv_application::persistence::exact_revision::restore_persisted_object;
+                let source = source.upgrade().ok_or_else(lake_inventory_closed)?;
+                let mut names = Vec::new();
+                let mut seen = std::collections::BTreeSet::new();
+                for occurrence in &occurrences {
+                    let target = (
+                        &occurrence.catalog_at_binding,
+                        &occurrence.namespace_at_binding,
+                        &occurrence.relation_at_binding,
+                    );
+                    if !seen.insert(target) {
+                        continue;
                     }
-                    Ok(names)
+                    let pin = source.pin(target.0)?;
+                    if pin.pin().binding().descriptor().provider_id.as_str() != "iceberg" {
+                        continue;
+                    }
+                    let Some(binding) =
+                        source.capture_named_table(&pin, target.1, target.2).await?
+                    else {
+                        continue;
+                    };
+                    let expected = restore_persisted_object(&occurrence.object_id)
+                        .map_err(|error| SystemTableError::Internal(error.to_string()))?;
+                    if expected == binding.object_id
+                        && source.project_mv_view(&pin, &binding)?.is_some()
+                    {
+                        names.push(format!("{}.{}.{}", target.0, target.1, target.2));
+                    }
                 }
-                .await,
-            )
+                Ok(names)
+            }
+            .await;
+            Response::Names(result)
         }))?;
         let Response::Names(result) = self.receive().await else {
             panic!("original MV dependency response");

@@ -60,15 +60,14 @@ pub trait StatisticsFactPort: Send + Sync {
 
 /// Discovers materialized views a query might be rewritten onto.
 ///
-/// This one is an optimization, so an owner that cannot answer says the view is
-/// unavailable rather than failing the query. That is a fact about the view,
-/// not an error.
+/// Candidate unavailability is an observed fact. The statement's original
+/// interruption or resource refusal still propagates through completion.
 #[async_trait]
 pub trait MaterializedViewFactPort: Send + Sync {
     async fn resolve_materialized_views(
         &self,
         needs: &[MaterializedViewNeed],
-    ) -> Result<Vec<MaterializedViewFact>, String>;
+    ) -> Result<Vec<MaterializedViewFact>, SqlCompileError>;
 }
 
 /// Negotiates and freezes each scan's read with its provider.
@@ -198,8 +197,10 @@ impl<A: Send + Sync> SqlCompletionFactSource for QueryCompletionFactSource<A> {
                 .materialized_views
                 .resolve_materialized_views(needs)
                 .await
-                .and_then(|facts| expect_one_answer_each("materialized view", needs.len(), facts))
-                .map_err(Into::into)
+                .and_then(|facts| {
+                    expect_one_answer_each("materialized view", needs.len(), facts)
+                        .map_err(Into::into)
+                })
                 .map(|facts| SqlFactBatch::MaterializedViews(facts.into_boxed_slice())),
             SqlNeedBatch::ProviderInputs {
                 reads,
@@ -317,7 +318,7 @@ mod tests {
         async fn resolve_materialized_views(
             &self,
             _: &[MaterializedViewNeed],
-        ) -> Result<Vec<MaterializedViewFact>, String> {
+        ) -> Result<Vec<MaterializedViewFact>, SqlCompileError> {
             Ok(Vec::new())
         }
     }

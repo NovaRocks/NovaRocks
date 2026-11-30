@@ -21,11 +21,11 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_io_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_rest_io_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_io_db_${uuid0}.t_io_${uuid0} (
+CREATE TABLE ice_rest.iceberg_rest_io_db_${uuid0}.t_io_${uuid0} (
   id BIGINT,
   region VARCHAR,
   amount DOUBLE
@@ -33,34 +33,34 @@ CREATE TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_io_db_${uuid0}.t_io_${uuid
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO iceberg_rest_${suite_uuid0}.iceberg_rest_io_db_${uuid0}.t_io_${uuid0}
+INSERT INTO ice_rest.iceberg_rest_io_db_${uuid0}.t_io_${uuid0}
 VALUES ROW(1, 'us', 10.5), ROW(2, 'us', 20.0), ROW(3, 'eu', 30.25);
 
 -- query 4
 -- After 3 rows inserted: count = 3.
-SELECT COUNT(*) AS n FROM iceberg_rest_${suite_uuid0}.iceberg_rest_io_db_${uuid0}.t_io_${uuid0};
+SELECT COUNT(*) AS n FROM ice_rest.iceberg_rest_io_db_${uuid0}.t_io_${uuid0};
 
 -- query 5
 -- Rows ordered by id.
 SELECT id, region, amount
-  FROM iceberg_rest_${suite_uuid0}.iceberg_rest_io_db_${uuid0}.t_io_${uuid0}
+  FROM ice_rest.iceberg_rest_io_db_${uuid0}.t_io_${uuid0}
   ORDER BY id;
 
 -- query 6
 -- @skip_result_check=true
-INSERT INTO iceberg_rest_${suite_uuid0}.iceberg_rest_io_db_${uuid0}.t_io_${uuid0}
+INSERT INTO ice_rest.iceberg_rest_io_db_${uuid0}.t_io_${uuid0}
 SELECT id + 100 AS id, region, amount * 2 AS amount
-  FROM iceberg_rest_${suite_uuid0}.iceberg_rest_io_db_${uuid0}.t_io_${uuid0}
+  FROM ice_rest.iceberg_rest_io_db_${uuid0}.t_io_${uuid0}
   WHERE id <= 2;
 
 -- query 7
 -- After INSERT...SELECT (2 more rows): count = 5.
-SELECT COUNT(*) AS n FROM iceberg_rest_${suite_uuid0}.iceberg_rest_io_db_${uuid0}.t_io_${uuid0};
+SELECT COUNT(*) AS n FROM ice_rest.iceberg_rest_io_db_${uuid0}.t_io_${uuid0};
 
 -- query 8
 -- @skip_result_check=true
-DROP TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_io_db_${uuid0}.t_io_${uuid0};
+DROP TABLE ice_rest.iceberg_rest_io_db_${uuid0}.t_io_${uuid0};
 
 -- query 9
 -- @skip_result_check=true
-DROP SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_io_db_${uuid0};
+DROP SCHEMA ice_rest.iceberg_rest_io_db_${uuid0};

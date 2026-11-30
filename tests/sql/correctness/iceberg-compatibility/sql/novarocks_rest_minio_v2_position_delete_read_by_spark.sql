@@ -20,17 +20,17 @@
 -- Validate Spark can read a NovaRocks-written v2 position-delete file.
 
 -- query 1
-CREATE SCHEMA IF NOT EXISTS iceberg_compat_${suite_uuid0}.${case_db};
+CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
 
 -- query 2
-CREATE TABLE iceberg_compat_${suite_uuid0}.${case_db}.nr_v2_pos_delete_${uuid0} (
+CREATE TABLE ice_rest_add_files.${case_db}.nr_v2_pos_delete_${uuid0} (
   id BIGINT,
   region VARCHAR,
   score INT
 ) WITH (partitioning = ARRAY['region'], format_version = 2);
 
 -- query 3
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.nr_v2_pos_delete_${uuid0}
+INSERT INTO ice_rest_add_files.${case_db}.nr_v2_pos_delete_${uuid0}
 VALUES
   ROW(1, 'east', 10),
   ROW(2, 'east', 20),
@@ -38,12 +38,12 @@ VALUES
   ROW(4, 'west', 40);
 
 -- query 4
-DELETE FROM iceberg_compat_${suite_uuid0}.${case_db}.nr_v2_pos_delete_${uuid0}
+DELETE FROM ice_rest_add_files.${case_db}.nr_v2_pos_delete_${uuid0}
 WHERE id IN (2, 4);
 
 -- query 5
 SELECT id, region, score
-FROM iceberg_compat_${suite_uuid0}.${case_db}.nr_v2_pos_delete_${uuid0}
+FROM ice_rest_add_files.${case_db}.nr_v2_pos_delete_${uuid0}
 ORDER BY id;
 
 -- query 6
@@ -71,4 +71,4 @@ printf '%s\n' "$spark_out" | grep -F "SPARK_POSITION_DELETE_OK" >/dev/null
 printf 'SPARK_POSITION_DELETE_OK\n'
 
 -- query 7
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.nr_v2_pos_delete_${uuid0} ;
+DROP TABLE ice_rest_add_files.${case_db}.nr_v2_pos_delete_${uuid0} ;

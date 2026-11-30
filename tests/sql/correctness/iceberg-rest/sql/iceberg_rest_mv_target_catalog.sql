@@ -26,15 +26,15 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.analytics_${uuid0};
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.sales_${uuid0};
-CREATE TABLE iceberg_rest_${suite_uuid0}.sales_${uuid0}.orders_${uuid0} (
+CREATE SCHEMA ice_rest.analytics_${uuid0};
+CREATE SCHEMA ice_rest.sales_${uuid0};
+CREATE TABLE ice_rest.sales_${uuid0}.orders_${uuid0} (
   id INT,
   name VARCHAR
 ) WITH (format_version = 3);
-INSERT INTO iceberg_rest_${suite_uuid0}.sales_${uuid0}.orders_${uuid0}
+INSERT INTO ice_rest.sales_${uuid0}.orders_${uuid0}
 VALUES ROW(1, 'a'), ROW(2, 'b');
-USE iceberg_rest_${suite_uuid0}.sales_${uuid0};
+USE ice_rest.sales_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
@@ -53,10 +53,10 @@ SELECT id, name FROM analytics_${uuid0}.mv_orders_${uuid0} ORDER BY id;
 
 -- query 6
 -- @result_contains=mv_orders_
-SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'iceberg_rest_${suite_uuid0}';
+SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest';
 
 -- query 7
--- @expect_error=Iceberg MV target table iceberg_rest_${suite_uuid0}.analytics_${uuid0}.mv_conflict_${uuid0} already exists
+-- @expect_error=Iceberg MV target table ice_rest.analytics_${uuid0}.mv_conflict_${uuid0} already exists
 CREATE TABLE analytics_${uuid0}.mv_conflict_${uuid0} (id INT);
 CREATE MATERIALIZED VIEW analytics_${uuid0}.mv_conflict_${uuid0} AS SELECT id FROM orders_${uuid0};
 
@@ -68,11 +68,11 @@ DROP TABLE analytics_${uuid0}.mv_conflict_${uuid0};
 -- @expect_error=requires current Iceberg catalog context
 USE default_catalog.default;
 CREATE MATERIALIZED VIEW mv_bad_${uuid0} AS SELECT id
-FROM iceberg_rest_${suite_uuid0}.sales_${uuid0}.orders_${uuid0};
+FROM ice_rest.sales_${uuid0}.orders_${uuid0};
 
 -- query 10
 -- @skip_result_check=true
-USE iceberg_rest_${suite_uuid0}.sales_${uuid0};
+USE ice_rest.sales_${uuid0};
 DROP MATERIALIZED VIEW analytics_${uuid0}.mv_orders_${uuid0};
 
 -- query 11
@@ -82,10 +82,10 @@ SELECT COUNT(*) FROM analytics_${uuid0}.mv_orders_${uuid0};
 -- query 12
 -- @cleanup=true
 -- @skip_result_check=true
-USE iceberg_rest_${suite_uuid0}.analytics_${uuid0};
+USE ice_rest.analytics_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS analytics_${uuid0}.mv_orders_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS analytics_${uuid0}.mv_conflict_${uuid0};
-DROP TABLE IF EXISTS iceberg_rest_${suite_uuid0}.analytics_${uuid0}.mv_conflict_${uuid0};
-DROP TABLE IF EXISTS iceberg_rest_${suite_uuid0}.sales_${uuid0}.orders_${uuid0};
-DROP SCHEMA IF EXISTS iceberg_rest_${suite_uuid0}.analytics_${uuid0};
-DROP SCHEMA IF EXISTS iceberg_rest_${suite_uuid0}.sales_${uuid0};
+DROP TABLE IF EXISTS ice_rest.analytics_${uuid0}.mv_conflict_${uuid0};
+DROP TABLE IF EXISTS ice_rest.sales_${uuid0}.orders_${uuid0};
+DROP SCHEMA IF EXISTS ice_rest.analytics_${uuid0};
+DROP SCHEMA IF EXISTS ice_rest.sales_${uuid0};

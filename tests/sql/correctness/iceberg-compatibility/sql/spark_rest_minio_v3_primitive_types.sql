@@ -63,7 +63,7 @@ SELECT COUNT(*) AS rows_total,
        MIN(c_date) AS min_date,
        MAX(c_ts) AS max_ts,
        COUNT(c_string) AS string_nonnull
-FROM iceberg_compat_${suite_uuid0}.${case_db}.spark_v3_types_${uuid0};
+FROM ice_rest_add_files.${case_db}.spark_v3_types_${uuid0};
 
 -- query 3
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.spark_v3_types_${uuid0} ;
+DROP TABLE ice_rest_add_files.${case_db}.spark_v3_types_${uuid0} ;

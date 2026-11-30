@@ -22,39 +22,39 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_ns_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_rest_ns_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
 -- IF NOT EXISTS on an existing namespace must be a no-op.
-CREATE SCHEMA IF NOT EXISTS iceberg_rest_${suite_uuid0}.iceberg_rest_ns_db_${uuid0};
+CREATE SCHEMA IF NOT EXISTS ice_rest.iceberg_rest_ns_db_${uuid0};
 
 -- query 3
 -- @expect_error=exists
 -- Bare CREATE DATABASE on an existing namespace must fail.
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_ns_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_rest_ns_db_${uuid0};
 
 -- query 4
 -- @skip_result_check=true
-CREATE TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_ns_db_${uuid0}.t_ns_${uuid0} (id INT);
+CREATE TABLE ice_rest.iceberg_rest_ns_db_${uuid0}.t_ns_${uuid0} (id INT);
 
 -- query 5
 -- @skip_result_check=true
-INSERT INTO iceberg_rest_${suite_uuid0}.iceberg_rest_ns_db_${uuid0}.t_ns_${uuid0} VALUES ROW(1), ROW(2);
+INSERT INTO ice_rest.iceberg_rest_ns_db_${uuid0}.t_ns_${uuid0} VALUES ROW(1), ROW(2);
 
 -- query 6
 -- The namespace works for table operations: read back the inserted rows.
-SELECT id FROM iceberg_rest_${suite_uuid0}.iceberg_rest_ns_db_${uuid0}.t_ns_${uuid0} ORDER BY id;
+SELECT id FROM ice_rest.iceberg_rest_ns_db_${uuid0}.t_ns_${uuid0} ORDER BY id;
 
 -- query 7
 -- @skip_result_check=true
-DROP TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_ns_db_${uuid0}.t_ns_${uuid0};
+DROP TABLE ice_rest.iceberg_rest_ns_db_${uuid0}.t_ns_${uuid0};
 
 -- query 8
 -- @skip_result_check=true
-DROP SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_ns_db_${uuid0};
+DROP SCHEMA ice_rest.iceberg_rest_ns_db_${uuid0};
 
 -- query 9
 -- @skip_result_check=true
 -- IF EXISTS on already-dropped namespace must be a no-op.
-DROP SCHEMA IF EXISTS iceberg_rest_${suite_uuid0}.iceberg_rest_ns_db_${uuid0};
+DROP SCHEMA IF EXISTS ice_rest.iceberg_rest_ns_db_${uuid0};

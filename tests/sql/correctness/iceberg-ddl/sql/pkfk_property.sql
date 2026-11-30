@@ -19,8 +19,8 @@
 -- query 1
 -- @result_contains=TABLE: iceberg_pkfk_db_${uuid0}.txn
 -- @result_not_contains=TABLE: iceberg_pkfk_db_${uuid0}.payment
-CREATE SCHEMA iceberg_ddl_cat_${suite_uuid0}.iceberg_pkfk_db_${uuid0};
-USE iceberg_ddl_cat_${suite_uuid0}.iceberg_pkfk_db_${uuid0};
+CREATE SCHEMA ice_hadoop.iceberg_pkfk_db_${uuid0};
+USE ice_hadoop.iceberg_pkfk_db_${uuid0};
 CREATE TABLE payment (
   id INT,
   created_at DATE,
@@ -59,7 +59,7 @@ LEFT JOIN payment
 -- query 2
 -- @result_contains=TABLE: iceberg_pkfk_db_${uuid0}.payment
 -- @result_contains=TABLE: iceberg_pkfk_db_${uuid0}.txn
-USE iceberg_ddl_cat_${suite_uuid0}.iceberg_pkfk_db_${uuid0};
+USE ice_hadoop.iceberg_pkfk_db_${uuid0};
 EXPLAIN
 SELECT txn.id, txn.created_at, txn.payment_id
 FROM txn
@@ -70,7 +70,7 @@ INNER JOIN payment
 -- @result_contains=TABLE: iceberg_pkfk_db_${uuid0}.txn
 -- @result_contains=payment_id IS NOT NULL
 -- @result_not_contains=TABLE: iceberg_pkfk_db_${uuid0}.payment
-USE iceberg_ddl_cat_${suite_uuid0}.iceberg_pkfk_db_${uuid0};
+USE ice_hadoop.iceberg_pkfk_db_${uuid0};
 SET SESSION enable_ukfk_opt = true;
 SET SESSION enable_query_rewrite_table_prune = false;
 SET SESSION enable_cbo_table_prune = false;
@@ -83,7 +83,7 @@ INNER JOIN payment
 
 -- query 4
 -- @result_contains=AGGREGATE
-USE iceberg_ddl_cat_${suite_uuid0}.iceberg_pkfk_db_${uuid0};
+USE ice_hadoop.iceberg_pkfk_db_${uuid0};
 SET SESSION enable_eliminate_agg = false;
 EXPLAIN
 SELECT COUNT(1) AS cnt, payment.id
@@ -92,12 +92,12 @@ GROUP BY payment.id;
 
 -- query 5
 -- @result_not_contains=AGGREGATE
-USE iceberg_ddl_cat_${suite_uuid0}.iceberg_pkfk_db_${uuid0};
+USE ice_hadoop.iceberg_pkfk_db_${uuid0};
 SET SESSION enable_eliminate_agg = true;
 EXPLAIN
 SELECT COUNT(1) AS cnt, payment.id
 FROM payment
 GROUP BY payment.id;
-DROP TABLE iceberg_ddl_cat_${suite_uuid0}.iceberg_pkfk_db_${uuid0}.txn ;
-DROP TABLE iceberg_ddl_cat_${suite_uuid0}.iceberg_pkfk_db_${uuid0}.payment ;
-DROP SCHEMA iceberg_ddl_cat_${suite_uuid0}.iceberg_pkfk_db_${uuid0};
+DROP TABLE ice_hadoop.iceberg_pkfk_db_${uuid0}.txn ;
+DROP TABLE ice_hadoop.iceberg_pkfk_db_${uuid0}.payment ;
+DROP SCHEMA ice_hadoop.iceberg_pkfk_db_${uuid0};

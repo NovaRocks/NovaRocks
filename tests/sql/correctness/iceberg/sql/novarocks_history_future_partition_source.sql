@@ -33,9 +33,8 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG futuresource_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA futuresource_${uuid0}.${case_db};
-USE futuresource_${uuid0}.${case_db};
+CREATE SCHEMA ice_rest.${case_db};
+USE ice_rest.${case_db};
 SET SESSION enable_materialized_view_rewrite = false;
 
 -- query 2
@@ -138,6 +137,5 @@ printf 'FUTURE_PARTITION_SOURCE_CURRENT\n'
 -- query 14
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE IF EXISTS futuresource_${uuid0}.${case_db}.future_partition_source ;
-DROP SCHEMA futuresource_${uuid0}.${case_db};
-DROP CATALOG futuresource_${uuid0};
+DROP TABLE IF EXISTS ice_rest.${case_db}.future_partition_source ;
+DROP SCHEMA ice_rest.${case_db};

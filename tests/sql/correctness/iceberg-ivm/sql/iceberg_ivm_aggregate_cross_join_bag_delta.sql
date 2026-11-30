@@ -24,25 +24,24 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG ice_ivm_xjoin_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA ice_ivm_xjoin_${uuid0}.ns_${uuid0};
-CREATE TABLE ice_ivm_xjoin_${uuid0}.ns_${uuid0}.regions (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.regions (
   id BIGINT NOT NULL,
   region VARCHAR
 ) WITH (format_version = 3);
-CREATE TABLE ice_ivm_xjoin_${uuid0}.ns_${uuid0}.amounts (
+CREATE TABLE ice_rest.ns_${uuid0}.amounts (
   id BIGINT NOT NULL,
   amount BIGINT
 ) WITH (format_version = 3);
-USE ice_ivm_xjoin_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-INSERT INTO ice_ivm_xjoin_${uuid0}.ns_${uuid0}.regions VALUES ROW(1, 'east'), ROW(2, 'east'), ROW(3, 'west');
-INSERT INTO ice_ivm_xjoin_${uuid0}.ns_${uuid0}.amounts VALUES ROW(10, 10), ROW(20, NULL);
+INSERT INTO ice_rest.ns_${uuid0}.regions VALUES ROW(1, 'east'), ROW(2, 'east'), ROW(3, 'west');
+INSERT INTO ice_rest.ns_${uuid0}.amounts VALUES ROW(10, 10), ROW(20, NULL);
 CREATE MATERIALIZED VIEW xjoin_mv_${uuid0} AS SELECT r.region, COUNT(*) AS c, SUM(a.amount) AS s
-FROM ice_ivm_xjoin_${uuid0}.ns_${uuid0}.regions AS r
-CROSS JOIN ice_ivm_xjoin_${uuid0}.ns_${uuid0}.amounts AS a
+FROM ice_rest.ns_${uuid0}.regions AS r
+CROSS JOIN ice_rest.ns_${uuid0}.amounts AS a
 GROUP BY r.region;
 REFRESH MATERIALIZED VIEW xjoin_mv_${uuid0};
 
@@ -51,16 +50,16 @@ SELECT region, c, s FROM xjoin_mv_${uuid0} ORDER BY region;
 
 -- query 4
 SELECT r.region, COUNT(*) AS c, SUM(a.amount) AS s
-FROM ice_ivm_xjoin_${uuid0}.ns_${uuid0}.regions AS r
-CROSS JOIN ice_ivm_xjoin_${uuid0}.ns_${uuid0}.amounts AS a
+FROM ice_rest.ns_${uuid0}.regions AS r
+CROSS JOIN ice_rest.ns_${uuid0}.amounts AS a
 GROUP BY r.region ORDER BY region;
 
 -- query 5
 -- @skip_result_check=true
-DELETE FROM ice_ivm_xjoin_${uuid0}.ns_${uuid0}.regions WHERE id = 2;
-INSERT INTO ice_ivm_xjoin_${uuid0}.ns_${uuid0}.regions VALUES ROW(4, 'west');
-DELETE FROM ice_ivm_xjoin_${uuid0}.ns_${uuid0}.amounts WHERE id = 10;
-INSERT INTO ice_ivm_xjoin_${uuid0}.ns_${uuid0}.amounts VALUES ROW(30, 7);
+DELETE FROM ice_rest.ns_${uuid0}.regions WHERE id = 2;
+INSERT INTO ice_rest.ns_${uuid0}.regions VALUES ROW(4, 'west');
+DELETE FROM ice_rest.ns_${uuid0}.amounts WHERE id = 10;
+INSERT INTO ice_rest.ns_${uuid0}.amounts VALUES ROW(30, 7);
 
 -- query 6
 -- @skip_result_check=true
@@ -80,13 +79,13 @@ SELECT region, c, s FROM xjoin_mv_${uuid0} ORDER BY region;
 
 -- query 9
 SELECT r.region, COUNT(*) AS c, SUM(a.amount) AS s
-FROM ice_ivm_xjoin_${uuid0}.ns_${uuid0}.regions AS r
-CROSS JOIN ice_ivm_xjoin_${uuid0}.ns_${uuid0}.amounts AS a
+FROM ice_rest.ns_${uuid0}.regions AS r
+CROSS JOIN ice_rest.ns_${uuid0}.amounts AS a
 GROUP BY r.region ORDER BY region;
 
 -- query 10
 -- @skip_result_check=true
-DELETE FROM ice_ivm_xjoin_${uuid0}.ns_${uuid0}.amounts WHERE id IN (20, 30);
+DELETE FROM ice_rest.ns_${uuid0}.amounts WHERE id IN (20, 30);
 
 -- query 11
 -- @skip_result_check=true
@@ -106,7 +105,7 @@ SELECT COUNT(*) AS g FROM xjoin_mv_${uuid0};
 
 -- query 14
 -- @skip_result_check=true
-INSERT INTO ice_ivm_xjoin_${uuid0}.ns_${uuid0}.amounts VALUES ROW(40, 5);
+INSERT INTO ice_rest.ns_${uuid0}.amounts VALUES ROW(40, 5);
 
 -- query 15
 -- @skip_result_check=true
@@ -126,15 +125,14 @@ SELECT region, c, s FROM xjoin_mv_${uuid0} ORDER BY region;
 
 -- query 18
 SELECT r.region, COUNT(*) AS c, SUM(a.amount) AS s
-FROM ice_ivm_xjoin_${uuid0}.ns_${uuid0}.regions AS r
-CROSS JOIN ice_ivm_xjoin_${uuid0}.ns_${uuid0}.amounts AS a
+FROM ice_rest.ns_${uuid0}.regions AS r
+CROSS JOIN ice_rest.ns_${uuid0}.amounts AS a
 GROUP BY r.region ORDER BY region;
 
 -- query 19
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW xjoin_mv_${uuid0};
-DROP TABLE ice_ivm_xjoin_${uuid0}.ns_${uuid0}.regions ;
-DROP TABLE ice_ivm_xjoin_${uuid0}.ns_${uuid0}.amounts ;
-DROP SCHEMA ice_ivm_xjoin_${uuid0}.ns_${uuid0};
-DROP CATALOG ice_ivm_xjoin_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.regions ;
+DROP TABLE ice_rest.ns_${uuid0}.amounts ;
+DROP SCHEMA ice_rest.ns_${uuid0};

@@ -16,6 +16,7 @@
 # under the License.
 
 explicit_only = false
+fixture_catalogs = ["ice_hadoop"]
 
 [impact]
 paths = [
@@ -92,3 +93,10 @@ paths = [
 [reuse]
 scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[fixture_case_catalogs]
+rwm18_metadata_delete_transforms = ["ice_rest"]
+variant_get = ["ice_rest"]
+variant_insert = ["ice_rest"]
+variant_mutations = ["ice_rest"]
+writer_large_prepared_set = ["ice_rest_large_writer"]

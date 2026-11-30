@@ -26,16 +26,18 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+#[cfg(test)]
+use novarocks_spi::connector::ConnectorMaxCompactableDataFilesRequest;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorExpireSnapshotsExecute, ConnectorInstanceId,
-    ConnectorMaxCompactableDataFilesRequest, ConnectorMetadataMaintenanceExecuteRequest,
-    ConnectorMetadataMaintenanceExecution, ConnectorMetadataMaintenanceOperation,
-    ConnectorMetadataMaintenanceOutcome, ConnectorMetadataMaintenancePlan,
-    ConnectorMetadataMaintenanceReceipt, ConnectorMetadataMaintenanceResolver,
-    ConnectorMetadataMaintenanceSession, ConnectorMutationFailure, ConnectorMutationFailureKind,
-    ConnectorMutationOperationId, ConnectorRequestContext, ConnectorTableHandle,
-    ConnectorTableIdentity, ConnectorTableRequest, ConnectorTableResolution,
-    ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome,
+    ConnectorMetadataMaintenanceExecuteRequest, ConnectorMetadataMaintenanceExecution,
+    ConnectorMetadataMaintenanceOperation, ConnectorMetadataMaintenanceOutcome,
+    ConnectorMetadataMaintenancePlan, ConnectorMetadataMaintenanceReceipt,
+    ConnectorMetadataMaintenanceResolver, ConnectorMetadataMaintenanceSession,
+    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorMutationOperationId,
+    ConnectorRequestContext, ConnectorTableHandle, ConnectorTableIdentity, ConnectorTableRequest,
+    ConnectorTableResolution, ExternalMutationEffect, ExternalMutationFinalization,
+    ExternalMutationOutcome,
 };
 
 use novarocks_query_application::engine_error::EngineError;
@@ -496,6 +498,7 @@ pub async fn execute_planned_metadata_maintenance(
 /// The original background source already formed this exact metadata
 /// handle on its selected Provider metadata CPU. This constructor borrows
 /// that same generation; it does not load or create another schema.
+#[cfg(test)]
 pub(crate) fn begin_captured_max_compactable_data_files(
     resolver: &dyn ConnectorMetadataMaintenanceResolver,
     planning: &novarocks_spi::connector::ConnectorControlPlanningPin,

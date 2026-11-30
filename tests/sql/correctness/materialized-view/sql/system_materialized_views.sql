@@ -32,12 +32,12 @@ SELECT * FROM system.metadata.materialized_views WHERE false;
 -- @skip_result_check=true
 CREATE TABLE system_base (k1 INT NOT NULL, v2 BIGINT) WITH (format_version = 3);
 INSERT INTO system_base VALUES ROW(1, 10);
-CREATE MATERIALIZED VIEW system_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM system_base;
+CREATE MATERIALIZED VIEW system_mv AS SELECT k1, v2 FROM system_base;
 
 -- query 3
 SELECT name, freshness, last_fresh_time, comment, storage_table
 FROM system.metadata.materialized_views
-WHERE catalog_name = 'materialized_view_cat_${suite_uuid0}'
+WHERE catalog_name = 'ice_rest'
   AND schema_name = '${case_db}' AND name = 'system_mv';
 
 -- query 4
@@ -47,7 +47,7 @@ REFRESH MATERIALIZED VIEW system_mv;
 -- query 5
 SELECT name, freshness, last_fresh_time
 FROM system.metadata.materialized_views
-WHERE catalog_name = 'materialized_view_cat_${suite_uuid0}'
+WHERE catalog_name = 'ice_rest'
   AND schema_name = '${case_db}' AND name = 'system_mv';
 
 -- query 6
@@ -57,18 +57,18 @@ INSERT INTO system_base VALUES ROW(2, 20);
 -- query 7
 SELECT name, freshness, last_fresh_time
 FROM system.metadata.materialized_views
-WHERE catalog_name = 'materialized_view_cat_${suite_uuid0}'
+WHERE catalog_name = 'ice_rest'
   AND schema_name = '${case_db}' AND name = 'system_mv';
 
 -- query 8
 SELECT definition = 'SELECT k1, v2 FROM system_base' AS saved_definition
 FROM system.metadata.materialized_views
-WHERE catalog_name = 'materialized_view_cat_${suite_uuid0}'
+WHERE catalog_name = 'ice_rest'
   AND schema_name = '${case_db}' AND name = 'system_mv';
 
 -- query 9
 SELECT table_name, table_type
-FROM materialized_view_cat_${suite_uuid0}.information_schema.tables
+FROM ice_rest.information_schema.tables
 WHERE table_schema = '${case_db}'
 ORDER BY table_name;
 
@@ -91,7 +91,7 @@ WHERE catalog_name = 'trc_no_such_catalog';
 
 -- query 14
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-DELETE FROM materialized_view_cat_${suite_uuid0}.${case_db}.system_base
+DELETE FROM ice_rest.${case_db}.system_base
 WHERE k1 IN (
   SELECT CAST(1 AS integer) FROM system.information_schema.tables
   WHERE table_schema = 'metadata' AND table_name = 'materialized_views'
@@ -99,7 +99,7 @@ WHERE k1 IN (
 
 -- query 15
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-UPDATE materialized_view_cat_${suite_uuid0}.${case_db}.system_base SET v2 = 999
+UPDATE ice_rest.${case_db}.system_base SET v2 = 999
 WHERE k1 IN (
   SELECT CAST(1 AS integer) FROM system.information_schema.tables
   WHERE table_schema = 'metadata' AND table_name = 'materialized_views'
@@ -107,7 +107,7 @@ WHERE k1 IN (
 
 -- query 16
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-MERGE INTO materialized_view_cat_${suite_uuid0}.${case_db}.system_base AS t
+MERGE INTO ice_rest.${case_db}.system_base AS t
 USING (
   SELECT CAST(1 AS integer) AS k1, CAST(999 AS bigint) AS v2
   FROM system.information_schema.tables
@@ -116,11 +116,11 @@ USING (
 WHEN MATCHED THEN UPDATE SET v2 = s.v2;
 
 -- query 17
-SELECT k1, v2 FROM materialized_view_cat_${suite_uuid0}.${case_db}.system_base ORDER BY k1;
+SELECT k1, v2 FROM ice_rest.${case_db}.system_base ORDER BY k1;
 
 -- query 18
 -- @cleanup=true
 -- @skip_result_check=true
-USE materialized_view_cat_${suite_uuid0}.${case_db};
+USE ice_rest.${case_db};
 DROP MATERIALIZED VIEW IF EXISTS system_mv;
 DROP TABLE IF EXISTS system_base ;

@@ -39,7 +39,7 @@ CREATE MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv AS SELECT id FROM ${case
 -- query 7
 -- @skip_result_check=true
 CREATE OR REPLACE VIEW ${case_db}.noncurrent_probe_view AS SELECT id FROM ${case_db}.noncurrent_probe_source;
-CREATE MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv WITH (refresh_policy = 'MANUAL') AS SELECT id FROM ${case_db}.noncurrent_probe_view;
+CREATE MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv AS SELECT id FROM ${case_db}.noncurrent_probe_view;
 REFRESH MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv;
 CREATE OR REPLACE VIEW ${case_db}.noncurrent_probe_view AS SELECT id FROM ${case_db}.noncurrent_probe_source FOR VERSION AS OF 'pinned';
 

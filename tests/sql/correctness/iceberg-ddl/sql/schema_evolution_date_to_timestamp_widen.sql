@@ -19,8 +19,8 @@
 -- DATE -> TIMESTAMP widen.
 
 -- query 1
-CREATE SCHEMA iceberg_ddl_cat_${suite_uuid0}.schema_date_${uuid0};
-USE iceberg_ddl_cat_${suite_uuid0}.schema_date_${uuid0};
+CREATE SCHEMA ice_hadoop.schema_date_${uuid0};
+USE ice_hadoop.schema_date_${uuid0};
 DROP TABLE IF EXISTS events;
 CREATE TABLE events (
   id INT,
@@ -40,4 +40,4 @@ SELECT id, occurred_on FROM events ORDER BY id;
 
 -- query 5
 DROP TABLE events;
-DROP SCHEMA iceberg_ddl_cat_${suite_uuid0}.schema_date_${uuid0};
+DROP SCHEMA ice_hadoop.schema_date_${uuid0};

@@ -73,6 +73,7 @@ pub enum TableProcedureKind {
     SetColumnNotNull,
     CreateTag,
     DropTag,
+    Rebuild,
     #[cfg(novarocks_dev_controls)]
     AddEqualityDelete,
 }
@@ -323,6 +324,72 @@ pub fn declared_table_procedure_kind(name: &Ident) -> Option<TableProcedureKind>
 
 fn lookup_iceberg_procedure(canonical: &str) -> Option<&'static TableProcedure> {
     ICEBERG.iter().find(|procedure| procedure.name == canonical)
+}
+
+const ICEBERG_MATERIALIZED_VIEW: &[TableProcedure] =
+    &[procedure(TableProcedureKind::Rebuild, "REBUILD", &[])];
+
+pub(super) fn validate_materialized_view_execute_shape(
+    source: &str,
+    statement: &novarocks_parser::ast::TrinoMaterializedViewExecute,
+) -> Result<(), QueryServiceError> {
+    if statement.selection.is_some()
+        || statement.table.branch.is_some()
+        || statement.table.query_period.is_some()
+    {
+        return Err(crate::sql::trino_admission::unsupported_statement_detail(
+            source,
+            statement.span,
+            "ALTER MATERIALIZED VIEW EXECUTE does not accept a branch, query period, or WHERE"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn bind_materialized_view_execute(
+    source: &str,
+    statement: &novarocks_parser::ast::TrinoMaterializedViewExecute,
+    provider: &ConnectorProviderId,
+    catalog: &str,
+    control: &dyn PureCompileControl,
+) -> Result<TableProcedureKind, QueryServiceError> {
+    let name = &statement.procedure_name;
+    let name = canonical(&name.value, name.quoted);
+    let procedure = ICEBERG_MATERIALIZED_VIEW
+        .iter()
+        .find(|procedure| provider.as_str() == "iceberg" && procedure.name == name)
+        .ok_or_else(|| {
+            error(
+                NOT_FOUND,
+                None,
+                format!("Materialized view procedure not registered: {name}"),
+                None,
+            )
+        })?;
+    validate_materialized_view_execute_shape(source, statement)?;
+    let arguments = statement
+        .arguments
+        .iter()
+        .map(|argument| {
+            let argument = TableProcedureInputArgument::from(argument);
+            BindingInput {
+                name: argument.name,
+                input: argument.input,
+                span: Some(argument.span),
+            }
+        })
+        .collect::<Vec<_>>();
+    bind_slots(
+        procedure,
+        &arguments,
+        Some(source),
+        Some((source, statement.span)),
+        catalog,
+        control,
+        |_, _| unreachable!("the rebuild declaration has no argument slots"),
+    )?;
+    Ok(procedure.kind())
 }
 
 fn resolve_table_procedure_name(

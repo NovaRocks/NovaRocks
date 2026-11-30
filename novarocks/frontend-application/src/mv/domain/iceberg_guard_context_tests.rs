@@ -774,10 +774,10 @@ async fn marked_table_guard_denies_without_repository_or_second_provider_observa
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ordinary_table_and_legacy_drop_keep_their_original_guard_boundary_without_store() {
+async fn ordinary_table_is_allowed_and_legacy_mv_requires_typed_drop_without_store() {
     for asynchronous in [false, true] {
         let (binding, mut view) = observed_guard_fixture();
-        view.management = None;
+        view.retired_mv_management_slot = false;
         view.slots.clear();
         view.versions.clear();
         view.roots.clear();
@@ -803,14 +803,17 @@ async fn ordinary_table_and_legacy_drop_keep_their_original_guard_boundary_witho
                 key: "legacy-mv".into(),
             }),
         );
-        guard_with_observed_documents(
-            asynchronous,
-            &legacy,
-            &readiness,
-            IcebergMvUserMutation::DropTable,
-        )
-        .await
-        .unwrap();
+        assert!(
+            guard_with_observed_documents(
+                asynchronous,
+                &legacy,
+                &readiness,
+                IcebergMvUserMutation::DropTable,
+            )
+            .await
+            .unwrap_err()
+            .contains("DROP MATERIALIZED VIEW")
+        );
         assert!(
             guard_with_observed_documents(
                 asynchronous,

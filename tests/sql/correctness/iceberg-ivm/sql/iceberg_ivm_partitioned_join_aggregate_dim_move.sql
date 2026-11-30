@@ -31,33 +31,32 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG ice_ivm_pjagg_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA ice_ivm_pjagg_${uuid0}.ns_${uuid0};
-CREATE TABLE ice_ivm_pjagg_${uuid0}.ns_${uuid0}.fact (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.fact (
   id BIGINT NOT NULL,
   dim_id BIGINT,
   amount BIGINT
 ) WITH (format_version = 3);
-CREATE TABLE ice_ivm_pjagg_${uuid0}.ns_${uuid0}.dim (
+CREATE TABLE ice_rest.ns_${uuid0}.dim (
   id BIGINT NOT NULL,
   region VARCHAR
 ) WITH (format_version = 3);
-USE ice_ivm_pjagg_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-INSERT INTO ice_ivm_pjagg_${uuid0}.ns_${uuid0}.dim VALUES
+INSERT INTO ice_rest.ns_${uuid0}.dim VALUES
   ROW(10, 'east'),
   ROW(20, 'west'),
   ROW(30, 'south');
-INSERT INTO ice_ivm_pjagg_${uuid0}.ns_${uuid0}.fact VALUES
+INSERT INTO ice_rest.ns_${uuid0}.fact VALUES
   ROW(1, 10, 100),
   ROW(2, 10, 200),
   ROW(3, 20, 50),
   ROW(4, 30, 70);
 CREATE MATERIALIZED VIEW pjagg_mv_${uuid0} WITH (partitioning = ARRAY['region']) AS SELECT d.region, COUNT(*) AS c, SUM(f.amount) AS s
-FROM ice_ivm_pjagg_${uuid0}.ns_${uuid0}.fact AS f
-JOIN ice_ivm_pjagg_${uuid0}.ns_${uuid0}.dim AS d ON f.dim_id = d.id
+FROM ice_rest.ns_${uuid0}.fact AS f
+JOIN ice_rest.ns_${uuid0}.dim AS d ON f.dim_id = d.id
 GROUP BY d.region;
 REFRESH MATERIALIZED VIEW pjagg_mv_${uuid0};
 
@@ -68,7 +67,7 @@ ORDER BY region;
 
 -- query 4
 -- @skip_result_check=true
-UPDATE ice_ivm_pjagg_${uuid0}.ns_${uuid0}.dim SET region = 'north' WHERE id = 10;
+UPDATE ice_rest.ns_${uuid0}.dim SET region = 'north' WHERE id = 10;
 REFRESH MATERIALIZED VIEW pjagg_mv_${uuid0};
 
 -- query 5
@@ -82,14 +81,14 @@ FROM pjagg_mv_${uuid0}
 ORDER BY region;
 
 SELECT d.region, COUNT(*) AS c, SUM(f.amount) AS s
-FROM ice_ivm_pjagg_${uuid0}.ns_${uuid0}.fact AS f
-JOIN ice_ivm_pjagg_${uuid0}.ns_${uuid0}.dim AS d ON f.dim_id = d.id
+FROM ice_rest.ns_${uuid0}.fact AS f
+JOIN ice_rest.ns_${uuid0}.dim AS d ON f.dim_id = d.id
 GROUP BY d.region
 ORDER BY region;
 
 -- query 7
 -- @skip_result_check=true
-UPDATE ice_ivm_pjagg_${uuid0}.ns_${uuid0}.fact SET amount = 500 WHERE id = 3;
+UPDATE ice_rest.ns_${uuid0}.fact SET amount = 500 WHERE id = 3;
 REFRESH MATERIALIZED VIEW pjagg_mv_${uuid0};
 
 -- query 8
@@ -101,7 +100,6 @@ ORDER BY region;
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW pjagg_mv_${uuid0};
-DROP TABLE ice_ivm_pjagg_${uuid0}.ns_${uuid0}.fact;
-DROP TABLE ice_ivm_pjagg_${uuid0}.ns_${uuid0}.dim;
-DROP SCHEMA ice_ivm_pjagg_${uuid0}.ns_${uuid0};
-DROP CATALOG ice_ivm_pjagg_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.fact;
+DROP TABLE ice_rest.ns_${uuid0}.dim;
+DROP SCHEMA ice_rest.ns_${uuid0};

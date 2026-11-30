@@ -33,10 +33,10 @@ SPARK_SQL
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE iceberg_compat_${suite_uuid0}.${case_db}.rwm13_wide_${uuid0}
+CREATE TABLE ice_rest_add_files.${case_db}.rwm13_wide_${uuid0}
     (id BIGINT, payload VARCHAR);
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.rwm13_wide_${uuid0}
-SELECT id, payload FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm13_wide_source_${uuid0};
+INSERT INTO ice_rest_add_files.${case_db}.rwm13_wide_${uuid0}
+SELECT id, payload FROM ice_rest_add_files.${case_db}.rwm13_wide_source_${uuid0};
 
 -- query 3
 -- Spark reads the stored value independently of NovaRocks' scan batch budget.
@@ -60,5 +60,5 @@ fi
 -- query 4
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.rwm13_wide_${uuid0} ;
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.rwm13_wide_source_${uuid0};
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.rwm13_wide_${uuid0} ;
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.rwm13_wide_source_${uuid0};

@@ -48,27 +48,25 @@ RESET SESSION no_such_property;
 
 -- query 8
 -- @skip_result_check=true
-CREATE CATALOG trc5e_session_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA trc5e_session_${uuid0}.trc5e_session;
-USE trc5e_session_${uuid0}.trc5e_session;
+CREATE SCHEMA ice_rest.trc5e_session;
+USE ice_rest.trc5e_session;
 
 -- query 9
 -- @skip_result_check=true
-SET SESSION trc5e_session_${uuid0}.incremental_refresh_enabled = false;
+SET SESSION ice_rest.incremental_refresh_enabled = false;
 
 -- query 10
-WITH SESSION trc5e_session_${uuid0}.incremental_refresh_enabled = true SELECT CAST(17 AS integer) AS result;
+WITH SESSION ice_rest.incremental_refresh_enabled = true SELECT CAST(17 AS integer) AS result;
 
 -- query 11
 -- @result_contains=result
-EXPLAIN WITH SESSION trc5e_session_${uuid0}.incremental_refresh_enabled = true SELECT CAST(17 AS integer) AS result;
+EXPLAIN WITH SESSION ice_rest.incremental_refresh_enabled = true SELECT CAST(17 AS integer) AS result;
 
 -- query 12
 -- @skip_result_check=true
-RESET SESSION trc5e_session_${uuid0}.incremental_refresh_enabled;
+RESET SESSION ice_rest.incremental_refresh_enabled;
 
 -- query 13
 -- @cleanup=true
 -- @skip_result_check=true
-DROP SCHEMA IF EXISTS trc5e_session_${uuid0}.trc5e_session;
-DROP CATALOG IF EXISTS trc5e_session_${uuid0};
+DROP SCHEMA IF EXISTS ice_rest.trc5e_session;

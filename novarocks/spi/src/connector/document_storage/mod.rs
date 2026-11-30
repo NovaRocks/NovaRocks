@@ -31,9 +31,8 @@ pub use observation::{
     ConnectorDocumentDiscoveryBudget, ConnectorDocumentDiscoveryCompleteness,
     ConnectorDocumentDiscoveryIncompleteReason, ConnectorDocumentDiscoveryItem,
     ConnectorDocumentDiscoveryPage, ConnectorDocumentDiscoveryRequest,
-    ConnectorDocumentStorageObservation, ConnectorManagedObjectMarker,
-    MAX_CONNECTOR_DOCUMENT_DISCOVERY_CURSOR_BYTES, MAX_CONNECTOR_DOCUMENT_DISCOVERY_ITEMS,
-    MAX_CONNECTOR_DOCUMENT_DISCOVERY_PAGE_SIZE,
+    ConnectorDocumentStorageObservation, MAX_CONNECTOR_DOCUMENT_DISCOVERY_CURSOR_BYTES,
+    MAX_CONNECTOR_DOCUMENT_DISCOVERY_ITEMS, MAX_CONNECTOR_DOCUMENT_DISCOVERY_PAGE_SIZE,
 };
 pub use operation::{
     ConnectorDocumentManagementAdmission, ConnectorDocumentManagementAdmissionRequest,

@@ -1,6 +1,7 @@
 # LNP-3D is a product-topology acceptance suite. It owns a destructive
 # Accelerator wipe and an FE restart, so all-in-one must never select it.
 explicit_only = true
+fixture_catalogs = ["ice_rest"]
 heavy = { reason = "fixture", detail = "Requires private REST Catalog and MinIO, Accelerator wipe/restart/isolation, native 1FE+3BE and serial execution." }
 
 [impact]

@@ -23,16 +23,16 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA lake_publication_${suite_uuid0}.ns_${uuid0};
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.delete_rows (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.delete_rows (
   id BIGINT, value BIGINT
 ) WITH (format_version = 3, max_commit_retry = 3, extra_properties = MAP(ARRAY['commit.retry.min-wait-ms', 'commit.retry.max-wait-ms'], ARRAY['0', '0']));
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.optimize_rows (
+CREATE TABLE ice_rest.ns_${uuid0}.optimize_rows (
   id BIGINT, value BIGINT
 ) WITH (format_version = 3, max_commit_retry = 3, extra_properties = MAP(ARRAY['commit.retry.min-wait-ms', 'commit.retry.max-wait-ms'], ARRAY['0', '0']));
-INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.delete_rows VALUES ROW(1, 10), ROW(2, 20);
-INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.optimize_rows VALUES ROW(1, 10);
-INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.optimize_rows VALUES ROW(2, 20);
+INSERT INTO ice_rest.ns_${uuid0}.delete_rows VALUES ROW(1, 10), ROW(2, 20);
+INSERT INTO ice_rest.ns_${uuid0}.optimize_rows VALUES ROW(1, 10);
+INSERT INTO ice_rest.ns_${uuid0}.optimize_rows VALUES ROW(2, 20);
 
 -- query 2
 -- @result_contains=IRU5_READ_TRAFFIC_BASELINE_OK
@@ -52,21 +52,21 @@ PYTHON
 -- @publication_catalog_fault=table-commit,before-requirement-check-hold-for-concurrent-shell
 -- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/iru5-delete-companion-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "INSERT INTO ice_rest.ns_${uuid0}.delete_rows VALUES (3, 30);" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 -- @skip_result_check=true
-DELETE FROM lake_publication_${suite_uuid0}.ns_${uuid0}.delete_rows WHERE id = 1;
+DELETE FROM ice_rest.ns_${uuid0}.delete_rows WHERE id = 1;
 
 -- query 4
 -- DELETE removes its matched row and keeps the disjoint Spark row.
-SELECT id, value FROM lake_publication_${suite_uuid0}.ns_${uuid0}.delete_rows ORDER BY id;
+SELECT id, value FROM ice_rest.ns_${uuid0}.delete_rows ORDER BY id;
 
 -- query 5
 -- Two seed files ensure this is an actual rewrite, not a no-op.
 -- @publication_catalog_fault=table-commit,before-requirement-check-hold-for-concurrent-shell
 -- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/iru5-optimize-companion-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "INSERT INTO ice_rest.ns_${uuid0}.optimize_rows VALUES (3, 30);" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 -- @skip_result_check=true
-ALTER TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.optimize_rows EXECUTE optimize;
+ALTER TABLE ice_rest.ns_${uuid0}.optimize_rows EXECUTE optimize;
 
 -- query 6
-SELECT id, value FROM lake_publication_${suite_uuid0}.ns_${uuid0}.optimize_rows ORDER BY id;
+SELECT id, value FROM ice_rest.ns_${uuid0}.optimize_rows ORDER BY id;
 
 -- query 7
 -- @result_contains=IRU5_READ_REPREPARATION_OK
@@ -122,4 +122,4 @@ printf '%s\n' "$spark_out" | grep -F IRU5_READ_REPREPARATION_OK
 
 -- query 8
 -- @skip_result_check=true
-DROP SCHEMA lake_publication_${suite_uuid0}.ns_${uuid0} CASCADE;
+DROP SCHEMA ice_rest.ns_${uuid0} CASCADE;

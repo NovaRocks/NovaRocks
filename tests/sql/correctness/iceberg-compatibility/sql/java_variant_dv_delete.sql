@@ -29,26 +29,26 @@ receipt_dir="$(mktemp -d "$receipt_parent/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
 
 -- query 2
 -- @skip_result_check=true
-DELETE FROM iceberg_compat_${suite_uuid0}.${case_db}.java_variant_dv_${uuid0} WHERE id=1;
+DELETE FROM ice_rest_add_files.${case_db}.java_variant_dv_${uuid0} WHERE id=1;
 
 -- query 3
-SELECT id FROM iceberg_compat_${suite_uuid0}.${case_db}.java_variant_dv_${uuid0} ORDER BY id;
+SELECT id FROM ice_rest_add_files.${case_db}.java_variant_dv_${uuid0} ORDER BY id;
 
 -- query 4
 -- The ordinary id key writes no Variant column into an equality-delete file.
 -- @skip_result_check=true
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_dv_${uuid0} EXECUTE add_equality_delete(columns => ARRAY['id'], rows => ARRAY[ROW(2)]);
+ALTER TABLE ice_rest_add_files.${case_db}.java_variant_dv_${uuid0} EXECUTE add_equality_delete(columns => ARRAY['id'], rows => ARRAY[ROW(2)]);
 
 -- query 5
-SELECT id FROM iceberg_compat_${suite_uuid0}.${case_db}.java_variant_dv_${uuid0} ORDER BY id;
+SELECT id FROM ice_rest_add_files.${case_db}.java_variant_dv_${uuid0} ORDER BY id;
 
 -- query 6
 -- @skip_result_check=true
-TRUNCATE TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_dv_${uuid0};
+TRUNCATE TABLE ice_rest_add_files.${case_db}.java_variant_dv_${uuid0};
 
 -- query 7
-SELECT COUNT(*) AS remaining_rows FROM iceberg_compat_${suite_uuid0}.${case_db}.java_variant_dv_${uuid0};
+SELECT COUNT(*) AS remaining_rows FROM ice_rest_add_files.${case_db}.java_variant_dv_${uuid0};
 
 -- query 8
 -- @skip_result_check=true
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_dv_${uuid0} ;
+DROP TABLE ice_rest_add_files.${case_db}.java_variant_dv_${uuid0} ;

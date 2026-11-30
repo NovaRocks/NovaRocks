@@ -49,6 +49,7 @@ impl MvRefreshPreparationRequest {
 )]
 pub enum PreparedMvRefreshWork {
     NoOp,
+    NoChange,
     MetadataOnly {
         write: PreparedMvMetadataOnlyWrite,
         /// Held until the metadata-only publication reaches a terminal, so a

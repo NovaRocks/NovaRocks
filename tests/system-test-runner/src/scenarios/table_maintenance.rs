@@ -1,4 +1,4 @@
-use super::mv_uea7::ManagedMvRestFixture;
+use super::mv_uea7::{ManagedMvRestFixture, require_preconfigured_catalog};
 use super::native_sql_controls::SelectedStatement;
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
@@ -139,14 +139,6 @@ impl Scenario for OptimizeTargetReplacement {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let catalog = CATALOG;
-        let create_catalog_sql = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("maintenance REST fixture lock poisoned"))?
-            .as_ref()
-            .context("maintenance REST fixture is missing after cluster launch")?
-            .create_catalog_sql()
-            .to_owned();
         let intent = self
             .intent
             .lock()
@@ -155,7 +147,7 @@ impl Scenario for OptimizeTargetReplacement {
             .context("maintenance finite intent is missing")?;
         let mut conn = connect(context)?;
         let phase = (|| {
-            setup_orders_fixture(context, &mut conn, catalog, &create_catalog_sql)?;
+            setup_orders_fixture(context, &mut conn, catalog)?;
             let (first, paths) = execute_held_optimize(
                 context,
                 &mut conn,
@@ -387,14 +379,8 @@ fn setup_orders_fixture(
     context: &mut ScenarioContext,
     conn: &mut SqlSession,
     catalog: &str,
-    create_catalog_sql: &str,
 ) -> Result<()> {
-    execute(
-        context,
-        conn,
-        "create private REST Iceberg catalog",
-        create_catalog_sql,
-    )?;
+    require_preconfigured_catalog(conn, catalog, context.deadline())?;
     execute(
         context,
         conn,

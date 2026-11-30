@@ -235,7 +235,7 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
         manifest["novarocks"] = {**{name + "_port": value for name, value in ports.items()},
             "native_trust_deployment_id": trust["deployment_id"], "fe_config": str(publication / "fe.toml"),
             "be_config": str(publication / "be.toml"), "state_store_path": str(stable / "frontend-state.sqlite"),
-            "sql_test_config": str(publication / "sql-test.toml"), "ice_rest_catalog_sql": str(publication / "ice-rest-catalog.sql"),
+            "sql_test_config": str(publication / "sql-test.toml"),
             "iceberg_catalog_warehouse": warehouse["catalog"], "iceberg_test_warehouse": warehouse["test"]}
         exports.update({
             "NOVA_ENV_COMPOSE_PROJECT": record["project"], "NOVA_ENV_COMPOSE_FILE": record["compose_file"], "NOVA_ENV_COMPOSE_ENV": record["compose_env"],
@@ -252,7 +252,7 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
             "NOVA_ENV_REST_WAREHOUSE_URI": rest, "NOVAROCKS_ICEBERG_REST_WAREHOUSE": rest,
             "NOVAROCKS_FE_CONFIG": str(publication / "fe.toml"), "NOVAROCKS_BE_CONFIG": str(publication / "be.toml"),
             "NOVAROCKS_STATE_STORE_PATH": str(stable / "frontend-state.sqlite"), "NOVAROCKS_SQL_TEST_CONFIG": str(publication / "sql-test.toml"),
-            "NOVAROCKS_ICE_REST_CATALOG_SQL": str(publication / "ice-rest-catalog.sql"), "NOVAROCKS_SPARK_IMAGE": record["images"]["spark"]["tag"],
+            "NOVAROCKS_SPARK_IMAGE": record["images"]["spark"]["tag"],
             "NOVA_ENV_SPARK_VERSION": versions["spark"], "NOVA_ENV_ICEBERG_VERSION": versions["iceberg"],
             "NOVAROCKS_SPARK_UI": endpoint["spark_ui"], "NOVAROCKS_SPARK_REST_URI": endpoint["container_rest_uri"],
             "NOVAROCKS_SPARK_S3_ENDPOINT": container_endpoint, "NOVAROCKS_SPARK_DEFAULTS": str(publication / "spark-defaults.conf"),
@@ -299,23 +299,6 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
         if "rest-mv" in record["images"]:
             values.update(iceberg_rest_mv_uri=endpoint["rest_mv_uri"], iceberg_rest_mv_warehouse=warehouse["rest_mv_client"])
         text_file(staging, "sql-test.toml", '[cluster]\nhost = "127.0.0.1"\ntrino_port = ' + json_string(ports["trino"]) + '\nuser = "root"\n\n[env]\n' + ''.join(f'{key} = {json_string(value)}\n' for key, value in sorted(values.items())))
-        sql_values = {"iceberg.catalog.type": "rest", "uri": endpoint["rest_uri"], "warehouse": rest,
-                      "aws.s3.endpoint": store_endpoint,
-                      "aws.s3.region": region, "aws.s3.enable_path_style_access": path_style}
-        for purpose, role in (("metadata", "frontend"), ("data", "backend")):
-            prefix = f"credential.object-store-{purpose}."
-            sql_values.update({prefix + "consumer-role": role, prefix + "mode": mode,
-                               prefix + "name": metadata_name if purpose == "metadata" else data_name, prefix + "generation": generation})
-        def sql_string(value):
-            return "'" + str(value).replace("'", "''") + "'"
-
-        properties = []
-        for key, value in sorted(sql_values.items()):
-            prop = '"' + key.replace('"', '""') + '"'
-            properties.append(f"  {prop} = {sql_string(value)}")
-        text_file(staging, "ice-rest-catalog.sql",
-                  "CREATE CATALOG ice_rest USING iceberg WITH (\n"
-                  + ",\n".join(properties) + "\n);\n")
         spark = {"spark.master": "local[*]", "spark.app.name": "NovaRocksIcebergSpark", "spark.ui.bindAddress": "0.0.0.0", "spark.driver.bindAddress": "0.0.0.0",
             "spark.sql.extensions": "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions", "spark.sql.catalog.ice_rest": "org.apache.iceberg.spark.SparkCatalog",
             "spark.sql.catalog.ice_rest.type": "rest", "spark.sql.catalog.ice_rest.uri": endpoint["container_rest_uri"], "spark.sql.catalog.ice_rest.warehouse": rest,
@@ -397,11 +380,6 @@ cluster_id = {json_string(env_id)}
 [standalone_server]
 trino_port = {ports["trino"]}
 user = "root"
-mv_refresh_scheduler_enabled = true
-mv_refresh_scheduler_interval_ms = 200
-mv_refresh_scheduler_max_concurrent = 1
-mv_refresh_scheduler_failure_backoff_ms = 500
-mv_refresh_scheduler_max_failure_backoff_ms = 2000
 '''
         purpose = "metadata" if role == "fe" else "data"
         if object_store:

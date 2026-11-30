@@ -106,7 +106,7 @@ pub(crate) struct ReadEncodingInput {
     pub(crate) carrier: CompiledPackageCarrier,
     pub(crate) control: SqlCompileControl,
     #[cfg(novarocks_dev_controls)]
-    pub(crate) rewrite: Option<ReadRewriteInput>,
+    pub(crate) rewrite: Option<Arc<ReadRewriteInput>>,
 }
 #[cfg(novarocks_dev_controls)]
 pub(crate) struct ReadRewriteInput {

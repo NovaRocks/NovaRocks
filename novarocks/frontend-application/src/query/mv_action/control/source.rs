@@ -22,7 +22,7 @@ use super::{CommandInput, MvControlRequest, MvWake, requests::DropProjectionRequ
 use crate::mv::domain::{
     application::MvAlterAction,
     staged_create::{
-        CurrentMetadataCapture, CurrentProjectionMetadataCpu, CurrentProjectionRegistration,
+        CurrentMetadataCapture, CurrentProjectionCapture, CurrentProjectionMetadataCpu,
     },
 };
 use crate::query_execution::{
@@ -87,7 +87,7 @@ pub(super) struct ControlSource {
     io: Arc<MetadataIoAdmission>,
     requests: Arc<DropProjectionRequests>,
     capture: Arc<CurrentMetadataCapture>,
-    current: CurrentProjectionRegistration,
+    current: CurrentProjectionCapture,
     call: CatalogCall,
     finite: OnceLock<ConnectorRequestContext>,
     business_refusal: OnceLock<novarocks_workload_control::WorkError>,
@@ -105,7 +105,6 @@ struct Body {
     // Keep a raw acquired lease/result before dropping its original wait F.
     management_failure: Option<MvProviderFailure>,
     exact_management_target: Option<novarocks_mv_application::management::ManagedMvTarget>,
-    current_admission: Option<novarocks_mv_application::management::MvCurrentManagementAdmission>,
     management_marked: bool,
     management_terminal: Option<Result<(), MvProviderFailure>>,
     keyed_request: Option<KeyedDocumentObservationRequest>,
@@ -241,7 +240,6 @@ impl ControlSource {
                 management: None,
                 management_failure: None,
                 exact_management_target: None,
-                current_admission: None,
                 management_marked: false,
                 management_terminal: None,
                 keyed_request: None,
@@ -270,7 +268,7 @@ impl ControlSource {
             io,
             requests,
             capture: crate::mv::domain::staged_create::new_current_metadata_capture(),
-            current: CurrentProjectionRegistration::new(),
+            current: CurrentProjectionCapture::new(),
             call: CatalogCall::new(),
             finite: OnceLock::new(),
             business_refusal: OnceLock::new(),
@@ -410,16 +408,20 @@ impl ControlSource {
                     .catalog_handle()
                     .map_err(connector)?
                     .clone();
-                let result = if matches!(&self.request, MvControlRequest::Alter { statement, .. }
-                    if matches!(statement.action, MvAlterAction::Storage { .. })) {
+                let result =
                     crate::mv::domain::staged_create::install_admitted_current_projection_async_in(
-                        &entrance,&view,body.input.ports.connector_control(),catalog,self.target.clone(),self.operation,
-                        context,&factory,&self.current).await
-                } else {
-                    crate::mv::domain::staged_create::install_configured_current_projection_async_in(
-                        &entrance,&view,body.input.ports.connector_control(),catalog,self.target.clone(),self.operation,
-                        context,&factory,&self.current).await
-                }.map_err(projection_failure);
+                        &entrance,
+                        &view,
+                        body.input.ports.connector_control(),
+                        catalog,
+                        self.target.clone(),
+                        self.operation,
+                        context,
+                        &factory,
+                        &self.current,
+                    )
+                    .await
+                    .map_err(projection_failure);
                 result.map_err(necessary)
             }
         }
@@ -485,10 +487,7 @@ impl ControlSource {
         effect(&self.call.receiving) == Some(StatementExternalEffectDisposition::KnownCommitted)
     }
     pub(super) fn external_effect_disposition(&self) -> Option<StatementExternalEffectDisposition> {
-        super::super::fold_effect(
-            effect(&self.call.receiving),
-            effect_of_current(&self.current),
-        )
+        effect(&self.call.receiving)
     }
     pub(super) fn poll_publication(
         &self,
@@ -646,10 +645,7 @@ impl ControlSource {
             return Poll::Pending;
         }
         if self.capture.poll_closed(cx).is_pending()
-            || self
-                .current
-                .poll_registration_physical_closed(cx)
-                .is_pending()
+            || self.current.poll_capture_closed(cx).is_pending()
         {
             return Poll::Pending;
         }
@@ -671,9 +667,6 @@ impl ControlSource {
         // All physical children have exited. Logical inventory still needs
         // this Source/lease and is observed separately below.
         self.physical_closed.store(true, Ordering::Release);
-        if self.current.poll_registration_closed(cx).is_pending() {
-            return Poll::Pending;
-        }
         let o = self.call.receiving.observation();
         if !self.call.started() || !o.dispatched() {
             return Poll::Ready(Ok(()));
@@ -697,12 +690,6 @@ fn effect(
     receiving: &ConnectorCatalogMutationReceiving,
 ) -> Option<StatementExternalEffectDisposition> {
     let o = receiving.observation();
-    observation_effect(&o)
-}
-fn effect_of_current(
-    current: &CurrentProjectionRegistration,
-) -> Option<StatementExternalEffectDisposition> {
-    let o = current.observation();
     observation_effect(&o)
 }
 fn observation_effect(

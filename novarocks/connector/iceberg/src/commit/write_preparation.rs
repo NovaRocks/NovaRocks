@@ -93,8 +93,8 @@ pub(crate) fn prepare_write(
                 format!("decode admitted Iceberg write metadata: {error}"),
             )
         })?;
-    let managed = match crate::document_storage::keyed::view::management_marker(&metadata) {
-        Ok(marker) => marker.is_some(),
+    let binding = match crate::document_storage::keyed::view::mv_binding_root(&metadata) {
+        Ok(binding) => binding,
         Err(error) => {
             return Ok(ConnectorWritePreparationOutcome::Denied(
                 crate::document_storage::observation::keyed_read_error(error),
@@ -102,7 +102,8 @@ pub(crate) fn prepare_write(
         }
     };
     if matches!(request.purpose, ConnectorWriteAdmissionPurpose::OrdinaryDml)
-        && (managed
+        && (binding.is_some()
+            || crate::document_storage::keyed::view::has_retired_mv_management_slot(&metadata)
             || metadata
                 .properties()
                 .contains_key(MV_DESCRIPTOR_PACKAGE_ID_PROP))
@@ -147,9 +148,8 @@ pub(crate) fn prepare_write(
     let base_version = if request.purpose == ConnectorWriteAdmissionPurpose::MaterializedViewRefresh
         && request.intent == ConnectorWriteIntent::RowDelta
     {
-        super::write_shared::position_mutation_base(
+        super::write_shared::mv_content_position_base(
             &metadata,
-            payload.metadata_location.as_deref(),
             request.target_ref.as_str(),
             target_snapshot_id,
         )?

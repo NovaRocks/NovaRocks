@@ -19,8 +19,8 @@
 -- Negative widening matrix.
 
 -- query 1
-CREATE SCHEMA iceberg_ddl_cat_${suite_uuid0}.schema_reject_${uuid0};
-USE iceberg_ddl_cat_${suite_uuid0}.schema_reject_${uuid0};
+CREATE SCHEMA ice_hadoop.schema_reject_${uuid0};
+USE ice_hadoop.schema_reject_${uuid0};
 DROP TABLE IF EXISTS bad;
 CREATE TABLE bad (
   i BIGINT,
@@ -47,4 +47,4 @@ ALTER TABLE bad ALTER COLUMN ts SET DATA TYPE DATE;
 
 -- query 6
 DROP TABLE bad;
-DROP SCHEMA iceberg_ddl_cat_${suite_uuid0}.schema_reject_${uuid0};
+DROP SCHEMA ice_hadoop.schema_reject_${uuid0};

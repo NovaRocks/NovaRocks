@@ -55,13 +55,6 @@ pub(crate) async fn write_binding_marker(
         return Ok(None);
     }
     let entrance = source.management_entrance().map_err(engine)?;
-    if &observed.deployment_owner != entrance.owner()
-        || &observed.process_incarnation != entrance.incarnation()
-    {
-        return Err(engine(
-            "The MV classifier does not own this observed target",
-        ));
-    }
     let documents = planning
         .derive_document_storage_lease()
         .map_err(connector)?;
@@ -213,7 +206,7 @@ pub(crate) async fn write_binding_marker(
         && disposition == EffectDisposition::CommitUnknown
     {
         management
-            .defer_content_marker_observation(evidence)
+            .defer_content_marker_observation(evidence, key.clone(), value.clone())
             .map_err(|error| engine(format!("Defer original MV marker observation: {error:?}")))?;
     } else {
         management

@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::document::{MAX_CONNECTOR_DOCUMENT_NAME_BYTES, exhausted, invalid, validate_token};
+use super::document::{exhausted, invalid};
 use crate::connector::{
     CatalogHandle, ConnectorCommittedVersion, ConnectorError, ConnectorInstanceDescriptor,
     ConnectorProviderBindingKey, ConnectorRequestContext, ConnectorTableIdentity,
-    ConnectorTableObjectId, ProviderBindingEpoch,
+    ConnectorTableObjectId, DocumentIdentity, ProviderBindingEpoch,
 };
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
@@ -66,52 +66,6 @@ impl Default for ConnectorDocumentDiscoveryBudget {
         Self::try_new(MAX_CONNECTOR_DOCUMENT_DISCOVERY_ITEMS).expect("valid discovery item bound")
     }
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ConnectorManagedObjectMarker {
-    kind: Arc<str>,
-    owner: Arc<str>,
-    incarnation: Arc<str>,
-}
-
-impl ConnectorManagedObjectMarker {
-    pub fn try_new(
-        kind: impl AsRef<str>,
-        owner: impl AsRef<str>,
-        incarnation: impl AsRef<str>,
-    ) -> Result<Self, ConnectorError> {
-        validate_token(
-            kind.as_ref(),
-            MAX_CONNECTOR_DOCUMENT_NAME_BYTES,
-            "managed object kind",
-        )?;
-        validate_token(
-            owner.as_ref(),
-            MAX_CONNECTOR_DOCUMENT_NAME_BYTES,
-            "managed object owner",
-        )?;
-        validate_token(
-            incarnation.as_ref(),
-            MAX_CONNECTOR_DOCUMENT_NAME_BYTES,
-            "managed object incarnation",
-        )?;
-        Ok(Self {
-            kind: Arc::from(kind.as_ref()),
-            owner: Arc::from(owner.as_ref()),
-            incarnation: Arc::from(incarnation.as_ref()),
-        })
-    }
-
-    pub fn kind(&self) -> &str {
-        &self.kind
-    }
-    pub fn owner(&self) -> &str {
-        &self.owner
-    }
-    pub fn incarnation(&self) -> &str {
-        &self.incarnation
-    }
-}
-
 #[derive(Clone)]
 pub struct ConnectorDocumentDiscoveryRequest {
     owner: ConnectorProviderBindingKey,
@@ -223,7 +177,8 @@ pub struct ConnectorDocumentDiscoveryItem {
     target: ConnectorTableIdentity,
     object_id: ConnectorTableObjectId,
     metadata_version: ConnectorCommittedVersion,
-    marker: ConnectorManagedObjectMarker,
+    binding_root: DocumentIdentity,
+    retired_management_slot: bool,
 }
 
 impl ConnectorDocumentDiscoveryItem {
@@ -231,7 +186,8 @@ impl ConnectorDocumentDiscoveryItem {
         target: ConnectorTableIdentity,
         object_id: ConnectorTableObjectId,
         metadata_version: ConnectorCommittedVersion,
-        marker: ConnectorManagedObjectMarker,
+        binding_root: DocumentIdentity,
+        retired_management_slot: bool,
     ) -> Result<Self, ConnectorError> {
         validate_table(&target)?;
         metadata_version.validate()?;
@@ -239,7 +195,8 @@ impl ConnectorDocumentDiscoveryItem {
             target,
             object_id,
             metadata_version,
-            marker,
+            binding_root,
+            retired_management_slot,
         })
     }
 
@@ -255,8 +212,12 @@ impl ConnectorDocumentDiscoveryItem {
         &self.metadata_version
     }
 
-    pub const fn marker(&self) -> &ConnectorManagedObjectMarker {
-        &self.marker
+    pub const fn binding_root(&self) -> DocumentIdentity {
+        self.binding_root
+    }
+
+    pub const fn retired_management_slot(&self) -> bool {
+        self.retired_management_slot
     }
 }
 

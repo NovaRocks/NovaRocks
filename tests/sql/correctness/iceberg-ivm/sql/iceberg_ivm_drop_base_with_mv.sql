@@ -27,21 +27,20 @@
 -- query 1
 -- Bootstrap iceberg catalog, base table, and seed data.
 -- @skip_result_check=true
-CREATE CATALOG ice_ivm_dropbase_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA ice_ivm_dropbase_${uuid0}.dropbase_${uuid0};
-CREATE TABLE ice_ivm_dropbase_${uuid0}.dropbase_${uuid0}.orders_${uuid0} (
+CREATE SCHEMA ice_rest.dropbase_${uuid0};
+CREATE TABLE ice_rest.dropbase_${uuid0}.orders_${uuid0} (
   id BIGINT,
   region VARCHAR,
   amount BIGINT
 ) WITH (format_version = 3);
-INSERT INTO ice_ivm_dropbase_${uuid0}.dropbase_${uuid0}.orders_${uuid0} VALUES
+INSERT INTO ice_rest.dropbase_${uuid0}.orders_${uuid0} VALUES
   ROW(1, 'east', 10),
   ROW(2, 'west', 20);
 
 -- query 2
 -- Switch the session context to the new iceberg catalog.
 -- @skip_result_check=true
-USE ice_ivm_dropbase_${uuid0}.dropbase_${uuid0};
+USE ice_rest.dropbase_${uuid0};
 
 -- query 3
 -- Create an MV that depends on the base table.
@@ -57,7 +56,7 @@ REFRESH MATERIALIZED VIEW mv_orders_${uuid0};
 -- Attempting to drop the base table while mv_orders depends on it must be
 -- rejected by ensure_no_downstream_dependencies with the guard error.
 -- @expect_error=has downstream materialized views
-DROP TABLE ice_ivm_dropbase_${uuid0}.dropbase_${uuid0}.orders_${uuid0};
+DROP TABLE ice_rest.dropbase_${uuid0}.orders_${uuid0};
 
 -- query 6
 -- After the rejected drop, the base table and its MV are still intact, so
@@ -72,11 +71,10 @@ DROP MATERIALIZED VIEW mv_orders_${uuid0};
 -- query 8
 -- With no downstream MV, the base-table drop now succeeds.
 -- @skip_result_check=true
-DROP TABLE ice_ivm_dropbase_${uuid0}.dropbase_${uuid0}.orders_${uuid0} ;
+DROP TABLE ice_rest.dropbase_${uuid0}.orders_${uuid0} ;
 
 -- query 9
 -- @cleanup=true
 -- Cleanup: drop the database and external catalog.
 -- @skip_result_check=true
-DROP SCHEMA ice_ivm_dropbase_${uuid0}.dropbase_${uuid0};
-DROP CATALOG ice_ivm_dropbase_${uuid0};
+DROP SCHEMA ice_rest.dropbase_${uuid0};

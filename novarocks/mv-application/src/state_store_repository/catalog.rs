@@ -25,6 +25,8 @@ use apache_avro::schema_compatibility::SchemaCompatibility;
 static CATALOG: LazyLock<Result<MvSchemaCatalog, String>> =
     LazyLock::new(|| MvSchemaCatalog::from_sources(schema_sources()));
 
+pub(super) const FIRST_SLOTLESS_PROJECTION_SCHEMA: i32 = 8;
+
 #[derive(Debug)]
 pub struct MvSchemaEntry {
     subject: String,
@@ -88,7 +90,7 @@ impl MvSchemaCatalog {
         }
         let catalog = Self { by_subject };
         catalog.validate_unique_entries()?;
-        catalog.validate_full_transitive()?;
+        catalog.validate_compatibility()?;
         Ok(catalog)
     }
 
@@ -129,14 +131,23 @@ impl MvSchemaCatalog {
         Ok(())
     }
 
-    pub fn validate_full_transitive(&self) -> Result<(), String> {
+    pub fn validate_compatibility(&self) -> Result<(), String> {
         for (subject, entries) in &self.by_subject {
             for writer in entries.values() {
                 for reader in entries.values() {
+                    // The owner-bearing Accelerator generation is retired.
+                    // Current readers still decode its exact row identity for
+                    // cleanup. Retired readers cannot use slotless projections.
+                    if subject == crate::persistence::definition::MV_ACCELERATOR_PROJECTION_SUBJECT
+                        && writer.id() >= FIRST_SLOTLESS_PROJECTION_SCHEMA
+                        && reader.id() < FIRST_SLOTLESS_PROJECTION_SCHEMA
+                    {
+                        continue;
+                    }
                     SchemaCompatibility::can_read(writer.schema(), reader.schema()).map_err(
                         |error| {
                             format!(
-                                "MV Accelerator Avro FULL_TRANSITIVE compatibility failed for `{subject}` writer {} reader {}: {error}",
+                                "MV Accelerator Avro compatibility failed for `{subject}` writer {} reader {}: {error}",
                                 writer.id(),
                                 reader.id()
                             )
@@ -186,6 +197,11 @@ fn schema_sources() -> &'static [SchemaSource] {
             subject: "mv.accelerator_projection",
             id: 7,
             raw_schema: include_str!("schemas/mv.accelerator_projection/0007.avsc"),
+        },
+        SchemaSource {
+            subject: "mv.accelerator_projection",
+            id: FIRST_SLOTLESS_PROJECTION_SCHEMA,
+            raw_schema: include_str!("schemas/mv.accelerator_projection/0008.avsc"),
         },
         SchemaSource {
             subject: "mv.accelerator_target_lookup",

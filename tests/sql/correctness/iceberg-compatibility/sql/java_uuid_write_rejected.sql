@@ -28,19 +28,19 @@ receipt_dir="$(mktemp -d "$receipt_parent/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-variant/run.sh" --mode uuid --namespace ${case_db} --table java_uuid_rejected_${uuid0} --output "$receipt_dir"
 
 -- query 2
-SELECT id,k IS NULL AS key_is_null,k AS uuid_key FROM iceberg_compat_${suite_uuid0}.${case_db}.java_uuid_rejected_${uuid0} ORDER BY id;
+SELECT id,k IS NULL AS key_is_null,k AS uuid_key FROM ice_rest_add_files.${case_db}.java_uuid_rejected_${uuid0} ORDER BY id;
 
 -- query 3
 -- @expect_error=Iceberg uuid writes are not supported
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.java_uuid_rejected_${uuid0} VALUES ROW(4,NULL);
+INSERT INTO ice_rest_add_files.${case_db}.java_uuid_rejected_${uuid0} VALUES ROW(4,NULL);
 
 -- query 4
 -- @expect_error=Iceberg uuid writes are not supported
-UPDATE iceberg_compat_${suite_uuid0}.${case_db}.java_uuid_rejected_${uuid0} SET id=99 WHERE id=1;
+UPDATE ice_rest_add_files.${case_db}.java_uuid_rejected_${uuid0} SET id=99 WHERE id=1;
 
 -- query 5
 -- @expect_error=uuid
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_uuid_rejected_${uuid0} EXECUTE add_equality_delete(columns => ARRAY['k'], rows => ARRAY[ROW(NULL)]);
+ALTER TABLE ice_rest_add_files.${case_db}.java_uuid_rejected_${uuid0} EXECUTE add_equality_delete(columns => ARRAY['k'], rows => ARRAY[ROW(NULL)]);
 
 -- query 6
 -- @result_contains=IRU9_UNCHANGED_OK
@@ -53,21 +53,21 @@ receipt_dir="$(mktemp -d "$receipt_parent/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
 -- query 7
 -- The same UUID is stored in both files and must form a single group.
 SELECT k AS uuid_key, COUNT(*) AS key_rows
-FROM iceberg_compat_${suite_uuid0}.${case_db}.java_uuid_rejected_${uuid0}
+FROM ice_rest_add_files.${case_db}.java_uuid_rejected_${uuid0}
 GROUP BY k ORDER BY key_rows DESC;
 
 -- query 8
 SELECT p.record_count, typeof(p.data.k.min) AS uuid_stat_type
-FROM iceberg_compat_${suite_uuid0}.${case_db}."java_uuid_rejected_${uuid0}$partitions" p;
+FROM ice_rest_add_files.${case_db}."java_uuid_rejected_${uuid0}$partitions" p;
 
 -- query 9
 -- @skip_result_check=true
-DELETE FROM iceberg_compat_${suite_uuid0}.${case_db}.java_uuid_rejected_${uuid0} WHERE id IN (1,3);
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_uuid_rejected_${uuid0} EXECUTE add_equality_delete(columns => ARRAY['id'], rows => ARRAY[ROW(2)]);
+DELETE FROM ice_rest_add_files.${case_db}.java_uuid_rejected_${uuid0} WHERE id IN (1,3);
+ALTER TABLE ice_rest_add_files.${case_db}.java_uuid_rejected_${uuid0} EXECUTE add_equality_delete(columns => ARRAY['id'], rows => ARRAY[ROW(2)]);
 
 -- query 10
-SELECT COUNT(*) AS remaining_rows FROM iceberg_compat_${suite_uuid0}.${case_db}.java_uuid_rejected_${uuid0};
+SELECT COUNT(*) AS remaining_rows FROM ice_rest_add_files.${case_db}.java_uuid_rejected_${uuid0};
 
 -- query 11
 -- @skip_result_check=true
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_uuid_rejected_${uuid0} ;
+DROP TABLE ice_rest_add_files.${case_db}.java_uuid_rejected_${uuid0} ;

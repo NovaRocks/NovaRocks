@@ -126,6 +126,7 @@ class ReferenceInputTests(unittest.TestCase):
         value.repository = Path("/repository")
         value.env_file = Path("/original/fixture.env")
         value.image = "exact-entry-image"
+        value.nova_catalog = "preset"
         return value
 
     def test_all_probe_modes_allocate_valid_distinct_scratch_names(self):
@@ -153,8 +154,25 @@ class ReferenceInputTests(unittest.TestCase):
         value.read_encoding_column("nova", "time_values", "time_value", "read-time", "")
         self.assertEqual([call.args for call in value.query.call_args_list], [
             ("trino", "SELECT time_value FROM iceberg.probe_namespace.time_values ORDER BY id", "read-time", ""),
-            ("nova", "SELECT time_value FROM ice_rest.probe_namespace.time_values ORDER BY id", "read-time", ""),
+            ("nova", "SELECT time_value FROM preset.probe_namespace.time_values ORDER BY id", "read-time", ""),
         ])
+
+    def test_catalog_readiness_retries_only_typed_startup(self):
+        value = self.probe()
+        value.budget = Mock()
+        value.budget.remaining_seconds.return_value = 0.5
+        value.query = Mock(side_effect=[{"error": {"errorName": "SERVER_STARTING_UP"}}, {}])
+        with patch.object(probe.time, "sleep") as sleep:
+            value.require_catalog()
+        sleep.assert_called_once_with(0.25)
+        self.assertEqual([call.args for call in value.query.call_args_list], [
+            ("nova", "USE preset.information_schema", "preconfigured-catalog-1"),
+            ("nova", "USE preset.information_schema", "preconfigured-catalog-2"),
+        ])
+        value.query = Mock(return_value={"error": {"errorName": "CATALOG_NOT_FOUND"}})
+        with self.assertRaisesRegex(probe.ProbeFailure, "CATALOG_NOT_FOUND"):
+            value.require_catalog()
+        value.query.assert_called_once()
 
     def test_preflight_uses_the_entry_image_without_candidate_inspection(self):
         value = self.probe()
@@ -207,7 +225,7 @@ class ReferenceInputTests(unittest.TestCase):
             value.scope = "s3://root/probe_scope"
             value.ledger = Mock()
             value.spark = Mock()
-            value.setup_catalog = Mock()
+            value.require_catalog = Mock()
             value.command = Mock(return_value=subprocess.CompletedProcess([], 0, output, b""))
             with self.subTest(output=output), patch.object(probe, "write_json") as write:
                 if error is None:
@@ -221,22 +239,23 @@ class ReferenceInputTests(unittest.TestCase):
             self.assertTrue(value.namespace_intent)
             value.ledger.assert_called_once()
             self.assertIn("ice_rest.probe_scope.jdbc_prepared", value.spark.call_args.args[0])
-            value.setup_catalog.assert_called_once()
+            value.require_catalog.assert_called_once()
             command = value.command.call_args.args[0]
             self.assertEqual(command[command.index("--image") + 1], "exact-entry-image")
             self.assertEqual(command[command.index("--jdbc-jar") + 1], "/declared/driver.jar")
-            self.assertEqual(command[-1], "ice_rest.probe_scope.jdbc_prepared")
+            self.assertEqual(command[-1], "preset.probe_scope.jdbc_prepared")
 
     def test_entry_image_argument_is_forwarded_unchanged(self):
         value = self.probe()
         value.preflight = Mock()
         value.jdbc = Mock()
         value.cleanup = Mock()
-        arguments = ["jdbc-probe", "--trino-image", "entry-image-id", "--trino-jdbc-jar", "/declared/driver.jar", "--env-file", "fixture.env", "--nova", "http://127.0.0.1:8080", "--metrics", "http://127.0.0.1:9090/metrics", "--output", "/retained/probe"]
+        arguments = ["jdbc-probe", "--trino-image", "entry-image-id", "--trino-jdbc-jar", "/declared/driver.jar", "--env-file", "fixture.env", "--nova", "http://127.0.0.1:8080", "--nova-catalog", "preset", "--metrics", "http://127.0.0.1:9090/metrics", "--output", "/retained/probe"]
         with patch.object(probe, "Probe", return_value=value) as constructor, patch.object(probe.runtime, "install_signal_handlers"), patch.object(probe, "write_json"):
             self.assertEqual(probe.main(arguments), 0)
         self.assertEqual(constructor.call_args.args[0].trino_image, "entry-image-id")
         self.assertEqual(constructor.call_args.args[0].trino_jdbc_jar, Path("/declared/driver.jar"))
+        self.assertEqual(constructor.call_args.args[0].nova_catalog, "preset")
 
 
 if __name__ == "__main__":

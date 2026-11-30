@@ -28,15 +28,15 @@ receipt_dir="$(mktemp -d "$receipt_parent/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-variant/run.sh" --mode nested --namespace ${case_db} --table java_variant_nested_${uuid0} --output "$receipt_dir"
 
 -- query 2
-SELECT id FROM iceberg_compat_${suite_uuid0}.${case_db}.java_variant_nested_${uuid0} ORDER BY id;
+SELECT id FROM ice_rest_add_files.${case_db}.java_variant_nested_${uuid0} ORDER BY id;
 
 -- query 3
 -- @expect_error=reading Iceberg Variant nested inside STRUCT, LIST or MAP is not supported
-SELECT st FROM iceberg_compat_${suite_uuid0}.${case_db}.java_variant_nested_${uuid0};
+SELECT st FROM ice_rest_add_files.${case_db}.java_variant_nested_${uuid0};
 
 -- query 4
 -- @expect_error=Iceberg Variant writes are not supported
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.java_variant_nested_${uuid0} VALUES ROW(2,NULL);
+INSERT INTO ice_rest_add_files.${case_db}.java_variant_nested_${uuid0} VALUES ROW(2,NULL);
 
 -- query 5
 -- @result_contains=IRU9_UNCHANGED_OK
@@ -48,4 +48,4 @@ receipt_dir="$(mktemp -d "$receipt_parent/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
 
 -- query 6
 -- @skip_result_check=true
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_nested_${uuid0} ;
+DROP TABLE ice_rest_add_files.${case_db}.java_variant_nested_${uuid0} ;

@@ -22,56 +22,56 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_def_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_rest_def_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_def_db_${uuid0}.t_def_${uuid0} (a INT) WITH (format_version = 3);
+CREATE TABLE ice_rest.iceberg_rest_def_db_${uuid0}.t_def_${uuid0} (a INT) WITH (format_version = 3);
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO iceberg_rest_${suite_uuid0}.iceberg_rest_def_db_${uuid0}.t_def_${uuid0} VALUES ROW(1), ROW(2);
+INSERT INTO ice_rest.iceberg_rest_def_db_${uuid0}.t_def_${uuid0} VALUES ROW(1), ROW(2);
 
 -- query 4
 -- @skip_result_check=true
-ALTER TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_def_db_${uuid0}.t_def_${uuid0}
+ALTER TABLE ice_rest.iceberg_rest_def_db_${uuid0}.t_def_${uuid0}
   ADD COLUMN b INT DEFAULT 9;
 
 -- query 5
 -- Pre-existing rows must read b=9 via initial-default backfill.
 SELECT a, b
-  FROM iceberg_rest_${suite_uuid0}.iceberg_rest_def_db_${uuid0}.t_def_${uuid0}
+  FROM ice_rest.iceberg_rest_def_db_${uuid0}.t_def_${uuid0}
   ORDER BY a;
 
 -- query 6
 -- @skip_result_check=true
 -- INSERT omitting b must materialize write-default 9.
-INSERT INTO iceberg_rest_${suite_uuid0}.iceberg_rest_def_db_${uuid0}.t_def_${uuid0} (a) VALUES ROW(3);
+INSERT INTO ice_rest.iceberg_rest_def_db_${uuid0}.t_def_${uuid0} (a) VALUES ROW(3);
 
 -- query 7
 -- All 3 rows must read b=9.
 SELECT a, b
-  FROM iceberg_rest_${suite_uuid0}.iceberg_rest_def_db_${uuid0}.t_def_${uuid0}
+  FROM ice_rest.iceberg_rest_def_db_${uuid0}.t_def_${uuid0}
   ORDER BY a;
 
 -- query 8
 -- @skip_result_check=true
-DROP TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_def_db_${uuid0}.t_def_${uuid0};
+DROP TABLE ice_rest.iceberg_rest_def_db_${uuid0}.t_def_${uuid0};
 
 -- query 9
 -- @skip_result_check=true
 -- Negative path: ADD COLUMN with DEFAULT on v2 table must fail with format-version error.
-CREATE TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_def_db_${uuid0}.t_def_v2_${uuid0} (a INT);
+CREATE TABLE ice_rest.iceberg_rest_def_db_${uuid0}.t_def_v2_${uuid0} (a INT);
 
 -- query 10
 -- @expect_error=format-version 3
-ALTER TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_def_db_${uuid0}.t_def_v2_${uuid0}
+ALTER TABLE ice_rest.iceberg_rest_def_db_${uuid0}.t_def_v2_${uuid0}
   ADD COLUMN b INT DEFAULT 5;
 
 -- query 11
 -- @skip_result_check=true
-DROP TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_def_db_${uuid0}.t_def_v2_${uuid0};
+DROP TABLE ice_rest.iceberg_rest_def_db_${uuid0}.t_def_v2_${uuid0};
 
 -- query 12
 -- @skip_result_check=true
-DROP SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_def_db_${uuid0};
+DROP SCHEMA ice_rest.iceberg_rest_def_db_${uuid0};

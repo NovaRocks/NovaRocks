@@ -31,21 +31,20 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mv_agg2_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA mv_agg2_${uuid0}.ns_${uuid0};
-CREATE TABLE mv_agg2_${uuid0}.ns_${uuid0}.measurements (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.measurements (
   k INT,
   v BIGINT,
   d DECIMAL(20, 4),
   s VARCHAR,
   ts TIMESTAMP(6)
 ) WITH (format_version = 3);
-INSERT INTO mv_agg2_${uuid0}.ns_${uuid0}.measurements VALUES
+INSERT INTO ice_rest.ns_${uuid0}.measurements VALUES
   ROW(1, 10,   100.5000, 'apple',  TIMESTAMP '2024-01-01 00:00:00'),
   ROW(1, 20,   200.0000, 'banana', TIMESTAMP '2024-02-01 00:00:00'),
   ROW(1, NULL, NULL,     NULL,     NULL),
   ROW(2, 5,    50.2500,  'cherry', TIMESTAMP '2024-03-15 12:00:00');
-USE mv_agg2_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
@@ -75,7 +74,7 @@ ORDER BY k;
 
 -- query 5
 -- @skip_result_check=true
-INSERT INTO mv_agg2_${uuid0}.ns_${uuid0}.measurements VALUES
+INSERT INTO ice_rest.ns_${uuid0}.measurements VALUES
   ROW(1, 30,   300.7500, 'date', TIMESTAMP '2024-06-01 09:00:00'),
   ROW(3, 7,    70.0000,  'fig',  TIMESTAMP '2024-07-01 18:30:00');
 
@@ -106,6 +105,5 @@ CREATE MATERIALIZED VIEW bad_min_star AS SELECT k, MIN(*) AS invalid_min FROM me
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS measurements_mv;
-DROP TABLE mv_agg2_${uuid0}.ns_${uuid0}.measurements ;
-DROP SCHEMA mv_agg2_${uuid0}.ns_${uuid0};
-DROP CATALOG mv_agg2_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.measurements ;
+DROP SCHEMA ice_rest.ns_${uuid0};

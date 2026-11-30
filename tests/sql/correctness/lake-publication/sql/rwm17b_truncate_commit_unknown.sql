@@ -19,10 +19,10 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA lake_publication_${suite_uuid0}.ns_${uuid0};
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test (id BIGINT)
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.rows_under_test (id BIGINT)
 WITH (format_version = 3);
-INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test
+INSERT INTO ice_rest.ns_${uuid0}.rows_under_test
 VALUES (1), (2), (3);
 
 -- query 2
@@ -33,11 +33,11 @@ VALUES (1), (2), (3);
 -- @publication_catalog_fault_target=namespace=ns_${uuid0},table=rows_under_test
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 -- @expect_error=Failed to commit during truncate: [CommitUnknown]
-TRUNCATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test;
+TRUNCATE TABLE ice_rest.ns_${uuid0}.rows_under_test;
 
 -- query 3
 SELECT COUNT(*) AS rows_after_truncate
-FROM lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test;
+FROM ice_rest.ns_${uuid0}.rows_under_test;
 
 -- query 4
 -- Spark reads the real Catalog directly after the proxy guard has cleared.
@@ -82,4 +82,4 @@ printf '%s\n' "$spark_out" | tr '\r' '\n' | grep -Fx 'RWM17B_TRUNCATE_COMMIT_UNK
 -- query 5
 -- @cleanup=true
 -- @skip_result_check=true
-DROP SCHEMA lake_publication_${suite_uuid0}.ns_${uuid0} CASCADE;
+DROP SCHEMA ice_rest.ns_${uuid0} CASCADE;

@@ -549,9 +549,13 @@ fn poll_original_preparation<T>(
     }
 }
 impl ProductionSourceOpening {
-    fn select_metadata_preparation(&mut self) -> Result<(), ConnectorError> {
+    fn poll_select_metadata_preparation(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), ConnectorError>> {
+        use std::task::Poll;
         if self.preparation.is_some() {
-            return Ok(());
+            return Poll::Ready(Ok(()));
         }
         let recipe = &self
             .recipe
@@ -559,7 +563,7 @@ impl ProductionSourceOpening {
             .expect("same original source recipe")
             .recipe;
         if !recipe.source.requires_metadata_split_preparation() {
-            return Ok(());
+            return Poll::Ready(Ok(()));
         }
         let original = recipe.metadata_preparation.as_ref().ok_or_else(|| {
             ConnectorError::new(
@@ -581,15 +585,14 @@ impl ProductionSourceOpening {
                 error,
             )
         };
-        let capacity = io.root_capacity().map_err(admission_error)?;
-        let original = io
-            .original_result_scope(&recipe.connector_context)
-            .map_err(|error| {
-                ConnectorError::from_domain(
-                    novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
-                    error,
-                )
-            })?;
+        let (capacity, original) =
+            std::task::ready!(io.poll_split_preparation_scope(&recipe.connector_context, cx))
+                .map_err(|error| {
+                    ConnectorError::from_domain(
+                        novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                        error,
+                    )
+                })?;
         let cpu = recipe
             .blocking_io
             .provider_creator_cpu()
@@ -610,7 +613,7 @@ impl ProductionSourceOpening {
         self.preparation = Some(
             novarocks_spi::connector::read_stack::ConnectorReadSplitPreparation::new(cpu, original),
         );
-        Ok(())
+        Poll::Ready(Ok(()))
     }
 
     fn poll_metadata_closed(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
@@ -673,10 +676,10 @@ impl ProductionSourceOpening {
                 Poll::Ready(Ok(owner)) => self.responsibility = Some(owner),
             }
         }
-        if self.open_result.is_none()
-            && let Err(error) = self.select_metadata_preparation()
-        {
-            self.open_result = Some(Err(error));
+        if self.open_result.is_none() {
+            if let Err(error) = std::task::ready!(self.poll_select_metadata_preparation(cx)) {
+                self.open_result = Some(Err(error));
+            }
         }
         if self.capabilities.is_none() && self.open_result.is_none() {
             if self.access_future.is_none() && self.access_result.is_none() {

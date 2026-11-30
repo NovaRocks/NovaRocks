@@ -212,13 +212,6 @@ impl PendingFence {
         }
     }
 
-    pub(crate) fn release(&self) -> Marker {
-        Marker::PendingReleased {
-            publication: self.publication.clone(),
-            attempt: self.evidence.attempt,
-        }
-    }
-
     pub(crate) fn is_present(&self, view: &KeyedDocumentView) -> bool {
         view.object_id == self.before.object_id && view.markers.get(&self.key) == Some(&self.value)
     }
@@ -236,19 +229,20 @@ impl PendingFence {
     }
 
     pub(crate) fn verify(&self, documents: &MvKeyedObservedCurrentDocuments) -> Result<(), String> {
-        let mut expected = self.before.clone();
-        expected
-            .markers
-            .insert(self.key.clone(), self.value.clone());
-        expected.metadata_version = documents.view.metadata_version.clone();
         let current_publication = match documents.applicable_publication() {
             ApplicablePublication::Bound(publication) => publication == &self.publication,
             ApplicablePublication::Unattributed => self.is_recovery(),
             _ => false,
         };
-        if documents.view != expected
-            || !current_publication
+        if !current_publication
             || !documents.eligibility().strict_recovery_required
+            || !matches_marked_current(
+                &self.before,
+                &self.key,
+                &self.value,
+                documents,
+                !self.is_recovery(),
+            )
         {
             return Err(
                 "MV Current differs from the original plus its exact Pending marker".into(),
@@ -256,4 +250,52 @@ impl PendingFence {
         }
         Ok(())
     }
+}
+
+pub(crate) fn matches_marked_current(
+    before: &KeyedDocumentView,
+    key: &ConnectorMarkerKey,
+    value: &ConnectorMarkerValue,
+    current: &MvKeyedObservedCurrentDocuments,
+    allow_peer_pending: bool,
+) -> bool {
+    if current.view.markers.get(key) != Some(value) {
+        return false;
+    }
+    let mut expected = before.clone();
+    expected.markers.insert(key.clone(), value.clone());
+    expected.metadata_version = current.view.metadata_version.clone();
+    if allow_peer_pending
+        && let Some((
+            _,
+            Marker::Pending {
+                publication,
+                evidence,
+            },
+        )) = current
+            .markers()
+            .iter()
+            .find(|(candidate, _)| candidate == key)
+    {
+        // An independently admitted writer may add its own active obligation
+        // to the same publication without changing the original fence.
+        let active = current.eligibility().active;
+        for (peer_key, marker) in current.markers() {
+            if let Marker::Pending {
+                publication: peer_publication,
+                evidence: peer,
+            } = marker
+                && !expected.markers.contains_key(peer_key)
+                && peer_publication == publication
+                && peer.storage_uuid == evidence.storage_uuid
+                && peer.baseline_snapshot == evidence.baseline_snapshot
+                && peer.mapping_revision == evidence.mapping_revision
+                && active.contains(&marker)
+                && let Some(value) = current.view.markers.get(peer_key)
+            {
+                expected.markers.insert(peer_key.clone(), value.clone());
+            }
+        }
+    }
+    current.view == expected
 }

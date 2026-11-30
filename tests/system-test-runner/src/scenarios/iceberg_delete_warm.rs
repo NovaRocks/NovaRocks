@@ -20,9 +20,9 @@
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
 use super::iceberg_delete_applicability::{
-    CATALOG, create_catalog_sql_from_parts, delete_launch_config, produce_delete_receipt,
-    table_name, with_cleanup,
+    CATALOG, delete_launch_config, produce_delete_receipt, table_name, with_cleanup,
 };
+use super::mv_uea7::require_preconfigured_catalog;
 use super::provider_mysql_actors::{ActorStatements, ProviderCheck, run_checks};
 use crate::actors::sql::{SqlSession, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
@@ -133,7 +133,13 @@ impl Scenario for IcebergDeleteWarmConcurrent {
             table_name(&case.table)?;
             cases.push(case.clone());
         }
-        let launch = delete_launch_config(rest, true);
+        let launch = delete_launch_config(
+            root,
+            rest,
+            true,
+            &rest.endpoints().minio_endpoint,
+            Default::default(),
+        )?;
         fixture.input = Some(PreparedWarmInput {
             receipt_path: generated.path,
             receipt_sha256: generated.sha256,
@@ -152,20 +158,13 @@ impl Scenario for IcebergDeleteWarmConcurrent {
             .input
             .as_ref()
             .context("missing prepared warm delete input")?;
-        let endpoints = fixture.rest.endpoints();
         let baseline = resource_baseline(context)?;
         let mut control =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         control
             .execute("SET SESSION enable_scan_datacache = true")
             .map(|_| ())?;
-        control
-            .execute(create_catalog_sql_from_parts(
-                &endpoints.rest_uri,
-                &endpoints.rest_warehouse,
-                &endpoints.minio_endpoint,
-            ))
-            .map(|_| ())?;
+        require_preconfigured_catalog(&mut control, CATALOG, context.deadline())?;
         let mut observations = Vec::new();
         for case in &input.cases {
             let table = table_name(&case.table)?;

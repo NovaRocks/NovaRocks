@@ -18,8 +18,8 @@
 //! Original Provider custody borrowed by the existing CREATE product transition.
 
 use super::{
-    CaptureFailure, CurrentMetadataCapture, CurrentProjectionMetadataCpu,
-    CurrentProjectionRegistration, new_current_metadata_capture,
+    CaptureFailure, CurrentMetadataCapture, CurrentProjectionCapture, CurrentProjectionMetadataCpu,
+    new_current_metadata_capture,
 };
 use crate::mv::domain::{
     application::{MvApplicationError, MvApplicationErrorKind, MvCreateProjectionSeed},
@@ -159,7 +159,7 @@ struct State {
     abort_raw: Mutex<Option<Result<ConnectorStagedCreateAbortOutcome, ConnectorError>>>,
     adjudication_raw:
         Mutex<Option<Result<ConnectorStagedCreatePublicationAdjudicationOutcome, ConnectorError>>>,
-    current: CurrentProjectionRegistration,
+    current: CurrentProjectionCapture,
     observed_create_receipt: Mutex<Option<novarocks_spi::connector::ConnectorStagedCreateReceipt>>,
     name_capture: Arc<CurrentMetadataCapture>,
 }
@@ -375,7 +375,7 @@ impl CreateOriginal {
                 stage_raw: Mutex::new(None),
                 abort_raw: Mutex::new(None),
                 adjudication_raw: Mutex::new(None),
-                current: CurrentProjectionRegistration::new(),
+                current: CurrentProjectionCapture::new(),
                 observed_create_receipt: Mutex::new(None),
                 name_capture: new_current_metadata_capture(),
             }),
@@ -700,12 +700,7 @@ impl CreateOriginal {
         {
             return Poll::Pending;
         }
-        if self
-            .state
-            .current
-            .poll_registration_physical_closed(cx)
-            .is_pending()
-        {
+        if self.state.current.poll_capture_closed(cx).is_pending() {
             return Poll::Pending;
         }
         match body.input.cpu.poll_closed(cx) {
@@ -753,9 +748,6 @@ impl CreateOriginal {
         self.physical_exit.store(true, Ordering::Release);
         // Current may retain its original catalog mutation inventory after its
         // physical children exit. It still belongs to this same Source.
-        if self.state.current.poll_registration_closed(cx).is_pending() {
-            return Poll::Pending;
-        }
         // The exact same Map has received the aggregate before provider_exited,
         // but its generation can retire when the last lease disappears. Keep
         // THIS Source/lease in the existing Root residual until disposed; never
@@ -836,9 +828,6 @@ impl Body {
             return Err(invalid("CREATE management was already requested").into());
         }
         let entrance = self.entrance.clone();
-        entrance
-            .check_name_startup_grace()
-            .map_err(CreatePhaseFailure::name_admission)?;
         if let Some(effect) = entrance.unresolved_named_drop(&self.catalog, &self.table)
             && self.capture_name_absence(name_capture).await?
         {
@@ -859,9 +848,7 @@ impl Body {
         self.management = Some(match admission {
             Ok(ManagementCreateAdmission::Ready(admission)) => Ok(admission),
             Ok(ManagementCreateAdmission::ObserveName(obligation)) => {
-                if obligation.target().catalog() != &self.catalog
-                    || obligation.target().table() != &self.table
-                {
+                if obligation.target().table() != &self.table {
                     return Err(invalid("CREATE name observation changed catalog or target").into());
                 }
                 if self.capture_name_absence(name_capture).await? {
@@ -1042,8 +1029,6 @@ impl Body {
             staged: self.staged_session.clone(),
             handle: handle.clone(),
             admission: self.admission.as_ref().unwrap().clone(),
-            owner: self.entrance.owner().clone(),
-            incarnation: self.entrance.incarnation().clone(),
             context: self.input.context.clone(),
         })
         .await?;
@@ -1498,7 +1483,7 @@ mod original_call_tests {
             publication: ConnectorStagedCreatePublicationReceiving::default(),
             stage_raw: Mutex::new(None),
             abort_raw: Mutex::new(None),
-            current: CurrentProjectionRegistration::new(),
+            current: CurrentProjectionCapture::new(),
             adjudication_raw: Mutex::new(None),
             observed_create_receipt: Mutex::new(None),
             name_capture: new_current_metadata_capture(),
@@ -2224,8 +2209,8 @@ mod original_stage_tests {
     #[test]
     fn create_definition_retains_source_and_session_resolution_through_persistence() {
         use novarocks_mv_application::persistence::codec::{
-            ConfigurationDocument, QueryDialect, RefreshPolicy, decode_configuration,
-            decode_definition, encode_configuration, encode_definition,
+            ConfigurationDocument, QueryDialect, decode_configuration, decode_definition,
+            encode_configuration, encode_definition,
         };
         use novarocks_parser::ast::SyntaxEq;
         let expected_source = "select id /* 保留原文：多字节注释 */ ,\n\tcount() AS n -- 保留排版\n  from orders\n group by id";
@@ -2285,9 +2270,6 @@ mod original_stage_tests {
             expected_source.as_bytes()
         );
         let expected_configuration = ConfigurationDocument {
-            refresh_policy: RefreshPolicy::Manual,
-            paused: false,
-            refresh_interval_ms: None,
             max_staleness_ms: None,
         };
         assert_eq!(documents.configuration, expected_configuration);
@@ -2634,23 +2616,20 @@ mod original_stage_tests {
             assert!(source.local_health_failure().is_none());
             drop(source);
             // Disposal releases the original activity lease after physical exit.
-            // Unbound CREATE responsibility remains in the management entrance.
+            // Keep the unbound CREATE fact without occupying the public name.
             if mode < 2 {
                 assert_eq!(
                     entrance.management_phase(&table),
                     MvManagementPhase::AwaitingCreateBinding
-                );
-                assert_eq!(
-                    next().err().unwrap(),
-                    ManagementAdmissionError::NameIsolated
                 );
             } else {
                 assert_eq!(
                     entrance.management_phase(&table),
                     MvManagementPhase::NotObserved
                 );
-                assert!(next().is_ok());
             }
+            assert!(entrance.check_name_isolation(&table).is_ok());
+            assert!(next().is_ok());
             drop(gate);
             drop(window);
             drop(capacity);

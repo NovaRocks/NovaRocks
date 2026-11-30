@@ -22,7 +22,7 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.history_schema_${uuid0};
+CREATE SCHEMA ice_rest.history_schema_${uuid0};
 
 -- query 2
 -- @result_contains=SPARK_UNREFERENCED_HISTORY_READY
@@ -40,34 +40,34 @@ SPARK_SCALA
 
 -- query 3
 SELECT current_rows.added, historical_rows.*
-FROM iceberg_rest_${suite_uuid0}.history_schema_${uuid0}.history_${uuid0} current_rows
-CROSS JOIN iceberg_rest_${suite_uuid0}.history_schema_${uuid0}.history_${uuid0}
+FROM ice_rest.history_schema_${uuid0}.history_${uuid0} current_rows
+CROSS JOIN ice_rest.history_schema_${uuid0}.history_${uuid0}
   FOR VERSION AS OF 42 historical_rows
 WHERE current_rows.id = 2;
 
 -- query 4
 -- @skip_result_check=true
-CREATE TABLE iceberg_rest_${suite_uuid0}.history_schema_${uuid0}.historical_copy_${uuid0} AS
-SELECT * FROM iceberg_rest_${suite_uuid0}.history_schema_${uuid0}.history_${uuid0}
+CREATE TABLE ice_rest.history_schema_${uuid0}.historical_copy_${uuid0} AS
+SELECT * FROM ice_rest.history_schema_${uuid0}.history_${uuid0}
   FOR VERSION AS OF 42;
 
 -- query 5
-SELECT * FROM iceberg_rest_${suite_uuid0}.history_schema_${uuid0}.historical_copy_${uuid0};
+SELECT * FROM ice_rest.history_schema_${uuid0}.historical_copy_${uuid0};
 
 -- query 6
 -- @skip_result_check=true
-MERGE INTO iceberg_rest_${suite_uuid0}.history_schema_${uuid0}.history_${uuid0} target
+MERGE INTO ice_rest.history_schema_${uuid0}.history_${uuid0} target
 USING (
   SELECT id + 2 AS id, value
-  FROM iceberg_rest_${suite_uuid0}.history_schema_${uuid0}.history_${uuid0} FOR VERSION AS OF 42
+  FROM ice_rest.history_schema_${uuid0}.history_${uuid0} FOR VERSION AS OF 42
 ) source ON target.id = source.id
 WHEN NOT MATCHED THEN INSERT (id, value, added) VALUES (source.id, source.value, 9);
 
 -- query 7
-SELECT id, value, added FROM iceberg_rest_${suite_uuid0}.history_schema_${uuid0}.history_${uuid0} WHERE id = 3;
+SELECT id, value, added FROM ice_rest.history_schema_${uuid0}.history_${uuid0} WHERE id = 3;
 
 -- query 8
 -- @skip_result_check=true
-DROP TABLE iceberg_rest_${suite_uuid0}.history_schema_${uuid0}.historical_copy_${uuid0};
-DROP TABLE iceberg_rest_${suite_uuid0}.history_schema_${uuid0}.history_${uuid0};
-DROP SCHEMA iceberg_rest_${suite_uuid0}.history_schema_${uuid0};
+DROP TABLE ice_rest.history_schema_${uuid0}.historical_copy_${uuid0};
+DROP TABLE ice_rest.history_schema_${uuid0}.history_${uuid0};
+DROP SCHEMA ice_rest.history_schema_${uuid0};

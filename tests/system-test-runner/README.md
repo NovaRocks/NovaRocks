@@ -37,6 +37,8 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 ## 声明与收束材料
 
+认证场景使用原 fixture 的实际 endpoint 和角色凭据引用生成静态 catalog 快照。`frontend-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog/mem-1-m07-real-rest-listing` 沿动态入口验证注册零枚举、零元数据加载、后续 SQL 的精确计数、独立余量核对和清理。CFG-3c 须在目标提交取得等价证据后才退役该动态入口。
+
 UEA-5F 的六个 `exchange/` 场景在真实 1FE+3BE 上覆盖 gather/broadcast/shuffle 的有序背压、多查询 probe/build 进展、接纳后丢 Unit 应答与准确重放、grant 订阅新 generation、超传输期限的真实 Source 停泊、以及压力下短查询和 KILL QUERY。它们使用原受管 runtime 的私有 Hadoop Iceberg warehouse 和普通 SQL 写入种子数据，不调用共享 fixture 维护或 benchmark producer。
 
 这六场景显式使用 floor1/max2/floating1/window2、单次传输 1000ms、既有 256KiB 共享发送预算及 8KiB batch target（不是新的消息拒绝边界）；没有修改生产默认值。种子保留六个各 4096 行的独立 Parquet 文件，并检查原文件大小的最小 split weight 前提；实际等权放置和单文件 page 边界共同保证 shuffle 流有第二个 Data Unit。`connector/distributed-writer-row-level-small-slots` 单独保留原 row-level 数据、oracle、DOP 和期限，仅使用 floor1/max2/floating0/window1 与原 authenticated writer append hold；原 `connector/distributed-writer-row-level` 继续使用默认配置。发现与影响声明是原 Scenario 集合的事实，注册存在不代表运行通过。

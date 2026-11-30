@@ -590,6 +590,7 @@ fn project_bound(
             return ref_flow::project_trino_tag(source, span, bound).map(Procedure::Tag);
         }
         TableProcedureKind::ExpireSnapshots | TableProcedureKind::RemoveOrphanFiles => {}
+        TableProcedureKind::Rebuild => return Err(invariant()),
         #[cfg(novarocks_dev_controls)]
         TableProcedureKind::AddEqualityDelete => return Err(invariant()),
     }

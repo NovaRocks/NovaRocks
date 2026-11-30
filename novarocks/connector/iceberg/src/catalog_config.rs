@@ -288,6 +288,7 @@ pub struct IcebergCatalogConfiguration {
     pub read: IcebergCatalogReadConfig,
     pub add_files_enabled: bool,
     pub maintenance: IcebergCatalogMaintenanceConfig,
+    pub(crate) deployment_sensitivity: RestDeploymentSensitivity,
 }
 
 impl IcebergCatalogConfiguration {
@@ -463,13 +464,80 @@ fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'
         .then(|| &value[prefix.len()..])
 }
 
+/// An already-resolved text input from one deployment role. Only the
+/// original owner may use the text to construct its domain configuration.
+pub struct IcebergDeploymentText<'a> {
+    pub value: &'a str,
+    pub sensitive: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IcebergRestDeploymentError {
+    InvalidUri,
+    InvalidConfiguration,
+}
+
+impl std::fmt::Display for IcebergRestDeploymentError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::InvalidUri => {
+                "Iceberg REST catalog requires an HTTP or HTTPS endpoint with a host"
+            }
+            Self::InvalidConfiguration => "Invalid Iceberg REST catalog configuration",
+        })
+    }
+}
+
+impl std::error::Error for IcebergRestDeploymentError {}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RestDeploymentSensitivity {
+    uri: bool,
+    warehouse: bool,
+}
+
+/// Construct the REST configuration without opening the catalog or binding
+/// credentials. The prepared role retains the sensitivity of each input.
+pub fn prepare_rest_deployment_configuration(
+    uri: IcebergDeploymentText<'_>,
+    warehouse: Option<IcebergDeploymentText<'_>>,
+) -> Result<IcebergCatalogConfiguration, IcebergRestDeploymentError> {
+    if !crate::rest_protocol::binding::valid_rest_endpoint(uri.value) {
+        return Err(IcebergRestDeploymentError::InvalidUri);
+    }
+    let mut properties = HashMap::from([("uri".to_owned(), uri.value.to_owned())]);
+    let warehouse_sensitive = warehouse.as_ref().is_some_and(|input| input.sensitive);
+    if let Some(warehouse) = warehouse {
+        properties.insert("warehouse".to_owned(), warehouse.value.to_owned());
+    }
+    let mut config = parse_rest_configuration(properties, None, None)
+        .map_err(|_| IcebergRestDeploymentError::InvalidConfiguration)?;
+    config.deployment_sensitivity = RestDeploymentSensitivity {
+        uri: uri.sensitive,
+        warehouse: warehouse_sensitive,
+    };
+    Ok(config)
+}
+
 impl Debug for IcebergCatalogConfiguration {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        let warehouse = if self.deployment_sensitivity.warehouse {
+            "<redacted>"
+        } else {
+            self.warehouse_uri.as_str()
+        };
+        let rest_uri = self.rest_uri.as_deref().map(|uri| {
+            if self.deployment_sensitivity.uri {
+                "<redacted>"
+            } else {
+                uri
+            }
+        });
         formatter
             .debug_struct("IcebergCatalogConfiguration")
             .field("kind", &self.kind)
-            .field("warehouse_uri", &self.warehouse_uri)
-            .field("rest_uri", &self.rest_uri)
+            .field("warehouse_uri", &warehouse)
+            .field("rest_uri", &rest_uri)
             .field("hms_uris", &self.hms_uris)
             .field("property_count", &self.properties.len())
             .field("object_store_config", &self.object_store_config)
@@ -650,6 +718,7 @@ fn parse_hadoop_configuration(
         properties: sorted_properties(&properties),
         object_store_config,
         warehouse_path,
+        deployment_sensitivity: Default::default(),
     })
 }
 
@@ -708,6 +777,7 @@ fn parse_rest_configuration(
         properties: sorted_properties(&properties),
         object_store_config,
         warehouse_path: PathBuf::from("/__novarocks_rest_catalog_no_local_warehouse__"),
+        deployment_sensitivity: Default::default(),
     })
 }
 
@@ -782,6 +852,7 @@ fn parse_hive_configuration(
         properties: sorted_properties(&properties),
         object_store_config,
         warehouse_path: PathBuf::from("/__novarocks_hms_catalog_no_local_warehouse__"),
+        deployment_sensitivity: Default::default(),
     })
 }
 

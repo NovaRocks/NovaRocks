@@ -29,7 +29,7 @@ use crate::persistence::codec::mapping_codec::StorageMappingDocument;
 use crate::persistence::codec::{
     ApplyKeyKind, ConfigurationDocument, DefinitionDocument,
     INTERNAL_RETRACTION_COUNT_FUNCTION_IDENTITY, InterpretationDocument,
-    PhysicalFieldLogicalIdentity, RefreshPolicy, StateRole, TargetPartitionTransform,
+    PhysicalFieldLogicalIdentity, StateRole, TargetPartitionTransform,
     internal_retraction_count_aggregate_identity,
 };
 use crate::persistence::identity::{DocumentRevision, FieldIdentity};
@@ -535,25 +535,6 @@ fn validate_retraction_count_owner(
 }
 
 pub fn validate_configuration(document: &ConfigurationDocument) -> Result<(), ValidationError> {
-    match document.refresh_policy {
-        RefreshPolicy::AsyncInterval
-            if document.refresh_interval_ms.is_none_or(|value| value == 0) =>
-        {
-            return Err(ValidationError::new(
-                "configuration.refresh_interval_ms",
-                "ASYNC_INTERVAL requires a positive interval",
-            ));
-        }
-        RefreshPolicy::Manual | RefreshPolicy::AsyncOnChange
-            if document.refresh_interval_ms.is_some() =>
-        {
-            return Err(ValidationError::new(
-                "configuration.refresh_interval_ms",
-                "only ASYNC_INTERVAL may carry an interval",
-            ));
-        }
-        _ => {}
-    }
     if document.max_staleness_ms.is_some_and(|value| value == 0) {
         return Err(ValidationError::new(
             "configuration.max_staleness_ms",

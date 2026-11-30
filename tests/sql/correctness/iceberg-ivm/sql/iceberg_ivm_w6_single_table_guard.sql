@@ -21,21 +21,21 @@
 -- Test Objective:
 -- 1. Validate an Iceberg-backed single-table MV is queryable after refresh.
 -- 2. Validate direct table mutations and Iceberg maintenance commands are rejected for MV targets.
--- 3. Validate namespace/catalog drops are blocked while an MV exists and cleanup succeeds after DROP MATERIALIZED VIEW.
+-- 3. Validate namespace DROP is blocked while an MV exists and succeeds after DROP MATERIALIZED VIEW.
+-- The independent catalog-state/drop-blocked-by-mv scenario covers catalog DROP.
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG ice_w6_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA ice_w6_${uuid0}.ns_${uuid0};
-CREATE TABLE ice_w6_${uuid0}.ns_${uuid0}.base_orders (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.base_orders (
   order_id INT,
   amount BIGINT
 ) WITH (format_version = 3);
-INSERT INTO ice_w6_${uuid0}.ns_${uuid0}.base_orders VALUES
+INSERT INTO ice_rest.ns_${uuid0}.base_orders VALUES
   ROW(1, 10),
   ROW(2, 20);
 
-USE ice_w6_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 CREATE MATERIALIZED VIEW target_mv AS SELECT order_id, amount FROM base_orders;
 
@@ -101,15 +101,14 @@ DROP TABLE target_mv ;
 
 -- query 16
 -- @expect_error=materialized view
-CREATE BRANCH blocked_branch IN TABLE ice_w6_${uuid0}.ns_${uuid0}.target_mv;
+CREATE BRANCH blocked_branch IN TABLE ice_rest.ns_${uuid0}.target_mv;
 
 -- query 17
 -- @expect_error=materialized view
-DROP SCHEMA ice_w6_${uuid0}.ns_${uuid0};
+DROP SCHEMA ice_rest.ns_${uuid0};
 
 -- query 18
--- @expect_error=materialized view
-DROP CATALOG ice_w6_${uuid0};
+-- Catalog reference rejection is exercised by catalog-state/drop-blocked-by-mv.
 
 -- query 19
 SELECT order_id, amount FROM target_mv ORDER BY order_id;
@@ -118,6 +117,5 @@ SELECT order_id, amount FROM target_mv ORDER BY order_id;
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW target_mv;
-DROP TABLE ice_w6_${uuid0}.ns_${uuid0}.base_orders ;
-DROP SCHEMA ice_w6_${uuid0}.ns_${uuid0};
-DROP CATALOG ice_w6_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.base_orders ;
+DROP SCHEMA ice_rest.ns_${uuid0};
