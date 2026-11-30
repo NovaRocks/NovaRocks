@@ -1,0 +1,53 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Role-local preparation of Trino-compatible deployment configuration.
+
+mod node_properties;
+mod properties;
+mod references;
+
+mod declarations;
+mod iceberg;
+mod impact;
+mod plugins;
+mod prepare;
+mod report;
+mod resource;
+mod value;
+
+pub use declarations::{
+    DeclarationRegistry, DefaultPolicy, Policy, PropertyDeclaration, RegistryError, Roles,
+    ValueSyntax,
+};
+pub use prepare::{
+    DeploymentInput, FileInput, FileObservation, PluginObservation, PreparationResult,
+    PreparedDeployment,
+};
+pub use report::{
+    DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport, FilePurpose, Impact, PluginReport,
+    PluginState, PropertiesFailure, PropertyDefault, PropertyReport, PropertyStatus, ReferenceUse,
+    RuntimeState, Source,
+};
+pub use resource::{
+    CapacityBasis, ConstraintKind, OwnerProtection, ProtectionConstraint, ProtectionKey,
+    ProtectionMetric, ProtectionMode, ProtectionReport, ProtectionRequest, ProtectionScope,
+    ProtectionStatus, ResourceProtectionOwner,
+};
+pub use value::{OwnerValue, PreparedProperty};
+
+pub use references::WholeReferenceIdentity;

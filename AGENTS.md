@@ -831,6 +831,14 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - Environment override: `NOVAROCKS_CONFIG=/path/to/file.toml`
 - CLI override: `--config <path>`
 
+- The role-local Trino Properties platform lives in
+  `novarocks-server/library/src/deployment_config/`. The caller supplies file
+  purpose, native FE/BE role and path observations. Properties readers and
+  reference handling precede owner projection. Use the embedded Trino 484
+  inventory for binding facts and the resource owner for protection judgments.
+  The production role entrypoint uses TOML. See
+  [ADR-0282](docs/adr/ADR-0282-role-local-trino-properties-preparation.md).
+
 ### 7.2 Common Config Sections
 
 - `[server]`

@@ -43,6 +43,7 @@ use novarocks_spi::connector::{
 use novarocks_type_contract::{ValueKind, ValueLogicalType, ValueTypeStorageLifetime};
 
 mod absorption;
+mod deployment_config_redaction;
 mod temporal_projection;
 
 #[test]

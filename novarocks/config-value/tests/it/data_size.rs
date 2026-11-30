@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use novarocks_config_value::{DataSizeParseFailure, parse_data_size};
 
 #[test]
 fn airlift_data_size_keeps_reference_units_rounding_and_width() {
@@ -20,8 +20,7 @@ fn airlift_data_size_keeps_reference_units_rounding_and_width() {
         ("9223372036854775807B", i64::MAX as u64),
         ("8.0EB", i64::MAX as u64),
     ] {
-        let parsed = ConnectorDataSize::parse(text, || Ok(()), |kind, _| kind).unwrap();
-        assert_eq!(parsed.bytes(), bytes, "{text:?}");
+        assert_eq!(parse_data_size(text), Ok(bytes), "{text:?}");
     }
 }
 
@@ -30,6 +29,7 @@ fn airlift_data_size_preserves_original_failure_kinds() {
     use DataSizeParseFailure as Failure;
     for (text, expected) in [
         ("abc", Failure::Syntax),
+        ("30%", Failure::Syntax),
         ("+1B", Failure::Syntax),
         ("-1B", Failure::Syntax),
         ("1e3B", Failure::Syntax),
@@ -40,30 +40,6 @@ fn airlift_data_size_preserves_original_failure_kinds() {
         ("9223372036854775808B", Failure::IntegerOverflow),
         ("8.000000000000002EB", Failure::DecimalOverflow),
     ] {
-        assert_eq!(
-            ConnectorDataSize::parse(text, || Ok(()), |kind, _| kind),
-            Err(expected),
-            "{text:?}",
-        );
+        assert_eq!(parse_data_size(text), Err(expected), "{text:?}",);
     }
-}
-
-#[test]
-fn data_size_parser_preserves_the_original_control_failure() {
-    let mut observed = 0;
-    let error = ConnectorDataSize::parse(
-        "123456789.125kB",
-        || {
-            observed += 1;
-            if observed == 7 {
-                Err("original control refusal")
-            } else {
-                Ok(())
-            }
-        },
-        |_, _| panic!("an observed stop must not be replaced by a parse failure"),
-    )
-    .unwrap_err();
-    assert_eq!(observed, 7);
-    assert_eq!(error, "original control refusal");
 }

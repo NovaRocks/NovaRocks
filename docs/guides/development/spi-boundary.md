@@ -8,6 +8,7 @@ The finite neutral internal allow-list contains:
 
 | Package | Shared responsibility |
 |---|---|
+| `novarocks-config-value` | Configuration value syntax with caller-owned control and validation. |
 | `novarocks-connector-contract` | Read/write vocabulary and pure provider preparation contracts. |
 | `novarocks-secret` | Secret value handling without provider or application ownership. |
 | `novarocks-type-contract` | Semantic types, deterministic type rules, source geometry and borrowed control. |

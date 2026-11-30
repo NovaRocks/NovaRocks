@@ -3267,6 +3267,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-config-value"
+version = "0.1.0"
+
+[[package]]
 name = "novarocks-connector-contract"
 version = "0.1.0"
 dependencies = [
@@ -4069,6 +4073,7 @@ dependencies = [
  "libc",
  "novarocks-attempt-protocol",
  "novarocks-catalog-application",
+ "novarocks-config-value",
  "novarocks-connector-contract",
  "novarocks-connector-iceberg",
  "novarocks-connector-iceberg-functions",
@@ -4123,6 +4128,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "futures",
+ "novarocks-config-value",
  "novarocks-connector-contract",
  "novarocks-control-runtime",
  "novarocks-failure-contract",
