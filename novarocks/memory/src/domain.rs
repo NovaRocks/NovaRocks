@@ -45,6 +45,7 @@ pub(crate) struct FundingState {
     pub committed: u64,
     pub active: bool,
     pub registered_active: bool,
+    pub awaiting_first_scope: bool,
     pub generation: u64,
     pub blocked: Option<CapacityError>,
     pub drain_requested: bool,
@@ -69,23 +70,42 @@ pub const OWNER_METADATA_BYTES: u64 = (std::mem::size_of::<Domain>()
     + 6 * std::mem::size_of::<usize>()
     + 64) as u64;
 
+#[derive(Clone, Copy)]
+enum DomainAdmission {
+    Reusable,
+    ExplicitScope,
+    NodeRequest { first_scope: bool },
+}
+
 impl Account {
     pub fn create_domain(&self, authorized: u64) -> Result<FundingDomain, CapacityError> {
-        self.create_domain_from(authorized, None, false)
+        self.create_domain_from(authorized, None, DomainAdmission::Reusable)
+            .map_err(|e| e.with_requested(authorized))
+    }
+    pub(crate) fn create_explicit_scope_domain(
+        &self,
+        authorized: u64,
+    ) -> Result<FundingDomain, CapacityError> {
+        self.create_domain_from(authorized, None, DomainAdmission::ExplicitScope)
             .map_err(|e| e.with_requested(authorized))
     }
     pub(crate) fn create_requested_domain(
         &self,
         authorized: u64,
+        first_scope: bool,
     ) -> Result<FundingDomain, CapacityError> {
-        self.create_domain_from(authorized, None, true)
-            .map_err(|e| e.with_requested(authorized))
+        self.create_domain_from(
+            authorized,
+            None,
+            DomainAdmission::NodeRequest { first_scope },
+        )
+        .map_err(|e| e.with_requested(authorized))
     }
     fn create_domain_from(
         &self,
         authorized: u64,
         source: Option<&FundingDomain>,
-        check_work_pressure: bool,
+        admission: DomainAdmission,
     ) -> Result<FundingDomain, CapacityError> {
         let shared = &self.0.shared;
         let record = Arc::new(Domain {
@@ -116,6 +136,11 @@ impl Account {
                 committed: authorized,
                 active: false,
                 registered_active: true,
+                awaiting_first_scope: matches!(
+                    admission,
+                    DomainAdmission::ExplicitScope
+                        | DomainAdmission::NodeRequest { first_scope: true }
+                ),
                 generation: 0,
                 blocked: None,
                 drain_requested: false,
@@ -128,6 +153,7 @@ impl Account {
         if let Some(s) = &source_state {
             if source.unwrap().affiliation().id() != self.id()
                 || s.active
+                || s.awaiting_first_scope
                 || source.unwrap().lane().production_state()
                     != crate::lane::ProductionState::Producing
             {
@@ -185,6 +211,7 @@ impl Account {
         // A concurrent sibling cannot change this account's slack while the
         // ledger is held; prefix locks are sufficient for the exact demand.
         if growth != 0 {
+            let check_work_pressure = matches!(admission, DomainAdmission::NodeRequest { .. });
             grow_locked(self, &path, &mut states, growth, true, check_work_pressure)?;
         } else if let Some((_, owner, work)) = path.work() {
             work.authorize_funded(owner, self.id(), authorized, 0)?;
@@ -216,7 +243,7 @@ impl FundingDomain {
     /// Live allocations and external bounds retain their exact origin.
     pub fn split_free(&self, bytes: u64) -> Result<Self, CapacityError> {
         self.affiliation()
-            .create_domain_from(bytes, Some(self), false)
+            .create_domain_from(bytes, Some(self), DomainAdmission::Reusable)
             .map_err(|e| e.with_requested(bytes))
     }
     pub fn id(&self) -> u64 {

@@ -74,6 +74,30 @@ fn account_slack_is_reclaimed_before_shared_shortage_is_actionable() {
 }
 
 #[test]
+fn first_scope_handoff_holds_its_actual_stock_until_entry_or_cancellation() {
+    let a = authority(16_384);
+    let q = work(&a);
+    for enter in [false, true] {
+        let RequestOutcome::Granted(domain) = a.request_domain_for_scope(&q, 2_048, 64) else {
+            panic!("original scope must have its funding before publication");
+        };
+        let coverage = a.maintain(a.maintenance_scan_bound().unwrap());
+        assert!(coverage.complete);
+        assert_eq!(domain.snapshot().authorized, 2_048);
+        assert!(domain.split_free(512).is_err());
+        if enter {
+            let scope = domain.activate(2_048, 0).unwrap();
+            assert_eq!(scope.stock_bytes(), 2_048);
+            scope.finish();
+            a.maintain(a.maintenance_scan_bound().unwrap());
+            assert_eq!(domain.snapshot().authorized, 0);
+        }
+        domain.stop_producing().unwrap();
+        assert_eq!(domain.snapshot().authorized, 0);
+    }
+}
+
+#[test]
 fn actionable_receipt_expires_after_late_free_capacity_policy_or_membership_change() {
     let a = authority(16384);
     let q = work(&a);

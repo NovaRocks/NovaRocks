@@ -328,10 +328,32 @@ impl MemoryAuthority {
         bytes: u64,
         budget: usize,
     ) -> RequestOutcome {
+        self.request_domain_inner(account, bytes, budget, false)
+    }
+
+    /// Reserves the admitted workset through the caller's first synchronous
+    /// scope entry. The caller must stop the original producer if entry is
+    /// abandoned, so idle backing can return to the shared ledger.
+    pub fn request_domain_for_scope(
+        &self,
+        account: &crate::Account,
+        bytes: u64,
+        budget: usize,
+    ) -> RequestOutcome {
+        self.request_domain_inner(account, bytes, budget, true)
+    }
+
+    fn request_domain_inner(
+        &self,
+        account: &crate::Account,
+        bytes: u64,
+        budget: usize,
+        first_scope: bool,
+    ) -> RequestOutcome {
         if let Err(error) = self.validate_account(account) {
             return RequestOutcome::Refused(error);
         }
-        let reason = match account.create_requested_domain(bytes) {
+        let reason = match account.create_requested_domain(bytes, first_scope) {
             Ok(domain) => return RequestOutcome::Granted(domain),
             Err(CapacityError::ShortageCandidate(_)) => MaintenanceReason::ShortageCandidate,
             Err(CapacityError::MetadataExhausted {
@@ -347,7 +369,7 @@ impl MemoryAuthority {
         if !coverage.complete {
             return RequestOutcome::SettlementPending(coverage);
         }
-        match account.create_requested_domain(bytes) {
+        match account.create_requested_domain(bytes, first_scope) {
             Ok(domain) => RequestOutcome::Granted(domain),
             Err(CapacityError::ShortageCandidate(mut refusal)) => {
                 refusal.requested = bytes;
@@ -387,7 +409,7 @@ impl FundingDomain {
             if self.affiliation().id() != account.id() {
                 continue;
             }
-            if s.active {
+            if s.active || s.awaiting_first_scope {
                 return 0;
             }
             // Floor-backed lanes return idle to the protected account pool;

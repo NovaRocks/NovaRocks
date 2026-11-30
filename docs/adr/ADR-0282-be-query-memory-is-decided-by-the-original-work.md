@@ -55,6 +55,8 @@ code-anchors:
 
 普通构造可以先产生临时分配，钩子只记账，原安全点才裁决。其他线程的闲置预留可以在规定比例内提前触发拒绝。小分配、共享服务及 allocator 保留页沿原进程观测口径解释。
 
+为一次同步操作预授的资金域从登记起保留已批准的工作集，直到原调用方首次进入作用域或放弃。维护仍可回收其他未占用资金。放弃和退休沿原资金域退回闲置额度，作用域开始后依实际退出结清。
+
 节点结清把共享资金树、树外独立 backing 凭据和可覆盖的普通存活量各计一次。未覆盖的正负消费样本只用于诊断。监控中 `novarocks_backend_memory_work_records` 展示活动、残留和覆盖缺口，`novarocks_backend_memory_work_bytes` 展示限额比较值、各 Work 峰值的和、普通消费样本、独立凭据和结清承诺。观测版本由 `novarocks_backend_memory_work_observation_revision` 提供。实际 backing 的物理观察继续沿 allocator 与 lane 指标。逐交付记录、专属分段与启动预留已退出。
 
 这一阶段使用已有共享资金边界，随后可在同一 Work 上接入相邻任务的等待准入和真实工作集估计。
