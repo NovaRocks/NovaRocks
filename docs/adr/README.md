@@ -346,6 +346,8 @@ code-anchors:
 - ADR-0135 — 分布式工作为何以 task 为单位创建、驱动与终结，而不是 query-wide participant 状态机（superseded → ADR-0146）
 ### sql-compiler
 
+- [ADR-0285](ADR-0285-scalar-sql-json-path-is-a-checked-call-request.md) — 标量 SQL/JSON 路径如何冻结请求并保持参数顺序、默认守卫和实际保管（active）
+
 - [ADR-0281](ADR-0281-argument-demand-preserves-sql-errors.md) — 位置级实参需求、布尔行域、首行错误、Let 及有序候选怎样贯穿 FE、BE 和关系删行（active，部分替代 ADR-0272 的同一父行尾部提前批处理）
 - [ADR-0280](ADR-0280-scalar-effects-and-relational-evaluation-demand-govern-sql-rewrites.md) — SQL 改写如何共同消费原静态效应和实际求值行域，保护 Join 及 runtime filter 的生效点（active）
 - [ADR-0279](ADR-0279-one-logical-type-depth-and-schema-free-constants.md) — 统一逻辑深度、Arrow 编码语法、单记录常量、Iceberg 位置和 MOR 签发身份（本地已验证）
@@ -413,6 +415,8 @@ code-anchors:
 - ADR-0025 — SQL compiler 为何以显式 request、immutable snapshots 与 post-compile binding context 形成唯一入口（superseded → ADR-0073）
 - ADR-0042 — sealed DistributedPlan 为何以单一只读契约服务跨 owner encoder（superseded → ADR-0050）
 ### sql-language
+
+- [ADR-0285](ADR-0285-scalar-sql-json-path-is-a-checked-call-request.md) — 三个 SQL/JSON 标量入口如何共用路径、行错误及原有求值规则（active）
 
 领域哲学：SQL语言事实由自有parser及其source span定义；持久化定义保存用户有效原文与创建时解析上下文，不保存
 normalizer、AST mutation或printer生成的内部表示。运行期可以按请求派生typed/canonical facts，但派生物不能反向成为

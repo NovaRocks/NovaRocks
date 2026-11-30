@@ -144,7 +144,7 @@ fn evaluate_bytes<'a, O: OffsetSizeTrait>(
     host: &Arc<dyn AggregateStateAllocator>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
-    assemble_bytes::<O>(
+    assemble_bytes::<O, Vec<u8>>(
         input.contract().result_type().data_type(),
         input.selection(),
         &[],
@@ -156,7 +156,7 @@ fn evaluate_bytes<'a, O: OffsetSizeTrait>(
     )
 }
 
-pub(crate) fn assemble_bytes<'a, O: OffsetSizeTrait>(
+pub(crate) fn assemble_bytes<'a, O: OffsetSizeTrait, T: AsRef<[u8]>>(
     ty: &DataType,
     selection: crate::Selection<'a>,
     inherited: &[RowDataError],
@@ -164,7 +164,7 @@ pub(crate) fn assemble_bytes<'a, O: OffsetSizeTrait>(
     allocator: &HostAggregateAllocator,
     host: &Arc<dyn AggregateStateAllocator>,
     work: &mut EvaluationCheckpoints<'_>,
-    evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<Vec<u8>>, RowFailure>,
+    evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<T>, RowFailure>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     let offset_count = add(selection.len(), 1)?;
     let mut charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
@@ -191,9 +191,10 @@ pub(crate) fn assemble_bytes<'a, O: OffsetSizeTrait>(
         work,
         evaluate,
         |result, work| {
-            if let Some(bytes) = result {
+            if let Some(bytes) = result.as_ref() {
+                let bytes = bytes.as_ref();
                 if ty == &DataType::Utf8 {
-                    validate_output_utf8(&bytes, work)?;
+                    validate_output_utf8(bytes, work)?;
                 }
                 let next = add(payload.len(), bytes.len())?;
                 O::from_usize(next).ok_or(KernelFailure::ResourceExhausted)?;
@@ -257,14 +258,14 @@ fn finish_rows<'a>(
     })
 }
 
-pub(crate) fn assemble_view<'a>(
+pub(crate) fn assemble_view<'a, T: AsRef<[u8]>>(
     ty: &DataType,
     selection: crate::Selection<'a>,
     inherited: &[RowDataError],
     suppress_own_data: bool,
     host: &Arc<dyn AggregateStateAllocator>,
     work: &mut EvaluationCheckpoints<'_>,
-    evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<Vec<u8>>, RowFailure>,
+    evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<T>, RowFailure>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     let layout = ByteLayout::from_data_type(ty)
         .filter(|layout| layout.is_view())
@@ -286,15 +287,16 @@ pub(crate) fn assemble_view<'a>(
             match result {
                 None => output.append_null(&mut grow, &mut |units| observe_view_work(work, units)),
                 Some(bytes) if layout.is_utf8() => {
-                    validate_output_utf8(&bytes, work)?;
+                    let bytes = bytes.as_ref();
+                    validate_output_utf8(bytes, work)?;
                     // SAFETY: the original controlled UTF-8 validator just
                     // checked these immutable bytes.
-                    let value = unsafe { std::str::from_utf8_unchecked(&bytes) };
+                    let value = unsafe { std::str::from_utf8_unchecked(bytes) };
                     output.append_str(value, &mut grow, &mut |units| {
                         observe_view_work(work, units)
                     })
                 }
-                Some(bytes) => output.append_bytes(&bytes, &mut grow, &mut |units| {
+                Some(bytes) => output.append_bytes(bytes.as_ref(), &mut grow, &mut |units| {
                     observe_view_work(work, units)
                 }),
             }
@@ -318,15 +320,15 @@ fn validate_output_utf8(
     }
 }
 
-fn evaluate_rows(
+fn evaluate_rows<T>(
     selection: crate::Selection<'_>,
     inherited: &[RowDataError],
     suppress_own_data: bool,
     charge: &OpaqueRetainedCharge,
     journal_charge: &mut OpaqueRetainedCharge,
     work: &mut EvaluationCheckpoints<'_>,
-    mut evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<Vec<u8>>, RowFailure>,
-    mut append: impl FnMut(Option<Vec<u8>>, &mut EvaluationCheckpoints<'_>) -> Result<(), KernelFailure>,
+    mut evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<T>, RowFailure>,
+    mut append: impl FnMut(Option<T>, &mut EvaluationCheckpoints<'_>) -> Result<(), KernelFailure>,
 ) -> Result<Vec<RowDataError>, KernelFailure> {
     let mut errors = Vec::new();
     let mut diagnostic_bytes = 0usize;
@@ -699,16 +701,16 @@ fn encode_scalar(
     json_value::encode(Input::Scalar(scalar), work).map_err(format_failure)
 }
 
-struct ReservedText {
-    text: String,
-    _charge: OpaqueReservation,
+pub(crate) struct ReservedText<R> {
+    pub(crate) text: String,
+    _charge: R,
 }
 
-fn decode_text(
+pub(crate) fn decode_text<W: JsonWork>(
     bytes: &[u8],
     encoding: JsonEncoding,
-    work: &mut RowWork<'_, '_>,
-) -> Result<ReservedText, JsonError> {
+    work: &mut W,
+) -> Result<ReservedText<W::Reservation>, JsonError> {
     // SQL/JSON byte input in Trino uses JDK InputStreamReader. Malformed
     // byte sequences become replacement characters before the JSON grammar.
     let mut capacity = 0usize;
@@ -733,7 +735,7 @@ fn decode_text(
 fn visit_decoded_text(
     bytes: &[u8],
     encoding: JsonEncoding,
-    work: &mut RowWork<'_, '_>,
+    work: &mut impl JsonWork,
     emit: impl FnMut(char) -> Result<(), JsonError>,
 ) -> Result<(), JsonError> {
     match encoding {
@@ -745,7 +747,7 @@ fn visit_decoded_text(
 
 fn visit_jdk_utf8(
     mut bytes: &[u8],
-    work: &mut RowWork<'_, '_>,
+    work: &mut impl JsonWork,
     mut emit: impl FnMut(char) -> Result<(), JsonError>,
 ) -> Result<(), JsonError> {
     while let Some((&lead, next)) = bytes.split_first() {
@@ -782,7 +784,7 @@ fn visit_jdk_utf8(
 
 fn visit_jdk_utf16(
     bytes: &[u8],
-    work: &mut RowWork<'_, '_>,
+    work: &mut impl JsonWork,
     mut emit: impl FnMut(char) -> Result<(), JsonError>,
 ) -> Result<(), JsonError> {
     let (units, trailing) = bytes.as_chunks::<2>();
@@ -818,7 +820,7 @@ fn visit_jdk_utf16(
 
 fn visit_jdk_utf32(
     bytes: &[u8],
-    work: &mut RowWork<'_, '_>,
+    work: &mut impl JsonWork,
     mut emit: impl FnMut(char) -> Result<(), JsonError>,
 ) -> Result<(), JsonError> {
     let bytes = bytes.strip_prefix(&[0xff, 0xfe, 0, 0]).unwrap_or(bytes);
@@ -849,10 +851,10 @@ fn visit_jdk_utf32(
     Ok(())
 }
 
-fn encode_binary(
+pub(crate) fn encode_binary(
     text: &str,
     encoding: JsonEncoding,
-    work: &mut RowWork<'_, '_>,
+    work: &mut impl JsonWork,
 ) -> Result<Vec<u8>, KernelFailure> {
     match encoding {
         JsonEncoding::Utf8 => Err(invalid(

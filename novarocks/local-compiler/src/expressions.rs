@@ -386,6 +386,7 @@ pub(crate) type RootMap = BTreeMap<RootOrdinal, ProgramRootRef>;
 /// Assembly owns one slot for each actual unit. An unfilled slot cannot escape
 /// publication; synthesized reads use the same table and compilation entry.
 pub(crate) struct LoweredExpressions {
+    pub path_allocator: Option<Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     pub units: Vec<Option<Arc<CompiledExprSet>>>,
     pub node_units: BTreeMap<NodeId, ProgramUnitId>,
     pub ids: BTreeMap<NodeId, RootMap>,
@@ -399,6 +400,7 @@ impl LoweredExpressions {
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, crate::FragmentCreationError<H>> {
         let mut result = Self {
+            path_allocator: None,
             units: Vec::new(),
             node_units: BTreeMap::new(),
             ids: BTreeMap::new(),
@@ -626,6 +628,7 @@ pub(crate) fn compile_unit<H, F: novarocks_type_contract::ValueSchemaCreationFac
     catalog: &PureEngineFunctionCatalog,
     policy: ConstantValidation,
     factory: Option<&F>,
+    path_allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     mut temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Arc<CompiledExprSet>, crate::FragmentCreationError<H>> {
@@ -642,7 +645,7 @@ pub(crate) fn compile_unit<H, F: novarocks_type_contract::ValueSchemaCreationFac
             let mut retained = factory
                 .begin_scope()
                 .map_err(crate::FragmentCreationError::Creator)?;
-            novarocks_expression::compile_expr_set(
+            novarocks_expression::compile_expr_set_with_path_allocator(
                 unit,
                 environment,
                 scopes,
@@ -654,6 +657,7 @@ pub(crate) fn compile_unit<H, F: novarocks_type_contract::ValueSchemaCreationFac
                     retained: &mut retained,
                     factory,
                 },
+                path_allocator,
                 work,
             )
             .map_err(ExpressionCreationFailure::from)
@@ -833,6 +837,7 @@ pub(crate) fn compile_node_unit<H, F: novarocks_type_contract::ValueSchemaCreati
         functions,
         policy,
         factory,
+        expressions.path_allocator.as_ref(),
         crate::creation::borrow_scope(&mut temporary),
         work,
     )?;

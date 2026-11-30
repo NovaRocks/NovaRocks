@@ -216,7 +216,28 @@ pub(super) fn transfer_expression_request_observed(
             "neutral expression request has another original source",
         ));
     }
-    transfer_request(canonical.request(), work, register)
+    let mut request = transfer_request(canonical.request(), work, register)?;
+    if let Some(path) = &entry.json_path {
+        request.json_path = Some(path.try_map_literals(
+            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            work,
+            |value, _, work| register(value, work),
+        )?);
+    }
+    Ok(request)
+}
+
+impl From<novarocks_function_contract::json_path::JsonPathContractError> for ContractLoweringError {
+    fn from(error: novarocks_function_contract::json_path::JsonPathContractError) -> Self {
+        match error {
+            novarocks_function_contract::json_path::JsonPathContractError::Control(error) => {
+                Self::Control(error)
+            }
+            error => Self::InvalidFunctionBinding {
+                detail: error.to_string(),
+            },
+        }
+    }
 }
 
 fn invalid(detail: &'static str) -> ContractLoweringError {

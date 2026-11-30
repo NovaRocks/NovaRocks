@@ -508,6 +508,7 @@ fn project<'a>(
 ) -> [UnitRequestTypeIds<'a>; 1] {
     let _ = parameter_ids;
     [UnitRequestTypeIds {
+        json_path: &[],
         definition: ExprId::new(0),
         arguments,
         expected_result_type: Some(0),
@@ -552,6 +553,7 @@ fn original_value_none_typed_null_lambda_constraint_and_all_policy_fields_have_i
     let c = Control::default();
     let (actual, facts) = run(&f, &c, limits(), SOURCE, false).unwrap();
     let expected = vec![wire::UnitCallRequest {
+        json_path: None,
         definition_id: Some(0),
         arguments: vec![
             wire::OriginalFunctionArgument {

@@ -2006,6 +2006,9 @@ impl FunctionBindingResolver for BuiltinUnnestResolver {
 const DYNAMIC_SCALAR_FUNCTIONS: &[&str] = &[
     "__array_literal",
     "__array_struct_subfield",
+    "__json_path_exists",
+    "__json_path_query",
+    "__json_path_value",
     "__row_field",
     "__struct_subfield",
     "flatten",
@@ -2444,6 +2447,20 @@ fn bind_dynamic_scalar_result_with_creation<H>(
     work: &mut CompileCheckpoints<'_>,
     mut creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
 ) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
+    if super::json_path_owner::NAMES.contains(&name) {
+        let result = request.expected_result_type.ok_or_else(|| {
+            FunctionBindingError::InvalidBinding(
+                "SQL/JSON path requires its original RETURNING constraint".into(),
+            )
+        })?;
+        if request.arguments.is_empty()
+            || name == "__json_path_exists" && result.data_type() != &DataType::Boolean
+        {
+            return Err(FunctionBindingError::NoMatchingOverload.into());
+        }
+        binding_control::value_type(result, work)?;
+        return Ok(result.clone());
+    }
     if name == "row" {
         let result = request.expected_result_type.ok_or_else(|| {
             FunctionBindingError::InvalidBinding(
@@ -3573,6 +3590,9 @@ pub(super) fn dynamic_definition_parts(
             value: error.to_string().into(),
         })?;
     let pure_effects = match name {
+        name if super::json_path_owner::NAMES.contains(&name) => {
+            Some(super::json_path_owner::effects())
+        }
         "map" => Some(super::array_literal_owner::map_effects()),
         "row" | "__row_field" => Some(super::row_owner::effects()),
         "__array_struct_subfield" => Some(super::array_struct_subfield_owner::effects()),
@@ -3750,6 +3770,9 @@ pub fn contribute_builtin_functions(
     for name in DYNAMIC_SCALAR_FUNCTIONS {
         let (declaration, resolver) = dynamic_definition_parts(name)?;
         let definition = match *name {
+            name if super::json_path_owner::NAMES.contains(&name) => {
+                super::json_path_owner::definition(name, declaration, resolver)?
+            }
             "__array_struct_subfield" => {
                 super::array_struct_subfield_owner::definition(name, declaration, resolver)?
             }

@@ -90,6 +90,10 @@ pub struct ProjectMetadataHost<'a> {
     journal: &'a mut ProjectMetadataJournal,
 }
 impl<'a> ProjectMetadataHost<'a> {
+    pub(crate) fn binding(&self) -> &QueryMemoryBinding {
+        self.binding
+    }
+
     pub fn new(
         binding: &'a QueryMemoryBinding,
         preparation: &'a PreparationControlLoan<'a>,

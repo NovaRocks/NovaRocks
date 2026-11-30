@@ -643,6 +643,7 @@ fn parameter_walk_resources(
     relation_items: usize,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FragmentPackageError> {
+    use novarocks_function_contract::json_path::JsonPathSourceFact;
     use novarocks_type_contract::{control_resource_add, control_resource_mul};
     let mut expressions = 0usize;
     let mut scalar_items = 0usize;
@@ -660,6 +661,24 @@ fn parameter_walk_resources(
         for claim in unit.claims().values() {
             scalar_items = control_resource_add(scalar_items, claim.effects.environment.len())
                 .map_err(package_resource_error)?;
+            work.step().map_err(FragmentPackageError::Control)?;
+        }
+        for request in unit.requests().values() {
+            if let Some(path) = &request.json_path {
+                path.visit_source_facts(|fact| {
+                    let items = match fact {
+                        JsonPathSourceFact::Environment(references) => {
+                            control_resource_add(references.len(), 1)
+                                .map_err(package_resource_error)?
+                        }
+                        _ => 1,
+                    };
+                    scalar_items = control_resource_add(scalar_items, items)
+                        .map_err(package_resource_error)?;
+                    work.step().map_err(FragmentPackageError::Control)
+                })?;
+            }
+            scalar_items = control_resource_add(scalar_items, 1).map_err(package_resource_error)?;
             work.step().map_err(FragmentPackageError::Control)?;
         }
     }
@@ -756,6 +775,7 @@ fn visit_fragment_parameter_references_core(
     work: &mut CompileCheckpoints<'_>,
     mut visit: impl FnMut(SemanticParameterRef),
 ) -> Result<ParameterReferenceCounts, SemanticParameterProjectionError> {
+    use novarocks_function_contract::json_path::JsonPathSourceFact;
     let mut counts = ParameterReferenceCounts::default();
     {
         let mut environment = |references: &[SemanticParameterRef],
@@ -801,6 +821,20 @@ fn visit_fragment_parameter_references_core(
             if let Some(unit) = unit {
                 for claim in unit.claims().values() {
                     environment(&claim.effects.environment, false, work)?;
+                }
+                for request in unit.requests().values() {
+                    work.step()
+                        .map_err(SemanticParameterProjectionError::Control)?;
+                    if let Some(path) = &request.json_path {
+                        path.visit_source_facts(|fact| {
+                            if let JsonPathSourceFact::Environment(references) = fact {
+                                environment(references, false, work)
+                            } else {
+                                work.step()
+                                    .map_err(SemanticParameterProjectionError::Control)
+                            }
+                        })?;
+                    }
                 }
             }
         }

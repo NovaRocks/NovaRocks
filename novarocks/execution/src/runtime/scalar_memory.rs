@@ -238,6 +238,35 @@ impl ScalarCallHost for RuntimeScalarMemoryScope<'_> {
             })
     }
 
+    fn json_path_allocator(
+        &self,
+        original: &Arc<dyn AggregateStateAllocator>,
+    ) -> Result<Arc<dyn AggregateStateAllocator>, KernelFailure> {
+        self.validate_frame_allocator(Some(original))?;
+        let binding = self.control.query_memory();
+        if binding
+            .and_then(QueryMemoryBinding::delivery_account)
+            .is_none()
+        {
+            return Ok(Arc::clone(original));
+        }
+        let tracker = self
+            .control
+            .invocation_host(Some(original))
+            .map_err(|_| {
+                KernelFailure::InvalidProgram(KernelDiagnostic::new(
+                    "SQL/JSON path allocation owner differs from its original frame",
+                ))
+            })?
+            .tracker()
+            .ok_or_else(|| {
+                KernelFailure::InvalidProgram(KernelDiagnostic::new(
+                    "SQL/JSON path requires its original frame tracker",
+                ))
+            })?;
+        super::tracked_state_allocator::json_path_allocation_host(Arc::clone(tracker), binding)
+    }
+
     fn callback_request_facts(
         &mut self,
         allocator: Option<&Arc<dyn AggregateStateAllocator>>,

@@ -31,6 +31,7 @@ use novarocks_type_contract::EvaluationDemand;
 use std::{cell::RefCell, rc::Rc};
 
 mod candidate_group;
+mod json_path;
 mod lexical_binding;
 mod ordered_null;
 mod regexp;
@@ -532,6 +533,9 @@ impl<K> Frame<K> {
         batch_rows: usize,
         work: &mut Work<'_, '_, impl Sized>,
     ) -> Result<Option<Vec<usize>>, KernelFailure> {
+        if matches!(shape, ControlShape::JsonPath(_)) {
+            return Ok(None);
+        }
         if matches!(shape, ControlShape::Conjunction | ControlShape::Disjunction)
             && self.boolean.is_none()
         {
@@ -1663,6 +1667,24 @@ struct TreeDriver<'s, 'input> {
     root_reuse: ReuseCache,
 }
 
+struct LexicalFrames<'a> {
+    frames: &'a [Frame],
+    outer: Option<&'a LexicalFrames<'a>>,
+}
+
+impl LexicalFrames<'_> {
+    fn binding(&self, predicate: &impl Fn(&Frame) -> bool) -> Option<&Frame> {
+        let mut scope = Some(self);
+        while let Some(current) = scope {
+            if let Some(frame) = current.frames.iter().rev().find(|frame| predicate(frame)) {
+                return Some(frame);
+            }
+            scope = current.outer;
+        }
+        None
+    }
+}
+
 type ReuseCache = Rc<RefCell<super::mapped::ScopedMap<(ExpressionUseId, usize), CachedRow>>>;
 
 struct CachedRow {
@@ -2127,6 +2149,18 @@ impl TreeDriver<'_, '_> {
         instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
         work: &mut Work<'_, '_, R>,
     ) -> Result<OwnedValue, ExprEvaluationFailure<R>> {
+        self.drive_with_lexical(first, lambda, reused_use, None, instances, work)
+    }
+
+    fn drive_with_lexical<R>(
+        &mut self,
+        first: Frame,
+        lambda: Option<&LambdaFrame<'_>>,
+        reused_use: Option<ExpressionUseId>,
+        lexical: Option<&LexicalFrames<'_>>,
+        instances: &mut BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
+        work: &mut Work<'_, '_, R>,
+    ) -> Result<OwnedValue, ExprEvaluationFailure<R>> {
         let program = self.program;
         let root = self.root;
         let input = self.input;
@@ -2400,15 +2434,16 @@ impl TreeDriver<'_, '_> {
                         )?
                     }
                     StaticExprKind::LocalValue { binder } => {
-                        let binding = frames
-                            .iter()
-                            .rev()
-                            .find(|ancestor| {
-                                let actual = &flow.uses()[&ancestor.occurrence];
-                                definitions.node(actual.definition).is_some_and(|node| {
-                                    matches!(node.kind(), StaticExprKind::Let { binder: owner, .. } if owner == binder)
-                                })
+                        let lexical = LexicalFrames {
+                            frames: &frames,
+                            outer: lexical,
+                        };
+                        let binding = lexical.binding(&|ancestor| {
+                            let actual = &flow.uses()[&ancestor.occurrence];
+                            definitions.node(actual.definition).is_some_and(|node| {
+                                matches!(node.kind(), StaticExprKind::Let { binder: owner, .. } if owner == binder)
                             })
+                        })
                             .ok_or_else(|| invalid("local value has no active lexical binding"))?;
                         binding.read_lexical_binding(
                             &completion_rows,
@@ -2452,6 +2487,28 @@ impl TreeDriver<'_, '_> {
                             occurrence: frame.occurrence,
                         };
                         match recipes.prepared_call() {
+                            Some(PreparedPureKernel::ControlIntrinsic(_))
+                                if matches!(invocation.control, ControlShape::JsonPath(_)) =>
+                            {
+                                let prepared = program
+                                    .json_paths
+                                    .get(&invocation.definition)
+                                    .ok_or_else(|| internal("missing installed SQL/JSON path"))?;
+                                let lexical = LexicalFrames {
+                                    frames: &frames,
+                                    outer: lexical,
+                                };
+                                self.evaluate_json_path(
+                                    prepared,
+                                    &invocation.arguments,
+                                    &frame,
+                                    &completion_rows,
+                                    lambda,
+                                    &lexical,
+                                    instances,
+                                    work,
+                                )?
+                            }
                             Some(PreparedPureKernel::OrderedRegexp(prepared)) => self
                                 .evaluate_regexp(
                                     prepared,

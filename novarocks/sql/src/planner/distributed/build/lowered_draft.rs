@@ -1249,6 +1249,7 @@ impl std::fmt::Debug for LoweredExpressionLogicalSource {
 }
 #[derive(Debug)]
 pub(super) struct LoweredExpressionSourceEntry {
+    pub(super) json_path: Option<novarocks_function_contract::json_path::JsonPathCall>,
     pub(super) kind: SqlExpressionCallKind,
     pub(super) canonical_operational: Option<Arc<CanonicalCallOperationalRequest>>,
     pub(super) captured: LoweredExpressionLogicalSource,

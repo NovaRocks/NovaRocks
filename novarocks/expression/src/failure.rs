@@ -93,6 +93,7 @@ impl FailureProjection for ExprCompileError {
             Self::Arithmetic(e) => e.failure_fact(),
             Self::Cast(e) => e.failure_fact(),
             Self::Comparison(e) => e.failure_fact(),
+            Self::JsonPath(e) => e.failure_fact(),
             Self::UnsupportedExpression(_) | Self::UnsupportedCall(_) => {
                 fact(FailureClass::Unsupported, 21)
             }

@@ -155,6 +155,7 @@ fn caller_sender_retains_original_none_cv_lambda_constraint_and_exact_six_axes()
     // The replacement passes the actual unit gate before projection.
     let source = fixture().with_request(unconstrained);
     let requests = [UnitRequestTypeIds {
+        json_path: &[],
         definition: ExprId::new(0),
         arguments: &args,
         expected_result_type: None,
@@ -221,6 +222,7 @@ fn caller_sender_known_header_and_emit_refusal_precede_pending_control_and_forei
         // Window relation, whose real context and request are attached.
         let relation = relation_fixture();
         let relation_ids = [CallRequestTypeIds {
+            json_path: &[],
             definition: PhysicalCallSite::Window {
                 node: p::NodeId::new(42),
                 call: 0,
@@ -506,6 +508,7 @@ fn with_result_constrained_request(
             definition: site,
             arguments: &[],
             expected_result_type: Some(0),
+            json_path: &[],
         },
     );
 }

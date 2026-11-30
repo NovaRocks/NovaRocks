@@ -155,6 +155,7 @@ pub(crate) fn compile_reads<H, F: ValueSchemaCreationFactory<H>>(
         functions,
         policy,
         factory,
+        None,
         crate::creation::borrow_scope(&mut temporary),
         work,
     )?;

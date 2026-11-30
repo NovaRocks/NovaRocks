@@ -752,16 +752,30 @@ fn try_fold_node_current(
         };
     }
 
-    let children = match node {
-        ScalarNode::BooleanConnective { left, right, .. } => &[*left, *right][..],
-        ScalarNode::Cast { child, .. } => std::slice::from_ref(child),
+    let (children, funded_path) = match node {
+        ScalarNode::BooleanConnective { left, right, .. } => (&[*left, *right][..], false),
+        ScalarNode::Cast { child, .. } => (std::slice::from_ref(child), false),
+        ScalarNode::FunctionCall {
+            binding,
+            args,
+            distinct: false,
+            ..
+        } if binding.json_path().is_some() => {
+            let immutable = binding.static_scalar_effects().is_some_and(|effects| {
+                effects.own_effects.value_stability == FunctionVolatility::Immutable
+            });
+            if !immutable || ctx.json_path_fold_allocator().is_none() {
+                return Ok(None);
+            }
+            (args.as_slice(), true)
+        }
         ScalarNode::FunctionCall {
             name,
             args,
             distinct: false,
             volatility: FunctionVolatility::Immutable,
             ..
-        } if !is_environment_sensitive_function(name) => args,
+        } if !is_environment_sensitive_function(name) => (args.as_slice(), false),
         _ => return Ok(None),
     };
     if let Some(outcome) = ctx.cached_fold(id) {
@@ -776,11 +790,11 @@ fn try_fold_node_current(
             return Ok(None);
         }
     }
-    if !admission::fold_value_type_supported(out_type, work)? {
+    if !admission::fold_value_type_supported(out_type, funded_path, work)? {
         return Ok(None);
     }
     for child in children {
-        if !admission::fold_value_type_supported(arena.value_type(*child), work)? {
+        if !admission::fold_value_type_supported(arena.value_type(*child), funded_path, work)? {
             return Ok(None);
         }
     }

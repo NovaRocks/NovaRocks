@@ -15,11 +15,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::sync::Mutex;
+use std::{
+    alloc::Layout,
+    ptr::NonNull,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use arrow::array::{BooleanArray, Int64Array};
 use arrow::datatypes::DataType;
 use novarocks_expression_contract::{ExprId, ExprKind};
+use novarocks_functions::opaque_memory::OpaqueAllocationHost;
 use novarocks_type_contract::{CompileControlError, DecimalOverflowPolicy, FunctionValueType};
 
 use super::*;
@@ -197,6 +205,136 @@ fn row_data_error_keeps_the_compiled_candidate() {
     let evaluated = fold_node(input, &arena, &context()).unwrap();
     assert!(evaluated.unit.is_some());
     assert!(matches!(evaluated.outcome, FoldNodeOutcome::Kept));
+}
+
+#[derive(Default)]
+struct PathFoldTestAllocator(AtomicUsize);
+
+impl OpaqueAllocationHost for PathFoldTestAllocator {
+    fn reserve_opaque(&self, bytes: usize) -> Result<(), KernelFailure> {
+        self.0.fetch_add(bytes, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn release_opaque(&self, bytes: usize) {
+        assert!(self.0.fetch_sub(bytes, Ordering::Relaxed) >= bytes);
+    }
+}
+
+impl AggregateStateAllocator for PathFoldTestAllocator {
+    fn opaque_allocation_host(&self) -> Option<&dyn OpaqueAllocationHost> {
+        Some(self)
+    }
+
+    fn allocate(&self, layout: Layout) -> Result<NonNull<u8>, KernelFailure> {
+        self.reserve_opaque(layout.size())?;
+        let allocated = novarocks_functions::UnaccountedAggregateStateAllocator.allocate(layout);
+        if allocated.is_err() {
+            self.release_opaque(layout.size());
+        }
+        allocated
+    }
+
+    unsafe fn release(&self, block: NonNull<u8>, layout: Layout) {
+        // SAFETY: The test releases the exact block allocated above.
+        unsafe { novarocks_functions::UnaccountedAggregateStateAllocator.release(block, layout) };
+        self.release_opaque(layout.size());
+    }
+}
+
+fn analyzed_path(arena: &mut ScalarArena, sql: &str) -> ScalarId {
+    let query = novarocks_parser::parser::parse_query(sql).unwrap();
+    let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
+    let (query, _, _) = crate::analyzer::analyze(&query, &catalog, "default").unwrap();
+    let crate::analysis::QueryBody::Select(select) = query.body else {
+        panic!("expected a scalar SELECT");
+    };
+    crate::planner::optimizer_bridge::scalar::intern_typed(
+        arena,
+        &select.projection[0].expr,
+        unbounded_rewrite_test_control(),
+    )
+    .unwrap()
+}
+
+fn funded_path_test_context() -> (RewriteContext<'static>, Arc<PathFoldTestAllocator>) {
+    let mut ctx = context();
+    let allocator = Arc::new(PathFoldTestAllocator::default());
+    let original = Arc::clone(&allocator) as Arc<dyn AggregateStateAllocator>;
+    ctx.set_json_path_fold_allocator(Some(Arc::new(move |_| Ok(Arc::clone(&original)))));
+    (ctx, allocator)
+}
+
+#[test]
+fn json_path_fold_uses_original_authority_and_retains_nominal_json() {
+    use novarocks_functions::json_value::{Kind, Node, Scalar};
+    let mut arena = ScalarArena::new();
+    let input = analyzed_path(
+        &mut arena,
+        r#"SELECT JSON_QUERY('["funded native JSON value"]', 'lax $' RETURNING JSON)"#,
+    );
+    let unfunded = fold_node(input, &arena, &context()).unwrap();
+    assert!(matches!(unfunded.outcome, FoldNodeOutcome::Kept));
+    assert!(unfunded.unit.is_none());
+
+    let (ctx, allocator) = funded_path_test_context();
+    let control = ctx.control_view();
+    let mut work =
+        CompileCheckpoints::try_new(&control, CompilePhase::FunctionSpecialization).unwrap();
+    let output = super::super::try_fold_node_current(&mut arena, input, &ctx, &mut work)
+        .unwrap()
+        .expect("the normal optimizer gate accepts the funded JSON result");
+    work.finish().unwrap();
+    let ScalarNode::Constant(value) = arena.node(output) else {
+        panic!("expected the admitted folded constant");
+    };
+    assert_eq!(value.value_type(), arena.value_type(input));
+    assert_eq!(
+        value.value_type().logical_type(),
+        novarocks_type_contract::ValueLogicalType::Json
+    );
+    let node = Node::from_root(value.try_binary().unwrap().unwrap()).unwrap();
+    let Kind::Array(array) = node.kind().unwrap() else {
+        panic!("expected the original JSON array");
+    };
+    assert_eq!(array.len(), 1);
+    assert!(matches!(
+        array.get(0).unwrap().unwrap().value.kind().unwrap(),
+        Kind::Scalar(Scalar::String("funded native JSON value"))
+    ));
+    assert!(allocator.0.load(Ordering::Relaxed) > 0);
+    drop(arena);
+    assert_eq!(allocator.0.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn json_path_fold_applies_the_same_default_guard_to_selected_errors() {
+    let mut arena = ScalarArena::new();
+    let (ctx, allocator) = funded_path_test_context();
+    for (selector, selected_default) in [("$.x", false), ("$.missing", true)] {
+        let input = analyzed_path(
+            &mut arena,
+            &format!(
+                "SELECT JSON_VALUE('{{\"x\":7}}', 'lax {selector}' RETURNING BIGINT DEFAULT 1 / 0 ON EMPTY ERROR ON ERROR)"
+            ),
+        );
+        let actual = fold_node(input, &arena, &ctx).unwrap();
+        assert!(actual.unit.is_some());
+        match actual.outcome {
+            FoldNodeOutcome::Kept => assert!(selected_default),
+            FoldNodeOutcome::Folded(value) => {
+                assert!(!selected_default);
+                let values = value
+                    .pool()
+                    .array()
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap();
+                assert_eq!(values.value(value.ordinal() as usize), 7);
+            }
+        }
+    }
+    assert_eq!(allocator.0.load(Ordering::Relaxed), 0);
 }
 
 #[derive(Debug)]
@@ -416,6 +554,7 @@ fn fold_result_keeps_representable_output_above_retired_byte_threshold() {
         &ty,
         novarocks_functions::ConstantValidation::INPUT_DERIVED,
         &control,
+        None,
     )
     .unwrap()
     .expect("a representable output is admitted");

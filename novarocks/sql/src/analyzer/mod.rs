@@ -43,10 +43,10 @@ mod extract_binding_tests;
 mod full_value_type_tests;
 pub(crate) mod functions;
 mod helpers;
+mod json_path;
 mod json_syntax;
 #[cfg(test)]
 pub(crate) use helpers::sql_logical_projection;
-pub(crate) use json_syntax::is_plain_json_query;
 #[cfg(test)]
 mod collection_expression_tests;
 #[cfg(test)]

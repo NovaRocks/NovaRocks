@@ -31,7 +31,14 @@ use novarocks_type_contract::{
 use std::sync::Mutex;
 
 fn admit(output: ArrayRef, ty: &FunctionValueType) -> Option<ConstantValue> {
-    admit_result(output, ty, test_constant_policy(), test_optimizer_control()).unwrap()
+    admit_result(
+        output,
+        ty,
+        test_constant_policy(),
+        test_optimizer_control(),
+        None,
+    )
+    .unwrap()
 }
 
 fn value_type_supported(ty: &FunctionValueType) -> bool {
@@ -40,7 +47,7 @@ fn value_type_supported(ty: &FunctionValueType) -> bool {
         CompilePhase::FunctionSpecialization,
     )
     .unwrap();
-    let supported = fold_value_type_supported(ty, &mut work).unwrap();
+    let supported = fold_value_type_supported(ty, false, &mut work).unwrap();
     work.finish().unwrap();
     supported
 }
@@ -207,7 +214,7 @@ fn source_annotations_do_not_mint_a_type_resource_refusal() {
     let output = new_null_array(target.data_type(), 1);
     let policy = test_constant_policy();
     let recording = RecordingControl::default();
-    let value = admit_result(output.clone(), &target, policy, &recording)
+    let value = admit_result(output.clone(), &target, policy, &recording, None)
         .unwrap()
         .unwrap();
     assert_eq!(value.value_type(), &plain);
@@ -225,7 +232,7 @@ fn source_annotations_do_not_mint_a_type_resource_refusal() {
                 ..Default::default()
             };
             assert_eq!(
-                admit_result(output.clone(), &target, policy, &refusing).unwrap_err(),
+                admit_result(output.clone(), &target, policy, &refusing, None).unwrap_err(),
                 SqlCompileError::from(cause.clone()),
             );
             assert_eq!(refusing.calls.into_inner().unwrap(), trace[..=index]);
@@ -262,6 +269,7 @@ fn optional_fold_admits_a_value_above_the_retired_pool_ceiling() {
         &ty,
         ConstantValidation::INPUT_DERIVED,
         test_optimizer_control(),
+        None,
     )
     .unwrap()
     .unwrap();
@@ -341,6 +349,7 @@ fn evaluator_result_geometry_and_carrier_mismatch_are_fatal() {
             &target,
             test_constant_policy(),
             test_optimizer_control(),
+            None,
         ) else {
             panic!("the original arena result must not admit the invalid carrier");
         };

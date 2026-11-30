@@ -565,25 +565,25 @@ struct NumberFacts<'a> {
 }
 fn number_facts<'a>(raw: &'a str, work: &mut dyn LexWork) -> Result<NumberFacts<'a>, LeafError> {
     let negative = raw.starts_with('-');
-    let unsigned = if negative { &raw[1..] } else { raw };
+    let unsigned = raw.strip_prefix(['-', '+']).unwrap_or(raw);
     let mut end = unsigned.len();
-    for (i, b) in unsigned.bytes().enumerate() {
-        work.step()?;
-        if matches!(b, b'e' | b'E') {
-            end = i;
-            break;
-        }
-    }
-    let coefficient = &unsigned[..end];
-    let exponent = (end < unsigned.len()).then(|| &unsigned[end + 1..]);
     let mut after_point = false;
+    let mut saw_digit = false;
     let mut fractional = 0_usize;
     let mut significant = 0_usize;
-    for b in coefficient.bytes() {
+    for (i, b) in unsigned.bytes().enumerate() {
         work.step()?;
-        if b == b'.' {
-            after_point = true;
-            continue;
+        match b {
+            b'e' | b'E' => {
+                end = i;
+                break;
+            }
+            b'.' if !after_point => {
+                after_point = true;
+                continue;
+            }
+            b'0'..=b'9' => saw_digit = true,
+            _ => return bad(),
         }
         if after_point {
             fractional = fractional
@@ -596,10 +596,13 @@ fn number_facts<'a>(raw: &'a str, work: &mut dyn LexWork) -> Result<NumberFacts<
                 .ok_or(KernelFailure::ResourceExhausted)?;
         }
     }
+    if !saw_digit {
+        return bad();
+    }
     Ok(NumberFacts {
         negative,
-        coefficient,
-        exponent,
+        coefficient: &unsigned[..end],
+        exponent: (end < unsigned.len()).then(|| &unsigned[end + 1..]),
         fractional,
         significant,
         zero: significant == 0,
@@ -766,32 +769,51 @@ fn number_text(raw: &str, work: &mut EvaluationCheckpoints<'_>) -> Result<String
 // user text: every remaining original digit is still observed and classified.
 const DOUBLE_PARSE_DIGITS: usize = 1075 + 309 + 2;
 fn parse_double(facts: &NumberFacts<'_>, work: &mut dyn LexWork) -> Result<f64, LeafError> {
-    if facts.zero {
-        return Ok(if facts.negative { -0.0 } else { 0.0 });
-    }
-    let exponent = facts.exponent.expect("exponent profile");
+    parse_double_decimal(facts, false, work)
+}
+
+pub(super) fn parse_varchar_double(value: &str, work: &mut dyn LexWork) -> Result<f64, LeafError> {
+    parse_double_decimal(&number_facts(value, work)?, true, work)
+}
+
+fn parse_double_decimal(
+    facts: &NumberFacts<'_>,
+    allow_infinity: bool,
+    work: &mut dyn LexWork,
+) -> Result<f64, LeafError> {
+    let exponent = facts.exponent.unwrap_or("0");
     let exp_negative = exponent.starts_with('-');
-    let digits = exponent.trim_start_matches(['-', '+']);
+    let digits = exponent.strip_prefix(['-', '+']).unwrap_or(exponent);
+    if digits.is_empty() {
+        return bad();
+    }
+    let zero = if facts.negative { -0.0 } else { 0.0 };
+    let overflow = || {
+        if allow_infinity {
+            Ok(if facts.negative {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            })
+        } else {
+            bad_number()
+        }
+    };
     let mut magnitude = Some(0_u128);
     for b in digits.bytes() {
         work.step()?;
+        if !b.is_ascii_digit() {
+            return bad();
+        }
         magnitude = magnitude
             .and_then(|n| n.checked_mul(10))
             .and_then(|n| n.checked_add(u128::from(b - b'0')));
     }
-    let Some(magnitude) = magnitude else {
-        return if exp_negative {
-            Ok(if facts.negative { -0.0 } else { 0.0 })
-        } else {
-            bad_number()
-        };
-    };
-    let Ok(exponent) = i128::try_from(magnitude) else {
-        return if exp_negative {
-            Ok(if facts.negative { -0.0 } else { 0.0 })
-        } else {
-            bad_number()
-        };
+    if facts.zero {
+        return Ok(zero);
+    }
+    let Some(exponent) = magnitude.and_then(|value| i128::try_from(value).ok()) else {
+        return if exp_negative { Ok(zero) } else { overflow() };
     };
     let exponent = if exp_negative { -exponent } else { exponent };
     let fractional =
@@ -802,17 +824,13 @@ fn parse_double(facts: &NumberFacts<'_>, work: &mut dyn LexWork) -> Result<f64, 
         .checked_sub(fractional)
         .and_then(|n| n.checked_add(significant - 1))
     else {
-        return if exp_negative {
-            Ok(if facts.negative { -0.0 } else { 0.0 })
-        } else {
-            bad_number()
-        };
+        return if exp_negative { Ok(zero) } else { overflow() };
     };
     if order < -324 {
-        return Ok(if facts.negative { -0.0 } else { 0.0 });
+        return Ok(zero);
     }
     if order > 308 {
-        return bad_number();
+        return overflow();
     }
     let retain = facts.significant.min(DOUBLE_PARSE_DIGITS);
     let mut normalized = DoubleLexeme::new();
@@ -846,7 +864,7 @@ fn parse_double(facts: &NumberFacts<'_>, work: &mut dyn LexWork) -> Result<f64, 
     let result = normalized.as_str().parse::<f64>();
     work.flush()?;
     match result {
-        Ok(value) if value.is_finite() => Ok(value),
+        Ok(value) if allow_infinity || value.is_finite() => Ok(value),
         Ok(_) => bad_number(),
         Err(source) => Err(LeafError::Parse(InvalidJson::FloatParser(source))),
     }

@@ -3444,16 +3444,17 @@ fn reject_unsupported_expr(expr: &Expr) -> Result<(), String> {
             }
         }
 
-        Expr::JsonQuery(node) => {
-            if !crate::analyzer::is_plain_json_query(node) {
-                return Err(projection_filter_error());
+        Expr::JsonQuery(node) => reject_unsupported_scalar_path(&node.path_invocation)?,
+        Expr::JsonExists(node) => reject_unsupported_scalar_path(&node.path_invocation)?,
+        Expr::JsonValue(node) => {
+            reject_unsupported_scalar_path(&node.path_invocation)?;
+            for default in node.empty_default.iter().chain(&node.error_default) {
+                reject_unsupported_expr(default)?;
             }
-            reject_unsupported_expr(&node.path_invocation.input_expression)?;
         }
 
         Expr::JsonConstructor(node) => reject_unsupported_expr(&node.expression)?,
         Expr::JsonSerialize(node) => reject_unsupported_expr(&node.expression)?,
-        Expr::JsonExists(_) | Expr::JsonValue(_) => return Err(projection_filter_error()),
 
         Expr::Subquery(_) | Expr::Exists(_) | Expr::Unique(_) | Expr::WindowOperation(_) => {
             return Err(projection_filter_error());
@@ -3530,6 +3531,14 @@ fn reject_unsupported_expr(expr: &Expr) -> Result<(), String> {
         }
         Expr::AllRows(_) | Expr::Parameter(_) => return Err(projection_filter_error()),
         Expr::Literal(_) => {}
+    }
+    Ok(())
+}
+
+fn reject_unsupported_scalar_path(path: &ast::JsonPathInvocation) -> Result<(), String> {
+    reject_unsupported_expr(&path.input_expression)?;
+    for parameter in &path.path_parameters {
+        reject_unsupported_expr(&parameter.parameter)?;
     }
     Ok(())
 }

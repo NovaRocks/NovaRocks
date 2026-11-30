@@ -38,6 +38,8 @@ use std::{
 /// never undercounts live backing.
 pub(crate) struct TrackedStateAllocator<C = ()> {
     tracker: Option<Arc<MemTracker>>,
+    // Release the external handle before its funding lane stops producing.
+    opaque_work: Option<Mutex<novarocks_memory::ExternalBound>>,
     funded: Option<FundedStateAllocator>,
     _creation: C,
 }
@@ -47,6 +49,7 @@ impl TrackedStateAllocator {
         Self {
             tracker: Some(tracker),
             funded: None,
+            opaque_work: None,
             _creation: (),
         }
     }
@@ -67,6 +70,10 @@ impl TrackedStateAllocator {
             });
         }
         Ok(host)
+    }
+
+    pub(crate) fn tracker(&self) -> Option<&Arc<MemTracker>> {
+        self.tracker.as_ref()
     }
 
     #[cfg(test)]
@@ -92,6 +99,19 @@ impl TrackedStateAllocator {
     }
 }
 
+pub(crate) fn json_path_allocation_host(
+    tracker: Arc<MemTracker>,
+    binding: Option<&QueryMemoryBinding>,
+) -> Result<Arc<dyn AggregateStateAllocator>, KernelFailure> {
+    let mut host = TrackedStateAllocator::for_aggregate(tracker, binding)?;
+    if let Some(funded) = &host.funded {
+        host.opaque_work = Some(Mutex::new(
+            funded.domain.external_bound(0).map_err(funded_refusal)?,
+        ));
+    }
+    Ok(Arc::new(host))
+}
+
 /// Actual expression and aggregate backing share the same tracker adapter.
 pub(crate) fn expression_allocation_host(tracker: Arc<MemTracker>) -> Arc<TrackedStateAllocator> {
     Arc::new(TrackedStateAllocator::new(tracker))
@@ -107,6 +127,7 @@ pub(crate) fn expression_allocation_host_with_creation<C: Send + Sync + 'static>
     Arc::new(TrackedStateAllocator {
         tracker,
         funded: None,
+        opaque_work: None,
         _creation: creation,
     })
 }
@@ -246,6 +267,16 @@ impl<C: Send + Sync> novarocks_functions::opaque_memory::OpaqueAllocationHost
         if bytes == 0 {
             return Ok(());
         }
+        if let (Some(funded), Some(opaque)) = (&self.funded, &self.opaque_work) {
+            let _turn = funded
+                .turn
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let mut backing = opaque.lock().unwrap_or_else(|poison| poison.into_inner());
+            return backing
+                .grow_by(u64::try_from(bytes).map_err(|_| KernelFailure::ResourceExhausted)?)
+                .map_err(funded_refusal);
+        }
         let bytes = checked_counter_bytes(bytes)?;
         if let Some(tracker) = &self.tracker
             && let Err(source) = tracker.consume_and_check_limit_nominal(bytes)
@@ -264,9 +295,25 @@ impl<C: Send + Sync> novarocks_functions::opaque_memory::OpaqueAllocationHost
         Ok(())
     }
     fn release_opaque(&self, bytes: usize) {
-        if bytes != 0
-            && let Some(tracker) = &self.tracker
-        {
+        if bytes == 0 {
+            return;
+        }
+        if let (Some(funded), Some(opaque)) = (&self.funded, &self.opaque_work) {
+            let _turn = funded
+                .turn
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let mut backing = opaque.lock().unwrap_or_else(|poison| poison.into_inner());
+            let bytes = u64::try_from(bytes).expect("successful opaque reservation size");
+            let remaining = backing
+                .remaining_bytes()
+                .checked_sub(bytes)
+                .expect("exact SQL/JSON refund");
+            backing.shrink_to(remaining);
+            funded.domain.trim_idle_to(0);
+            return;
+        }
+        if let Some(tracker) = &self.tracker {
             // Successful reservation was represented exactly as i64.
             tracker.release(i64::try_from(bytes).expect("successful opaque reservation size"));
         }

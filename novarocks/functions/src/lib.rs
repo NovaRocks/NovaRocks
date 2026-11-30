@@ -99,6 +99,7 @@ pub mod json_canonical;
 #[cfg(test)]
 mod json_object_core;
 mod json_object_resources;
+pub mod json_path;
 pub mod json_value;
 mod kernel_control;
 mod kernel_input;

@@ -326,6 +326,78 @@ fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
 }
 
 #[test]
+fn selected_json_path_keeps_the_original_work_through_the_last_output_alias() {
+    use arrow::datatypes::Field;
+    use novarocks_sql_testkit::{
+        installed_builtin_owner_catalogue, sql_source_with_declared_fields,
+    };
+    use novarocks_test_compile_to_execute::{
+        compiler_results::compiler_results, programs::compiled_roots,
+    };
+
+    let _isolated = JSON_TEST_OWNER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let _ = novarocks_server_application::memory_observation::snapshot();
+    let binding = binding_with_work_limit(411, true);
+    let runtime = runtime_for_names(&binding, &["__json_path_query"]);
+    let source = sql_source_with_declared_fields(
+        "SELECT JSON_QUERY(doc, 'lax $.payload' RETURNING JSON WITH UNCONDITIONAL ARRAY WRAPPER) FROM t",
+        &[Field::new("doc", DataType::Utf8, true)],
+    );
+    let (program, site) = compiler_results(&source, &installed_builtin_owner_catalogue())
+        .into_values()
+        .map(Result::unwrap)
+        .find_map(|program| {
+            let site = compiled_roots(&program).find_map(|(site, unit, root)| {
+                let call = unit.calls().get(&root.use_id)?.call_contract();
+                (call.function_id().as_str() == "builtin.scalar/__json_path_query/v1")
+                    .then_some(site)
+            })?;
+            Some((Arc::new(program), site))
+        })
+        .expect("real JSON_QUERY program");
+    let schema = program.unit(site.unit).unwrap().scopes()[0]
+        .schema()
+        .clone();
+    let document = format!(r#"{{"payload":"{}"}}"#, "y".repeat(1024));
+    let inputs = vec![Some(document.as_str()); 24];
+    let values = match schema.field(0).data_type() {
+        DataType::Utf8 => Arc::new(StringArray::from(inputs)) as arrow::array::ArrayRef,
+        DataType::Utf8View => Arc::new(arrow::array::StringViewArray::from(inputs)),
+        other => panic!("unexpected argument carrier {other:?}"),
+    };
+    let input = arrow::record_batch::RecordBatch::try_new(schema, vec![values]).unwrap();
+    let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
+        program,
+        site,
+        runtime.clone(),
+        task(&binding),
+        Some(binding.clone()),
+    )
+    .unwrap();
+    let output = publish_driver_step(&binding, || frame.evaluate(&input).unwrap());
+    let json = output.as_any().downcast_ref::<LargeBinaryArray>().unwrap();
+    assert_eq!(json.len(), 24);
+    for value in json.iter() {
+        let Kind::Array(items) = Node::from_root(value.unwrap()).unwrap().kind().unwrap() else {
+            panic!("wrapper must preserve the JSON array");
+        };
+        assert_eq!(items.len(), 1);
+    }
+    let alias = json.values().clone();
+    assert!(alias.len() >= 24 * 1024);
+    drop(output);
+    drop(frame);
+    runtime.shutdown_driver_execution().unwrap();
+    drop(runtime);
+    binding.account().retire_after_owner_exit().unwrap();
+    assert!(binding.account().work_committed_bytes().unwrap() >= alias.len() as u64);
+    std::thread::spawn(move || drop(alias)).join().unwrap();
+    assert_eq!(binding.account().work_committed_bytes(), Some(0));
+}
+
+#[test]
 fn selected_json_parse_keeps_sparse_data_rows_and_the_shared_diagnostic_backing() {
     let _isolated = JSON_TEST_OWNER
         .lock()

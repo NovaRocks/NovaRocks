@@ -27,6 +27,9 @@ use novarocks_type_contract::{
 };
 use std::{alloc::Layout, sync::Arc};
 
+mod wire_facts;
+pub use wire_facts::JsonPathSourceFact;
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum JsonPathMode {
     Lax,
@@ -98,7 +101,7 @@ pub enum JsonPathOutput {
 
 /// Input slot zero is the context. Slots starting at one are PASSING inputs,
 /// in their original SQL order. DEFAULT arguments are outside this slot space.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum JsonPathPolicy {
     Exists {
         on_error: JsonPathExistsError,
@@ -117,6 +120,24 @@ pub enum JsonPathPolicy {
 }
 
 impl JsonPathPolicy {
+    pub fn may_raise_own_row_error(&self) -> bool {
+        match self {
+            Self::Exists { on_error } => *on_error == JsonPathExistsError::Error,
+            Self::Value {
+                on_empty, on_error, ..
+            } => {
+                *on_empty == JsonPathValueBehavior::Error
+                    || *on_error == JsonPathValueBehavior::Error
+            }
+            Self::Query {
+                on_empty, on_error, ..
+            } => {
+                *on_empty == JsonPathQueryBehavior::Error
+                    || *on_error == JsonPathQueryBehavior::Error
+            }
+        }
+    }
+
     pub const fn function_id_text(&self) -> &'static str {
         match self {
             Self::Exists { .. } => "builtin.scalar/__json_path_exists/v1",
@@ -245,6 +266,13 @@ pub enum JsonPathDispatch {
 }
 
 impl JsonPathDispatch {
+    pub fn environment(&self) -> &[SemanticParameterRef] {
+        match self {
+            Self::Static(recipe) => &recipe.environment,
+            Self::Dynamic(recipe) => &recipe.environment,
+        }
+    }
+
     fn validate_arity(
         &self,
         arity: usize,
@@ -386,6 +414,75 @@ impl<C> JsonPathStep<C> {
         )
     }
 
+    fn map_literal<D, E>(
+        self,
+        map: impl FnOnce(&C, &FunctionValueType) -> Result<D, E>,
+    ) -> Result<JsonPathStep<D>, E> {
+        use JsonPathStep::*;
+        Ok(match self {
+            Context => Context,
+            Parameter(slot) => Parameter(slot),
+            Current => Current,
+            Last => Last,
+            Null => Null,
+            Literal { value, value_type } => Literal {
+                value: map(&value, &value_type)?,
+                value_type,
+            },
+            Member { base, key } => Member { base, key },
+            Descendant { base, key } => Descendant { base, key },
+            Array { base, subscripts } => Array { base, subscripts },
+            Filter { base, predicate } => Filter { base, predicate },
+            Unary {
+                operand,
+                op,
+                dispatch,
+            } => Unary {
+                operand,
+                op,
+                dispatch,
+            },
+            Binary {
+                left,
+                right,
+                op,
+                dispatch,
+            } => Binary {
+                left,
+                right,
+                op,
+                dispatch,
+            },
+            Method { base, method } => Method { base, method },
+            Comparison {
+                left,
+                right,
+                op,
+                dispatch,
+            } => Comparison {
+                left,
+                right,
+                op,
+                dispatch,
+            },
+            And(left, right) => And(left, right),
+            Or(left, right) => Or(left, right),
+            Not(predicate) => Not(predicate),
+            Exists(predicate) => Exists(predicate),
+            IsUnknown(predicate) => IsUnknown(predicate),
+            StartsWith { value, prefix } => StartsWith { value, prefix },
+            LikeRegex {
+                value,
+                pattern,
+                flags,
+            } => LikeRegex {
+                value,
+                pattern,
+                flags,
+            },
+        })
+    }
+
     fn visit_children<E>(
         &self,
         mut visit: impl FnMut(JsonPathNodeId, bool) -> Result<(), E>,
@@ -500,6 +597,48 @@ impl<C> JsonPathCall<C> {
         })))
     }
 
+    /// Translate only the original literal occurrence carrier. Static recipe,
+    /// type and control facts retain their original authors.
+    pub fn try_map_literals<D, E>(
+        &self,
+        storage: ValueTypeStorageLifetime,
+        work: &mut CompileCheckpoints<'_>,
+        mut map: impl FnMut(&C, &FunctionValueType, &mut CompileCheckpoints<'_>) -> Result<D, E>,
+    ) -> Result<JsonPathCall<D>, E>
+    where
+        C: Clone,
+        E: From<JsonPathContractError>,
+    {
+        let parts = self.parts();
+        let mut nodes = Vec::new();
+        work.flush().map_err(JsonPathContractError::from)?;
+        nodes
+            .try_reserve_exact(parts.nodes.len())
+            .map_err(|_| JsonPathContractError::Control(CompileControlError::ResourceExhausted))?;
+        for node in &parts.nodes {
+            work.step().map_err(JsonPathContractError::from)?;
+            nodes.push(JsonPathNode {
+                subtree_start: node.subtree_start,
+                step: node
+                    .step
+                    .clone()
+                    .map_literal(|value, ty| map(value, ty, work))?,
+            });
+        }
+        JsonPathCall::try_new(
+            JsonPathCallParts {
+                mode: parts.mode,
+                inputs: parts.inputs.clone(),
+                nodes: nodes.into_boxed_slice(),
+                result_type: parts.result_type.clone(),
+                policy: parts.policy.clone(),
+            },
+            storage,
+            work,
+        )
+        .map_err(Into::into)
+    }
+
     pub fn parts(&self) -> &JsonPathCallParts<C> {
         &self.0.parts
     }
@@ -514,6 +653,52 @@ impl<C> JsonPathCall<C> {
 
     pub fn control(&self) -> JsonPathControl {
         self.0.control
+    }
+
+    pub fn environment_observed(
+        &self,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<[Option<SemanticParameterRef>; 2], JsonPathContractError> {
+        use novarocks_type_contract::SemanticParameterKey;
+        let mut result = [None; 2];
+        let mut visit = |dispatch: &JsonPathDispatch, work: &mut CompileCheckpoints<'_>| {
+            for &reference in dispatch.environment() {
+                work.step()?;
+                let slot = match reference.expected_key {
+                    SemanticParameterKey::StatementStartUtc => 0,
+                    SemanticParameterKey::TimeZone => 1,
+                };
+                if let Some(prior) = result[slot]
+                    && prior != reference
+                {
+                    return Err(JsonPathContractError::Environment);
+                }
+                result[slot] = Some(reference);
+            }
+            Ok(())
+        };
+        for node in &self.parts().nodes {
+            work.step()?;
+            match &node.step {
+                JsonPathStep::Unary { dispatch, .. }
+                | JsonPathStep::Binary { dispatch, .. }
+                | JsonPathStep::Comparison { dispatch, .. }
+                | JsonPathStep::Method {
+                    method:
+                        JsonPathMethod::Double(dispatch)
+                        | JsonPathMethod::Ceiling(dispatch)
+                        | JsonPathMethod::Floor(dispatch)
+                        | JsonPathMethod::Abs(dispatch)
+                        | JsonPathMethod::Datetime { dispatch, .. },
+                    ..
+                } => visit(dispatch, work)?,
+                _ => {}
+            }
+        }
+        if let JsonPathPolicy::Value { conversion, .. } = &self.parts().policy {
+            visit(conversion, work)?;
+        }
+        Ok(result)
     }
 }
 

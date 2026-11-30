@@ -249,10 +249,13 @@ pub(in crate::physical_package_v2) fn checked_fixture_unit(
                 },
                 ControlShape::TypeOnly => ArgumentControl::TypeOnly,
                 ControlShape::NoArguments => ArgumentControl::NoArguments,
+                ControlShape::JsonPath(_) => ArgumentControl::JsonPath,
                 _ => panic!("fixture requires an explicit supported scalar control"),
             };
             effects.null_behavior = match shape {
-                ControlShape::HigherOrder { .. } => FunctionNullBehavior::ControlDefined,
+                ControlShape::HigherOrder { .. } | ControlShape::JsonPath(_) => {
+                    FunctionNullBehavior::ControlDefined
+                }
                 ControlShape::Eager => FunctionNullBehavior::Strict,
                 _ => effects.null_behavior,
             };
@@ -2206,4 +2209,259 @@ fn original_definition_sources_keep_storage_field_occurrences_after_each_input()
         expected_counts(&package)[10],
         expected_counts(&exact)[10] + 1
     );
+}
+
+pub(in crate::physical_package_v2) fn json_path_package() -> p::FragmentPackage {
+    use novarocks_expression_contract::{BoundFunction, ExprKind, ExprNode, RootOrdinal};
+    use novarocks_function_contract::json_path::*;
+
+    let mut pools = p::ConstantPools::empty();
+    let doc_type = FunctionValueType::new(DataType::Utf8View, false);
+    let doc = p::ConstantReference {
+        pool: p::ConstantPoolId::new(7),
+        ordinal: 0,
+    };
+    pools
+        .insert(
+            doc.pool,
+            p::ConstantPool::try_new(
+                Arc::new(doc_type.try_to_field("document").unwrap()),
+                doc_type.clone(),
+                arrow::array::StringViewArray::from(vec!["{}"]).to_data(),
+                novarocks_constant_contract::ConstantValidation::INPUT_DERIVED,
+                CompilePhase::Validate,
+                &Setup,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let path_only_id = p::ConstantPoolId::new(u32::MAX);
+    let path_only = p::ConstantReference {
+        pool: path_only_id,
+        ordinal: 1,
+    };
+    pools
+        .insert(
+            path_only_id,
+            p::ConstantPool::try_new(
+                Arc::new(Field::new("path only", DataType::Int64, false)),
+                int(),
+                Int64Array::from_iter_values([41, 42]).to_data(),
+                novarocks_constant_contract::ConstantValidation::INPUT_DERIVED,
+                CompilePhase::Validate,
+                &Setup,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let fallback = crate::test_constants::insert(&mut pools, crate::test_constants::i64(7)(&int()));
+    let timezone = SemanticParameterRef {
+        id: SemanticParameterId::new(71),
+        expected_key: SemanticParameterKey::TimeZone,
+    };
+    let mut work = CompileCheckpoints::try_new(&Setup, CompilePhase::Validate).unwrap();
+    let call = JsonPathCall::try_new(
+        JsonPathCallParts {
+            mode: JsonPathMode::Strict,
+            inputs: Box::new([
+                JsonPathInput {
+                    value_type: doc_type.clone(),
+                    format: JsonPathInputFormat::Text,
+                },
+                JsonPathInput {
+                    value_type: int(),
+                    format: JsonPathInputFormat::SqlValue,
+                },
+            ]),
+            nodes: Box::new([
+                JsonPathNode {
+                    subtree_start: 0,
+                    step: JsonPathStep::Parameter(1),
+                },
+                JsonPathNode {
+                    subtree_start: 1,
+                    step: JsonPathStep::Literal {
+                        value: path_only,
+                        value_type: int(),
+                    },
+                },
+                JsonPathNode {
+                    subtree_start: 0,
+                    step: JsonPathStep::Binary {
+                        left: JsonPathNodeId::new(0),
+                        right: JsonPathNodeId::new(1),
+                        op: JsonPathBinary::Add,
+                        dispatch: JsonPathDispatch::Dynamic(JsonPathDynamicDispatch {
+                            domain: JsonPathTypeDomain::Numeric,
+                            rules: JsonPathDispatchRules::Arithmetic,
+                            failure: JsonPathDataFailure::Path,
+                            environment: Box::default(),
+                        }),
+                    },
+                },
+            ]),
+            result_type: int(),
+            policy: JsonPathPolicy::Value {
+                on_empty: JsonPathValueBehavior::Default,
+                on_error: JsonPathValueBehavior::Default,
+                conversion: JsonPathDispatch::Static(Box::new(JsonPathStaticRecipe {
+                    operation: JsonPathScalarRecipe {
+                        function: FunctionId::try_new("fixture/path/numeric-value-conversion")
+                            .unwrap(),
+                        overload: FunctionOverloadId::try_new("fixture/i64").unwrap(),
+                        arguments: Box::new([FunctionValueType::new(DataType::Int32, false)]),
+                        result: int(),
+                    },
+                    conversions: Box::new([None]),
+                    environment: Box::new([timezone]),
+                })),
+            },
+        },
+        ValueTypeStorageLifetime::pure(),
+        &mut work,
+    )
+    .unwrap();
+    work.finish().unwrap();
+    let shape = ControlShape::JsonPath(call.control());
+    let root = p::ExprId::new(0);
+    let doc_id = p::ExprId::new(1);
+    let fallback_id = p::ExprId::new(2);
+    let source = p::NodeId::new(0);
+    let value = p::ValueId::new(0);
+    let unit = checked_fixture_unit(
+        vec![
+            ExprNode {
+                id: root,
+                lambda_scope: None,
+                ty: int(),
+                kind: ExprKind::FunctionCall {
+                    function: BoundFunction::from_exact_signature(
+                        FunctionId::try_new(call.parts().policy.function_id_text()).unwrap(),
+                        FunctionOverloadId::try_new("fixture/json_value").unwrap(),
+                        FunctionKind::Scalar,
+                        FunctionArgumentTypes::from_pure_boxed(Box::new([
+                            FunctionArgumentType::Value(doc_type.clone()),
+                            FunctionArgumentType::Value(int()),
+                            FunctionArgumentType::Value(int()),
+                            FunctionArgumentType::Value(int()),
+                        ])),
+                        int(),
+                    ),
+                    args: Box::new([doc_id, fallback_id, fallback_id, fallback_id]),
+                },
+            },
+            ExprNode {
+                id: doc_id,
+                lambda_scope: None,
+                ty: doc_type.clone(),
+                kind: ExprKind::Constant(doc),
+            },
+            ExprNode {
+                id: fallback_id,
+                lambda_scope: None,
+                ty: int(),
+                kind: fallback,
+            },
+        ],
+        &[root],
+        BTreeMap::from([(
+            root,
+            novarocks_expression_contract::PhysicalCallRequest {
+                json_path: Some(call),
+                arguments: Box::new([doc_type, int(), int(), int()].map(|value_type| {
+                    p::StaticFunctionArgument::Value {
+                        value_type,
+                        constant: None,
+                    }
+                })),
+                logical_argument_count: 4,
+                expected_result_type: Some(int()),
+            },
+        )]),
+        shape,
+    );
+    let fragment = p::Fragment::try_from_structure_observed(
+        p::FragmentStructureInput {
+            summaries: Box::default(),
+            stage_placement: p::StagePlacementPolicy::Singleton,
+            input_completion: p::FragmentInputCompletion::MayShortCircuit,
+            id: p::FragmentId::new(53),
+            root: source,
+            values: BTreeMap::from([(
+                value,
+                p::ValueDef {
+                    id: value,
+                    ty: int(),
+                    origin: p::ValueOrigin::NodeOutput {
+                        node: source,
+                        output_ordinal: 0,
+                    },
+                },
+            )]),
+            nodes: BTreeMap::from([(
+                source,
+                unit_node(
+                    unit,
+                    source,
+                    Box::default(),
+                    Box::new([value]),
+                    p::NodeKind::Values {
+                        rows: Box::new([Box::new([RootOrdinal::new(0)])]),
+                    },
+                ),
+            )]),
+            sink: p::FragmentSink::Noop,
+            dop_domain: p::PipelineDopDomain {
+                min: 1,
+                max: 1,
+                requires_power_of_two: false,
+            },
+            runtime_filters: Box::default(),
+        },
+        p::PlanLimits::FROZEN,
+        &Setup,
+    )
+    .unwrap()
+    .with_call_requests_observed(vec![], &Setup)
+    .unwrap()
+    .with_calls_observed(vec![], &Setup)
+    .unwrap();
+    p::FragmentPackage::try_new(
+        p::FragmentPackageInput {
+            version: p::PlanVersionId::try_new([53; 16]).unwrap(),
+            required: p::RequiredContracts {
+                plan_contract_revision: p::PLAN_CONTRACT_REVISION,
+            },
+            result: None,
+            cuts: p::FragmentCuts {
+                inbound: Box::default(),
+                outbound: Box::default(),
+                runtime_filters: Box::default(),
+                runtime_filter_bindings: Box::default(),
+            },
+            pruning: p::FrozenFragmentPruning::try_new(fragment.id(), vec![], &Setup).unwrap(),
+            fragment,
+            constants: pools,
+            parameters: SemanticParameters::try_new([(
+                timezone.id,
+                SemanticParameterValue::TimeZone(TimeZoneKey::parse("UTC").unwrap()),
+            )])
+            .unwrap(),
+            scans: BTreeMap::new(),
+            writes: BTreeMap::new(),
+            annotations: Box::default(),
+            layouts: Default::default(),
+        },
+        p::FragmentPackageAdmission {
+            plan_limits: p::PlanLimits::FROZEN,
+            source_retained_bytes: SOURCE,
+            property_projection_limits: p::PropertyProofProjectionLimits {
+                max_request_bytes: REQUEST_BYTES,
+                max_coexisting_bytes: SOURCE + REQUEST_BYTES,
+                max_projection_work: usize::MAX / 4,
+            },
+        },
+        &Setup,
+    )
+    .unwrap()
 }

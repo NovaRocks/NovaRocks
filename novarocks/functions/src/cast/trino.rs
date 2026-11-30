@@ -1148,16 +1148,38 @@ fn parse_exponent(
     Ok(Some(if negative { -exponent } else { exponent }))
 }
 
+pub(crate) fn json_path_double_text(
+    value: &str,
+    work: &mut impl crate::json_value::JsonWork,
+) -> Result<Option<f64>, KernelFailure> {
+    let mut work = crate::json_value::build::WorkStep(work);
+    match parse_float(value, Numeric::Double, &mut work) {
+        Ok(CastRowResult::Float64(value)) => Ok(Some(value)),
+        Ok(_) => Err(internal(
+            "DOUBLE text conversion returned a different carrier",
+        )),
+        Err(ConversionFailure::Outer(error)) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
 fn parse_float(
     value: &str,
     target: Numeric,
-    work: &mut EvaluationCheckpoints<'_>,
+    work: &mut dyn array_json::LexWork,
 ) -> Result<CastRowResult, ConversionFailure> {
     // Java trim is deliberately limited to U+0000 through U+0020.
-    for _ in value.as_bytes().chunks(64) {
+    let mut start = 0;
+    let mut end = value.len();
+    while start < end && value.as_bytes()[start] <= b' ' {
         work.step()?;
+        start += 1;
     }
-    let value = value.trim_matches(|ch| ch <= '\u{20}');
+    while end > start && value.as_bytes()[end - 1] <= b' ' {
+        work.step()?;
+        end -= 1;
+    }
+    let value = &value[start..end];
     let (negative, unsigned) = strip_sign(value);
     let special = match unsigned {
         "NaN" => Some(f64::NAN),
@@ -1183,38 +1205,52 @@ fn parse_float(
     {
         return parse_hex_float(hex, negative, target, work);
     }
+    if target == Numeric::Double {
+        return array_json::parse_varchar_double(value, work)
+            .map(CastRowResult::Float64)
+            .map_err(|error| match error {
+                array_json::LeafError::Outer(cause) => cause.into(),
+                _ => ConversionFailure::Invalid,
+            });
+    }
     // Rust's primitive parsing is exact at the requested IEEE width, but
     // accepts spellings of infinity and NaN that the original SQL rejects.
-    if !unsigned.as_bytes().iter().any(u8::is_ascii_digit)
-        || !unsigned
-            .bytes()
-            .all(|b| b.is_ascii_digit() || b".eE+-".contains(&b))
-    {
+    let mut saw_digit = false;
+    for byte in unsigned.bytes() {
+        work.step()?;
+        match byte {
+            b'0'..=b'9' => saw_digit = true,
+            b'.' | b'e' | b'E' | b'+' | b'-' => {}
+            _ => return Err(ConversionFailure::Invalid),
+        }
+    }
+    if !saw_digit {
         return Err(ConversionFailure::Invalid);
     }
     work.flush()?;
-    if target == Numeric::Real {
-        value
-            .parse::<f32>()
-            .map(CastRowResult::Float32)
-            .map_err(|_| ConversionFailure::Invalid)
-    } else {
-        value
-            .parse::<f64>()
-            .map(CastRowResult::Float64)
-            .map_err(|_| ConversionFailure::Invalid)
-    }
+    value
+        .parse::<f32>()
+        .map(CastRowResult::Float32)
+        .map_err(|_| ConversionFailure::Invalid)
 }
 
 fn parse_hex_float(
     value: &str,
     negative: bool,
     target: Numeric,
-    work: &mut EvaluationCheckpoints<'_>,
+    work: &mut dyn array_json::LexWork,
 ) -> Result<CastRowResult, ConversionFailure> {
-    let (coefficient, exponent) = value
-        .split_once(['p', 'P'])
-        .ok_or(ConversionFailure::Invalid)?;
+    let mut separator = None;
+    for (index, byte) in value.bytes().enumerate() {
+        work.step()?;
+        if matches!(byte, b'p' | b'P') {
+            separator = Some(index);
+            break;
+        }
+    }
+    let separator = separator.ok_or(ConversionFailure::Invalid)?;
+    let coefficient = &value[..separator];
+    let exponent = &value[separator + 1..];
     let (exponent_negative, exponent) = strip_sign(exponent);
     if exponent.is_empty() {
         return Err(ConversionFailure::Invalid);

@@ -48,7 +48,7 @@ SELECT variant_typeof(json_parse('{"a":1}')) AS object_kind,
        CAST(NULL AS VARIANT) IS NULL AS sql_is_null;
 
 -- query 5
-SELECT get_json_string(json_parse('{"a":1,"b":"x"}'), '$.b') AS b;
+SELECT JSON_VALUE(json_parse('{"a":1,"b":"x"}'), 'lax $.b') AS b;
 
 -- query 6
 SELECT COUNT(*) AS remaining_rows FROM ice_rest.iru9_${uuid0}.t_v3_variant;

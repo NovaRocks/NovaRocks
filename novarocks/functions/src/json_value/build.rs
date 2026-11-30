@@ -39,6 +39,7 @@ pub(crate) enum Source<'a> {
     Null,
     Scalar(Scalar<'a>),
     StringToken(&'a str, usize),
+    PaddedString(&'a str, usize),
     InlineString(super::FixedText<96>),
     NumberToken(LexNumber),
     Encoded(Node<'a>),
@@ -74,7 +75,7 @@ pub(crate) fn encode_scan<'a, W: JsonWork, S: Scan<'a, W>>(
     emit(scanner(work)?, layout, work)
 }
 
-struct WorkStep<'a, W>(&'a mut W);
+pub(crate) struct WorkStep<'a, W>(pub(crate) &'a mut W);
 
 impl<W: JsonWork> LexWork for WorkStep<'_, W> {
     fn step(&mut self) -> Result<(), KernelFailure> {
@@ -389,6 +390,10 @@ fn item_size(source: Source<'_>) -> Result<usize, JsonError> {
     Ok(match source {
         Source::Null => 1,
         Source::StringToken(_, len) => checked_add(1 + leb_size(len), len)?,
+        Source::PaddedString(text, padding) => {
+            let len = checked_add(text.len(), padding)?;
+            checked_add(1 + leb_size(len), len)?
+        }
         Source::InlineString(text) => scalar_layout(Scalar::String(text.as_str()))?.1,
         Source::Scalar(scalar) => scalar_layout(scalar)?.1,
         Source::NumberToken(number) => with_scalar(number, |scalar| Ok(scalar_layout(scalar)?.1))?,
@@ -544,6 +549,17 @@ fn write_item(
         Source::StringToken(token, len) => {
             dst[0] = STRING_TAG;
             1 + write_token(token, len, &mut dst[1..], work)?
+        }
+        Source::PaddedString(text, padding) => {
+            let length = checked_add(text.len(), padding)?;
+            dst[0] = STRING_TAG;
+            let start = 1 + write_leb(&mut dst[1..], length);
+            copy_observed(&mut dst[start..], text.as_bytes(), work)?;
+            for chunk in dst[start + text.len()..start + length].chunks_mut(256) {
+                work.step()?;
+                chunk.fill(b' ');
+            }
+            start + length
         }
         Source::NumberToken(number) => {
             with_scalar(number, |scalar| Ok(write_scalar(scalar, dst)?))?

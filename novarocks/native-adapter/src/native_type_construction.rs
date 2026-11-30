@@ -261,6 +261,7 @@ impl TypeReservation {
 /// Mutable decoder resources remain separate from immutable native facts.
 /// The caller supplies the established BE query's actual tracker and stop view.
 pub(crate) struct NativeTypeConstruction<'control> {
+    tracker: Arc<MemTracker>,
     reservation: Option<Arc<TypeReservation>>,
     control: ConstructionControl<'control>,
 }
@@ -314,7 +315,7 @@ impl<'control> NativeTypeConstruction<'control> {
         control: ConstructionControl<'control>,
     ) -> Result<Self, NativeTypeConstructionError> {
         let reservation = if tracker.tracks_bytes() {
-            Some(TypeReservation::try_new(tracker, &control)?)
+            Some(TypeReservation::try_new(Arc::clone(&tracker), &control)?)
         } else {
             control
                 .checkpoint(CompilePhase::LowerProgram, 0)
@@ -322,6 +323,7 @@ impl<'control> NativeTypeConstruction<'control> {
             None
         };
         Ok(Self {
+            tracker,
             reservation,
             control,
         })
@@ -478,6 +480,9 @@ impl<'borrow, 'control> NativeTypeFactory<'borrow, 'control> {
             request_upper: std::cell::Cell::new(0),
         }
     }
+    pub(crate) fn tracker(&self) -> &Arc<MemTracker> {
+        &self.creation.tracker
+    }
     #[cfg(test)]
     pub(crate) fn construction_request_bytes_upper_bound(&self) -> usize {
         self.request_upper.get()
@@ -611,6 +616,21 @@ mod tests {
     use super::*;
     use novarocks_spi::connector::ConnectorStopOwner;
     use novarocks_type_contract::{ValueKind, ValueTypeRef};
+
+    #[test]
+    fn json_path_keeps_the_original_observation_only_preparation_tracker() {
+        let process = MemTracker::new_root("native type creation test");
+        let tracker = MemTracker::new_observation_query("query preparation", &process);
+        let stop = ConnectorStopOwner::new();
+        let control = crate::backend_test_support::PureConnectorCompileControl(stop.view());
+        let construction =
+            NativeTypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
+        assert!(construction.reservation.is_none());
+        assert!(Arc::ptr_eq(
+            NativeTypeFactory::new(&construction).tracker(),
+            &tracker
+        ));
+    }
 
     #[test]
     fn independent_type_keeps_actual_creation_requests_until_its_last_reference() {

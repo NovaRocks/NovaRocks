@@ -523,23 +523,32 @@ pub struct Entries<'a> {
     index: usize,
 }
 
-impl<'a> Iterator for Entries<'a> {
-    type Item = Result<Entry<'a>, Error>;
+impl<'a> Entries<'a> {
+    pub(crate) fn next_observed<E>(
+        &mut self,
+        mut observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<Entry<'a>>, ObservedError<E>> {
+        self.next_with(|key| {
+            validate_utf8(key, &mut observe)?;
+            // SAFETY: the UTF-8 validator has checked this immutable input.
+            Ok(unsafe { std::str::from_utf8_unchecked(key) })
+        })
+    }
 
-    fn next(&mut self) -> Option<Self::Item> {
+    fn next_with<E: From<Error>>(
+        &mut self,
+        mut read_key: impl FnMut(&'a [u8]) -> Result<&'a str, E>,
+    ) -> Result<Option<Entry<'a>>, E> {
         if self.index > self.container.count {
-            return None;
+            return Ok(None);
         }
         let consumed = self.container.data.len() - self.remaining.len();
-        let result: Result<Option<_>, Error> = (|| {
+        let result = (|| {
             let Some((key, value, consumed)) = self.container.raw_next(self.index, consumed)?
             else {
                 return Ok(None);
             };
-            let key = key
-                .map(std::str::from_utf8)
-                .transpose()
-                .map_err(|_| Error::Text)?;
+            let key = key.map(&mut read_key).transpose()?;
             self.remaining = &self.container.data[consumed..];
             Ok(Some(Entry { key, value }))
         })();
@@ -547,7 +556,16 @@ impl<'a> Iterator for Entries<'a> {
         if result.is_err() {
             self.index = self.container.count + 1;
         }
-        result.transpose()
+        result
+    }
+}
+
+impl<'a> Iterator for Entries<'a> {
+    type Item = Result<Entry<'a>, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_with(|key| std::str::from_utf8(key).map_err(|_| Error::Text))
+            .transpose()
     }
 }
 

@@ -722,7 +722,7 @@ fn change_stream_receiver_preserves_each_interrupted_control_prefix() {
 #[test]
 fn prior_plan_contract_revision_is_refused_before_constant_frames() {
     let package = cv_package();
-    for prior_revision in [47, 48, 49, 50, p::PLAN_CONTRACT_REVISION - 1] {
+    for prior_revision in [47, 48, 49, 50, 51, p::PLAN_CONTRACT_REVISION - 1] {
         let bytes = mutated(&package, |dto| {
             dto.required.as_mut().unwrap().plan_contract_revision = prior_revision;
             dto.constants[0].arrow_ipc = vec![0xff];
@@ -1208,4 +1208,192 @@ fn whole_package_type_host_refusal_is_nominal_without_completion_callback() {
         Err(ProjectionFailure::Codec(_))
     ));
     assert_eq!((host.calls, host.ran), (0, 0));
+}
+
+#[test]
+fn json_path_package_preserves_definition_recipe_custody_and_all_guards() {
+    use novarocks_function_contract::json_path::JsonPathStep;
+    use novarocks_type_contract::GuardKind;
+
+    let package = super::super::definition_sources::tests::json_path_package();
+    let bytes = encode(&package).unwrap();
+    let decoded =
+        decode_fragment_package(&bytes, &model(), &decode_limits(), &Control::default()).unwrap();
+    assert_eq!(encode(&decoded).unwrap(), bytes);
+    assert_eq!(decoded.fragment(), package.fragment());
+    let unit = decoded.fragment().nodes()[&p::NodeId::new(0)]
+        .expressions
+        .as_ref()
+        .unwrap();
+    let request = &unit.requests()[&p::ExprId::new(0)];
+    let path = request.json_path.as_ref().unwrap();
+    let JsonPathStep::Literal { value, value_type } = &path.parts().nodes[1].step else {
+        panic!("original literal type and address were lost");
+    };
+    assert_eq!(value.pool, p::ConstantPoolId::new(u32::MAX));
+    assert_eq!(value.ordinal, 1);
+    let control = Control::default();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    assert!(
+        decoded
+            .constants()
+            .resolve_observed(*value, value_type, &mut work)
+            .is_ok()
+    );
+    work.finish().unwrap();
+    let guards = unit
+        .control_flow()
+        .regions()
+        .values()
+        .filter_map(|region| region.guard.as_ref())
+        .map(|guard| guard.kind)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        guards,
+        [
+            GuardKind::JsonPathAfterInput { ordinal: 0 },
+            GuardKind::JsonPathEmptyDefault,
+            GuardKind::JsonPathErrorDefault,
+        ]
+    );
+}
+
+#[test]
+fn json_path_package_refuses_missing_payload_and_foreign_references() {
+    use novarocks_function_contract::json_path::JsonPathContractError;
+    use novarocks_proto_models::call_request as call;
+
+    let package = super::super::definition_sources::tests::json_path_package();
+    type MutateUnit = fn(&mut wire::ExpressionUnit);
+    let mutations: [MutateUnit; 6] = [
+        |unit| unit.requests[0].json_path = None,
+        |unit| {
+            let path = unit.requests[0].json_path.as_mut().unwrap();
+            path.nodes[0].kind = Some(call::json_path_node::Kind::Parameter(0));
+        },
+        |unit| {
+            let path = unit.requests[0].json_path.as_mut().unwrap();
+            path.result_value_type_id = path.inputs[0].value_type_id;
+        },
+        |unit| {
+            let path = unit.requests[0].json_path.as_mut().unwrap();
+            path.result_value_type_id = Some(u32::MAX);
+        },
+        |unit| {
+            let path = unit.requests[0].json_path.as_mut().unwrap();
+            let Some(call::json_path_node::Kind::Literal(literal)) = &mut path.nodes[1].kind else {
+                panic!("literal fixture missing");
+            };
+            literal.constant.as_mut().unwrap().row_ordinal = 9;
+        },
+        |unit| {
+            let path = unit.requests[0].json_path.as_mut().unwrap();
+            let Some(call::json_path_node::Kind::Binary(binary)) = &mut path.nodes[2].kind else {
+                panic!("arithmetic fixture missing");
+            };
+            binary.operands.as_mut().unwrap().left = Some(1);
+        },
+    ];
+    for (i, change) in mutations.into_iter().enumerate() {
+        let bytes = mutated(&package, |dto| {
+            change(
+                dto.fragment.as_mut().unwrap().nodes[0]
+                    .expressions
+                    .as_mut()
+                    .unwrap(),
+            )
+        });
+        let error = refused(&bytes);
+        let matched = match i {
+            0 | 2 => matches!(error, PackageDecodeError::Expression(_)),
+            1 => matches!(
+                error,
+                PackageDecodeError::CallRequests(CallRequestCodecError::JsonPath(
+                    JsonPathContractError::ParameterReference
+                ))
+            ),
+            3 => matches!(
+                error,
+                PackageDecodeError::CallRequests(CallRequestCodecError::InvalidShape(_))
+            ),
+            4 => matches!(
+                error,
+                PackageDecodeError::CallRequests(CallRequestCodecError::Constant(_))
+            ),
+            5 => matches!(
+                error,
+                PackageDecodeError::CallRequests(CallRequestCodecError::JsonPath(
+                    JsonPathContractError::NodeReference
+                ))
+            ),
+            _ => unreachable!(),
+        };
+        assert!(matched, "{i}: {error:?}");
+    }
+}
+
+#[test]
+fn json_path_package_requires_its_function_guard_and_environment_owners() {
+    use novarocks_proto_models::{call_request as call, physical_control_v2 as control};
+
+    let package = super::super::definition_sources::tests::json_path_package();
+    let ordinary = mutated(&package, |dto| {
+        dto.function_bindings[0].function_id = "fixture/ordinary-scalar".into();
+    });
+    assert!(matches!(
+        refused(&ordinary),
+        PackageDecodeError::Expression(_)
+    ));
+
+    let wrong_guard = mutated(&package, |dto| {
+        let flow = dto.fragment.as_mut().unwrap().nodes[0]
+            .expressions
+            .as_mut()
+            .unwrap()
+            .control
+            .as_mut()
+            .unwrap();
+        let default = flow
+            .regions
+            .iter_mut()
+            .filter_map(|region| region.guard.as_mut())
+            .find(|guard| {
+                guard.kind
+                    == Some(control::region_guard::Kind::Simple(
+                        control::SimpleGuard::JsonPathEmptyDefault as i32,
+                    ))
+            })
+            .unwrap();
+        default.kind = Some(control::region_guard::Kind::Simple(
+            control::SimpleGuard::JsonPathErrorDefault as i32,
+        ));
+    });
+    assert!(matches!(
+        refused(&wrong_guard),
+        PackageDecodeError::Expression(_) | PackageDecodeError::ExpressionControl(_),
+    ));
+
+    let missing_environment = mutated(&package, |dto| {
+        let path = dto.fragment.as_mut().unwrap().nodes[0]
+            .expressions
+            .as_mut()
+            .unwrap()
+            .requests[0]
+            .json_path
+            .as_mut()
+            .unwrap();
+        let Some(call::json_path_call::Policy::Value(policy)) = &mut path.policy else {
+            panic!("value fixture missing");
+        };
+        let Some(call::json_path_dispatch::Kind::StaticRecipe(recipe)) =
+            &mut policy.conversion.as_mut().unwrap().kind
+        else {
+            panic!("static conversion fixture missing");
+        };
+        recipe.environment[0].id = Some(u32::MAX);
+    });
+    assert!(matches!(
+        refused(&missing_environment),
+        PackageDecodeError::Package(p::FragmentPackageError::Parameter(_)),
+    ));
 }

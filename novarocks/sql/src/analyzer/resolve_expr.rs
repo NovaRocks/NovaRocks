@@ -339,12 +339,8 @@ impl<'a> super::AnalyzerContext<'a> {
             ast::Expr::JsonArray(node) => self.analyze_json_array_syntax(node, scope),
             ast::Expr::JsonConstructor(node) => self.analyze_json_constructor_syntax(node, scope),
             ast::Expr::JsonSerialize(node) => self.analyze_json_serialize_syntax(node, scope),
-            ast::Expr::JsonExists(_) | ast::Expr::JsonValue(_) => {
-                Err(AnalyzeError::unsupported_expression(
-                    "SQL/JSON path expression is not supported",
-                    expr.span(),
-                ))
-            }
+            ast::Expr::JsonExists(node) => self.analyze_json_exists_syntax(node, scope),
+            ast::Expr::JsonValue(node) => self.analyze_json_value_syntax(node, scope),
 
             // Simple column reference
             ast::Expr::Identifier(ident) => {
@@ -2964,13 +2960,31 @@ impl<'a> super::AnalyzerContext<'a> {
         }) || default.is_some_and(|value| self.expr_contains_aggregate(value))
     }
 
+    fn json_path_contains_aggregate(&self, invocation: &ast::JsonPathInvocation) -> bool {
+        self.expr_contains_aggregate(&invocation.input_expression)
+            || invocation
+                .path_parameters
+                .iter()
+                .any(|input| self.expr_contains_aggregate(&input.parameter))
+    }
+
     /// Recursively check if an expression contains an aggregate function call.
     /// Window functions (with OVER) are NOT counted as aggregates.
     #[recursive::recursive]
     pub(super) fn expr_contains_aggregate(&self, expr: &ast::Expr) -> bool {
         match expr {
-            ast::Expr::JsonQuery(node) => {
-                self.expr_contains_aggregate(&node.path_invocation.input_expression)
+            ast::Expr::JsonQuery(node) => self.json_path_contains_aggregate(&node.path_invocation),
+            ast::Expr::JsonExists(node) => self.json_path_contains_aggregate(&node.path_invocation),
+            ast::Expr::JsonValue(node) => {
+                self.json_path_contains_aggregate(&node.path_invocation)
+                    || node
+                        .empty_default
+                        .as_ref()
+                        .is_some_and(|value| self.expr_contains_aggregate(value))
+                    || node
+                        .error_default
+                        .as_ref()
+                        .is_some_and(|value| self.expr_contains_aggregate(value))
             }
             ast::Expr::JsonConstructor(node) => self.expr_contains_aggregate(&node.expression),
             ast::Expr::JsonSerialize(node) => self.expr_contains_aggregate(&node.expression),

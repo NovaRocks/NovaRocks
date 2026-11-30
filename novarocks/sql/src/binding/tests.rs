@@ -48,6 +48,55 @@ fn exact(left: &SqlFunctionBinding, right: &SqlFunctionBinding) -> bool {
 }
 
 #[test]
+fn json_path_observed_binding_identity_retains_source_and_policies() {
+    fn binding(sql: &str) -> SqlFunctionBinding {
+        let query = novarocks_parser::parser::parse_query(sql).unwrap();
+        let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
+        let (analyzed, _, _) = crate::analyzer::analyze(&query, &catalog, "default").unwrap();
+        let crate::analysis::QueryBody::Select(select) = analyzed.body else {
+            panic!("expected a scalar SELECT");
+        };
+        let crate::analysis::ExprKind::FunctionCall { binding, .. } =
+            &select.projection[0].expr.kind
+        else {
+            panic!("expected the selected path definition");
+        };
+        binding.clone()
+    }
+
+    let expected = binding("SELECT JSON_EXISTS('null', 'lax $')");
+    let explicit = binding("SELECT JSON_EXISTS('null', 'lax $' FALSE ON ERROR)");
+    assert!(exact(&expected, &explicit));
+    assert_eq!(
+        expected
+            .fingerprint_observed(CompilePhase::Validate, &control())
+            .unwrap(),
+        explicit
+            .fingerprint_observed(CompilePhase::Validate, &control())
+            .unwrap(),
+    );
+    for distinct in [
+        binding("SELECT JSON_EXISTS('null', 'strict $')"),
+        binding("SELECT JSON_EXISTS('null', 'lax $' TRUE ON ERROR)"),
+    ] {
+        assert!(!exact(&expected, &distinct));
+    }
+
+    let binary = |encoding: &str| {
+        binding(&format!(
+            "SELECT JSON_QUERY('1', 'lax $' RETURNING VARBINARY FORMAT JSON ENCODING {encoding})"
+        ))
+    };
+    assert!(!exact(&binary("UTF8"), &binary("UTF16")));
+    let input = |encoding: &str| {
+        binding(&format!(
+            "SELECT JSON_EXISTS(X'31' FORMAT JSON ENCODING {encoding}, 'lax $')"
+        ))
+    };
+    assert!(!exact(&input("UTF8"), &input("UTF16")));
+}
+
+#[test]
 fn borrowed_binding_author_preserves_original_scalar_interner_field_order() {
     let binding = actual();
     let mut fields = Vec::new();

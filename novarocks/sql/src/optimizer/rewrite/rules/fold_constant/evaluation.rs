@@ -21,7 +21,7 @@ use arrow::record_batch::{RecordBatch, RecordBatchOptions};
 use novarocks_expression::{
     CompiledExprSet, CompiledExpressionInstance, EvaluationEnvironment, EvaluationInput,
     ExprCompileError, ExprEvaluationFailure, ScalarCallFailure, ScalarCallHost, ScalarCallPhase,
-    ScalarCallRequestFacts, ScopeLayouts, compile_expr_set_pure,
+    ScalarCallRequestFacts, ScopeLayouts, compile_expr_set_pure_with_path_allocator,
 };
 use novarocks_expression_contract::{RootScope, UnitError};
 use novarocks_failure_contract::{
@@ -88,14 +88,40 @@ pub(super) fn fold_node(
     let Some(source) = lower_for_fold(source)? else {
         return Ok(EvaluatedFoldNode::declined_before_compilation());
     };
-    let Some(compiled) = compile_for_fold(&source, sealed_functions, &control)? else {
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::FunctionSpecialization)?;
+    let mut contains_path = false;
+    for request in source.unit().requests().values() {
+        work.step()?;
+        if request.json_path.is_some() {
+            contains_path = true;
+            break;
+        }
+    }
+    work.finish()?;
+    let path_allocator = if contains_path {
+        let Some(make_allocator) = ctx.json_path_fold_allocator() else {
+            return Ok(EvaluatedFoldNode::declined_before_compilation());
+        };
+        Some(make_allocator(&control)?)
+    } else {
+        None
+    };
+    let Some(compiled) =
+        compile_for_fold(&source, sealed_functions, path_allocator.as_ref(), &control)?
+    else {
         return Ok(EvaluatedFoldNode::declined_before_compilation());
     };
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::FunctionSpecialization)?;
-    let eligible = compiled_unit_can_fold(&compiled, &mut work)?;
+    let eligible = compiled_unit_can_fold(&compiled, path_allocator.is_some(), &mut work)?;
     work.finish()?;
     let outcome = if eligible {
-        evaluate_fold(&source, compiled, arena.value_type(input), &control)?
+        evaluate_fold(
+            &source,
+            compiled,
+            arena.value_type(input),
+            path_allocator,
+            &control,
+        )?
     } else {
         FoldNodeOutcome::Kept
     };
@@ -133,10 +159,11 @@ fn lower_for_fold(
 fn compile_for_fold(
     source: &StandaloneScalarEmission,
     functions: &PureEngineFunctionCatalog,
+    path_allocator: Option<&Arc<dyn AggregateStateAllocator>>,
     control: &dyn PureCompileControl,
 ) -> Result<Option<Arc<CompiledExprSet>>, SqlCompileError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
-    let compiled = compile_expr_set_pure(
+    let compiled = compile_expr_set_pure_with_path_allocator(
         source.unit(),
         EvaluationEnvironment {
             constants: source.constants(),
@@ -148,6 +175,7 @@ fn compile_for_fold(
         },
         source.constant_policy(),
         functions,
+        path_allocator,
         &mut work,
     );
     compiled_for_fold(work.finish_result(compiled, ExprCompileError::from))
@@ -170,6 +198,7 @@ fn evaluate_fold(
     source: &StandaloneScalarEmission,
     compiled: Arc<CompiledExprSet>,
     arena_type: &novarocks_type_contract::FunctionValueType,
+    path_allocator: Option<Arc<dyn AggregateStateAllocator>>,
     control: &dyn PureCompileControl,
 ) -> Result<FoldNodeOutcome, SqlCompileError> {
     let layout = compiled
@@ -185,9 +214,13 @@ fn evaluate_fold(
     )
     .map_err(|_| invalid("constant folding singleton input construction failed"))?;
     let kernel_control = CompileKernelControl::new(control, CompilePhase::FunctionSpecialization);
-    let mut instance =
-        CompiledExpressionInstance::try_new(compiled, source.root(), &kernel_control)
-            .map_err(kernel_error)?;
+    let mut instance = CompiledExpressionInstance::try_new_with_allocator(
+        compiled,
+        source.root(),
+        &kernel_control,
+        path_allocator.clone(),
+    )
+    .map_err(kernel_error)?;
     let selection = Selection::all(1);
     let values = match instance.evaluate(
         EvaluationInput::Batch {
@@ -220,7 +253,13 @@ fn evaluate_fold(
         return Ok(FoldNodeOutcome::Kept);
     }
     Ok(
-        match admit_result(array, arena_type, source.constant_policy(), control)? {
+        match admit_result(
+            array,
+            arena_type,
+            source.constant_policy(),
+            control,
+            path_allocator,
+        )? {
             Some(value) => FoldNodeOutcome::Folded(value),
             None => FoldNodeOutcome::Kept,
         },
@@ -242,7 +281,7 @@ fn invalid(message: &'static str) -> SqlCompileError {
     )))
 }
 
-fn kernel_error(error: KernelFailure) -> SqlCompileError {
+pub(super) fn kernel_error(error: KernelFailure) -> SqlCompileError {
     match error {
         KernelFailure::CompileControl(cause) => cause.into(),
         error => SqlCompileError::CompilationSource(SharedFailureCause::new(error)),

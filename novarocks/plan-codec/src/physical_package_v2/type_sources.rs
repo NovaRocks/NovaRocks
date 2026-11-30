@@ -27,6 +27,7 @@ use arrow::datatypes::Field;
 use novarocks_connector_contract::{
     ConnectorWriteFieldBinding, ConnectorWriteInputShape, ConnectorWriteRecipeDraft,
 };
+use novarocks_function_contract::json_path::JsonPathSourceFact;
 use novarocks_physical_plan as p;
 use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
 use std::sync::Arc;
@@ -145,6 +146,7 @@ pub(crate) enum PackageTypeChannel {
     CutDestinationImport(usize),
     CutWriterResult(usize),
     ExpectedResult,
+    JsonPath(usize),
     ConstantField,
     WriterField {
         role: WriterTypeRootRole,
@@ -339,6 +341,18 @@ impl<'a, E: From<CompileControlError>> Walk<'a, '_, '_, '_, E> {
             self.value(owner, PackageTypeChannel::ExpectedResult, ty)?;
         }
         self.completed()?;
+        if let Some(path) = &request.json_path {
+            let mut ordinal = 0;
+            path.visit_source_facts(|fact| {
+                if let JsonPathSourceFact::ValueType(ty) = fact {
+                    self.value(owner, PackageTypeChannel::JsonPath(ordinal), ty)?;
+                    ordinal += 1;
+                } else {
+                    self.completed()?;
+                }
+                Ok::<_, E>(())
+            })?;
+        }
         Ok(())
     }
     fn function(
