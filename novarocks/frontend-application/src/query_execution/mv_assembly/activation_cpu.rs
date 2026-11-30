@@ -69,7 +69,7 @@ pub(crate) enum MvWriteAnalysisInput {
         source: Box<SqlMvFirstRefreshArtifact>,
         target: novarocks_sql::compiler::SqlMvContentApplyTarget,
         mode: AggregateDeltaAnalysis,
-        context: MvWriteAnalysisContext,
+        context: Box<MvWriteAnalysisContext>,
         routes: Vec<DmlChangeStreamRoute>,
         statistics_targets: Vec<DmlChangeStreamStatisticsTarget>,
     },

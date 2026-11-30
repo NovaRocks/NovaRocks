@@ -651,18 +651,11 @@ fn verify_compaction_race(
     )?;
     let file = strict_replay_marker_field(&position, "file")
         .context("Spark DV proof has no referenced data file")?;
-    let (_, path) = file
-        .split_once("://")
-        .context("Spark DV referenced file has no object scheme")?;
     ensure!(
         b_trace
             .objects
             .iter()
-            .any(|event| event.operation == S3Operation::Get
-                && event.object_path == format!("/{path}")
-                && event
-                    .status
-                    .is_some_and(|status| (200..300).contains(&status))),
+            .any(|event| event.completed_get_for(file)),
         "B's original native read did not actually consume the independently located compacted file"
     );
     write_json(

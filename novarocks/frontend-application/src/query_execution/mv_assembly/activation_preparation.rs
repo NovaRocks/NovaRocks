@@ -244,7 +244,7 @@ pub(crate) async fn prepare_analysis(
                     source,
                     target,
                     mode,
-                    context,
+                    context: Box::new(context),
                     routes,
                     statistics_targets,
                 },

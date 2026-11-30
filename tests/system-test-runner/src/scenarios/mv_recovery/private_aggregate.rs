@@ -1184,11 +1184,9 @@ fn prove_compacted_successor(
             )?;
             let location = strict_replay_marker_field(&proof, "file")
                 .context("Spark DV proof has no data path")?;
-            let (_, path) = location
-                .split_once("://")
-                .context("Spark DV data path has no scheme")?;
             ensure!(
-                data_requests(&io, &t, S3Operation::Get)?.contains(format!("/{path}").as_str())
+                io.iter().any(|event| event.completed_get_for(location)),
+                "B did not complete a read of the exact compacted T data file"
             );
             fs::write(
                 artifacts.join("successor.json"),

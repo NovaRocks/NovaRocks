@@ -126,6 +126,25 @@ pub struct S3WriteEvent {
     pub response_pause: Option<PauseAfter>,
 }
 
+impl S3WriteEvent {
+    /// Matches an Iceberg data location against a completed path-style S3 read.
+    pub fn completed_get_for(&self, location: &str) -> bool {
+        let Some(object) = location.strip_prefix("s3://") else {
+            return false;
+        };
+        self.operation == S3Operation::Get
+            && self.upstream_response_complete
+            && !self.downstream_response_dropped
+            && self
+                .status
+                .is_some_and(|status| (200..300).contains(&status))
+            && self
+                .object_path
+                .strip_prefix('/')
+                .is_some_and(|path| percent_encoding::percent_decode_str(path).eq(object.bytes()))
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct CreateMarker {
     pub id: String,
