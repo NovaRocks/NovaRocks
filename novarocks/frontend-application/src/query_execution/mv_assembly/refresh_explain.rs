@@ -198,10 +198,25 @@ async fn explain_original_inner(
                 force_full: full,
                 explicit_rebuild: false,
                 ordinary_refresh: !input.statement.is_full(),
+                publish_definition_marker: false,
             },
             context,
         )
-        .await?;
+        .await;
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                if let Some(stale) = error.0.analyze_error().filter(|error| {
+                    error.kind() == novarocks_sql::analyze_error::AnalyzeErrorKind::ViewIsStale
+                }) {
+                    return Ok(vec![
+                        "MV refresh: InvalidDefinition".into(),
+                        stale.message().into(),
+                    ]);
+                }
+                return Err(error);
+            }
+        };
         let state = result
             .aggregate_state
             .expect("private aggregate refresh plan");

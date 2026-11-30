@@ -2850,12 +2850,43 @@ impl<'a> ContractLoweringVisitor<'a> {
         }
 
         let scheme = self.allocate_hash_scheme()?;
-        let mut lower_input = |input: &PhysicalPlanNode| {
+        let weighted_source = self.lower_exchange_source(weighted, "ContentApply")?;
+        let target_source = self.lower_exchange_source(target, "ContentApply")?;
+        require_lowered_output_shape("ContentApply", &weighted_source, &weighted.output_columns)?;
+        require_lowered_output_shape("ContentApply", &target_source, &target.output_columns)?;
+        let (target_fragment, target_scan, source_values) = (
+            target_source.fragment,
+            target_source.node,
+            target_source.output.clone(),
+        );
+        let mut weighted_columns = weighted.output_columns.clone();
+        let mut target_columns = target.output_columns.clone();
+        // A signed producer can retain physical nullability below a guarded
+        // old/new projection. Use one comparison declaration for both imports
+        // and the emitted rows. The original scan and edge sender stay exact.
+        for ordinal in 0..width {
+            self.work.step()?;
+            let planned = &plan.output_columns[ordinal].value_type;
+            let left = self.value_declared_type_in(
+                weighted_source.fragment,
+                weighted_source.output[ordinal],
+            )?;
+            let right =
+                self.value_declared_type_in(target_source.fragment, target_source.output[ordinal])?;
+            let Some(common) = content_apply_value_type(planned, &left, &right, &mut self.work)?
+            else {
+                return Err(invalid_write(format!(
+                    "content application field {ordinal} differs from its frozen value and layout: weighted {left:?}, target {right:?}, planned {planned:?}"
+                )));
+            };
+            weighted_columns[ordinal].value_type = common.clone();
+            target_columns[ordinal].value_type = common;
+        }
+        let mut lower_input = |source: LoweredNode, columns: &[OutputColumn]| {
             let keys = route_keys
                 .iter()
                 .map(|&ordinal| {
-                    input
-                        .output_columns
+                    columns
                         .get(ordinal as usize)
                         .filter(|_| (ordinal as usize) < width)
                         .map(|column| column.column_id)
@@ -2866,20 +2897,17 @@ impl<'a> ContractLoweringVisitor<'a> {
                         })
                 })
                 .collect::<Result<Box<[_]>, _>>()?;
-            let source = self.lower_exchange_source(input, "ContentApply")?;
-            let exact_source = (source.fragment, source.node, source.output.clone());
-            let exchange = self.append_exchange(
+            self.append_exchange(
                 source,
-                &input.output_columns,
+                columns,
                 ExchangeLayout::Hash {
                     keys,
                     scheme: scheme.clone(),
                 },
-            )?;
-            Ok::<_, ContractLoweringError>((exchange, exact_source))
+            )
         };
-        let (weighted, _) = lower_input(weighted)?;
-        let (target, (target_fragment, target_scan, source_values)) = lower_input(target)?;
+        let weighted = lower_input(weighted_source, &weighted_columns)?;
+        let target = lower_input(target_source, &target_columns)?;
         let node = self.fragment_mut().reserve_node_id()?;
         for &content_ordinal in demand_keys {
             self.work.step()?;
@@ -2931,8 +2959,13 @@ impl<'a> ContractLoweringVisitor<'a> {
         let mut columns = BTreeMap::new();
         for (ordinal, column) in plan.output_columns.iter().enumerate() {
             self.work.step()?;
+            let ty = if ordinal < width {
+                value_type(&weighted_columns[ordinal])
+            } else {
+                value_type(column)
+            };
             let value = self.fragment_mut().add_value(
-                value_type(column),
+                ty,
                 ValueOrigin::NodeOutput {
                     node,
                     output_ordinal: checked_ordinal("ContentApply output", ordinal)?,
@@ -4918,7 +4951,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                         "change-stream route input ordinal {source_ordinal} is out of range"
                     ))
                 })?;
-                let (target_name, target_type) = if let Some(fields) = &raw_fields {
+                let (target_name, target_type, storage_type) = if let Some(fields) = &raw_fields {
                     let field = fields.get(route_input_ordinal).ok_or_else(|| {
                         invalid_write("position contribution input/schema arity differs".into())
                     })?;
@@ -4927,8 +4960,17 @@ impl<'a> ContractLoweringVisitor<'a> {
                             "position contribution field has no execution declaration".into(),
                         )
                     })?;
-                    (field.field().name().as_str(), ty)
+                    (field.field().name().as_str(), ty, None)
                 } else {
+                    let target_field = route
+                        .sink
+                        .contract
+                        .target
+                        .fields
+                        .get(route_input_ordinal)
+                        .ok_or_else(|| {
+                        invalid_write("change-stream route has no original target field".into())
+                    })?;
                     let input_column = route
                         .sink
                         .contract
@@ -4940,18 +4982,32 @@ impl<'a> ContractLoweringVisitor<'a> {
                     (
                         input_column.name.as_str(),
                         column_value_type(input_column, self.control)?,
+                        target_field.storage_type.as_ref(),
                     )
                 };
                 projection.push(source_value);
                 route_mapping.push((input.token(), source_value));
-                // The exchange carries the producer's value. A sink may
-                // require a non-null field even when the producer admits
-                // null; the writer checks that requirement for each row.
+                // The exchange retains V and its real nullability. The
+                // selected table writer checks required values and builds W
+                // from the exact W/T declaration. Position contributions
+                // are raw inputs to a shard, with no writer assignment here.
                 let source_type = self.value_declared_type_in(source_fragment, source_value)?;
-                if !source_type.same_physical_binding_ignoring_root_nullability_observed(
-                    &target_type,
-                    || self.work.step().map_err(ContractLoweringError::from),
-                )? {
+                let mut check = || self.work.step().map_err(ContractLoweringError::from);
+                let matches = if raw_fields.is_some() {
+                    source_type.same_physical_binding_ignoring_root_nullability_observed(
+                        &target_type,
+                        &mut check,
+                    )?
+                } else {
+                    novarocks_type_contract::CheckedWriteInputProjection::try_new_observed(
+                        source_type.typed_binding().borrowed(),
+                        target_type.typed_binding().borrowed(),
+                        storage_type.map(|ty| ty.typed_binding().borrowed()),
+                        &mut check,
+                    )?
+                    .is_some()
+                };
+                if !matches {
                     return Err(invalid_write(format!(
                         "change-stream route input {route_input_ordinal} source ordinal {source_ordinal} `{}` type {:?} differs from route field `{}` type {:?}; producer=[{}]",
                         source
@@ -13350,6 +13406,25 @@ fn unstatable_runtime_filters(
     Ok(unstatable)
 }
 
+/// All content roles must agree exactly after legal root-nullability widening.
+fn content_apply_value_type(
+    planned: &ValueType,
+    weighted: &ValueType,
+    target: &ValueType,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Option<ValueType>, ContractLoweringError> {
+    for input in [weighted, target] {
+        if !planned.same_physical_binding_ignoring_root_nullability_observed(input, || {
+            work.step().map_err(ContractLoweringError::from)
+        })? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(planned.with_nullable(
+        planned.nullable() || weighted.nullable() || target.nullable(),
+    )?))
+}
+
 /// The type a value takes when it publishes an expression's answer.
 ///
 /// The declaration says what the statement published; the expression says
@@ -14453,6 +14528,43 @@ mod tests {
             min: 1,
             max: 8,
             requires_power_of_two: true,
+        }
+    }
+
+    #[test]
+    fn content_apply_uses_the_actual_common_root_nullability() {
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::LowerProgram).unwrap();
+        let required = ValueType::new(DataType::Int64, false);
+        let optional = required.with_nullable(true).unwrap();
+        assert_eq!(
+            content_apply_value_type(&required, &optional, &required, &mut work).unwrap(),
+            Some(optional)
+        );
+        assert_eq!(
+            content_apply_value_type(&required, &required, &required, &mut work).unwrap(),
+            Some(required)
+        );
+    }
+
+    #[test]
+    fn content_apply_keeps_exact_layout_and_nested_nullability() {
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::LowerProgram).unwrap();
+        let row = |nullable| {
+            ValueType::new(
+                DataType::Struct(arrow::datatypes::Fields::from(vec![
+                    arrow::datatypes::Field::new("nested", DataType::Int64, nullable),
+                ])),
+                false,
+            )
+        };
+        let required = row(false);
+        for mismatched in [row(true), ValueType::new(DataType::Int64, false)] {
+            assert_eq!(
+                content_apply_value_type(&required, &required, &mismatched, &mut work).unwrap(),
+                None
+            );
         }
     }
 
@@ -16686,6 +16798,116 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn change_stream_preserves_licensed_value_until_direct_writer_assignment() {
+        use crate::planner::distributed::write::change_stream::ChangeStreamWriteRouteSpec;
+        use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
+        use crate::planner::physical::{
+            DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
+        };
+        use novarocks_spi::connector::{
+            ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
+            write_stack::{ConnectorWriteColocation, ConnectorWriteRouteRequirements},
+        };
+        use novarocks_types::schema::ColumnDef;
+
+        let input = column(1, "state", DataType::FixedSizeBinary(16), true);
+        let data = column(2, "state", DataType::FixedSizeBinary(16), true);
+        let effect = column(3, "effect", DataType::Int8, false);
+        let expanded = PhysicalPlanNode {
+            kind: PhysicalPlanKind::ChangeEventExpand(DistributedChangeEventExpandNode {
+                events: vec![DistributedChangeEventSpec {
+                    predicate: None,
+                    effect: ConnectorRowMutationEffect::Insert,
+                    assignments: vec![DistributedChangeEventOutputExpr {
+                        write_input: None,
+                        output_column_id: data.column_id,
+                        expr: Some(column_ref(&input)),
+                    }],
+                }],
+                output_columns: vec![data.clone(), effect.clone()],
+                effect_column_id: effect.column_id,
+            }),
+            children: vec![values(vec![input], Vec::new())],
+            output_columns: vec![data.clone(), effect],
+            stats: stats(),
+            probe_runtime_filters: Vec::new(),
+        };
+        let requirement = ValueType::new(DataType::Binary, false);
+        let storage = ValueType::new(DataType::FixedSizeBinary(16), false);
+        let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
+        let auxiliary = WriterAuxiliaryPlan::without_requirements([ordinal]).unwrap();
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        let lower = |storage_type| {
+            let mut sink =
+                simple_sql_write_plan_input(ConnectorWriteInputBinding::RootOutputByOrdinal);
+            let column =
+                ColumnDef::from_value_type("state".into(), requirement.clone(), None).unwrap();
+            sink.contract.input_columns[0] = column.clone();
+            let target = &mut sink.contract.target.fields[0];
+            target.column = column;
+            target.storage_type = storage_type;
+            let route = ChangeStreamWriteRouteSpec {
+                route_id: ConnectorWriteRouteId::from_bytes([1; 32]),
+                write_target_ordinal: ordinal,
+                accepted_effects: vec![ConnectorRowMutationEffect::Insert],
+                input_ordinals: vec![ConnectorMutationRouteInput::new(target.token, 0)],
+                requirements: ConnectorWriteRouteRequirements {
+                    colocation: ConnectorWriteColocation::None,
+                    layout: ConnectorWriteLayoutPreference::None,
+                },
+                sink,
+            };
+            lower_final_change_stream_write_plan(
+                &expanded,
+                version(),
+                dop(),
+                FinalChangeStreamWriteLowering {
+                    input_completion:
+                        novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit,
+                    reads: None,
+                    dag: ChangeStreamWriteDagSpec::for_test(1, vec![route]),
+                    auxiliary: &auxiliary,
+                    targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
+                },
+                crate::functions::builtin_sql_function_catalog().snapshot(),
+                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::constant::test_constant_policy(),
+                &control,
+            )
+        };
+
+        let rejected = lower(None).err().unwrap();
+        assert!(rejected.to_string().contains("change-stream route input 0"));
+        let completed = lower(Some(storage.clone()))
+            .unwrap()
+            .finish_observed(&control)
+            .unwrap();
+        let plan = completed.plan();
+        let edge = plan
+            .edges()
+            .values()
+            .find(|edge| edge.kind == EdgeKind::ChangeStreamRouter)
+            .unwrap();
+        let source = &plan.fragments()[&edge.source.fragment];
+        assert_eq!(
+            source.values()[&edge.source.projection[0]].ty,
+            data.value_type
+        );
+        let destination = &plan.fragments()[&edge.destination.fragment];
+        let writer = &destination.nodes()[&destination.root()];
+        assert_eq!(writer.inputs.as_ref(), &[edge.destination.node]);
+        let NodeKind::TableWriter { target } = &writer.kind else {
+            panic!("direct route must feed its table writer");
+        };
+        let field = &target.target_fields[0];
+        assert_eq!(edge.destination.receive_mapping[0].1, field.input);
+        assert_eq!(destination.values()[&field.input].ty, data.value_type);
+        assert_eq!(field.ty, requirement);
+        assert_eq!(destination.values()[&field.projected].ty, requirement);
+        assert_eq!(field.storage_type.as_ref(), Some(&storage));
     }
 
     #[test]

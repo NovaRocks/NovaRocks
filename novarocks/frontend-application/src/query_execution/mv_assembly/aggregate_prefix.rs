@@ -66,7 +66,10 @@ use crate::{
     catalog_application::query_bindings::QueryTableBindingStore,
     mv::domain::{
         application::{MvApplicationError, MvApplicationErrorKind},
-        iceberg_refresh::IcebergMvCorePorts,
+        iceberg_refresh::{
+            IcebergMvCorePorts,
+            async_preparation::private_aggregate_refresh::private_aggregate_definition_basis,
+        },
     },
     query_execution::{
         completion_facts::{
@@ -180,14 +183,14 @@ impl AggregatePrefixBasis {
             context.clone(),
         )
         .map_err(document_error)?;
+        let (applicable, definition_markers) = private_aggregate_definition_basis(&observed);
         if observed.view.object_id != self.result_storage
             || observed.view.current_snapshot != Some(self.result_snapshot)
             || observed.publication_revision != Some(self.publication_revision)
             || observed.versions.binding.identity() != self.publication_binding
-            || observed
-                .servable_publication()
-                .and_then(|publication| publication.state_snapshot)
+            || applicable.and_then(|publication| publication.state_snapshot)
                 != Some(self.window.from)
+            || definition_markers != plan.definition_markers_remove
             || observed
                 .root_aggregate_state_binding()
                 .map_err(document_error)?

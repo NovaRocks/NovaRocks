@@ -70,6 +70,7 @@ pub(crate) struct PlannedRequestedRefresh {
 
 pub(crate) struct PlannedPrivateAggregateRefresh {
     pub(crate) result: StoredKeyedMvProjection,
+    pub(crate) definition_markers_remove: BTreeSet<novarocks_spi::connector::ConnectorMarkerKey>,
     pub(crate) result_target: MvTargetBinding,
     pub(crate) result_schema:
         novarocks_mv_application::persistence::runtime_bindings::MvExactTargetSchemaFacts,
@@ -236,6 +237,18 @@ pub(crate) fn definition_analysis_failure(
     } else {
         DefinitionAnalysisFailure::Transient(cause.clone())
     }
+}
+
+fn stale_definition_error(diagnostic: String, cause: Option<RefreshError>) -> RefreshError {
+    let stale = novarocks_sql::analyze_error::AnalyzeError::view_is_stale(diagnostic, None);
+    let failure =
+        MvApplicationError::from_compile(novarocks_sql::compiler::SqlCompileError::Analyze(stale));
+    RefreshError(
+        match cause.and_then(|cause| cause.0.original_failure().cloned()) {
+            Some(cause) => failure.with_original_failure(cause),
+            None => failure,
+        },
+    )
 }
 
 pub(crate) async fn prepare_refresh_binding_candidate(
@@ -587,6 +600,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
                 force_full: full_sources || full_overwrite || explicit_rebuild,
                 explicit_rebuild,
                 ordinary_refresh,
+                publish_definition_marker: true,
             },
             connector_context,
         )
@@ -909,16 +923,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
                 connector_context.clone(),
             )
             .await?;
-            let stale = novarocks_sql::analyze_error::AnalyzeError::view_is_stale(diagnostic, None);
-            let failure = MvApplicationError::from_compile(
-                novarocks_sql::compiler::SqlCompileError::Analyze(stale),
-            );
-            return Err(RefreshError(
-                match cause.and_then(|cause| cause.0.original_failure().cloned()) {
-                    Some(cause) => failure.with_original_failure(cause),
-                    None => failure,
-                },
-            ));
+            return Err(stale_definition_error(diagnostic, cause));
         }
         RefreshBindingClassification::NeedsRebuild(marker) => Some(marker),
         RefreshBindingClassification::IncompatibleStorage { marker, cause } => {

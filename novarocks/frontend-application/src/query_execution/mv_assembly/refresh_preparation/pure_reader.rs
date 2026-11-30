@@ -154,10 +154,19 @@ async fn prepare_refresh_inner(
             "MV refresh target binding changed after session settings were resolved",
         )));
     }
+    let unchanged_aggregate = refresh.aggregate_state.as_ref().is_some_and(|private| {
+        private.effects.publication
+            == novarocks_mv_application::aggregate_refresh::AggregateResultPublication::NoChange
+    });
     let mut base_table_object_ids = BTreeMap::new();
     for base in &plan.contract.base_refs {
-        let observed = io.schema(source, &base.table, connector_context).await?;
-        base_table_object_ids.insert(base.occurrence_id, observed.table_object_id().clone());
+        let object = if unchanged_aggregate {
+            io.captured_sources().require(&base.table)?.object.clone()
+        } else {
+            let observed = io.schema(source, &base.table, connector_context).await?;
+            observed.table_object_id().clone()
+        };
+        base_table_object_ids.insert(base.occurrence_id, object);
     }
     let expected_target_snapshot_id = match &plan.contract.state_baseline {
         RefreshStateBaseline::SnapshotBacked {
@@ -578,6 +587,17 @@ async fn retain_exact_repartition_target(
     })
 }
 
+fn is_top_level_union_all(body: &novarocks_parser::ast::SetExpr) -> bool {
+    use novarocks_parser::ast::{SetExpr, SetOperator};
+    match body {
+        SetExpr::SetOperation(operation) => {
+            operation.operator == SetOperator::Union && !operation.distinct
+        }
+        SetExpr::Query(query) => is_top_level_union_all(query.query.body.as_ref()),
+        _ => false,
+    }
+}
+
 async fn prepare_managed_repartition_transition(
     io: &MvRefreshPreparationIo,
     source: &IcebergMvCorePorts,
@@ -608,13 +628,17 @@ async fn prepare_managed_repartition_transition(
     }
     let projection = io.definition(source, &target).await?;
     let interpretation = projection.facts.interpretation();
-    if !interpretation.branches.is_empty() && !interpretation.aggregates.is_empty() {
+    let query = canonical_mv_select_query(&projection)?;
+    let legacy_branch_aggregate =
+        !interpretation.branches.is_empty() && !interpretation.aggregates.is_empty();
+    let private_branch_aggregate = projection.facts.binding().aggregate_state.is_some()
+        && is_top_level_union_all(query.body.as_ref());
+    if legacy_branch_aggregate || private_branch_aggregate {
         return Err(
             "UnsupportedRepartitionShape: ALTER MATERIALIZED VIEW ... REPARTITION does not support branch UNION ALL aggregates"
                 .to_string().into(),
         );
     }
-    let query = canonical_mv_select_query(&projection)?;
     let bindings = validate_projection_target(&projection, &retained_target.schema_validation)?;
     select_repartition_shape(&RefreshCapabilities::from_canonical_facts(
         interpretation,
@@ -1567,11 +1591,13 @@ async fn prepare_aggregate_result_admission(
         contract.target.name.clone(),
     )?
     .with_expected_root(admission.root_binding());
-    if private.candidate.observed.document != *private.result.facts.binding() {
+    if private.candidate.observed.document != *private.result.facts.binding()
+        || !private.definition_markers_remove.is_empty()
+    {
         admission.replace_refresh_layout(
             private.candidate.versions.clone(),
             private.candidate.interpretation.clone(),
-            std::collections::BTreeSet::new(),
+            private.definition_markers_remove.clone(),
         )?;
     }
     if let Some(transition) = repartition {

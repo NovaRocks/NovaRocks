@@ -513,7 +513,9 @@ async fn verify_aggregate_layout_retention(fixture: Fixture) {
     .await;
 }
 
-struct CompactFixtureState;
+struct CompactFixtureState {
+    live_spec_id: i32,
+}
 
 #[async_trait::async_trait]
 impl crate::commit::staging::Preparer for CompactFixtureState {
@@ -534,11 +536,19 @@ impl crate::commit::staging::Preparer for CompactFixtureState {
             view.metadata(),
         )
         .await?;
+        // Model an external manifest-only rewrite without copying the keyed
+        // snapshot record. The old spec has only tombstones after the overwrite.
+        let live_manifests = input
+            .entries()
+            .iter()
+            .filter(|manifest| manifest.partition_spec_id == self.live_spec_id)
+            .cloned()
+            .collect::<Vec<_>>();
         let descriptor = merge_manifest_group(
             view.artifacts(),
             view.metadata(),
             source,
-            input.entries(),
+            &live_manifests,
             snapshot_id,
         )
         .await?;
@@ -576,7 +586,7 @@ async fn verify_compacted_layout_retention(
         RequestShape, StartSnapshot, TableTarget,
     };
     use crate::commit::staging::{StagingBase, StagingEngine};
-    use crate::iceberg::spec::Operation;
+    use crate::iceberg::spec::{ManifestContentType, ManifestStatus, Operation};
     use novarocks_spi::connector::{
         AGGREGATE_STATE_DOCUMENT_OWNER as OWNER, AGGREGATE_STATE_RECORD_NAME,
         ConnectorAggregateStateHead, ConnectorAggregateStateHistory, ConnectorCatalogMutation,
@@ -596,18 +606,64 @@ async fn verify_compacted_layout_retention(
         crate::manifest::load_manifest_list(source_snapshot, before.file_io(), source)
             .await
             .unwrap();
-    assert_eq!(source_list.entries().len(), 1);
-    let old_manifest = &source_list.entries()[0];
-    assert_eq!(
-        old_manifest.partition_spec_id,
-        source.default_partition_spec_id()
-    );
+    assert_eq!(source_list.entries().len(), 2);
+    let live_spec_id = source.default_partition_spec_id();
+    let live_manifest = source_list
+        .entries()
+        .iter()
+        .find(|manifest| manifest.partition_spec_id == live_spec_id)
+        .unwrap();
+    let tombstone_manifest = source_list
+        .entries()
+        .iter()
+        .find(|manifest| manifest.partition_spec_id != live_spec_id)
+        .unwrap();
+    assert_eq!(live_manifest.content, ManifestContentType::Data);
+    assert_eq!(tombstone_manifest.content, ManifestContentType::Data);
+    assert_eq!(live_manifest.added_snapshot_id, t6);
+    assert_eq!(tombstone_manifest.added_snapshot_id, t6);
     assert!(
         !source
-            .partition_spec_by_id(old_manifest.partition_spec_id)
+            .partition_spec_by_id(live_spec_id)
             .unwrap()
             .is_unpartitioned()
     );
+    let live_entries = crate::manifest::load_manifest(live_manifest, before.file_io())
+        .await
+        .unwrap();
+    let [live_entry] = live_entries.entries() else {
+        panic!("T6 must have one new state file");
+    };
+    assert_eq!(live_entry.status(), ManifestStatus::Added);
+    assert!(source_files.contains_key(live_entry.file_path()));
+
+    let old_snapshot = source.snapshot_by_id(t5).unwrap();
+    let old_list = crate::manifest::load_manifest_list(old_snapshot, before.file_io(), source)
+        .await
+        .unwrap();
+    let [old_manifest] = old_list.entries() else {
+        panic!("T5 must have one data manifest");
+    };
+    assert_eq!(
+        tombstone_manifest.partition_spec_id,
+        old_manifest.partition_spec_id
+    );
+    let old_entries = crate::manifest::load_manifest(old_manifest, before.file_io())
+        .await
+        .unwrap();
+    let [old_entry] = old_entries.entries() else {
+        panic!("T5 must have one live file");
+    };
+    let tombstones = crate::manifest::load_manifest(tombstone_manifest, before.file_io())
+        .await
+        .unwrap();
+    let [tombstone] = tombstones.entries() else {
+        panic!("T6 must tombstone the old state file");
+    };
+    assert!(old_entry.is_alive());
+    assert_eq!(tombstone.status(), ManifestStatus::Deleted);
+    assert_eq!(tombstone.file_path(), old_entry.file_path());
+    assert_ne!(tombstone.file_path(), live_entry.file_path());
 
     let mut wrong = request.clone();
     wrong.object_id =
@@ -657,7 +713,10 @@ async fn verify_compacted_layout_retention(
         &attempt,
     )
     .unwrap();
-    engine.stage(&CompactFixtureState).await.unwrap();
+    engine
+        .stage(&CompactFixtureState { live_spec_id })
+        .await
+        .unwrap();
     let t7 = engine.metadata().current_snapshot_id().unwrap();
     let compact = engine.freeze().unwrap();
     eprintln!(
@@ -700,11 +759,8 @@ async fn verify_compacted_layout_retention(
     let [new_manifest] = rewritten_list.entries() else {
         panic!("expected one compacted manifest");
     };
-    assert_ne!(new_manifest.manifest_path, old_manifest.manifest_path);
-    assert_eq!(
-        new_manifest.partition_spec_id,
-        old_manifest.partition_spec_id
-    );
+    assert_ne!(new_manifest.manifest_path, live_manifest.manifest_path);
+    assert_eq!(new_manifest.partition_spec_id, live_spec_id);
     assert_eq!(
         live_data_for_test(runtime.as_ref(), &rewritten)
             .await
@@ -757,8 +813,13 @@ async fn verify_compacted_layout_retention(
         &[32; 32]
     );
     eprintln!(
-        "T6={} T7={} T7 parent={} row position=({data_path}, 0) old manifest={} new manifest={}",
-        t6, t7, t6, old_manifest.manifest_path, new_manifest.manifest_path
+        "T6={} T7={} T7 parent={} row position=({data_path}, 0) dropped tombstone manifest={} old live manifest={} new live manifest={}",
+        t6,
+        t7,
+        t6,
+        tombstone_manifest.manifest_path,
+        live_manifest.manifest_path,
+        new_manifest.manifest_path
     );
 
     let full = lease

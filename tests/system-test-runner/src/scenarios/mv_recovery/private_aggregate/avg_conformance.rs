@@ -238,13 +238,21 @@ pub(super) fn verify(
             .lines()
             .filter(|line| line.trim().starts_with("MV_AVG_ORDINARY_BITS_PROVED "))
             .collect::<Vec<_>>();
+        // The relay records URL paths for the direct ASCII k partition.
+        // Spark prints the original Iceberg object locations.
+        let object_paths = |paths: &BTreeSet<String>| {
+            paths
+                .iter()
+                .map(|path| path.replace("/k%3D", "/k=").replace("/k%3d", "/k="))
+                .collect::<BTreeSet<_>>()
+        };
         ensure!(
-            manifest_hot == hot
-                && manifest_cold == cold
-                && manifest_null == null_group
-                && manifest_appended == appended
+            manifest_hot == object_paths(&hot)
+                && manifest_cold == object_paths(&cold)
+                && manifest_null == object_paths(&null_group)
+                && manifest_appended == object_paths(&appended)
                 && verified.len() == 1,
-            "independent exact To file and AVG value proof is incomplete"
+            "independent AVG proof differs: hot {manifest_hot:?}/{hot:?}, cold {manifest_cold:?}/{cold:?}, all NULL {manifest_null:?}/{null_group:?}, appended {manifest_appended:?}/{appended:?}, markers {verified:?}"
         );
         Ok((
             (),

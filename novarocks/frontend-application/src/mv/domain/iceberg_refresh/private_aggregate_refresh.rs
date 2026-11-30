@@ -27,16 +27,21 @@ use novarocks_mv_application::aggregate_refresh::{
 };
 use novarocks_mv_application::persistence::{
     aggregate_state::{AggregateStateBinding, AggregateStateLayoutReference, AggregateStateUpdate},
-    codec::{BindingDocument, BindingOccurrence, PublicationInput},
+    codec::{
+        BindingDocument, BindingOccurrence, Marker, PublicationEvidence, PublicationInput,
+        keyed::KeyedPublicationDocument,
+    },
     documents::MvDocumentError,
+    keyed_documents::MvKeyedObservedCurrentDocuments,
     publication_facts::MvPublicationInputs,
+    rebuild_classification::{RefreshBindingClassification, classify_refresh_observation},
 };
 use novarocks_spi::connector::{
     ConnectorCanonicalReadPoint, ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
-    ConnectorRequestContext, IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType,
-    StatisticsDataVersion, StatisticsEvidence, StatisticsMetric, StatisticsMetricRequest,
-    StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature,
-    StatisticsRowCoverage,
+    ConnectorMarkerKey, ConnectorRequestContext, IcebergSourcePrimitive, IcebergSourceTypeNode,
+    ProviderSourceType, StatisticsDataVersion, StatisticsEvidence, StatisticsMetric,
+    StatisticsMetricRequest, StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue,
+    StatisticsNumericNature, StatisticsRowCoverage,
     read_stack::{
         ConnectorPreparedSourceRead, ConnectorReadSourceProjection, ConnectorReadSourceSelection,
     },
@@ -218,13 +223,50 @@ pub(crate) struct PrivateAggregateRefreshRequest {
     pub(crate) target_schema_observation: MvSchemaValidationObservation,
     pub(crate) target_binding_key: ConnectorProviderBindingKey,
     pub(crate) mv_definition: StoredKeyedMvProjection,
-    pub(crate) observed_current:
-        novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
+    pub(crate) observed_current: MvKeyedObservedCurrentDocuments,
     pub(crate) binding: AggregateStateBinding,
     pub(crate) result_baseline: RefreshStateBaseline,
     pub(crate) force_full: bool,
     pub(crate) explicit_rebuild: bool,
     pub(crate) ordinary_refresh: bool,
+    pub(crate) publish_definition_marker: bool,
+}
+
+/// Definition invalidation disables rewrites. Its still-applicable S publication
+/// remains the basis for checking any leading T window during recovery.
+pub(crate) fn private_aggregate_definition_basis(
+    current: &MvKeyedObservedCurrentDocuments,
+) -> (
+    Option<&KeyedPublicationDocument>,
+    BTreeSet<ConnectorMarkerKey>,
+) {
+    let eligibility = current.eligibility();
+    let definitions = if eligibility
+        .active
+        .iter()
+        .all(|marker| matches!(marker, Marker::InvalidDefinition { .. }))
+    {
+        current
+            .markers()
+            .iter()
+            .filter(|(_, marker)| eligibility.active.contains(&marker))
+            .map(|(key, _)| key.clone())
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    let root = current.root_binding_revision();
+    let publication = if eligibility.rewrite_serving
+        || (!definitions.is_empty()
+            && matches!(
+                current.publication_evidence(&root),
+                PublicationEvidence::Current(_)
+            )) {
+        current.publication.as_ref()
+    } else {
+        None
+    };
+    (publication, definitions)
 }
 
 pub(crate) async fn plan_private_aggregate_refresh(
@@ -235,7 +277,12 @@ pub(crate) async fn plan_private_aggregate_refresh(
 ) -> Result<PlannedRequestedRefresh, RefreshError> {
     use crate::query_execution::mv_assembly::refresh_preparation::io_gate::document_error;
 
-    let publication = input.observed_current.servable_publication();
+    let (publication, definition_markers_remove) =
+        private_aggregate_definition_basis(&input.observed_current);
+    if !definition_markers_remove.is_empty() {
+        input.force_full = true;
+        input.ordinary_refresh = false;
+    }
     let target = if let Some(publication) = publication {
         AggregateRefreshTarget::Published(publication)
     } else if input.observed_current.is_never_published() {
@@ -311,7 +358,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
     };
     #[cfg(novarocks_dev_controls)]
     io.aggregate_state_observed().await?;
-    let RefreshBindingObservation::Complete(mut candidate) = prepare_refresh_binding_candidate(
+    let candidate = prepare_refresh_binding_candidate(
         io,
         source,
         &input.mv_definition,
@@ -319,8 +366,45 @@ pub(crate) async fn plan_private_aggregate_refresh(
         &input.target_schema_observation,
         context,
     )
-    .await?
-    else {
+    .await;
+    let candidate = match candidate {
+        Ok(candidate) => candidate,
+        Err(failure) => {
+            let invalid = match definition_analysis_failure(&failure) {
+                invalid @ DefinitionAnalysisFailure::Deterministic(_) => invalid,
+                DefinitionAnalysisFailure::Transient(_) => return Err(failure),
+            };
+            let current = input.observed_current;
+            let root = current.root_binding_revision();
+            let classification = classify_refresh_observation(
+                RebuildEvidence::from(&current.versions),
+                Err(invalid),
+                current.publication_evidence(&root),
+                current.markers(),
+            )?;
+            let RefreshBindingClassification::InvalidDefinition { marker, cause } = classification
+            else {
+                return Err(failure);
+            };
+            let Marker::InvalidDefinition { diagnostic, .. } = &marker else {
+                unreachable!("invalid-definition classification produces its typed marker");
+            };
+            let diagnostic = diagnostic.clone();
+            if input.publish_definition_marker {
+                io.write_binding_marker(
+                    source,
+                    input.target_binding.planning_pin(),
+                    current,
+                    &input.mv_definition.facts,
+                    marker,
+                    context.clone(),
+                )
+                .await?;
+            }
+            return Err(stale_definition_error(diagnostic, cause));
+        }
+    };
+    let RefreshBindingObservation::Complete(mut candidate) = candidate else {
         return Err(RefreshError::user(
             "Aggregate MV definition no longer binds to its exact result storage",
         ));
@@ -428,10 +512,10 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let mut incremental_source_bytes = None;
     let mut write = if input.explicit_rebuild {
         AggregateStateWrite::ExplicitRebuild
-    } else if same_source_endpoints && input.ordinary_refresh {
-        AggregateStateWrite::None
     } else if input.force_full || baseline.from.is_none() {
         AggregateStateWrite::Complete
+    } else if same_source_endpoints && input.ordinary_refresh {
+        AggregateStateWrite::None
     } else {
         match prepare_source_window(io, source, binding, &source_baseline, context).await? {
             SourceWindow::Unchanged => AggregateStateWrite::None,
@@ -760,6 +844,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
         rebuild: None,
         aggregate_state: Some(PlannedPrivateAggregateRefresh {
             result: input.mv_definition,
+            definition_markers_remove,
             result_target: input.target_binding,
             result_schema: input.target_schema_observation.exact_schema().clone(),
             state_target,
