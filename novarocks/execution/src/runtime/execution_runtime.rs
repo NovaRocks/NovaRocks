@@ -230,7 +230,10 @@ impl ExecutionRuntime {
         config.validate()?;
         let services =
             ExecutionServices::new(&config).map_err(ExecutionRuntimeConfigError::runtime)?;
-        let driver_executor = Arc::new(GlobalDriverExecutor::new(config.driver_threads));
+        let driver_executor = Arc::new(GlobalDriverExecutor::with_queue_observation(
+            config.driver_threads,
+            Some(memory_authority.root().create_lane_shards()),
+        ));
         let peer_calls = usize::try_from(
             novarocks_execution_contract::native_result_support::NativeResultSupportGeometry::V1
                 .transport_exchange_inflight_per_peer,

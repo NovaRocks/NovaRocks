@@ -35,10 +35,11 @@
 //!
 //! # What a reading here is, and is not
 //!
-//! It measures inner requested layouts, including the eight-byte source token
-//! for user requests at or above the frozen threshold. Lane attribution is
-//! observation only: it neither qualifies funding nor changes SQL admission.
-//! Small ambient allocations stay process-visible without a query source.
+//! It measures inner requested layouts. Tagged requests include an eight-byte
+//! source token, or a 24-byte footer for ordinary growth shared by two delivery
+//! groups. The original publisher separately checks Work commitment from the
+//! prepared groups. Small ambient allocations stay process-visible without a
+//! query source.
 //!
 //! Counts and lane facts are independently sampled requested bytes, not physical
 //! memory or a settlement proof. The unreachable sources remain typed data in

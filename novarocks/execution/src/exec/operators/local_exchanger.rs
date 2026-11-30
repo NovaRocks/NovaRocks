@@ -35,12 +35,16 @@ use crate::exec::chunk::Chunk;
 #[cfg(test)]
 use crate::exec::operators::data_stream_sink::partition_chunk_by_hash_arrays;
 use crate::exec::pipeline::chunk_buffer_memory_manager::ChunkBufferMemoryManager;
+use crate::exec::pipeline::driver_step::StepDelivery;
 use crate::exec::pipeline::operator::InputConstructionOwner;
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::RuntimeState;
+use crate::runtime::task::ExecutionResult;
 use novarocks_types::SlotId;
 use tracing::debug;
+
+type PreparedPartition<'a> = (usize, Chunk, Option<StepDelivery<'a>>);
 
 static NEXT_EXCHANGE_ID: AtomicUsize = AtomicUsize::new(1);
 const LOCAL_EXCHANGE_NOTIFY_LOG_EVERY: u64 = 1024;
@@ -314,7 +318,7 @@ impl LocalExchanger {
             *closed = true;
             let partition = consumer % self.partition_count;
             guard.open_consumers[partition] = guard.open_consumers[partition].saturating_sub(1);
-            let mut discarded = Vec::new();
+            let mut discarded = VecDeque::new();
             if guard.open_consumers[partition] == 0
                 && !self.closed_partitions[partition].swap(true, Ordering::AcqRel)
             {
@@ -345,12 +349,12 @@ impl LocalExchanger {
         &self,
         guard: &mut LocalExchangerState,
         partition: usize,
-    ) -> Vec<Chunk> {
+    ) -> VecDeque<Chunk> {
         let queue = guard
             .partitions
             .get_mut(partition)
             .expect("local exchanger partition");
-        let drained = queue.drain(..).collect::<Vec<_>>();
+        let drained = std::mem::take(queue);
         for chunk in &drained {
             let bytes = i64::try_from(chunk.estimated_bytes()).unwrap_or(i64::MAX);
             let rows = i64::try_from(chunk.len()).unwrap_or(i64::MAX);
@@ -419,19 +423,48 @@ impl LocalExchanger {
     ) -> crate::runtime::task::ExecutionResult<()> {
         self.accept_with(queue_tracker, chunk, |chunk| self.partition_chunk(chunk))
     }
-    pub(crate) fn accept_created(
+    pub(crate) fn accept_created<'a>(
         self: &Arc<Self>,
         queue_tracker: Option<&Arc<MemTracker>>,
         chunk: Chunk,
         factory: &dyn crate::exec::pipeline::operator::InputConstructionFactory,
-        ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
+        ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'a>,
         bypass_cursor: &mut usize,
     ) -> crate::runtime::task::ExecutionResult<()> {
         ctx.checkpoint()?;
-        self.accept_with(queue_tracker, chunk, |chunk| {
-            self.partition_chunk_created(chunk, factory, ctx, bypass_cursor)
-        })
+        if chunk.is_empty() || self.all_consumers_closed() {
+            return Ok(());
+        }
+        if self.partition_count <= 1
+            && matches!(
+                &self.partition_spec,
+                LocalExchangePartitionSpec::Single | LocalExchangePartitionSpec::InputSlotIds(_)
+            )
+        {
+            let mut chunk = chunk;
+            if let Some(tracker) = queue_tracker {
+                chunk.transfer_to(tracker);
+            }
+            return self.publish_partition(0, chunk, ctx.prepare_delivery());
+        }
+        for (index, mut part, delivery) in
+            self.partition_chunk_created(&chunk, factory, ctx, bypass_cursor)?
+        {
+            if part.is_empty() {
+                continue;
+            }
+            if let Some(tracker) = queue_tracker {
+                part.transfer_to(tracker);
+            }
+            self.publish_partition(
+                index,
+                part,
+                Ok(delivery.expect("nonempty partition owns its delivery")),
+            )?;
+        }
+        Ok(())
     }
+    #[cfg(test)]
     fn accept_with(
         self: &Arc<Self>,
         queue_tracker: Option<&Arc<MemTracker>>,
@@ -561,20 +594,20 @@ impl LocalExchanger {
         Some(Arc::clone(tracker))
     }
 
-    fn partition_chunk_created(
+    fn partition_chunk_created<'a>(
         &self,
         chunk: &Chunk,
         factory: &dyn crate::exec::pipeline::operator::InputConstructionFactory,
-        control: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
+        control: &mut crate::exec::pipeline::driver_step::DriverStep<'a>,
         bypass_cursor: &mut usize,
-    ) -> crate::runtime::task::ExecutionResult<Vec<(usize, Chunk)>> {
+    ) -> ExecutionResult<Vec<PreparedPartition<'a>>> {
         let partitioned = match &self.partition_spec {
             LocalExchangePartitionSpec::InputSlotIds(slots) => {
                 let arrays = slots
                     .iter()
                     .map(|slot| chunk.column_by_slot_id(*slot))
                     .collect::<Result<Vec<_>, _>>()?;
-                super::data_stream_sink::partition_chunk_by_hash_arrays_created(
+                super::data_stream_sink::partition_chunk_by_hash_arrays_created_with(
                     chunk,
                     &arrays,
                     |column| {
@@ -595,8 +628,19 @@ impl LocalExchanger {
                     },
                     self.partition_count,
                     false,
-                    factory,
                     &|| control.checkpoint(),
+                    |source, rows| {
+                        let mut delivery = control.prepare_delivery()?;
+                        let chunk = delivery.run(|| {
+                            super::data_stream_sink::take_partition_rows_created(
+                                source,
+                                rows,
+                                factory,
+                                &|| control.checkpoint(),
+                            )
+                        })?;
+                        Ok((chunk, Some(delivery)))
+                    },
                 )?
             }
             LocalExchangePartitionSpec::CanonicalMapInputSlots(slots)
@@ -644,18 +688,22 @@ impl LocalExchanger {
                 ));
             }
         };
-        Ok(partitioned.into_iter().enumerate().collect())
+        Ok(partitioned
+            .into_iter()
+            .enumerate()
+            .map(|(index, (chunk, delivery))| (index, chunk, delivery))
+            .collect())
     }
 
-    fn partition_typed_keys(
+    fn partition_typed_keys<'a>(
         &self,
         chunk: &Chunk,
         slots: &[(SlotId, novarocks_type_contract::FunctionValueType)],
         applies: Option<SlotId>,
         bypass_cursor: &mut usize,
         factory: &dyn crate::exec::pipeline::operator::InputConstructionFactory,
-        ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
-    ) -> crate::runtime::task::ExecutionResult<Vec<(usize, Chunk)>> {
+        ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'a>,
+    ) -> ExecutionResult<Vec<PreparedPartition<'a>>> {
         use crate::exec::hash_table::partition_keys::{
             native_exchange_v2_hashes_observed, native_tuple_hashes_observed,
             require_non_null_keys, source_key_owner,
@@ -708,6 +756,7 @@ impl LocalExchanger {
                 selected.push(row);
             }
         }
+        let account = ctx.delivery_account();
         let (control, conversions) = ctx.value_conversion_scope();
         let checkpoint = || match control.error() {
             Some(original) => Err(original),
@@ -802,21 +851,22 @@ impl LocalExchanger {
                     .map_err(|_| ExecutionFailure::from_domain(LocalPartitionContract))?,
             );
         }
-        request(std::alloc::Layout::array::<(usize, Chunk)>(
+        request(std::alloc::Layout::array::<PreparedPartition<'_>>(
             self.partition_count,
         ))?;
         let mut result = Vec::with_capacity(self.partition_count);
         for (partition, rows) in partition_rows.into_iter().enumerate() {
             if !rows.is_empty() {
-                result.push((
-                    partition,
+                let mut delivery = StepDelivery::prepare(account)?;
+                let output = delivery.run(|| {
                     super::data_stream_sink::take_partition_rows_created(
                         chunk,
                         &rows,
                         factory,
                         &checkpoint,
-                    )?,
-                ));
+                    )
+                })?;
+                result.push((partition, output, Some(delivery)));
             }
         }
         Ok(result)
@@ -901,7 +951,18 @@ impl LocalExchanger {
         chunk
     }
 
+    #[cfg(test)]
     fn push_chunk_to_partition(&self, partition: usize, chunk: Chunk) {
+        self.publish_partition(partition, chunk, StepDelivery::prepare(None))
+            .unwrap();
+    }
+
+    fn publish_partition(
+        &self,
+        partition: usize,
+        chunk: Chunk,
+        delivery: ExecutionResult<StepDelivery<'_>>,
+    ) -> ExecutionResult<()> {
         let notify = self.source_observable.defer_notify();
         let row_count = chunk.len();
         let bytes = i64::try_from(chunk.estimated_bytes()).unwrap_or(i64::MAX);
@@ -912,14 +973,14 @@ impl LocalExchanger {
                 // Nobody reads this partition any more; late pushes must not refill it.
                 drop(guard);
                 drop(chunk);
-                return;
+                return Ok(());
             }
             let queue = guard
                 .partitions
                 .get_mut(partition)
                 .expect("local exchanger partition");
             let was_empty = queue.is_empty();
-            queue.push_back(chunk);
+            delivery?.publish_to_queue(queue, chunk)?;
             self.queued_chunks.fetch_add(1, Ordering::AcqRel);
             self.memory_manager.update_memory_usage(bytes, rows);
             (was_empty, queue.len())
@@ -942,6 +1003,7 @@ impl LocalExchanger {
             }
             notify.arm();
         }
+        Ok(())
     }
 }
 
@@ -1109,6 +1171,17 @@ mod hierarchical_tests {
     use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
     use std::collections::{HashMap, HashSet};
 
+    fn partition_outputs(
+        parts: ExecutionResult<Vec<(usize, Chunk, Option<StepDelivery<'_>>)>>,
+    ) -> ExecutionResult<Vec<(usize, Chunk)>> {
+        parts.map(|parts| {
+            parts
+                .into_iter()
+                .map(|(partition, chunk, _)| (partition, chunk))
+                .collect()
+        })
+    }
+
     fn with_test_step<T>(rt: &RuntimeState, action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
         let control = rt.error_state();
         let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 64);
@@ -1148,7 +1221,12 @@ mod hierarchical_tests {
         );
         let mut bypass = 0;
         let rows = with_test_step(&rt, |ctx| {
-            exchanger.partition_chunk_created(&source, factory.as_ref(), ctx, &mut bypass)
+            partition_outputs(exchanger.partition_chunk_created(
+                &source,
+                factory.as_ref(),
+                ctx,
+                &mut bypass,
+            ))
         })
         .unwrap();
         assert_eq!(bypass, 0);
@@ -1212,12 +1290,12 @@ mod hierarchical_tests {
                     let chunk = input(keys.clone());
                     let mut cursor = 0;
                     let parts = with_test_step(&rt, |ctx| {
-                        exchanger.partition_chunk_created(
+                        partition_outputs(exchanger.partition_chunk_created(
                             &chunk,
                             factory.as_ref(),
                             ctx,
                             &mut cursor,
-                        )
+                        ))
                     })
                     .unwrap();
                     for (driver, part) in parts {
@@ -1276,7 +1354,12 @@ mod hierarchical_tests {
         );
         let mut cursor = 0;
         let output = with_test_step(&rt, |ctx| {
-            exchanger.partition_chunk_created(&source, factory.as_ref(), ctx, &mut cursor)
+            partition_outputs(exchanger.partition_chunk_created(
+                &source,
+                factory.as_ref(),
+                ctx,
+                &mut cursor,
+            ))
         })
         .unwrap();
         assert_eq!(

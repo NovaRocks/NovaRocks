@@ -54,8 +54,6 @@ pub struct LocalTaskPrepareContext {
     #[cfg(novarocks_dev_controls)]
     pub(super) content_apply_insert_control:
         Option<crate::runtime::runtime_state::ContentApplyInsertControl>,
-    #[cfg(novarocks_dev_controls)]
-    query_tracker_witness: std::sync::Weak<MemTracker>,
     result_writer: Arc<dyn TaskResultWriter>,
     root_result_session: Option<Arc<dyn crate::runtime::task::io::RootResultSession>>,
     event_sink: Arc<dyn TaskEventSink>,
@@ -2460,8 +2458,6 @@ impl Default for LocalTaskPrepareContext {
             join_build_control: None,
             #[cfg(novarocks_dev_controls)]
             content_apply_insert_control: None,
-            #[cfg(novarocks_dev_controls)]
-            query_tracker_witness: std::sync::Weak::new(),
             edge_gates: None,
             result_writer: crate::runtime::task::io::result::discard_result_writer(),
             event_sink: Arc::new(NoopTaskEventSink),
@@ -2516,8 +2512,6 @@ impl LocalTaskPrepareContext {
             join_build_control: None,
             #[cfg(novarocks_dev_controls)]
             content_apply_insert_control: None,
-            #[cfg(novarocks_dev_controls)]
-            query_tracker_witness: std::sync::Weak::new(),
             result_writer,
             event_sink,
             edge_gates: None,
@@ -2579,12 +2573,6 @@ impl LocalTaskPrepareContext {
     }
 
     #[cfg(novarocks_dev_controls)]
-    pub fn with_query_tracker_witness(mut self, tracker: std::sync::Weak<MemTracker>) -> Self {
-        self.query_tracker_witness = tracker;
-        self
-    }
-
-    #[cfg(novarocks_dev_controls)]
     pub fn with_join_build_control(
         mut self,
         control: Option<Arc<dyn crate::runtime::join_test_control::JoinBuildPublicationControl>>,
@@ -2637,22 +2625,26 @@ impl LocalTaskPrepareContext {
         runtime_state: &RuntimeState,
     ) -> Result<ReceiverConstruction, crate::exec::pipeline::operator::ConstructionFailure> {
         use crate::exec::pipeline::operator::input_construction::{
-            ConstructionFailure, try_receiver_input_construction_factory,
-            try_runtime_input_construction_factory,
+            ConstructionFailure, try_task_input_construction_factory,
+            try_task_receiver_input_construction_factory,
         };
-        let tracker = runtime_state
-            .mem_tracker()
-            .ok_or(ConstructionFailure::MissingOwner)?;
+        let tracker = if runtime_state.query_delivery_account().is_some() {
+            None
+        } else {
+            Some(
+                runtime_state
+                    .mem_tracker()
+                    .ok_or(ConstructionFailure::MissingOwner)?,
+            )
+        };
         let profile = crate::exec::pipeline::pipeline::representation_construction_profile()?;
         match self.receiver_construction_lifetime {
-            ReceiverConstructionLifetime::KernelBound => try_runtime_input_construction_factory(
-                profile,
-                tracker,
-                runtime_state.error_state(),
-            )
-            .map(|factory| (factory, None)),
+            ReceiverConstructionLifetime::KernelBound => {
+                try_task_input_construction_factory(profile, tracker, runtime_state.error_state())
+                    .map(|factory| (factory, None))
+            }
             ReceiverConstructionLifetime::RegistrationOwned => {
-                try_receiver_input_construction_factory(
+                try_task_receiver_input_construction_factory(
                     profile,
                     tracker,
                     runtime_state.error_state(),

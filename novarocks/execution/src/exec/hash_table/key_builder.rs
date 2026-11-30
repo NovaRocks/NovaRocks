@@ -323,8 +323,8 @@ pub(crate) fn encode_group_key_row_tracked(
     }
     let encoded_len = encoded_group_key_non_null_len(array, row)?;
     let mut out = AggregateVec::new_in(allocator.clone());
-    out.try_reserve_exact(encoded_len).map_err(|source| {
-        allocator.allocation_error("reserve canonical group-key bytes", source)
+    allocator.reserve_operation("reserve canonical group-key bytes", || {
+        out.try_reserve_exact(encoded_len)
     })?;
     encode_group_key_non_null_value(array, row, &mut out)?;
     debug_assert_eq!(out.len(), encoded_len);
@@ -345,9 +345,9 @@ pub(crate) fn append_canonical_nullable_tracked(
             .checked_add(encoded_group_key_non_null_len(array, row)?)
             .ok_or_else(|| group_key_encoding_contract("canonical tuple extent overflow"))?
     };
-    out.try_reserve_exact(count).map_err(|source| {
-        out.allocator()
-            .allocation_error("reserve canonical tuple component", source)
+    let allocator = out.allocator().clone();
+    allocator.reserve_operation("reserve canonical tuple component", || {
+        out.try_reserve_exact(count)
     })?;
     encode_nullable_nested(array, row, out, "tuple component")
 }
@@ -524,9 +524,9 @@ pub(crate) fn append_temporal_nullable_tracked_observed<
             .checked_add(encoded_group_key_non_null_len_with(array, row, &mut work)?)
             .ok_or_else(group_key_request_arithmetic)?
     };
-    out.try_reserve_exact(count).map_err(|source| {
-        out.allocator()
-            .allocation_error("reserve temporal tuple component", source)
+    let allocator = out.allocator().clone();
+    allocator.reserve_operation("reserve temporal tuple component", || {
+        out.try_reserve_exact(count)
     })?;
     encode_nullable_nested_with_policy::<CONTENT, REPRESENTATIVE, false, _, _>(
         array,
@@ -821,9 +821,9 @@ pub(crate) fn append_canonical_nullable_tracked_observed(
             .ok_or_else(|| group_key_encoding_contract("canonical tuple extent overflow"))?
     };
     checkpoint()?;
-    out.try_reserve_exact(count).map_err(|source| {
-        out.allocator()
-            .allocation_error("reserve canonical tuple component", source)
+    let allocator = out.allocator().clone();
+    allocator.reserve_operation("reserve canonical tuple component", || {
+        out.try_reserve_exact(count)
     })?;
     checkpoint()?;
     encode_nullable_nested_with(array, row, out, "tuple component", &mut work)?;
@@ -858,9 +858,9 @@ pub(crate) fn append_content_nullable_tracked_observed<
             })
             .ok_or_else(group_key_request_arithmetic)?
     };
-    out.try_reserve_exact(count).map_err(|source| {
-        out.allocator()
-            .allocation_error("reserve content tuple component", source)
+    let allocator = out.allocator().clone();
+    allocator.reserve_operation("reserve content tuple component", || {
+        out.try_reserve_exact(count)
     })?;
     encode_nullable_nested_with_policy::<true, REPRESENTATIVE, NEUTRAL_BYTES, _, _>(
         array,

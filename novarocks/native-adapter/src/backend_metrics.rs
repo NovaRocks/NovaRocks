@@ -228,6 +228,9 @@ struct AttributionGauges {
     high_water: IntGaugeVec,
     draining: IntGaugeVec,
     segment_requested: IntGaugeVec,
+    delivery_records: IntGaugeVec,
+    delivery_pins: IntGaugeVec,
+    delivery_metadata: IntGaugeVec,
     metadata: IntGaugeVec,
     batch_threshold: IntGaugeVec,
     pinned_slots: IntGaugeVec,
@@ -352,6 +355,24 @@ impl AttributionGauges {
                 registry,
                 "novarocks_backend_memory_lane_record_segment_requested_bytes",
                 "Requested backing of published record segments; excludes inline/control storage and is not resident memory.",
+                &[],
+            )?,
+            delivery_records: gauge(
+                registry,
+                "novarocks_backend_memory_delivery_records",
+                "Independent ordinary delivery record samples, including the hard slot limit and retired groups with live backing.",
+                &["state"],
+            )?,
+            delivery_pins: gauge(
+                registry,
+                "novarocks_backend_memory_delivery_pins",
+                "Sampled ordinary group and backing pins, including pins after Work retirement.",
+                &[],
+            )?,
+            delivery_metadata: gauge(
+                registry,
+                "novarocks_backend_memory_delivery_metadata_requested_bytes",
+                "Requested ordinary delivery segment and inline storage, excluding allocator overhead.",
                 &[],
             )?,
             metadata: gauge(
@@ -506,6 +527,26 @@ impl AttributionGauges {
         scalar(
             &self.segment_requested,
             i128::from(sample.record_segment_requested_bytes),
+        );
+        if let Some(delivery) = sample.delivery_records {
+            for (state, count) in [
+                ("capacity", delivery.capacity),
+                ("issued", delivery.issued),
+                ("pinned", delivery.pinned),
+                ("backed", delivery.backed),
+                ("retired_with_backing", delivery.retired_with_backing),
+            ] {
+                self.delivery_records
+                    .with_label_values(&[state])
+                    .set(i64::from(count));
+            }
+        } else {
+            self.delivery_records.reset();
+        }
+        optional(&self.delivery_pins, sample.delivery_records.map(|d| d.pins));
+        optional(
+            &self.delivery_metadata,
+            sample.delivery_records.map(|d| d.requested_bytes),
         );
         optional(&self.metadata, sample.observation_metadata_bytes);
         scalar(
@@ -2600,6 +2641,15 @@ mod tests {
         sample.record_high_water = UNATTRIBUTED_RECORDS + 45;
         sample.draining_records = 3;
         sample.record_segment_requested_bytes = 262144;
+        sample.delivery_records = Some(novarocks_memory::lane::DeliveryRecordSnapshot {
+            capacity: 65_536,
+            issued: 4,
+            pinned: 3,
+            backed: 2,
+            retired_with_backing: 1,
+            pins: 6,
+            requested_bytes: 18_464,
+        });
         sample.observation_metadata_bytes = Some(2048);
         sample.faults.binding_failures = 1;
         sample.faults.record_exhaustions = 2;
@@ -2760,6 +2810,13 @@ mod tests {
             ),
             ("memory_lane_records_draining", vec![], 3),
             ("memory_lane_record_segment_requested_bytes", vec![], 262144),
+            (
+                "memory_delivery_records",
+                vec![("state", "retired_with_backing")],
+                1,
+            ),
+            ("memory_delivery_pins", vec![], 6),
+            ("memory_delivery_metadata_requested_bytes", vec![], 18_464),
             ("memory_observation_metadata_bytes", vec![], 2048),
             (
                 "memory_attribution_faults_total",
@@ -2858,6 +2915,7 @@ mod tests {
             current.regions[1].residual_r1_small_bytes = -19;
             current.ledger_blind_spot_bytes = -7;
             current.tagged_reconciliation_bytes = 8;
+            current.delivery_records = None;
             current.observation_metadata_bytes = None;
             current.sampled_at_unix_millis = None;
         }
@@ -2886,6 +2944,11 @@ mod tests {
             ));
             assert!(rendered.contains("novarocks_backend_process_counted_operations_total{band=\"small\",kind=\"dealloc\"} 2"));
             assert!(!rendered.contains("novarocks_backend_memory_observation_metadata_bytes "));
+            assert!(!rendered.contains("novarocks_backend_memory_delivery_records{"));
+            assert!(!rendered.contains("novarocks_backend_memory_delivery_pins "));
+            assert!(
+                !rendered.contains("novarocks_backend_memory_delivery_metadata_requested_bytes ")
+            );
             assert!(
                 !rendered.contains("novarocks_backend_memory_attribution_sample_unixtime_seconds ")
             );

@@ -82,11 +82,8 @@ impl<A: ScalarStateAllocator> CountDistinctState<A> {
         }
         // Preserve the original reservation order, including table capacity
         // left behind if the subsequent key allocation is refused.
-        self.values.try_reserve(1).map_err(|source| {
-            self.values
-                .allocator()
-                .scalar_allocation_error("reserve distinct hash set", source)
-        })?;
+        self.allocator
+            .try_reserve_operation("reserve distinct hash set", || self.values.try_reserve(1))?;
         let key = scalar::scalar_bytes(self.allocator.clone(), value, work)?;
         self.values.insert(key);
         work.flush()?;
@@ -165,9 +162,9 @@ impl<'array, A: ScalarStateAllocator> CountBuffer<'array> for StateVec<u8, A> {
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), crate::KernelFailure> {
         work.flush()?;
-        self.try_reserve(bytes.len()).map_err(|source| {
-            self.allocator()
-                .scalar_allocation_error("reserve distinct key scratch", source)
+        let allocator = self.allocator().clone();
+        allocator.try_reserve_operation("reserve distinct key scratch", || {
+            self.try_reserve(bytes.len())
         })?;
         for byte in bytes {
             self.push(*byte);
@@ -572,9 +569,9 @@ impl<A: ScalarStateAllocator> CountDecodedKeys for StateVec<StateVec<u8, A>, A> 
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), crate::KernelFailure> {
         work.flush()?;
-        self.try_reserve_exact(count).map_err(|source| {
-            self.allocator()
-                .scalar_allocation_error("reserve distinct decoded keys", source)
+        let allocator = self.allocator().clone();
+        allocator.try_reserve_operation("reserve distinct decoded keys", || {
+            self.try_reserve_exact(count)
         })?;
         work.flush()
     }

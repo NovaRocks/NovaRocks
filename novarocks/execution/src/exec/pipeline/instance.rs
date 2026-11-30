@@ -295,9 +295,12 @@ impl OperatorInstance {
         {
             return Ok(RootStep::Pending(RootPending::Wait(wait.clone())));
         }
-        let result = self
-            .inner
-            .drive_with_root_input(&mut ctx, input)
+        let mut delivery = ctx.prepare_delivery()?;
+        let result = delivery
+            .run(|| self.inner.drive_with_root_input(&mut ctx, input))
+            .inspect_err(|error| ctx.report_failure(error.clone()))?;
+        delivery
+            .publish()
             .inspect_err(|error| ctx.report_failure(error.clone()))?;
         self.next = match &result {
             RootStep::Complete(step) => step.next.clone(),
@@ -346,9 +349,12 @@ impl StepOperator for OperatorInstance {
         let mut ctx = ctx.operator_step(self.ordinal, PipelineOperation::Pull);
         ctx.checkpoint()?;
         self.admission_next = None;
-        let step = self
-            .inner
-            .drive(&mut ctx)
+        let mut delivery = ctx.prepare_delivery()?;
+        let step = delivery
+            .run(|| self.inner.drive(&mut ctx))
+            .inspect_err(|error| ctx.report_failure(error.clone()))?;
+        delivery
+            .publish()
             .inspect_err(|error| ctx.report_failure(error.clone()))?;
         self.next = step.next.clone();
         Ok(step)

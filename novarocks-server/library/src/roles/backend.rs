@@ -18,6 +18,7 @@
 //! Production supervision for the native Backend role.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use novarocks_native_adapter::BackendDataRuntime;
@@ -28,6 +29,7 @@ use novarocks_native_adapter::backend_application::{
 use crate::scan_io::ScanIoServices;
 
 const SUPERVISION_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const MEMORY_MAINTENANCE_BATCH: usize = 256;
 
 /// Runs one already-composed Backend role until its process owner requests
 /// shutdown or one of the host-owned listeners reports a failure.
@@ -40,6 +42,7 @@ pub async fn run_until_shutdown<F>(
 where
     F: Future<Output = ()> + Send,
 {
+    let memory = Arc::clone(&config.memory_authority);
     let mut host = BackendApplicationHost::open(config, data_runtime)?;
     println!("{}", host.ready_marker());
     tokio::pin!(shutdown);
@@ -62,7 +65,10 @@ where
                     );
                     break Err(error);
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    // Reclaim stopped funding domains even between queries.
+                    memory.maintain(MEMORY_MAINTENANCE_BATCH);
+                }
             },
         }
     };

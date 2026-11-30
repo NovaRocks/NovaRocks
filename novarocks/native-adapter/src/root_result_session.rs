@@ -20,10 +20,15 @@
 use novarocks_execution::runtime::task::{ExecutionFailure, ExecutionResult};
 use std::alloc::Layout;
 use std::mem::ManuallyDrop;
+#[cfg(novarocks_dev_controls)]
+use std::sync::OnceLock;
 #[cfg(test)]
 use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+
+#[cfg(novarocks_dev_controls)]
+use novarocks_execution::runtime::exchange::TestEventObserver;
 
 #[cfg(test)]
 use novarocks_execution::exec::chunk::Chunk;
@@ -37,7 +42,7 @@ use novarocks_execution::runtime::task::io::{
 };
 use novarocks_execution_contract::native_result_support::NativeResultSupportGeometry;
 use novarocks_execution_contract::root_lifetime::RootRetentionClose;
-use novarocks_memory::LaneShards;
+use novarocks_memory::{LaneShards, PreparedPublication};
 use novarocks_result_contract::{
     BorrowedScalarLeaf, FrozenRootOutput, InternalResultDomain, RootOutputKind, RootProfileV1,
     ScalarLeafCursor,
@@ -562,6 +567,8 @@ struct RootSessionState {
     // Actual producer work owns this capability through its real exit. Late
     // metadata/output aliases see None and cannot retain or report to a Task.
     failure_reporter: Mutex<Option<RootFailureReporter>>,
+    #[cfg(novarocks_dev_controls)]
+    task_protocol_observer: OnceLock<Arc<dyn TestEventObserver>>,
     #[cfg(test)]
     terminal_observations: Mutex<Vec<&'static str>>,
     #[cfg(test)]
@@ -585,6 +592,64 @@ pub struct NativeRootResultSession {
 struct NativeRootWork {
     shared: Arc<RootSessionState>,
     observation: LaneShards,
+}
+
+/// Read-only evidence captured in the same original CPU turn as End. The
+/// driver has sealed input; this sample grants neither bytes nor a wake.
+#[cfg(novarocks_dev_controls)]
+struct RootAsyncCompletion<'a> {
+    observer: &'a dyn TestEventObserver,
+    work: &'a novarocks_memory::Account,
+    task: novarocks_execution_contract::TaskIdentity,
+    stream: novarocks_execution_contract::ordered_retained_stream::RetainedStreamSnapshot,
+    before_committed: u64,
+}
+
+#[cfg(novarocks_dev_controls)]
+impl RootAsyncCompletion<'_> {
+    fn emit(
+        self,
+        stream: novarocks_execution_contract::ordered_retained_stream::RetainedStreamSnapshot,
+        after_committed: u64,
+    ) {
+        use std::fmt::Write;
+
+        struct Line {
+            bytes: [u8; 512],
+            len: usize,
+        }
+        impl Write for Line {
+            fn write_str(&mut self, value: &str) -> std::fmt::Result {
+                let end = self.len + value.len();
+                self.bytes
+                    .get_mut(self.len..end)
+                    .ok_or(std::fmt::Error)?
+                    .copy_from_slice(value.as_bytes());
+                self.len = end;
+                Ok(())
+            }
+        }
+        let (Some(end), Some(limit)) = (stream.end_sequence, self.work.work_limit_bytes()) else {
+            return;
+        };
+        let mut line = Line {
+            bytes: [0; 512],
+            len: 0,
+        };
+        let execution = self.task.query_execution_id();
+        let query = execution.query_id();
+        if write!(line,
+            "{} execution_id={}:{}:{} stage={} task={} backend={} account={} input_sealed=true limit={} before_committed={} after_committed={} before_produced={} after_produced={} before_offered={} before_consumed={} after_consumed={} before_positions={} after_positions={} end_sequence={}",
+            novarocks_failpoint::observation_marker::ROOT_ASYNC_WORK_COMPLETED,
+            query.high(), query.low(), execution.attempt_id().get(), self.task.stage_id().get(),
+            self.task.task_id().get(), self.task.backend_process_id(), self.work.id().get(),
+            limit, self.before_committed, after_committed, self.stream.produced_through,
+            stream.produced_through, self.stream.offered_through, self.stream.consumed_through,
+            stream.consumed_through, self.stream.data_positions, stream.data_positions, end,
+        ).is_ok() {
+            self.observer.observe(std::str::from_utf8(&line.bytes[..line.len]).expect("formatting preserved UTF-8"));
+        }
+    }
 }
 
 // Four distinct input phases allow independent data holders to exit even if
@@ -737,110 +802,123 @@ impl NativeRootResultSession {
         let metadata = channel
             .try_reserve_metadata(metadata_bytes)
             .map_err(io_error)?;
-        let metadata = Arc::new(metadata);
-        let reservation = pool
-            .reserve(ROOT_CLEANUP, Arc::clone(&metadata))
-            .map_err(io_error)?;
-        let exit = reservation.exit_observation();
-        let wake = reservation.wake_handle();
-        let authority = RootInputAuthority::try_new_retained(
-            channel.spec(),
-            pool.execution_health(),
-            Arc::clone(&metadata) as Arc<dyn std::any::Any + Send + Sync>,
-        )?;
-        {
-            let mut child: Option<Arc<dyn novarocks_worker::TaskPreparationChild>> =
-                Some(Arc::new(NativeRootPreparationChild {
-                    authority: authority.clone(),
-                    observation: exit.clone(),
-                    preparation_cleared: AtomicBool::new(false),
-                    wake: wake.clone(),
-                    readiness,
-                }));
-            preparation.install_root(&mut child).map_err(io_error)?;
-        }
-        let exit_observable = Arc::new(
-            Observable::try_bounded_retained(
-                NativeResultSupportGeometry::V1.root_maximum_root_drivers as usize,
+        let origin = channel.precredited_observation().cloned();
+        let create = move || {
+            let metadata = Arc::new(metadata);
+            let reservation = pool
+                .reserve(ROOT_CLEANUP, Arc::clone(&metadata))
+                .map_err(io_error)?;
+            let exit = reservation.exit_observation();
+            let wake = reservation.wake_handle();
+            let authority = RootInputAuthority::try_new_retained(
+                channel.spec(),
+                pool.execution_health(),
                 Arc::clone(&metadata) as Arc<dyn std::any::Any + Send + Sync>,
-            )
-            .map_err(io_error)?,
-        );
-        let shared = Arc::new(RootSessionState {
-            channel,
-            authority,
-            state: Mutex::new(ProducerState {
-                input: None,
-                client_types: None,
-                builder: None,
-                used: 0,
-                statistics_totals: StatisticsCodecTotals::default(),
-                write_totals: WriteCommitTotals::default(),
-                scalar_rows: 0,
-                sealed: false,
-                completed: false,
-                cleanup_started: false,
-                abort_is_rollback: false,
-                terminal_observed: false,
-                failed: None,
-                cleanup_failure: None,
-                producer: None,
-            }),
-            wake: wake.clone(),
-            failure_reporter: Mutex::new(Some(failure_reporter)),
-            #[cfg(test)]
-            terminal_observations: Mutex::new(Vec::new()),
-            #[cfg(test)]
-            before_finish_wake: Mutex::new(None),
-            #[cfg(test)]
-            before_pool_turn: Mutex::new(None),
-            #[cfg(test)]
-            after_cleanup_close: Mutex::new(None),
-            _metadata: metadata,
-        });
-        let bridge = WakeBridge {
-            wake,
-            input_readiness: shared.authority.readiness_notifier(),
-            _metadata: Arc::clone(&shared._metadata),
-        };
-        let subscription = shared
-            .channel
-            .writable_observable()
-            .try_subscribe_retained(
-                Arc::new(move || {
-                    // No session/job mutex is taken here. Readiness callbacks can run
-                    // synchronously while a producer destroys input or returns credit.
-                    bridge.notify();
-                }),
-                Arc::clone(&shared._metadata) as Arc<dyn std::any::Any + Send + Sync>,
-            )
-            .map_err(io_error)?;
-        let work = Arc::new(NativeRootWork {
-            shared: shared.clone(),
-            observation: observation.clone(),
-        }) as Arc<dyn RootProducerJob>;
-        let registration = match reservation.commit(work) {
-            Ok(registration) => registration,
-            Err(refusal) => {
-                let cause = refusal.cause;
-                // No input, cursor or builder exists before commit. Actual
-                // destruction stays in the original synchronous parent body.
-                drop(refusal.work);
-                drop(subscription);
-                drop(shared);
-                return Err(io_error(cause));
+            )?;
+            {
+                let mut child: Option<Arc<dyn novarocks_worker::TaskPreparationChild>> =
+                    Some(Arc::new(NativeRootPreparationChild {
+                        authority: authority.clone(),
+                        observation: exit.clone(),
+                        preparation_cleared: AtomicBool::new(false),
+                        wake: wake.clone(),
+                        readiness,
+                    }));
+                preparation.install_root(&mut child).map_err(io_error)?;
             }
+            let exit_observable = Arc::new(
+                Observable::try_bounded_retained(
+                    NativeResultSupportGeometry::V1.root_maximum_root_drivers as usize,
+                    Arc::clone(&metadata) as Arc<dyn std::any::Any + Send + Sync>,
+                )
+                .map_err(io_error)?,
+            );
+            let shared = Arc::new(RootSessionState {
+                channel,
+                authority,
+                state: Mutex::new(ProducerState {
+                    input: None,
+                    client_types: None,
+                    builder: None,
+                    used: 0,
+                    statistics_totals: StatisticsCodecTotals::default(),
+                    write_totals: WriteCommitTotals::default(),
+                    scalar_rows: 0,
+                    sealed: false,
+                    completed: false,
+                    cleanup_started: false,
+                    abort_is_rollback: false,
+                    terminal_observed: false,
+                    failed: None,
+                    cleanup_failure: None,
+                    producer: None,
+                }),
+                wake: wake.clone(),
+                failure_reporter: Mutex::new(Some(failure_reporter)),
+                #[cfg(novarocks_dev_controls)]
+                task_protocol_observer: OnceLock::new(),
+                #[cfg(test)]
+                terminal_observations: Mutex::new(Vec::new()),
+                #[cfg(test)]
+                before_finish_wake: Mutex::new(None),
+                #[cfg(test)]
+                before_pool_turn: Mutex::new(None),
+                #[cfg(test)]
+                after_cleanup_close: Mutex::new(None),
+                _metadata: metadata,
+            });
+            let bridge = WakeBridge {
+                wake,
+                input_readiness: shared.authority.readiness_notifier(),
+                _metadata: Arc::clone(&shared._metadata),
+            };
+            let subscription = shared
+                .channel
+                .writable_observable()
+                .try_subscribe_retained(
+                    Arc::new(move || {
+                        // No session/job mutex is taken here. Readiness callbacks can run
+                        // synchronously while a producer destroys input or returns credit.
+                        bridge.notify();
+                    }),
+                    Arc::clone(&shared._metadata) as Arc<dyn std::any::Any + Send + Sync>,
+                )
+                .map_err(io_error)?;
+            let work = Arc::new(NativeRootWork {
+                shared: shared.clone(),
+                observation: observation.clone(),
+            }) as Arc<dyn RootProducerJob>;
+            let registration = match reservation.commit(work) {
+                Ok(registration) => registration,
+                Err(refusal) => {
+                    let cause = refusal.cause;
+                    // No input, cursor or builder exists before commit. Actual
+                    // destruction stays in the original synchronous parent body.
+                    drop(refusal.work);
+                    drop(subscription);
+                    drop(shared);
+                    return Err(io_error(cause));
+                }
+            };
+            Ok(Arc::new(Self {
+                shared,
+                _registration: registration,
+                _wake_subscription: subscription,
+                exit,
+                exit_observable,
+            }))
         };
-        Ok(Arc::new(Self {
-            shared,
-            _registration: registration,
-            _wake_subscription: subscription,
-            exit,
-            exit_observable,
-        }))
+        match origin {
+            Some(origin) => origin.run_precredited(create),
+            None => create(),
+        }
     }
     pub fn channel(&self) -> &Arc<RootResultChannel> {
         &self.shared.channel
+    }
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn bind_task_protocol_observer(&self, observer: Arc<dyn TestEventObserver>) {
+        let _ = self.shared.task_protocol_observer.set(observer);
     }
     /// Observe the pool's receipt without registering another watch owner.
     /// Synchronous callbacks must never wait for their own running CPU job.
@@ -1076,6 +1154,23 @@ impl RootSessionState {
         RootCleanupProgress::Exited
     }
 
+    fn prepare_delivery<T>(
+        &self,
+        produce: impl FnOnce() -> ExecutionResult<T>,
+    ) -> ExecutionResult<(T, Option<PreparedPublication>)> {
+        let Some(account) = self.channel.work_account() else {
+            return produce().map(|value| (value, None));
+        };
+        let failure = |cause| {
+            ExecutionFailure::from_domain(novarocks_memory_failure::WorkPublicationFailure(cause))
+        };
+        let mut group = account.prepare_delivery_group().map_err(failure)?;
+        let value = group
+            .scope(produce)
+            .map_err(|cause| failure(cause.into()))??;
+        Ok((value, Some(PreparedPublication::new([group.seal()]))))
+    }
+
     fn advance(&self, state: &mut ProducerState) -> ExecutionResult<RootProducerTurn> {
         if state.failed.is_some() {
             return Ok(RootProducerTurn::Complete);
@@ -1138,15 +1233,20 @@ impl RootSessionState {
                 }
             }
             input.execution = InputExecution::Rendering;
-            let rendering = input
-                .encoder
-                .as_mut()
-                .unwrap()
-                .step(state.builder.as_mut().unwrap().output_at(state.used));
+            let rendering = self.prepare_delivery(|| {
+                input
+                    .encoder
+                    .as_mut()
+                    .unwrap()
+                    .step(state.builder.as_mut().unwrap().output_at(state.used))
+            });
             input.execution = InputExecution::Idle;
-            let turn = rendering?;
+            let (turn, publication) = rendering?;
             state.used += turn.emitted_bytes;
-            if let Err(cause) = self.channel.note_rows(turn.completed_rows) {
+            if let Err(cause) = self
+                .channel
+                .note_rows_with_delivery(turn.completed_rows, publication)
+            {
                 return Err(cause.into_execution());
             }
             let input_complete = turn.status == RenderTurnStatus::InputComplete;
@@ -1236,20 +1336,24 @@ impl RootSessionState {
                 if !fits(StatisticsArtifactEncoder::inline_capacity_bytes()) {
                     return Err(RootSessionFailure::StatisticsScratch.into());
                 }
-                StatisticsArtifactEncoder::try_new(
-                    input.chunk().record_batch().clone(),
-                    statistics_totals,
-                )
-                .map(|encoder| InputEncoder::Statistics(Box::new(encoder)))
-                .map_err(ExecutionFailure::from_domain)
+                self.channel.run_precredited(|| {
+                    StatisticsArtifactEncoder::try_new(
+                        input.chunk().record_batch().clone(),
+                        statistics_totals,
+                    )
+                    .map(|encoder| InputEncoder::Statistics(Box::new(encoder)))
+                    .map_err(ExecutionFailure::from_domain)
+                })
             }
             FrozenRootOutput::InternalFacts(InternalResultDomain::PreparedWriteCommitV1) => {
                 if !fits(WriteCommitEncoder::inline_capacity_bytes()) {
                     return Err(RootSessionFailure::WriteScratch.into());
                 }
-                WriteCommitEncoder::try_new(input.chunk().record_batch().clone(), write_totals)
-                    .map(|encoder| InputEncoder::WriteCommit(Box::new(encoder)))
-                    .map_err(ExecutionFailure::from_domain)
+                self.channel.run_precredited(|| {
+                    WriteCommitEncoder::try_new(input.chunk().record_batch().clone(), write_totals)
+                        .map(|encoder| InputEncoder::WriteCommit(Box::new(encoder)))
+                        .map_err(ExecutionFailure::from_domain)
+                })
             }
             FrozenRootOutput::ScalarValue(schema) => {
                 // Cumulative cardinality is decided before any cursor: a
@@ -1258,30 +1362,42 @@ impl RootSessionState {
                 if rows > 1 || (rows == 1 && *scalar_rows != 0) {
                     return Err(RootSessionFailure::ScalarCardinality.into());
                 }
-                let encoder = if is_container(schema.field()) {
-                    if rows == 0 {
-                        NativeScalarContainerEncoder::validate_empty(input.chunk(), schema)
-                            .map(|()| InputEncoder::ScalarEmpty)
-                    } else {
-                        NativeScalarContainerEncoder::try_encode(input.chunk(), schema, capacity)
-                            .map(|encoder| InputEncoder::ScalarContainer(Box::new(encoder)))
-                    }
-                } else {
-                    ScalarSchemaOwner::try_from_contract(Arc::clone(&self.spec().contract))
-                        .and_then(|owner| {
+                let encoder = self
+                    .channel
+                    .run_precredited(|| {
+                        if is_container(schema.field()) {
                             if rows == 0 {
-                                NativeScalarLeafEncoder::try_validate_empty(
+                                NativeScalarContainerEncoder::validate_empty(input.chunk(), schema)
+                                    .map(|()| InputEncoder::ScalarEmpty)
+                            } else {
+                                NativeScalarContainerEncoder::try_encode(
                                     input.chunk(),
-                                    owner,
+                                    schema,
                                     capacity,
                                 )
-                            } else {
-                                NativeScalarLeafEncoder::try_begin(input.chunk(), owner, capacity)
+                                .map(|encoder| InputEncoder::ScalarContainer(Box::new(encoder)))
                             }
-                        })
-                        .map(|encoder| InputEncoder::ScalarLeaf(Box::new(encoder)))
-                }
-                .map_err(ExecutionFailure::from_domain)?;
+                        } else {
+                            ScalarSchemaOwner::try_from_contract(Arc::clone(&self.spec().contract))
+                                .and_then(|owner| {
+                                    if rows == 0 {
+                                        NativeScalarLeafEncoder::try_validate_empty(
+                                            input.chunk(),
+                                            owner,
+                                            capacity,
+                                        )
+                                    } else {
+                                        NativeScalarLeafEncoder::try_begin(
+                                            input.chunk(),
+                                            owner,
+                                            capacity,
+                                        )
+                                    }
+                                })
+                                .map(|encoder| InputEncoder::ScalarLeaf(Box::new(encoder)))
+                        }
+                    })
+                    .map_err(ExecutionFailure::from_domain)?;
                 if rows == 1 {
                     *scalar_rows = 1;
                 }
@@ -1294,34 +1410,42 @@ impl RootSessionState {
                     .as_ref()
                     .is_some_and(|proof| proof.is_for(&self.spec().contract, &types))
                 {
-                    let shared = client_types
-                        .as_ref()
-                        .and_then(|proof| proof.rebind_shared(types.clone()));
-                    *client_types = Some(match shared {
-                        Some(proof) => proof,
-                        None => novarocks_result_render::ValidatedClientInput::try_new(
-                            novarocks_type_contract::ValidatedClientInputTypes::try_new(
-                                Arc::clone(&self.spec().contract),
-                                types,
+                    let (proof, publication) = self.prepare_delivery(|| {
+                        let shared = client_types
+                            .as_ref()
+                            .and_then(|proof| proof.rebind_shared(types.clone()));
+                        Ok(match shared {
+                            Some(proof) => proof,
+                            None => novarocks_result_render::ValidatedClientInput::try_new(
+                                novarocks_type_contract::ValidatedClientInputTypes::try_new(
+                                    Arc::clone(&self.spec().contract),
+                                    types,
+                                )
+                                .map_err(ExecutionFailure::from_domain)?,
                             )
                             .map_err(ExecutionFailure::from_domain)?,
-                        )
-                        .map_err(ExecutionFailure::from_domain)?,
-                    });
+                        })
+                    })?;
+                    self.channel
+                        .accept_delivery(publication)
+                        .map_err(|cause| cause.into_execution())?;
+                    *client_types = Some(proof);
                 }
-                let encoder = ClientRowEncoder::try_new_typed_root(
-                    client_types.as_ref().unwrap().clone(),
-                    input.chunk().record_batch().clone(),
-                )
-                .map_err(ExecutionFailure::from_domain)?;
-                if !encoder
-                    .scratch_capacity_bytes()
-                    .checked_add(size_of::<ClientRowEncoder>())
-                    .is_some_and(fits)
-                {
-                    return Err(RootSessionFailure::RendererScratch.into());
-                }
-                Ok(InputEncoder::Client(Box::new(encoder)))
+                self.channel.run_precredited(|| {
+                    let encoder = ClientRowEncoder::try_new_typed_root(
+                        client_types.as_ref().unwrap().clone(),
+                        input.chunk().record_batch().clone(),
+                    )
+                    .map_err(ExecutionFailure::from_domain)?;
+                    if !encoder
+                        .scratch_capacity_bytes()
+                        .checked_add(size_of::<ClientRowEncoder>())
+                        .is_some_and(fits)
+                    {
+                        return Err(RootSessionFailure::RendererScratch.into());
+                    }
+                    Ok(InputEncoder::Client(Box::new(encoder)))
+                })
             }
             // Session opening refuses an untyped scalar identity, and
             // CountOnly counts rows without a cursor.
@@ -1365,25 +1489,29 @@ impl RootSessionState {
                 Err(cause) => return Err(cause.into_execution()),
             }
         }
-        if state.scalar_rows == 0 {
+        let publication = if state.scalar_rows == 0 {
             if state.used != 0 {
                 return Err(RootSessionFailure::ScalarBytesWithoutRow.into());
             }
-            let output = state.builder.as_mut().unwrap().output_at(0);
-            let written =
-                ScalarLeafCursor::try_new(schema, BorrowedScalarLeaf::NoRows).and_then(|cursor| {
-                    let turn = cursor.copy_range(0, output)?;
-                    Ok((turn.complete, turn.emitted_bytes))
-                });
-            match written {
-                Ok((true, bytes)) => state.used = bytes,
-                Ok((false, _)) => return Err(RootSessionFailure::NoRowsIncomplete.into()),
-                Err(cause) => return Err(ExecutionFailure::from_domain(cause)),
+            let (bytes, publication) = self.prepare_delivery(|| {
+                let output = state.builder.as_mut().unwrap().output_at(0);
+                let written = ScalarLeafCursor::try_new(schema, BorrowedScalarLeaf::NoRows)
+                    .and_then(|cursor| cursor.copy_range(0, output))
+                    .map_err(ExecutionFailure::from_domain)?;
+                if !written.complete {
+                    return Err(RootSessionFailure::NoRowsIncomplete.into());
+                }
+                Ok(written.emitted_bytes)
+            })?;
+            state.used = bytes;
+            publication
+        } else {
+            if state.used == 0 {
+                return Err(RootSessionFailure::ScalarRowWithoutRecord.into());
             }
-        } else if state.used == 0 {
-            return Err(RootSessionFailure::ScalarRowWithoutRecord.into());
-        }
-        if let Err(cause) = self.channel.request_finish() {
+            None
+        };
+        if let Err(cause) = self.channel.request_finish_with_delivery(publication) {
             return Err(cause.into_execution());
         }
         let builder = state.builder.take().unwrap();
@@ -1395,6 +1523,10 @@ impl RootSessionState {
     }
 }
 impl RootResultSession for NativeRootResultSession {
+    fn precredited_observation(&self) -> Option<&LaneShards> {
+        self.shared.channel.precredited_observation()
+    }
+
     fn spec(&self) -> &RootResultWriteSpec {
         self.shared.channel.spec()
     }
@@ -1422,7 +1554,7 @@ impl RootResultSession for NativeRootResultSession {
         let mut credit = match self
             .shared
             .channel
-            .try_reserve(reservation.required_bytes())
+            .try_reserve_input(reservation.required_bytes())
         {
             Ok(ResultWriteAdmission::Granted(credit)) => Some(credit),
             Ok(ResultWriteAdmission::Blocked) => {
@@ -1481,6 +1613,10 @@ impl RootResultSession for NativeRootResultSession {
         }
         let mut state = self.shared.state();
         if let Some(cause) = self.shared.input_refusal(&state) {
+            drop(state);
+            return Err(io_error(cause));
+        }
+        if let Err(cause) = self.shared.channel.accept_delivery(None) {
             drop(state);
             return Err(io_error(cause));
         }
@@ -1572,7 +1708,8 @@ impl RootProducerJob for NativeRootWork {
             }
         }
         let mut state = self.shared.state();
-        state.completed |= self.shared.channel.snapshot().end_sequence.is_some();
+        let before = self.shared.channel.snapshot();
+        state.completed |= before.end_sequence.is_some();
         if state.completed {
             assert!(
                 state.input.is_none() && state.builder.is_none(),
@@ -1580,6 +1717,21 @@ impl RootProducerJob for NativeRootWork {
             );
             return RootProducerTurn::Complete;
         }
+        #[cfg(novarocks_dev_controls)]
+        let completion_observation = (|| {
+            if !state.sealed || state.failed.is_some() {
+                return None;
+            }
+            let observer = self.shared.task_protocol_observer.get()?;
+            let work = self.shared.channel.work_account()?;
+            Some(RootAsyncCompletion {
+                observer: observer.as_ref(),
+                work,
+                task: self.shared.spec().task,
+                stream: before,
+                before_committed: work.work_committed_bytes()?,
+            })
+        })();
         let turn = match self.shared.advance(&mut state) {
             Ok(turn) => turn,
             Err(source) => {
@@ -1592,9 +1744,20 @@ impl RootProducerJob for NativeRootWork {
                 RootProducerTurn::Complete
             }
         };
-        state.completed |=
-            turn_has_published_end(turn, self.shared.channel.snapshot().end_sequence);
+        let after = self.shared.channel.snapshot();
+        let published_end = turn_has_published_end(turn, after.end_sequence);
+        state.completed |= published_end;
+        #[cfg(novarocks_dev_controls)]
+        let completion_observation = completion_observation
+            .filter(|_| published_end)
+            .and_then(|sample| Some((sample.work.work_committed_bytes()?, sample)));
         drop(state);
+        #[cfg(novarocks_dev_controls)]
+        if let Some((committed, sample)) = completion_observation
+            && sample.observer.is_active()
+        {
+            sample.emit(after, committed);
+        }
         if self
             .shared
             .retire_failure_source(FailureRecordKind::Primary)
@@ -2135,6 +2298,29 @@ pub(crate) mod terminal_observation_tests {
         health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
         observation: &LaneShards,
     ) -> Result<Arc<NativeRootResultSession>, TaskIoError> {
+        open_root_in_preparation_with_work(
+            preparation,
+            pool,
+            spec,
+            budget,
+            limits,
+            health,
+            observation,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn open_root_in_preparation_with_work(
+        preparation: &TaskPreparationContext<'_>,
+        pool: &Arc<RootProducerPool>,
+        spec: RootResultWriteSpec,
+        budget: Arc<ResultRetainedBudget>,
+        limits: WorkerResultRetainedLimits,
+        health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
+        observation: &LaneShards,
+        binding: Option<&novarocks_execution::runtime::query_memory::QueryMemoryBinding>,
+    ) -> Result<Arc<NativeRootResultSession>, TaskIoError> {
         let child =
             crate::backend_task_execution::prepared_owner::NativePreparationChild::register(
                 preparation,
@@ -2142,26 +2328,48 @@ pub(crate) mod terminal_observation_tests {
             )
             .unwrap();
         child.begin_root_birth().unwrap();
-        let channel = match RootResultChannel::try_open_with_owner_metadata(
+        let open = || {
+            let channel = match RootResultChannel::try_open_with_work(
             spec, budget, limits, health,
             crate::backend_task_execution::prepared_owner::NativePreparationChild::root_birth_metadata_bytes(),
+                crate::root_result_reader::precredited_root_send_metadata_bytes(),
+            binding,
         ) {
             Ok(channel) => channel,
             Err(error) => { child.root_birth_refused(); return Err(io_error(error)); }
         };
-        child.record_root_birth(&channel);
-        channel
-            .bind_preparation_exit_waker(preparation.readiness_waker())
-            .unwrap_or_else(|_| panic!("one original Root exit waker"));
-        let result = NativeRootResultSession::try_open_prepared(
-            channel.clone(),
-            pool,
-            preparation,
-            &child,
-            observation,
-        );
-        if result.is_err() {
-            channel.close(RootRetentionClose::ParticipationAborted);
+            child.record_root_birth(&channel);
+            channel
+                .bind_preparation_exit_waker(preparation.readiness_waker())
+                .unwrap_or_else(|_| panic!("one original Root exit waker"));
+            let result = NativeRootResultSession::try_open_prepared(
+                channel.clone(),
+                pool,
+                preparation,
+                &child,
+                observation,
+            );
+            if result.is_err() {
+                channel.close(RootRetentionClose::ParticipationAborted);
+            }
+            result
+        };
+        let Some(work) = binding.and_then(|binding| binding.delivery_account()) else {
+            return open();
+        };
+        // P08's Native preparation has an enclosing ordinary group. Root's
+        // fixed layout allocation is already explicitly backed within it.
+        let mut group = work.prepare_delivery_group().unwrap();
+        let result = group.scope(open).unwrap();
+        if result.is_ok() {
+            let fixed_commitment = work.work_committed_bytes().unwrap();
+            let published = work
+                .publish_delivery(PreparedPublication::new([group.seal()]))
+                .unwrap();
+            assert_eq!(
+                published, fixed_commitment,
+                "Root fixed metadata would otherwise be paid twice"
+            );
         }
         result
     }

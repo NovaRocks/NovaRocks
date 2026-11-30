@@ -22,7 +22,8 @@
 use super::{ContractFailure, funded_shared, funded_vec};
 use crate::{
     exec::{
-        operators::local_exchanger::LocalExchanger, pipeline::operator::InputConstructionOwner,
+        operators::local_exchanger::LocalExchanger,
+        pipeline::{driver_step::StepDelivery, operator::InputConstructionOwner},
     },
     runtime::{
         observable::{Observable, ObserverSubscription},
@@ -318,12 +319,22 @@ impl<A> StageCompletion<A> {
         notify.arm();
         result
     }
-    /// The actual finalizer must already hold K Ready and the closed
-    /// phase barrier. This method installs data, it does not prove those facts.
+    #[cfg(test)]
     pub(crate) fn publish(
         &self,
         artifact: Arc<A>,
         rows: usize,
+    ) -> ExecutionResult<PublishResult<A>> {
+        self.publish_prepared(artifact, rows, StepDelivery::prepare(None)?)
+    }
+
+    /// The finalizer supplies the real artifact and retains the work frozen
+    /// by earlier turns. Its delivery covers only new backing created here.
+    pub(crate) fn publish_prepared(
+        &self,
+        artifact: Arc<A>,
+        rows: usize,
+        delivery: StepDelivery<'_>,
     ) -> ExecutionResult<PublishResult<A>> {
         let notify = self.changed.defer_notify();
         let mut state = self.state()?;
@@ -339,6 +350,9 @@ impl<A> StageCompletion<A> {
         if self.demand_in(&state) == RemainingDemand::Released {
             return Ok(PublishResult::NotNeeded(artifact));
         }
+        // The original completion state still guards the first visibility
+        // decision. The finalizer owns reporting any returned refusal.
+        delivery.publish()?;
         state.published = Some(Published { artifact, rows });
         notify.arm();
         Ok(PublishResult::Installed)

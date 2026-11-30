@@ -35,11 +35,15 @@ use super::{
 use crate::{
     exec::{
         phased_work::{PhasedRangeWork, RangeObligation},
-        pipeline::operator::{ConstructionFailure, InputConstructionOwner},
+        pipeline::{
+            driver_step::StepDelivery,
+            operator::{ConstructionFailure, InputConstructionOwner},
+        },
     },
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
 use novarocks_functions::{AggregateStateAllocator, KernelEvaluationControl};
+use novarocks_memory::Account;
 use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
 use novarocks_value_arrays::ValueViolation;
 use std::{
@@ -313,10 +317,24 @@ impl BulkBuildGraph {
         Ok(self.0.state()?.phase)
     }
 
+    #[cfg(test)]
     pub(crate) fn claim(&self, work: &DirectWork<'_>) -> ExecutionResult<Claim> {
-        self.0.latch(self.claim_inner(work))
+        self.claim_with_delivery(work, None)
     }
-    fn claim_inner(&self, work: &DirectWork<'_>) -> ExecutionResult<Claim> {
+
+    pub(crate) fn claim_with_delivery(
+        &self,
+        work: &DirectWork<'_>,
+        account: Option<&Account>,
+    ) -> ExecutionResult<Claim> {
+        self.0.latch(self.claim_inner(work, account))
+    }
+
+    fn claim_inner(
+        &self,
+        work: &DirectWork<'_>,
+        account: Option<&Account>,
+    ) -> ExecutionResult<Claim> {
         self.0.check(work)?;
         let (lease, seed) = {
             let mut state = self.0.state()?;
@@ -434,7 +452,7 @@ impl BulkBuildGraph {
                         .assignments
                         .as_mut()
                         .ok_or_else(|| invariant(ValueViolation::RowTransaction))
-                        .and_then(|directory| directory.claim(ordinal, range, work));
+                        .and_then(|directory| directory.claim(ordinal, range, work, account));
                     if let Err(cause) = result {
                         self.0.phases.latch(cause.clone());
                         self.0.domain.latch(cause.clone());
@@ -501,14 +519,14 @@ impl BulkBuildGraph {
     /// `complete` invocation. Output and lease are not separately constructible.
     pub(crate) fn complete(
         &self,
-        completion: &mut Completion,
+        completion: &mut Completion<'_>,
         work: &DirectWork<'_>,
     ) -> ExecutionResult<()> {
         self.0.latch(self.complete_inner(completion, work))
     }
     fn complete_inner(
         &self,
-        completion: &mut Completion,
+        completion: &mut Completion<'_>,
         work: &DirectWork<'_>,
     ) -> ExecutionResult<()> {
         self.0.check(work)?;
@@ -525,6 +543,12 @@ impl BulkBuildGraph {
                 return Err(invariant(ValueViolation::RowTransaction));
             }
             self.0.phases.validate(&lease.token)?;
+            let delivery = completion.delivery.take();
+            if delivery.is_some()
+                && !matches!(&output, Output::Hash(hash::HashOutput::Merged { .. }))
+            {
+                return Err(invariant(ValueViolation::RowTransaction));
+            }
             match (state.phase, output) {
                 (
                     Phase::HashRoute
@@ -540,7 +564,7 @@ impl BulkBuildGraph {
                         .hash
                         .as_mut()
                         .ok_or_else(|| invariant(ValueViolation::Layout))?
-                        .complete(phase, output)?;
+                        .complete(phase, output, delivery)?;
                 }
                 (Phase::Init | Phase::Mark | Phase::Fill | Phase::Null, Output::Unit) => {}
                 (Phase::Count, Output::Counted(counted)) => {
@@ -786,8 +810,9 @@ pub(crate) struct BulkBuildStep {
     // Actual cursor/output fields drop before an abandoned lease.
     obligation: Option<BulkStepObligation>,
 }
-pub(crate) struct Completion {
+pub(crate) struct Completion<'a> {
     value: Option<(Output, BulkStepObligation)>,
+    delivery: Option<StepDelivery<'a>>,
 }
 impl BulkBuildStep {
     #[cfg(test)]
@@ -814,6 +839,34 @@ impl BulkBuildStep {
             origin.domain.latch(cause.clone());
         }
         result
+    }
+
+    /// A merge hands its mutable reference directory to the next worker. Its
+    /// growth cannot stay provisional until this driver's enclosing turn ends.
+    pub(crate) fn advance_for_publication<'a>(
+        &mut self,
+        quota: usize,
+        work: &DirectWork<'_>,
+        account: Option<&'a Account>,
+    ) -> ExecutionResult<(StepAdvance, Option<StepDelivery<'a>>)> {
+        if let Some(account) = account
+            && quota != 0
+            && matches!(
+                &self.body,
+                Some(Body::Hash(Some(hash::HashBody::Merge { .. })))
+            )
+        {
+            self.obligation
+                .as_ref()
+                .expect("unconsumed merge")
+                .shared
+                .check(work)?;
+            let mut delivery = StepDelivery::prepare(Some(account))?;
+            let advanced = delivery.run(|| self.advance(quota, work))?;
+            debug_assert_eq!(advanced, StepAdvance::Done);
+            return Ok((advanced, Some(delivery)));
+        }
+        self.advance(quota, work).map(|advanced| (advanced, None))
     }
     fn advance_inner(
         &mut self,
@@ -878,7 +931,15 @@ impl BulkBuildStep {
             StepAdvance::Progressed
         })
     }
-    pub(crate) fn finish(mut self) -> ExecutionResult<Completion> {
+    #[cfg(test)]
+    pub(crate) fn finish(self) -> ExecutionResult<Completion<'static>> {
+        self.finish_with_delivery(None)
+    }
+
+    pub(crate) fn finish_with_delivery<'a>(
+        mut self,
+        delivery: Option<StepDelivery<'a>>,
+    ) -> ExecutionResult<Completion<'a>> {
         let lease = self.obligation.as_ref().expect("unconsumed task");
         lease.shared.domain.check_failure()?;
         let Some(output) = self.output.take() else {
@@ -889,6 +950,7 @@ impl BulkBuildStep {
         };
         Ok(Completion {
             value: Some((output, self.obligation.take().expect("unconsumed task"))),
+            delivery,
         })
     }
 }
@@ -1005,22 +1067,28 @@ struct AssignmentDirectory {
     _slots_storage: ValueTypeStorageLifetime,
     _runs_storage: ValueTypeStorageLifetime,
 }
-// A reallocation is paired to its real new creator. Old backing is released
-// inside reserve before its original hold is replaced, including post-control
-// failure. An unchanged allocation retains its original creator.
+// The graph mutex protects the directory from another claim until the new
+// backing is committed. Keep the old elements and their creator on refusal.
 fn grow_directory<T>(
     values: &mut Vec<T>,
     storage: &mut ValueTypeStorageLifetime,
     work: &DirectWork<'_>,
+    account: Option<&Account>,
 ) -> ExecutionResult<()> {
-    let before = values.capacity();
-    let result = super::reserve_push(values, work.owner, &|| {
-        work.control.checkpoint(0).map_err(ExecutionFailure::from)
-    });
-    if values.capacity() != before {
-        *storage = work.owner.storage_lifetime();
+    work.control.checkpoint(0)?;
+    let growth = super::push_growth(values)?;
+    if growth.requested_backing.is_none() {
+        work.control.checkpoint(0)?;
+        return Ok(());
     }
-    result
+    let mut delivery = StepDelivery::prepare(account)?;
+    let mut replacement = delivery.run(|| vector(work.owner, growth.requested_capacity))?;
+    work.control.checkpoint(0)?;
+    delivery.publish()?;
+    replacement.append(values);
+    *values = replacement;
+    *storage = work.owner.storage_lifetime();
+    Ok(())
 }
 impl AssignmentDirectory {
     fn new(runs: usize, work: &DirectWork<'_>) -> ExecutionResult<Self> {
@@ -1049,6 +1117,7 @@ impl AssignmentDirectory {
         ordinal: usize,
         range: &InputRange,
         work: &DirectWork<'_>,
+        account: Option<&Account>,
     ) -> ExecutionResult<()> {
         if ordinal != self.slots.len() || !range.occurrences.start.is_multiple_of(INPUT_RANGE_ROWS)
         {
@@ -1062,7 +1131,7 @@ impl AssignmentDirectory {
             if range.occurrences.start != 0 {
                 return Err(invariant(ValueViolation::Bounds));
             }
-            grow_directory(&mut run.pages, &mut run._storage, work)?;
+            grow_directory(&mut run.pages, &mut run._storage, work, account)?;
             run.pages.push(AssignmentPageIndex {
                 id: range.page,
                 first: ordinal,
@@ -1076,7 +1145,7 @@ impl AssignmentDirectory {
         if page.id != range.page || range.occurrences.start / INPUT_RANGE_ROWS != page.ranges {
             return Err(invariant(ValueViolation::RowTransaction));
         }
-        grow_directory(&mut self.slots, &mut self._slots_storage, work)?;
+        grow_directory(&mut self.slots, &mut self._slots_storage, work, account)?;
         self.slots.push(None);
         page.ranges = page.ranges.checked_add(1).ok_or_else(arithmetic)?;
         Ok(())

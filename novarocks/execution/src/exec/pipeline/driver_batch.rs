@@ -480,7 +480,7 @@ impl DriverBatch {
         shared: &Arc<ExecutorShared>,
     ) {
         let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        queue.reserve(self.inner.count);
+        shared.reserve_queue(queue, self.inner.count);
         state.metadata_complete = true;
         for entry in &mut state.slots {
             let Some(slot) = entry.as_mut() else {

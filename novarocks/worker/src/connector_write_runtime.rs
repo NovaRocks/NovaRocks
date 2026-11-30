@@ -320,6 +320,36 @@ impl ConnectorBatchWriter for ObservedConnectorBatchWriter {
         }
     }
 
+    async fn prepare_finish(
+        &mut self,
+    ) -> Result<
+        Box<dyn novarocks_spi::connector::write_stack::ConnectorPreparedWriterFinish + '_>,
+        ConnectorError,
+    > {
+        match self.inner.prepare_finish().await {
+            Ok(prepared) => Ok(prepared),
+            Err(error) => {
+                self.observation
+                    .observe(ConnectorWriteObservation::WriterFinishFailed {
+                        writer: self.writer,
+                        rows: self.rows,
+                        reason: error.to_string(),
+                    });
+                Err(error)
+            }
+        }
+    }
+
+    fn observe_sealed_finish(&self, fragments: usize) {
+        self.inner.observe_sealed_finish(fragments);
+        self.observation
+            .observe(ConnectorWriteObservation::WriterFinished {
+                writer: self.writer,
+                rows: self.rows,
+                commit_fragments: fragments as u64,
+            });
+    }
+
     async fn abort(&mut self) -> Result<(), ConnectorError> {
         let result = self.inner.abort().await;
         self.observation

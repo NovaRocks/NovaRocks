@@ -26,14 +26,15 @@ use crate::scenarios::{
 };
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
-    QueryLifecycleStatementObservation, QueryLifecycleStructuredSnapshot, TestClusterOwner,
+    QueryLifecycleFailureSite, QueryLifecycleStatementObservation,
+    QueryLifecycleStructuredSnapshot, TestClusterOwner,
 };
 use novarocks_execution_contract::failure::{
-    FailureClass, FailureEvidence, FailureFact, ResourceDimension, domain,
+    FailureClass, FailureEvidence, FailureFact, ResourceDimension, ResourceScope, domain,
 };
 use novarocks_test_trino_client::{Column, TrinoError, TypeArgument};
 use serde_json::{Value, json};
-use std::{fs, path::Path, time::Instant};
+use std::{collections::BTreeSet, fs, path::Path, time::Instant};
 
 const BACKENDS: usize = 3;
 // The finite UNION ALL uses real compiled Native preparation. The hint is
@@ -42,6 +43,13 @@ const RESOURCE_SQL: &str = "WITH SESSION query_mem_limit = 1 SELECT CAST(v AS VA
 pub(super) const NEXT_SQL: &str =
     "SELECT CAST(v AS VARCHAR) AS payload FROM (SELECT 17 AS v UNION ALL SELECT 19) t ORDER BY v";
 pub(super) const INDEPENDENT_SQL: &str = "SELECT CAST(v AS VARCHAR) AS payload FROM (SELECT TRUE AS v UNION ALL SELECT TRUE) t ORDER BY v";
+const MULTI_TASK_QUERY: &str = "SELECT count(*), sum(length(a.payload)+length(b.payload)) FROM capacity.geometry.samples a JOIN capacity.geometry.samples b ON a.k = b.k";
+const LOW_JOIN_LIMIT: u64 = 24 * 1024 * 1024;
+const HIGH_JOIN_LIMIT: u64 = 48 * 1024 * 1024;
+
+fn multi_task_sql(limit: u64) -> String {
+    format!("WITH SESSION pipeline_dop = 4, query_mem_limit = {limit} {MULTI_TASK_QUERY}")
+}
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![Box::new(ResourceRecoveryPolicy::default())]
@@ -95,7 +103,13 @@ impl Scenario for ResourceRecoveryPolicy {
                 .collect(),
         };
         Ok(Some(self.intent.freeze(
-            vec![resource, healthy(NEXT_SQL), healthy(INDEPENDENT_SQL)],
+            vec![
+                resource,
+                healthy(NEXT_SQL),
+                healthy(INDEPENDENT_SQL),
+                healthy(&multi_task_sql(HIGH_JOIN_LIMIT)),
+                healthy(&multi_task_sql(LOW_JOIN_LIMIT)),
+            ],
             &[],
             cluster_size,
             binary,
@@ -108,8 +122,198 @@ impl Scenario for ResourceRecoveryPolicy {
             &self.intent,
             FailureClass::Resource,
             assert_resource_terminal,
-        )
+        )?;
+        run_multi_task_rejection(context, &self.intent)
     }
+}
+
+fn run_multi_task_rejection(context: &mut ScenarioContext, intent: &SqlIntentOwner) -> Result<()> {
+    let deadline = context.deadline();
+    let baseline = resource_snapshot(context)?;
+    let mut session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
+    let warehouse = super::connector::create_warehouse(context, "query-work-join")?;
+    super::connector::create_catalog(&mut session, "capacity", &warehouse)?;
+    session.execute("CREATE SCHEMA capacity.geometry")?;
+    session.execute("CREATE TABLE capacity.geometry.samples (k BIGINT, payload VARCHAR)")?;
+    for group in 0..6 {
+        let first = group * 2048 + 1;
+        let last = (group + 1) * 2048;
+        let write = session.execute(format!(
+            "INSERT INTO capacity.geometry.samples SELECT i, rpad(CAST(i AS varchar), 2048, 'x') FROM TABLE(sequence({first}, {last})) t(i)"
+        ))?;
+        crate::actors::sql::expect_update_count(&write, 2048)?;
+    }
+
+    for (index, limit) in [(3, HIGH_JOIN_LIMIT), (4, LOW_JOIN_LIMIT)] {
+        let selected = intent.take(index)?;
+        let pending = session.submit(&selected.sql)?;
+        let cancel = pending.cancel_handle();
+        let (pending, binding) = selected.arm_pending(context, pending, &selected.sql)?;
+        let result: Result<()> = (|| {
+            let healthy = limit == HIGH_JOIN_LIMIT;
+            if healthy {
+                let observed = run_original_pending(&mut session, pending, deadline)?;
+                ensure!(
+                    observed.rows.as_slice()
+                        == [vec![
+                            TrinoValue::Integer(12_288),
+                            TrinoValue::Integer(50_331_648)
+                        ]],
+                    "distributed JOIN changed its aggregate result"
+                );
+            } else {
+                let actor = TrinoClient::new(
+                    context.trino_port(),
+                    context.sql_user(),
+                    deadline,
+                    &context.scenario_root().join("rejection-join-pages"),
+                )?;
+                let uri = pending
+                    .initial_next_uri
+                    .clone()
+                    .context("distributed JOIN omitted its continuation")?;
+                let observed = observe_zero_row_failure(&actor, &pending.query_id, uri)?;
+                let error: TrinoError = serde_json::from_value(observed["error"].clone())?;
+                ensure!(
+                    error.error_name == "GENERIC_INSUFFICIENT_RESOURCES"
+                        && error
+                            .message
+                            .starts_with("[query.execution.resource_exhausted] "),
+                    "distributed JOIN changed its typed resource rejection: {error:?}"
+                );
+                write_artifact(context, "rejection-join-error.json", &observed)?;
+            }
+            let terminal = context
+                .handle()
+                .await_query_lifecycle_statement_observation(&binding, healthy, deadline)?;
+            if healthy {
+                assert_healthy_terminal(&terminal)?;
+            } else {
+                assert_query_work_limit(&terminal, limit)?;
+            }
+            let inventory = prepared_join_tasks(context, &selected, &terminal)?;
+            write_artifact(
+                context,
+                &format!("rejection-join-{limit}.json"),
+                &json!({"limit":limit,"terminal":terminal_json(&terminal),"backends":inventory}),
+            )?;
+            Ok(())
+        })();
+        let result = result.map_err(|primary| match cancel.delete(deadline) {
+            Ok(()) => primary,
+            Err(cleanup) => primary.context(format!(
+                "cancel exact JOIN after observation error: {cleanup}"
+            )),
+        });
+        let settled = context
+            .handle()
+            .drain_query_lifecycle_statement_binding(&binding, deadline);
+        match (result, settled) {
+            (Ok(()), Ok(())) => {}
+            (Err(error), Ok(())) | (Ok(()), Err(error)) => return Err(error),
+            (Err(error), Err(cleanup)) => {
+                return Err(error.context(format!("drain exact JOIN after rejection: {cleanup}")));
+            }
+        }
+    }
+    await_resource_convergence(context, &baseline)
+}
+
+fn prepared_join_tasks(
+    context: &mut ScenarioContext,
+    selected: &SelectedStatement,
+    terminal: &QueryLifecycleStructuredSnapshot,
+) -> Result<Vec<Value>> {
+    use novarocks_failpoint::observation_marker::{ObservationAction, TASK_PREPARED_DOP};
+    let execution = terminal
+        .execution_id
+        .as_deref()
+        .context("distributed JOIN omitted its execution identity")?;
+    let rejecting_process = match terminal.failure_site.as_ref() {
+        Some(
+            QueryLifecycleFailureSite::Task { identity, .. }
+            | QueryLifecycleFailureSite::TaskControl { identity }
+            | QueryLifecycleFailureSite::RootRead { root: identity },
+        ) => Some(identity.backend_process_id()),
+        Some(QueryLifecycleFailureSite::Operation { participation, .. }) => {
+            Some(participation.backend_process_id())
+        }
+        Some(QueryLifecycleFailureSite::Backend { process }) => Some(*process),
+        _ => None,
+    };
+    ensure!(
+        terminal.failure_fact.is_none() || rejecting_process.is_some(),
+        "rejected JOIN omitted its originating BE process"
+    );
+    let mut inventory = Vec::with_capacity(BACKENDS);
+    let mut multiple_tasks = false;
+    for index in 0..BACKENDS {
+        let owner = context.handle();
+        let binding = owner.selected_native_observation_binding(
+            index,
+            ObservationAction::TaskProtocol.as_str(),
+            &selected.token,
+            None,
+        )?;
+        let process = binding
+            .as_ref()
+            .map(|binding| binding.process())
+            .transpose()?;
+        let stdout = owner.be_stdout_contents(index, usize::MAX)?;
+        let mut tasks = BTreeSet::new();
+        for line in stdout.lines() {
+            let Some((_, marker)) = line.split_once(TASK_PREPARED_DOP) else {
+                continue;
+            };
+            let field = |key: &str| {
+                marker
+                    .split_ascii_whitespace()
+                    .filter_map(|value| value.split_once('='))
+                    .find_map(|(name, value)| (name == key).then_some(value))
+            };
+            if field("execution_id") != Some(execution) {
+                continue;
+            }
+            let backend = field("backend")
+                .context("prepared Task omitted its process identity")?
+                .parse::<novarocks_types::BackendProcessId>()?;
+            let original = binding
+                .as_ref()
+                .context("prepared Task lacked its original binding")?;
+            let bound = original.execution()?;
+            ensure!(
+                Some(backend) == process
+                    && execution
+                        == format!(
+                            "{}:{}:{}",
+                            bound.query_id().high(),
+                            bound.query_id().low(),
+                            bound.attempt_id().get()
+                        ),
+                "prepared Task belongs to another process or execution"
+            );
+            tasks.insert((
+                field("stage")
+                    .context("prepared Task omitted its stage")?
+                    .parse::<u32>()?,
+                field("task")
+                    .context("prepared Task omitted its ordinal")?
+                    .parse::<u32>()?,
+            ));
+        }
+        multiple_tasks |=
+            tasks.len() >= 2 && rejecting_process.is_none_or(|failed| Some(failed) == process);
+        inventory.push(json!({
+            "backend_index":index,
+            "backend_process":process.map(|id| id.to_string()),
+            "tasks":tasks,
+        }));
+    }
+    ensure!(
+        multiple_tasks,
+        "distributed JOIN did not show multiple prepared Tasks on the original BE"
+    );
+    Ok(inventory)
 }
 
 /// A finite real-SQL fixture shared by the two explicit rejection scenarios.
@@ -477,6 +681,10 @@ pub(super) fn observe_zero_row_failure(
 }
 
 fn assert_resource_terminal(terminal: &QueryLifecycleStructuredSnapshot) -> Result<()> {
+    assert_query_work_limit(terminal, 1)
+}
+
+fn assert_query_work_limit(terminal: &QueryLifecycleStructuredSnapshot, limit: u64) -> Result<()> {
     ensure!(
         terminal.execution_id.is_some() && terminal.attempt_id == 1,
         "hard-limit rejection did not retain the original attempt"
@@ -484,37 +692,45 @@ fn assert_resource_terminal(terminal: &QueryLifecycleStructuredSnapshot) -> Resu
     let fact = terminal
         .failure_fact
         .context("selected terminal omitted the authoritative canonical failure fact")?;
+    assert_query_work_limit_fact(fact, limit)?;
+    ensure!(
+        terminal.worker_participations_converged,
+        "selected attempt did not obtain actual Worker context convergence"
+    );
+    Ok(())
+}
+
+pub(super) fn assert_query_work_limit_fact(fact: FailureFact, limit: u64) -> Result<()> {
     ensure!(
         fact.class() == FailureClass::Resource
             && fact.evidence() == FailureEvidence::Originating
             && fact.reason().domain() == domain::MEMORY.get()
-            && fact.reason().code() == 8,
-        "selected failure was not the original query tracker hard limit: {fact:?}"
+            && fact.reason().code() == 1,
+        "selected failure was not the original query Work hard limit: {fact:?}"
     );
     ensure!(
         fact.row_position().is_none() && fact.representation().is_none(),
-        "tracker limit acquired invented row/representation facts"
+        "Work limit acquired invented row or representation facts"
     );
     let resource = fact
         .resource()
-        .context("original tracker limit omitted resource facts")?;
+        .context("original Work limit omitted resource facts")?;
     ensure!(
         resource.dimension == ResourceDimension::Bytes
-            && resource.limit == Some(1)
-            && resource.requested.is_some_and(|bytes| bytes > 1)
-            && resource.committed.is_some_and(|bytes| bytes > 1),
+            && resource.limit == Some(limit)
+            && resource.committed.is_some_and(|bytes| bytes > limit),
         "actual hard-limit measurements were not preserved: {resource:?}"
     );
     ensure!(
-        resource.request_scope.is_none()
-            && resource.constraint_scope.is_none()
-            && resource.required_growth.is_none()
-            && resource.live.is_none(),
-        "unknown tracker measurements were invented: {resource:?}"
-    );
-    ensure!(
-        terminal.worker_participations_converged,
-        "selected attempt did not obtain actual Worker context convergence"
+        resource.request_scope == Some(ResourceScope::Query)
+            && resource.constraint_scope == Some(ResourceScope::Query)
+            && resource.live.is_none()
+            && match (resource.requested, resource.required_growth) {
+                (Some(requested), Some(growth)) => requested > 0 && growth > 0,
+                (None, None) => true,
+                _ => false,
+            },
+        "Work limit lost the exact scope or the request's presence: {resource:?}"
     );
     Ok(())
 }

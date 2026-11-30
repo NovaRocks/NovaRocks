@@ -32,6 +32,7 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterChannelId, RuntimeFilterContractViolation, RuntimeFilterContractViolationKind,
     RuntimeFilterSessionRef,
 };
+use novarocks_execution_contract::failure::SharedFailureCause;
 use novarocks_proto_codec::lifecycle::{QueryExecutionId, QueryTerminationReason};
 use novarocks_types::UniqueId;
 
@@ -62,7 +63,9 @@ use novarocks_worker::runtime_filter::execution_session::RuntimeFilterParticipan
 use novarocks_worker::runtime_filter::observation::{
     RuntimeFilterObservationEmitter, RuntimeFilterObservationSnapshot,
 };
-use novarocks_worker::runtime_filter::participant::WorkerRuntimeFilterParticipant;
+use novarocks_worker::runtime_filter::participant::{
+    RuntimeFilterWorkDelivery, WorkerRuntimeFilterParticipant,
+};
 use novarocks_worker::runtime_filter::participant_ingress;
 use novarocks_worker::{
     RuntimeFilterContractError, RuntimeFilterContractErrorCode,
@@ -106,9 +109,6 @@ impl NativeRuntimeFilterParticipantFactory {
                 "runtime filter install does not match the query execution attempt",
             ));
         }
-        let state = Arc::new(WorkerRuntimeFilterParticipant::from_install(
-            install.clone(),
-        )?);
         let transport_policy = BackendRuntimeFilterRetryPolicy::new(
             lifecycle.transport_retry_interval,
             lifecycle.transport_max_attempts,
@@ -122,14 +122,40 @@ impl NativeRuntimeFilterParticipantFactory {
             ))
         })?;
         let observation = sender_work.observation().cloned();
-        RuntimeFilterParticipant::from_installed(
-            execution_id,
-            install,
-            state,
-            transport_policy,
-            GrpcRuntimeFilterEnvelopeSink::new(self.runtime.clone(), sender_work),
-            observation,
-        )
+        let delivery = sender_work
+            .memory_delivery()
+            .map(|original| RuntimeFilterWorkDelivery::new(original.account().clone()));
+        let state = match &delivery {
+            Some(delivery) => {
+                WorkerRuntimeFilterParticipant::from_install_for_work(&install, delivery.clone())
+            }
+            None => WorkerRuntimeFilterParticipant::from_install(install.clone()),
+        }?;
+        let reporting = delivery.is_some();
+        let prepare = || {
+            let transport = GrpcRuntimeFilterEnvelopeSink::prepare(&self.runtime);
+            let participant = RuntimeFilterParticipant::from_installed(
+                execution_id,
+                install,
+                Arc::new(state),
+                transport_policy,
+                transport.sink.clone(),
+                observation,
+            )?;
+            let reporter = reporting.then(|| sender_work.delivery_failure_reporter());
+            Ok::<_, RuntimeFilterContractError>((participant, transport, reporter))
+        };
+        let (participant, transport, reporter) = match &delivery {
+            Some(delivery) => delivery
+                .prepare(prepare)
+                .map_err(RuntimeFilterContractError::from_work_publication)?,
+            None => prepare(),
+        }?;
+        if let Some((delivery, reporter)) = delivery.zip(reporter) {
+            delivery.install_failure_reporter(reporter);
+        }
+        transport.start(self.runtime.clone(), sender_work);
+        Ok(participant)
     }
 }
 
@@ -260,6 +286,7 @@ impl RuntimeFilterParticipant {
             transport_policy,
             transport_sink,
             state.observation_emitter(),
+            state.memory_delivery().cloned(),
         ));
         let sink = Arc::clone(&outbound) as Arc<dyn BackendMaterializedDeliverySink>;
         state.set_materialized_delivery_sink(sink);
@@ -273,6 +300,10 @@ impl RuntimeFilterParticipant {
             #[cfg(novarocks_dev_controls)]
             accepted_contribution_retry_rendezvous: AcceptedContributionRetryRendezvous::new(),
         }))
+    }
+
+    pub fn work_publication_failure(&self) -> Option<SharedFailureCause> {
+        self.state.memory_delivery()?.failure()
     }
 
     pub fn session_for_task(
@@ -575,6 +606,7 @@ struct BackendParticipantOutbound {
     transport_sink: Arc<dyn BackendRuntimeFilterEnvelopeSink>,
     next_delivery_sequence: AtomicU64,
     observation: Arc<RuntimeFilterObservationEmitter>,
+    memory_delivery: Option<RuntimeFilterWorkDelivery>,
     pending_transport: Mutex<
         BTreeMap<BackendNativeRouteIdentity, VecDeque<(BackendTransportEventIdentity, usize)>>,
     >,
@@ -586,6 +618,7 @@ impl BackendParticipantOutbound {
         transport_policy: BackendRuntimeFilterRetryPolicy,
         transport_sink: Arc<dyn BackendRuntimeFilterEnvelopeSink>,
         observation: Arc<RuntimeFilterObservationEmitter>,
+        memory_delivery: Option<RuntimeFilterWorkDelivery>,
     ) -> Self {
         Self {
             install,
@@ -593,6 +626,7 @@ impl BackendParticipantOutbound {
             transport_sink,
             next_delivery_sequence: AtomicU64::new(1),
             observation,
+            memory_delivery,
             pending_transport: Mutex::new(BTreeMap::new()),
         }
     }
@@ -811,10 +845,22 @@ impl BackendParticipantOutbound {
         let bytes = runtime_filter_envelope_encoded_len(&envelope)
             .map_err(|error| outbound_violation(error.to_string()))?;
         let route_identity = *envelope.route_identity();
-        let Ok(envelope) = BackendNativeRuntimeFilterTransportEnvelope::new(
-            Arc::new(envelope),
-            self.transport_policy,
-        ) else {
+        let prepare = || {
+            BackendNativeRuntimeFilterTransportEnvelope::new(
+                Arc::new(envelope),
+                self.transport_policy,
+            )
+        };
+        let envelope = match &self.memory_delivery {
+            Some(delivery) => delivery.prepare(prepare).map_err(|cause| {
+                RuntimeFilterContractViolation::from_domain(
+                    RuntimeFilterContractViolationKind::ResourceLimit,
+                    cause,
+                )
+            })?,
+            None => prepare(),
+        };
+        let Ok(envelope) = envelope else {
             self.record_transport(
                 identity,
                 BackendTransportEventKind::FailedOpen(

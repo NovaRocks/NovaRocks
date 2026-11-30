@@ -73,6 +73,7 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
         pending_chunks_mem_tracker: None,
         pending_payload_mem_tracker: None,
         retained_payload_mem_tracker: None,
+        delivery_account: None,
         edge_gates: None,
         compiled_partition: None,
         construction_factory: None,
@@ -422,6 +423,7 @@ fn test_payload(bytes: usize) -> PendingPayload {
         payload_bytes: bytes,
         rows: 0,
         eos: false,
+        prepared: None,
     }
 }
 

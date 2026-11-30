@@ -90,11 +90,93 @@ impl novarocks_functions::KernelEvaluationControl for StepKernelControl<'_> {
     }
 }
 
+/// Prepares the sole group before the original step enters its critical
+/// section. The author settles after preparing the real payload and before
+/// handing it to another owner.
+pub(crate) struct StepDelivery<'a> {
+    account: Option<&'a novarocks_memory::Account>,
+    group: Option<novarocks_memory::lane::DeliveryGroup>,
+}
+impl<'a> StepDelivery<'a> {
+    pub(crate) fn prepare(account: Option<&'a novarocks_memory::Account>) -> ExecutionResult<Self> {
+        let group = account
+            .map(novarocks_memory::Account::prepare_delivery_group)
+            .transpose()
+            .map_err(work_failure)?;
+        Ok(Self { account, group })
+    }
+
+    pub(crate) fn run<T>(
+        &mut self,
+        step: impl FnOnce() -> ExecutionResult<T>,
+    ) -> ExecutionResult<T> {
+        match self.group.as_mut() {
+            Some(group) => group.scope(step).map_err(|error| {
+                let cause = self
+                    .account
+                    .and_then(novarocks_memory::Account::work_terminal_failure)
+                    .map(novarocks_memory::WorkPublicationError::Capacity)
+                    .unwrap_or_else(|| error.into());
+                work_failure(cause)
+            })?,
+            None => step(),
+        }
+    }
+
+    pub(crate) fn publish(self) -> ExecutionResult<()> {
+        let account = self.account;
+        if let (Some(account), Some(prepared)) = (account, self.seal()) {
+            account.publish_delivery(prepared).map_err(work_failure)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn seal(self) -> Option<novarocks_memory::PreparedPublication> {
+        self.group
+            .map(|group| novarocks_memory::PreparedPublication::new([group.seal()]))
+    }
+
+    /// The caller guards the original queue and has checked closure. Prepare
+    /// any replacement storage without modifying that queue on refusal.
+    pub(crate) fn publish_to_queue<T>(
+        mut self,
+        queue: &mut std::collections::VecDeque<T>,
+        value: T,
+    ) -> ExecutionResult<()> {
+        let mut replacement = None;
+        if queue.len() == queue.capacity() {
+            let mut next = std::collections::VecDeque::new();
+            let capacity = queue.len().saturating_mul(2).max(4);
+            self.run(|| {
+                next.try_reserve_exact(capacity).map_err(|source| {
+                    ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
+                        requested: capacity.saturating_mul(size_of::<T>()),
+                        source,
+                    })
+                })
+            })?;
+            replacement = Some(next);
+        }
+        self.publish()?;
+        if let Some(mut next) = replacement {
+            next.append(queue);
+            *queue = next;
+        }
+        queue.push_back(value);
+        Ok(())
+    }
+}
+
+pub(crate) fn work_failure(failure: novarocks_memory::WorkPublicationError) -> ExecutionFailure {
+    ExecutionFailure::from_domain(novarocks_memory_failure::WorkPublicationFailure(failure))
+}
+
 pub struct DriverStep<'a> {
     control: &'a RuntimeErrorState,
     work: &'a mut TurnWork,
     value_conversions: &'a mut ValueConversionContext,
     site: Option<OperatorFailureSite>,
+    delivery_account: Option<&'a novarocks_memory::Account>,
 }
 impl<'a> DriverStep<'a> {
     pub(crate) fn new(
@@ -107,8 +189,25 @@ impl<'a> DriverStep<'a> {
             work,
             value_conversions,
             site: None,
+            delivery_account: None,
         }
     }
+    pub(crate) fn with_delivery_account(
+        mut self,
+        account: Option<&'a novarocks_memory::Account>,
+    ) -> Self {
+        self.delivery_account = account;
+        self
+    }
+
+    pub(crate) fn delivery_account(&self) -> Option<&'a novarocks_memory::Account> {
+        self.delivery_account
+    }
+
+    pub(crate) fn prepare_delivery(&self) -> ExecutionResult<StepDelivery<'a>> {
+        StepDelivery::prepare(self.delivery_account).map_err(|error| self.locate(error))
+    }
+
     /// Current-call metadata is a short reborrow, never an indexed capability
     /// table or a second allowance. Nested work keeps this exact turn's budget.
     pub(crate) fn operator_step(
@@ -120,6 +219,7 @@ impl<'a> DriverStep<'a> {
             control: self.control,
             work: &mut *self.work,
             value_conversions: &mut *self.value_conversions,
+            delivery_account: self.delivery_account,
             site: Some(OperatorFailureSite {
                 operator_ordinal,
                 operation,
@@ -137,6 +237,7 @@ impl<'a> DriverStep<'a> {
             control: self.control,
             work: &mut *self.work,
             value_conversions: &mut *self.value_conversions,
+            delivery_account: self.delivery_account,
             site: self
                 .site
                 .map(|site| OperatorFailureSite { operation, ..site }),

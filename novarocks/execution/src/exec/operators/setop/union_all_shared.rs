@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::chunk_buffer_memory_manager::ChunkBufferMemoryManager;
+use crate::exec::pipeline::driver_step::StepDelivery;
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::RuntimeState;
@@ -134,21 +135,35 @@ impl UnionAllSharedState {
     }
     pub(crate) fn close_consumer(&self) {
         let notify = self.observable.defer_notify();
-        let mut guard = self.inner.lock().expect("union all state lock");
-        if !guard.consumer_closed {
+        let retired = {
+            let mut guard = self.inner.lock().expect("union all state lock");
+            if guard.consumer_closed {
+                return;
+            }
             guard.consumer_closed = true;
-            guard.buffer.clear();
             if let Some(memory) = self.memory.get() {
                 memory.clear();
             }
             notify.arm();
-        }
+            std::mem::take(&mut guard.buffer)
+        };
+        drop(retired);
     }
 
+    #[cfg(test)]
     pub(crate) fn push_chunk(
         &self,
         tracker: Option<&Arc<MemTracker>>,
+        chunk: Chunk,
+    ) -> ExecutionResult<()> {
+        self.publish_chunk(tracker, chunk, StepDelivery::prepare(None))
+    }
+
+    pub(crate) fn publish_chunk(
+        &self,
+        tracker: Option<&Arc<MemTracker>>,
         mut chunk: Chunk,
+        delivery: ExecutionResult<StepDelivery<'_>>,
     ) -> ExecutionResult<()> {
         let memory = self.memory.get().ok_or_else(|| {
             novarocks_functions::KernelFailure::InvalidProgram(
@@ -167,7 +182,7 @@ impl UnionAllSharedState {
         }
         let bytes = i64::try_from(chunk.estimated_bytes()).unwrap_or(i64::MAX);
         let rows = i64::try_from(chunk.len()).unwrap_or(i64::MAX);
-        guard.buffer.push_back(chunk);
+        delivery?.publish_to_queue(&mut guard.buffer, chunk)?;
         memory.update_memory_usage(bytes, rows);
         notify.arm();
         Ok(())

@@ -132,6 +132,61 @@ fn in_progress_replay_observes_facts_without_a_second_decode_token() {
 }
 
 #[test]
+fn work_rejection_keeps_accepted_replays_and_fences_every_new_decode() {
+    let mut receipt = ExchangeStreamReceiverState::try_new(3).unwrap();
+    grant(&mut receipt, 1);
+    grant(&mut receipt, 2);
+    grant(&mut receipt, 3);
+    let rejected = claim(&mut receipt, 1, false);
+    let accepted = claim(&mut receipt, 2, false);
+    receipt.finish_decode(accepted).unwrap();
+
+    receipt.seal_decode_admission();
+    receipt.reject_decode(rejected).unwrap();
+    assert_eq!(receipt.occupied_positions(), 2);
+    assert_eq!(receipt.decoding_positions(), 0);
+    assert_eq!(receipt.facts().custody_through, 0);
+    assert_eq!(
+        receipt.begin_admission(unit(1, false)).unwrap(),
+        ExchangeAdmissionStart::Rejected
+    );
+    assert_eq!(
+        receipt.begin_admission(unit(1, true)),
+        Err(ExchangeReceiptError::UnitConflict)
+    );
+    assert_eq!(
+        receipt.begin_admission(unit(2, false)).unwrap(),
+        ExchangeAdmissionStart::Observed(ExchangeAdmissionVerdict::Idempotent)
+    );
+    assert_eq!(
+        receipt.begin_admission(unit(3, false)).unwrap(),
+        ExchangeAdmissionStart::Closed
+    );
+    assert_eq!(
+        receipt.begin_admission(unit(4, false)),
+        Err(ExchangeReceiptError::MissingGrant)
+    );
+    assert_eq!(
+        receipt
+            .begin_admission(ExchangeUnitItem::End(sequence(4)))
+            .unwrap(),
+        ExchangeAdmissionStart::Observed(ExchangeAdmissionVerdict::Applied)
+    );
+    assert_eq!(receipt.observed_end(), Some(sequence(4)));
+    assert_eq!(receipt.facts().custody_through, 0);
+    assert_eq!(receipt.grant_next().unwrap(), None);
+    assert_eq!(receipt.occupied_positions(), 2);
+
+    assert_eq!(receipt.stop_sender(), vec![demand(3)]);
+    assert_eq!(
+        receipt.begin_admission(unit(1, false)).unwrap(),
+        ExchangeAdmissionStart::Closed
+    );
+    assert!(receipt.facts().sender_stopped);
+    assert_eq!(receipt.occupied_positions(), 1);
+}
+
+#[test]
 fn sender_stop_fences_late_demand_and_data_while_the_receiver_is_live() {
     let mut receipt = ExchangeStreamReceiverState::try_new(2).unwrap();
     grant(&mut receipt, 1);

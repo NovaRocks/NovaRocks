@@ -47,6 +47,7 @@ use crate::{
         task::{ExecutionFailure, ExecutionResult},
     },
 };
+use novarocks_memory::Account;
 use std::sync::Arc;
 
 pub(crate) struct SetOpFinalizeFactory {
@@ -237,7 +238,9 @@ impl SourceKernel for FinalizeSource {
                 .worker
                 .as_mut()
                 .ok_or_else(|| contract("set operation finalizer has no original worker"))?;
-            let (next, keys) = worker.step(&prepared.frame, ctx.work(), &work)?;
+            let account = ctx.delivery_account();
+            let (next, keys) =
+                worker.step_with_delivery(&prepared.frame, ctx.work(), &work, account)?;
             if let (Some(count), Some(counter)) = (keys, &self.key_count) {
                 counter.set(i64::try_from(count).unwrap_or(i64::MAX));
             }
@@ -286,15 +289,26 @@ impl FinalizeWorker {
         Ok(true)
     }
 
+    #[cfg(test)]
     pub(super) fn step(
         &mut self,
         frame: &SetOpFrame,
         turn: &mut TurnWork,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<(NextStep, Option<usize>)> {
+        self.step_with_delivery(frame, turn, work, None)
+    }
+
+    fn step_with_delivery(
+        &mut self,
+        frame: &SetOpFrame,
+        turn: &mut TurnWork,
+        work: &BulkWork<'_>,
+        account: Option<&Account>,
+    ) -> ExecutionResult<(NextStep, Option<usize>)> {
         let observable = frame.completion.observable();
         let generation = observable.generation();
-        let result = self.step_active(frame, turn, work);
+        let result = self.step_active(frame, turn, work, account);
         match result {
             Err(cause)
                 if is_cancellation(&cause)
@@ -321,6 +335,7 @@ impl FinalizeWorker {
         frame: &SetOpFrame,
         turn: &mut TurnWork,
         work: &BulkWork<'_>,
+        account: Option<&Account>,
     ) -> ExecutionResult<(Option<NextStep>, Option<usize>)> {
         if frame.completion.remaining_demand()? == RemainingDemand::Released {
             return Ok((self.retire(frame)?.then_some(NextStep::Finished), None));
@@ -340,7 +355,10 @@ impl FinalizeWorker {
             }
             Phase::WaitingForKeyWorkers => Ok((None, None)),
             Phase::Keys { graph, .. } => {
-                let next = match self.keys.step(&graph, &changed, turn, work)? {
+                let next = match self
+                    .keys
+                    .step_with_delivery(&graph, &changed, turn, work, account)?
+                {
                     KeyWorkerStep::Finished => {
                         drop(graph);
                         self.keys_finished = true;
@@ -363,9 +381,10 @@ impl FinalizeWorker {
                         BitmapInitClaim::Retired => return Ok((Some(NextStep::Runnable), None)),
                         BitmapInitClaim::Finished => {
                             return match bitmap.init.try_freeze()? {
-                                BitmapFreeze::Ready(bits) => {
-                                    Ok((Some(NextStep::Runnable), frame.publish(bits, work)?))
-                                }
+                                BitmapFreeze::Ready(bits) => Ok((
+                                    Some(NextStep::Runnable),
+                                    frame.publish(bits, work, account)?,
+                                )),
                                 BitmapFreeze::Pending | BitmapFreeze::Frozen => Ok((None, None)),
                                 BitmapFreeze::Retired => Ok((Some(NextStep::Runnable), None)),
                             };

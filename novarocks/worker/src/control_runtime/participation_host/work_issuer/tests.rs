@@ -120,6 +120,8 @@ impl ParticipationWorkTestOwner {
                 scan_after: None,
                 query_memory: None,
                 query_observation: None,
+                delivery_failure: None,
+                delivery_failure_reported: false,
             }),
         }));
         Self {
@@ -516,6 +518,36 @@ mod evidence {
             })
             .collect();
         assert_eq!(retired, [sender_id, instance, lifetime]);
+    }
+
+    #[tokio::test]
+    async fn original_sender_delivery_failure_is_consumed_before_independent_exit() {
+        use novarocks_memory::WorkPublicationError;
+        use novarocks_memory::lane::DeliveryError;
+        use novarocks_memory_failure::WorkPublicationFailure;
+
+        let mut owner = ParticipationWorkTestOwner::new();
+        let sender = owner.runtime_filter_sender();
+        let report = sender.delivery_failure_reporter();
+        let (mut work, _, wake) = sender.into_parts();
+        work.start().unwrap();
+        let failure = SharedFailureCause::new(WorkPublicationFailure(
+            WorkPublicationError::Delivery(DeliveryError::RecordsExhausted { limit: 17 }),
+        ));
+        report(failure.clone());
+        assert_eq!(
+            owner.registry.take_delivery_failure(),
+            Some(failure.clone())
+        );
+        report(failure);
+        assert_eq!(owner.registry.take_delivery_failure(), None);
+        assert!(
+            !owner.poll_finish().unwrap(),
+            "the original sender still owes its real exit"
+        );
+        work.exited().unwrap();
+        wake.notify();
+        owner.finish().await;
     }
 
     #[tokio::test]

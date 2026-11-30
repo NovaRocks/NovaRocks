@@ -233,7 +233,8 @@ use source_operations::StopRequest;
 pub use source_operations::{
     ConnectorOperationExit, ConnectorOperationTicket, ConnectorSourceExit,
     ConnectorSourceExitProof, ConnectorSourceFailure, ConnectorSourceFailureEvent,
-    ConnectorSourceFailureReceiver, ConnectorSourceOperations, ConnectorWorkObservation,
+    ConnectorSourceFailureReceiver, ConnectorSourceOperations, ConnectorWorkDelivery,
+    ConnectorWorkObservation,
 };
 
 #[cfg(test)]

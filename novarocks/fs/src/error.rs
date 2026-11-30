@@ -46,6 +46,7 @@ pub struct FileError {
     message: String,
     source: Option<Box<dyn Error + Send + Sync>>,
     authority_cause: Option<SharedFailureCause>,
+    delivery_cause: Option<ConnectorError>,
 }
 
 impl FileError {
@@ -55,6 +56,7 @@ impl FileError {
             message: message.into(),
             source: None,
             authority_cause: None,
+            delivery_cause: None,
         }
     }
 
@@ -68,6 +70,7 @@ impl FileError {
             message: message.into(),
             source: Some(Box::new(source)),
             authority_cause: None,
+            delivery_cause: None,
         }
     }
 
@@ -88,6 +91,10 @@ impl FileError {
 
     pub(crate) fn authority_cause(&self) -> Option<&SharedFailureCause> {
         self.authority_cause.as_ref()
+    }
+
+    pub(crate) fn delivery_cause(&self) -> Option<&ConnectorError> {
+        self.delivery_cause.as_ref()
     }
 
     pub fn kind(&self) -> FileErrorKind {
@@ -133,6 +140,11 @@ impl Error for FileError {
             .as_deref()
             .map(|source| source as &(dyn Error + 'static))
             .or_else(|| {
+                self.delivery_cause
+                    .as_ref()
+                    .map(|cause| cause as &(dyn Error + 'static))
+            })
+            .or_else(|| {
                 self.authority_cause
                     .as_ref()
                     .map(|cause| cause as &(dyn Error + 'static))
@@ -140,10 +152,27 @@ impl Error for FileError {
     }
 }
 
+impl From<ConnectorError> for FileError {
+    fn from(cause: ConnectorError) -> Self {
+        let kind = match cause.kind() {
+            ConnectorErrorKind::ResourceExhausted => FileErrorKind::ResourceExhausted,
+            ConnectorErrorKind::Cancelled => FileErrorKind::Cancelled,
+            ConnectorErrorKind::DeadlineExceeded => FileErrorKind::DeadlineExceeded,
+            _ => FileErrorKind::Internal,
+        };
+        let mut error = Self::new(kind, cause.message());
+        error.delivery_cause = Some(cause);
+        error
+    }
+}
+
 /// The connector-neutral taxonomy of a file failure, shared by every provider
 /// and by the source operations a file request is registered in.
 impl From<&FileError> for ConnectorError {
     fn from(error: &FileError) -> Self {
+        if let Some(cause) = error.delivery_cause() {
+            return cause.clone();
+        }
         let kind = match error.kind() {
             FileErrorKind::Invalid => ConnectorErrorKind::InvalidRequest,
             FileErrorKind::Unsupported => ConnectorErrorKind::Unsupported,

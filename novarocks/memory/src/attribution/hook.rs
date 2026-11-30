@@ -20,6 +20,7 @@
 use super::{
     band::{is_tagged, tagged_layout},
     counters::{BandCounters, BandSnapshot},
+    delivery::{self, DeliveryFooter, DeliveryResize},
     tls,
 };
 use crate::lane::{RecordRef, global_store};
@@ -70,7 +71,8 @@ impl<A: GlobalAlloc> AttributingAllocator<A> {
             self.counters.tagged.record_failure();
             return ptr::null_mut();
         };
-        let owner = Self::owner();
+        let delivery = tls::delivery_source();
+        let owner = delivery.unwrap_or_else(Self::owner);
         // SAFETY: checked extended layout retains original alignment.
         let p = unsafe {
             if zeroed {
@@ -83,15 +85,80 @@ impl<A: GlobalAlloc> AttributingAllocator<A> {
         if !p.is_null() {
             // SAFETY: reserved eight initialized/writable tail bytes. The bound
             // owner or immortal unattributed record is held through publication.
-            unsafe {
-                owner.write(p.add(layout.size()));
-                tls::add(owner, extended.size() as i64, 0, 1)
-            };
+            if let Some(source) = delivery {
+                unsafe { delivery::publish_allocation(source, p, layout.size()) };
+            } else {
+                unsafe {
+                    owner.write(p.add(layout.size()));
+                    tls::add(owner, extended.size() as i64, 0, 1)
+                };
+            }
         }
         p
     }
+
+    /// Caller owns the live old backing and has decoded its ordinary footer
+    /// when tagged. An installed source remains pinned through this call.
+    unsafe fn realloc_delivery(
+        &self,
+        pointer: *mut u8,
+        old: Layout,
+        new_size: usize,
+        footer: Option<DeliveryFooter>,
+        active: Option<RecordRef>,
+    ) -> *mut u8 {
+        let new_tagged = is_tagged(new_size);
+        // SAFETY: all old and current sources are retained by the caller.
+        let resize =
+            unsafe { DeliveryResize::plan(footer, old.size(), new_size, new_tagged, active) };
+        let old_layout = match footer {
+            Some(footer) => footer.layout(old),
+            None => Some(old),
+        };
+        let new_layout = Layout::from_size_align(new_size, old.align())
+            .ok()
+            .and_then(|layout| resize.new_layout(layout));
+        let (Some(old_layout), Some(new_layout)) = (old_layout, new_layout) else {
+            self.counters.band(new_tagged).record_failure();
+            return ptr::null_mut();
+        };
+        // SAFETY: both layouts were reconstructed from their exact footer
+        // formats. On failure the old pointer, footer, and pins remain intact.
+        let next = unsafe { self.inner.realloc(pointer, old_layout, new_layout.size()) };
+        if next.is_null() {
+            self.counters.band(new_tagged).record_failure();
+            return next;
+        }
+        // SAFETY: the underlying allocator accepted this precise new layout.
+        unsafe { resize.apply(next) };
+        self.record_resize(
+            next,
+            footer.is_some(),
+            new_tagged,
+            old_layout.size(),
+            new_layout.size(),
+        );
+        next
+    }
+
+    fn record_resize(
+        &self,
+        next: *mut u8,
+        old_tagged: bool,
+        new_tagged: bool,
+        old_size: usize,
+        new_size: usize,
+    ) {
+        if old_tagged == new_tagged {
+            self.counters
+                .band(new_tagged)
+                .record_reallocation(next, old_size, new_size);
+        } else {
+            self.counters.migrate(old_tagged, old_size, new_size);
+        }
+    }
 }
-// SAFETY: the wrapper reserves exactly eight tail bytes for tagged layouts,
+// SAFETY: tagged layouts reserve the footer selected by the original backing,
 // retains the user's alignment/content, and translates every release/resize to
 // the exact corresponding inner layout. Facts publish before pointer escape;
 // a genuine allocation or slot pin protects the last record update on release.
@@ -113,14 +180,29 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for AttributingAllocator<A> {
             self.counters.record_deallocation(false);
             return;
         }
-        // A valid live tagged block implies this checked layout exists. Invalid
-        // caller layouts are outside GlobalAlloc's contract; still never unwind.
-        let Some(extended) = tagged_layout(layout) else {
+        // SAFETY: the base is initialized for every live tagged allocation.
+        let tail = unsafe { p.add(layout.size()) };
+        let owner = unsafe { RecordRef::read(tail) };
+        let delivery = unsafe { DeliveryFooter::read(owner, tail) };
+        // An initialized original footer selects the actual allocator layout.
+        let extended = match delivery {
+            Some(footer) => footer.layout(layout),
+            None => tagged_layout(layout),
+        };
+        let Some(extended) = extended else {
             self.counters.tagged.record_failure();
             return;
         };
-        // SAFETY: genuine live allocation's initialized tail before release.
-        let owner = unsafe { RecordRef::read(p.add(layout.size())) };
+        if let Some(footer) = delivery {
+            // SAFETY: release the exact layout, then consume its backing pins.
+            unsafe {
+                self.inner.dealloc(p, extended);
+                delivery::release(footer, layout.size());
+            }
+            self.counters.tagged.record_release(extended.size());
+            self.counters.record_deallocation(true);
+            return;
+        }
         let valid = global_store().resolve_hook(owner).is_some();
         // SAFETY: exactly the layout used to allocate this pointer.
         unsafe { self.inner.dealloc(p, extended) };
@@ -144,6 +226,22 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for AttributingAllocator<A> {
                 .record_reallocation(next, layout.size(), new_size);
             return next;
         }
+        let old_owner = if old_tagged {
+            // SAFETY: the contract guarantees the live original tagged layout.
+            let tail = unsafe { p.add(layout.size()) };
+            let original = unsafe { RecordRef::read(tail) };
+            if let Some(footer) = unsafe { DeliveryFooter::read(original, tail) } {
+                return unsafe {
+                    self.realloc_delivery(p, layout, new_size, Some(footer), tls::delivery_source())
+                };
+            }
+            Some(original)
+        } else {
+            if let Some(source) = tls::delivery_source() {
+                return unsafe { self.realloc_delivery(p, layout, new_size, None, Some(source)) };
+            }
+            None
+        };
         let new_layout = Layout::from_size_align(new_size, layout.align())
             .ok()
             .and_then(|l| {
@@ -166,12 +264,7 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for AttributingAllocator<A> {
             self.counters.band(new_tagged).record_failure();
             return ptr::null_mut();
         };
-        let owner = if old_tagged {
-            // SAFETY: read before inner realloc may invalidate the old pointer.
-            unsafe { RecordRef::read(p.add(layout.size())) }
-        } else {
-            Self::owner()
-        };
+        let owner = old_owner.unwrap_or_else(Self::owner);
         let valid = if old_tagged {
             global_store().resolve_hook(owner).is_some()
         } else {
@@ -198,16 +291,13 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for AttributingAllocator<A> {
             // binding owner protects a newly established source. Static store.
             unsafe { tls::add(owner, bytes, 0, count) };
         }
-        if old_tagged == new_tagged {
-            self.counters.band(new_tagged).record_reallocation(
-                next,
-                old_layout.size(),
-                new_layout.size(),
-            );
-        } else {
-            self.counters
-                .migrate(old_tagged, old_layout.size(), new_layout.size());
-        }
+        self.record_resize(
+            next,
+            old_tagged,
+            new_tagged,
+            old_layout.size(),
+            new_layout.size(),
+        );
         next
     }
 }

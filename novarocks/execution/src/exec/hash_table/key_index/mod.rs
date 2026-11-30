@@ -160,23 +160,28 @@ fn vector<T>(owner: &dyn InputConstructionOwner, count: usize) -> ExecutionResul
     })?;
     Ok(values)
 }
+fn push_growth<T>(
+    values: &Vec<T>,
+) -> Result<novarocks_type_contract::owned_resources::vec::VecPushGrowthFacts, ConstructionFailure>
+{
+    novarocks_type_contract::owned_resources::vec::push_growth(values).map_err(
+        |cause| match cause {
+            novarocks_type_contract::ControlResourceError::Control(cause) => {
+                ConstructionFailure::Control(cause)
+            }
+            novarocks_type_contract::ControlResourceError::SourceModel(cause) => {
+                ConstructionFailure::InvalidSource(cause.to_owned())
+            }
+        },
+    )
+}
 fn reserve_push<T>(
     values: &mut Vec<T>,
     owner: &dyn InputConstructionOwner,
     checkpoint: &dyn Fn() -> ExecutionResult<()>,
 ) -> ExecutionResult<()> {
     checkpoint()?;
-    let growth =
-        novarocks_type_contract::owned_resources::vec::push_growth(values).map_err(|cause| {
-            match cause {
-                novarocks_type_contract::ControlResourceError::Control(cause) => {
-                    ConstructionFailure::Control(cause)
-                }
-                novarocks_type_contract::ControlResourceError::SourceModel(cause) => {
-                    ConstructionFailure::InvalidSource(cause.to_owned())
-                }
-            }
-        })?;
+    let growth = push_growth(values)?;
     if let Some(layout) = growth.requested_backing {
         owner.request(layout)?;
         values.try_reserve(1).map_err(|source| {

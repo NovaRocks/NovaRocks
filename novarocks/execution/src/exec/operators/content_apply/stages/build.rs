@@ -28,7 +28,7 @@ use crate::exec::{
     },
     operators::hashjoin::native_runtime_filter::NativeRuntimeFilterProducerSet,
     pipeline::{
-        driver_step::DriverStep,
+        driver_step::{DriverStep, StepDelivery},
         step::{NextStep, StepResult},
     },
     shared_stage::{
@@ -131,6 +131,18 @@ fn begin_build(
     })
 }
 
+fn publish_index(
+    frame: &Frame,
+    index: ContentApplyIndex,
+    work: &BulkWork<'_>,
+    mut delivery: StepDelivery<'_>,
+) -> ExecutionResult<StepResult> {
+    let keys = index.len();
+    let artifact = delivery.run(|| funded_shared(work.owner, index))?;
+    frame.inputs.publish_prepared(artifact, keys, delivery)?;
+    Ok(StepResult::new(None, NextStep::Finished, 0))
+}
+
 pub(super) fn drive_finalize(
     host: &Host,
     state: &mut Finalize,
@@ -141,6 +153,7 @@ pub(super) fn drive_finalize(
     let generation = observable.generation();
     let owner = host.owner()?;
     let work = host.work(owner.as_ref())?;
+    let account = ctx.delivery_account();
     match state {
         Finalize::Collect => {
             let (inputs, mut begin_obligation) =
@@ -170,7 +183,7 @@ pub(super) fn drive_finalize(
             graph,
             worker,
             weights,
-        } => match worker.step(graph, &observable, ctx.work(), &work)? {
+        } => match worker.step_with_delivery(graph, &observable, ctx.work(), &work, account)? {
             KeyWorkerStep::Finished => {
                 let ready = graph
                     .take_ready(&work)?
@@ -198,11 +211,7 @@ pub(super) fn drive_finalize(
                     };
                     return Ok(StepResult::new(None, NextStep::Runnable, 0));
                 }
-                let keys = index.len();
-                frame
-                    .inputs
-                    .publish(funded_shared(work.owner, index)?, keys)?;
-                return Ok(StepResult::new(None, NextStep::Finished, 0));
+                return publish_index(frame, index, &work, ctx.prepare_delivery()?);
             }
             return Ok(StepResult::new(None, NextStep::Yield, 0));
         }
@@ -234,11 +243,7 @@ pub(super) fn drive_finalize(
                 else {
                     unreachable!()
                 };
-                let keys = index.len();
-                frame
-                    .inputs
-                    .publish(funded_shared(work.owner, index)?, keys)?;
-                return Ok(StepResult::new(None, NextStep::Finished, 0));
+                return publish_index(frame, index, &work, ctx.prepare_delivery()?);
             }
         }
         Finalize::Done => return Ok(StepResult::new(None, NextStep::Finished, 0)),

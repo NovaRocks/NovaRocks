@@ -38,6 +38,9 @@ pub use runtime::{
     ReceiverInputConstructionStopOwner, try_receiver_input_construction_factory,
     try_runtime_input_construction_factory,
 };
+pub(crate) use runtime::{
+    try_task_input_construction_factory, try_task_receiver_input_construction_factory,
+};
 pub use scoped::{
     InputConstructionOperationModel, InputConstructionProfile, InputConstructionRequestHost,
     InputConstructionWorkControl, ObservedInputConstructionFactory, OpaqueConstructionBound,

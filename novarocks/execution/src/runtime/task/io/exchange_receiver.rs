@@ -42,6 +42,23 @@ pub trait ExchangeReceiverPort: Send + Sync + 'static {
         grantable_unit_bytes: u64,
         observation: Option<novarocks_memory::lane::LaneShards>,
     ) -> Result<(), crate::runtime::exchange::ExchangeFailure>;
+    /// The original host supplies the receiver Work installed before admission.
+    /// Implementations without that path may only accept observation-only binding.
+    fn bind_unit_receiver_with_work(
+        &self,
+        key: ExchangeReceiverKey,
+        streams: Vec<novarocks_execution_contract::ExchangeStreamIdentity>,
+        control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
+        grantable_unit_bytes: u64,
+        observation: Option<novarocks_memory::lane::LaneShards>,
+        work: Option<novarocks_memory::Account>,
+    ) -> Result<(), crate::runtime::exchange::ExchangeFailure> {
+        if work.is_some() {
+            return Err(crate::runtime::exchange::ExchangeFailure::receiver_unavailable());
+        }
+        self.bind_unit_receiver(key, streams, control, grantable_unit_bytes, observation)
+    }
+
     fn register_unit_demand(
         &self,
         key: ExchangeReceiverKey,
@@ -176,6 +193,27 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
             grantable_unit_bytes,
             observation,
         )
+    }
+
+    fn bind_unit_receiver_with_work(
+        &self,
+        key: ExchangeReceiverKey,
+        streams: Vec<novarocks_execution_contract::ExchangeStreamIdentity>,
+        control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
+        grantable_unit_bytes: u64,
+        observation: Option<novarocks_memory::lane::LaneShards>,
+        work: Option<novarocks_memory::Account>,
+    ) -> Result<(), crate::runtime::exchange::ExchangeFailure> {
+        self.runtime
+            .exchange_registry()
+            .bind_unit_receiver_with_work(
+                Self::key(key),
+                streams,
+                control,
+                grantable_unit_bytes,
+                observation,
+                work,
+            )
     }
 
     fn register_unit_demand(

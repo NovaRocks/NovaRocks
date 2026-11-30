@@ -102,6 +102,7 @@ impl Scenario for ObservationFamilies {
             "backend observation must come from three independent processes"
         );
         let baseline = query_lifecycle::resource_snapshot(context)?;
+        let funding_baseline = retained_funding_records(context)?;
         let mut session =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         for (ordinal, (sql, expected)) in [
@@ -151,6 +152,20 @@ impl Scenario for ObservationFamilies {
             combine(primary, cleanup)?;
         }
         query_lifecycle::await_resource_convergence(context, &baseline)?;
+        let funding_after_query = loop {
+            let current = retained_funding_records(context)?;
+            if current
+                .iter()
+                .zip(&funding_baseline)
+                .all(|(now, before)| now <= before)
+            {
+                break current;
+            }
+            let remaining = context.remaining(&format!(
+                "reclaim stopped funding records {current:?} to the idle baseline {funding_baseline:?}"
+            ))?;
+            thread::sleep(remaining.min(Duration::from_millis(50)));
+        };
         let mut actor = CancellationQuery::start(session, context.deadline())?;
         let activity = (|| -> Result<QueryExecutionResourceSnapshot> {
             loop {
@@ -258,12 +273,20 @@ impl Scenario for ObservationFamilies {
                 "during_query": resource_record(&during),
                 "after_cancel": resource_record(&after),
                 "regexp_cancellation": regexp,
+                "retained_funding_records_before_queries": funding_baseline,
+                "retained_funding_records_after_queries": funding_after_query,
                 "native_transport_tagged_bytes_after_exit": transport_bytes,
             }))?,
         )?;
         context.action("verified distributed rows, original Native boundary evidence and active Trino cancellation with actual reader exit and resource convergence on independent backends");
         Ok(())
     }
+}
+
+fn retained_funding_records(context: &mut ScenarioContext) -> Result<Vec<f64>> {
+    (0..context.handle().be_count())
+        .map(|index| context.handle().backend_retained_funding_records(index))
+        .collect()
 }
 
 fn cancel_during_regexp(

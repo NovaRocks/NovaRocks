@@ -1620,6 +1620,10 @@ pub struct RuntimeMemoryConfig {
     /// allocation paths come under hard governance.
     #[serde(default)]
     pub headroom_bytes: Option<u64>,
+    /// Administrator cap for one query attempt on this BE. Absent uses one
+    /// quarter of the configured governed capacity.
+    #[serde(default)]
+    pub query_max_memory_per_node_bytes: Option<u64>,
 }
 
 fn default_process_control_bytes() -> u64 {
@@ -1631,6 +1635,7 @@ impl Default for RuntimeMemoryConfig {
         Self {
             capacity_bytes: None,
             headroom_bytes: None,
+            query_max_memory_per_node_bytes: None,
             control_bytes: default_process_control_bytes(),
         }
     }
@@ -1643,8 +1648,48 @@ impl Default for RuntimeMemoryConfig {
 /// memory, so a quarter is a conservative but explicable starting point --
 /// and it is a default, not a constant of the design.
 const DEFAULT_HEADROOM_DIVISOR: u64 = 4;
+const DEFAULT_QUERY_WORK_SHARE_PPM: std::num::NonZeroU32 =
+    std::num::NonZeroU32::new(250_000).unwrap();
 
 impl RuntimeMemoryConfig {
+    pub fn query_work_limit(&self, configured_capacity: u64) -> Result<std::num::NonZeroU64> {
+        match self.explicit_query_work_limit(configured_capacity)? {
+            Some(limit) => Ok(limit),
+            None => {
+                Self::derive_query_work_limit(configured_capacity, DEFAULT_QUERY_WORK_SHARE_PPM)
+            }
+        }
+    }
+
+    pub fn explicit_query_work_limit(
+        &self,
+        configured_capacity: u64,
+    ) -> Result<Option<std::num::NonZeroU64>> {
+        self.query_max_memory_per_node_bytes.map(|value| {
+            std::num::NonZeroU64::new(value).filter(|cap| cap.get() <= configured_capacity)
+                .ok_or_else(|| anyhow::anyhow!(
+                    "[runtime.memory].query_max_memory_per_node_bytes must be in 1..={configured_capacity}, got {value}"
+                ))
+        }).transpose()
+    }
+
+    /// The calibrated share is applied to the original configured B rather
+    /// than the current pressure-adjusted target. Round down within that B.
+    pub fn derive_query_work_limit(
+        configured_capacity: u64,
+        share_ppm: std::num::NonZeroU32,
+    ) -> Result<std::num::NonZeroU64> {
+        const SCALE: u32 = 1_000_000;
+        anyhow::ensure!(
+            share_ppm.get() <= SCALE,
+            "query memory share exceeds the node capacity"
+        );
+        let product = u128::from(configured_capacity) * u128::from(share_ppm.get());
+        let bytes = u64::try_from(product / u128::from(SCALE))?;
+        std::num::NonZeroU64::new(bytes)
+            .ok_or_else(|| anyhow::anyhow!("query memory share rounds to zero bytes"))
+    }
+
     /// Derives the authority configuration from this partition and `P`.
     ///
     /// The error names all three numbers, because the useful thing to know
@@ -2849,6 +2894,7 @@ mod tests {
         let explicit_headroom = RuntimeMemoryConfig {
             capacity_bytes: None,
             headroom_bytes: Some(P / 10),
+            query_max_memory_per_node_bytes: None,
             ..RuntimeMemoryConfig::default()
         }
         .authority_config(P)
@@ -2862,6 +2908,7 @@ mod tests {
         let explicit_capacity = RuntimeMemoryConfig {
             capacity_bytes: Some(P / 2),
             headroom_bytes: None,
+            query_max_memory_per_node_bytes: None,
             ..RuntimeMemoryConfig::default()
         }
         .authority_config(P)
@@ -2875,6 +2922,7 @@ mod tests {
         let error = RuntimeMemoryConfig {
             capacity_bytes: Some(P),
             headroom_bytes: Some(P / 4),
+            query_max_memory_per_node_bytes: None,
             ..RuntimeMemoryConfig::default()
         }
         .authority_config(P)
@@ -4978,5 +5026,54 @@ mod frontend_workload_runtime_config_tests {
                 "{document}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod query_work_limit_tests {
+    use super::*;
+    use std::num::NonZeroU32;
+
+    #[test]
+    fn explicit_node_query_limit_obeys_fixed_capacity() {
+        let mut config = RuntimeMemoryConfig::default();
+        assert_eq!(config.explicit_query_work_limit(100).unwrap(), None);
+        config.query_max_memory_per_node_bytes = Some(100);
+        assert_eq!(
+            config
+                .explicit_query_work_limit(100)
+                .unwrap()
+                .unwrap()
+                .get(),
+            100
+        );
+        for invalid in [0, 101] {
+            config.query_max_memory_per_node_bytes = Some(invalid);
+            assert!(config.query_work_limit(100).is_err());
+        }
+    }
+
+    #[test]
+    fn default_node_query_limit_uses_one_quarter_of_configured_capacity() {
+        let mut config = RuntimeMemoryConfig::default();
+        assert_eq!(
+            config.query_work_limit(536_870_912).unwrap().get(),
+            134_217_728
+        );
+        assert_eq!(config.query_work_limit(101).unwrap().get(), 25);
+        assert!(config.query_work_limit(3).is_err());
+        config.query_max_memory_per_node_bytes = Some(99);
+        assert_eq!(config.query_work_limit(101).unwrap().get(), 99);
+    }
+
+    #[test]
+    fn calibrated_share_rounds_down_without_overflow() {
+        let derive = |capacity, ratio| {
+            RuntimeMemoryConfig::derive_query_work_limit(capacity, NonZeroU32::new(ratio).unwrap())
+        };
+        assert_eq!(derive(101, 500_000).unwrap().get(), 50);
+        assert_eq!(derive(u64::MAX, 1_000_000).unwrap().get(), u64::MAX);
+        assert!(derive(1, 500_000).is_err());
+        assert!(derive(101, 1_000_001).is_err());
     }
 }

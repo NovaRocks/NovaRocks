@@ -16,6 +16,10 @@
 // under the License.
 
 //! Explicit host allocation for state-owned fallible containers.
+use crate::allocation_failure::{
+    AllocationOperationOwner, AllocationRefusal, AllocationRefusalSource, has_reserve_receipt,
+    record_reserve_refusal, reserve_with_receipt,
+};
 use crate::{AggregateStateAllocator, KernelFailure};
 use allocator_api2::alloc::{AllocError, Allocator};
 use std::{
@@ -145,6 +149,10 @@ impl HostAggregateAllocator {
             .unwrap_or(KernelFailure::ResourceExhausted)
     }
     fn refuse(&self, error: KernelFailure) -> AllocError {
+        let Err(error) = record_reserve_refusal(AllocationOperationOwner::of(self.inner()), error)
+        else {
+            return AllocError;
+        };
         let mut slot = self
             .inner()
             .failure
@@ -199,12 +207,13 @@ unsafe impl Allocator for HostAggregateAllocator {
             let pointer = NonNull::new(layout.align() as *mut u8).expect("nonzero alignment");
             return Ok(NonNull::slice_from_raw_parts(pointer, 0));
         }
-        if self
-            .inner()
-            .failure
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .is_some()
+        if !has_reserve_receipt(AllocationOperationOwner::of(self.inner()))
+            && self
+                .inner()
+                .failure
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .is_some()
         {
             return Err(AllocError);
         }
@@ -224,6 +233,18 @@ unsafe impl Allocator for HostAggregateAllocator {
 }
 
 impl crate::aggregate_scalar::ScalarStateAllocator for HostAggregateAllocator {
+    fn try_reserve_operation<T, E: AllocationRefusalSource>(
+        &self,
+        operation: &str,
+        reserve: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, KernelFailure> {
+        reserve_with_receipt(
+            AllocationOperationOwner::of(self.inner()),
+            reserve,
+            |source| KernelFailure::from_domain(AllocationRefusal::new(operation, source)),
+        )
+    }
+
     fn scalar_allocation_error<E: crate::allocation_failure::AllocationRefusalSource>(
         &self,
         _operation: &str,

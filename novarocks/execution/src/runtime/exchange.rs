@@ -14,7 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 #[cfg(test)]
 use std::io::{Cursor, Read};
@@ -326,7 +326,6 @@ struct ReceiverState {
     #[cfg(novarocks_dev_controls)]
     test_observer: Option<Arc<dyn TestEventObserver>>,
     expected: Option<ExpectedReceiverSchema>,
-    finished: HashSet<ExchangeSenderIdentity>,
     chunks: VecDeque<SourcedExchangeChunk>,
     recv_request_count: u128,
     recv_payload_bytes: u128,
@@ -779,6 +778,7 @@ impl ExecutionExchangeRegistry {
         for chunk in st.chunks.iter_mut() {
             chunk.transfer_to(&tracker);
         }
+        st.units.transfer_to(&tracker);
         st.mem_tracker = Some(Arc::clone(&tracker));
         Ok(tracker)
     }
@@ -871,11 +871,12 @@ impl ExchangeReceiverPin {
         let canceled = st.canceled;
         let has_chunks = !st.chunks.is_empty() || st.units.has_pending_transfers();
         let expected = st.expected_senders.max(expected_senders);
-        let finished = st.finished.len();
+        let finished = st.units.finished_senders();
         let finished_ready = expected == 0 || finished >= expected;
         let res = canceled || has_chunks || finished_ready;
         if res && should_log_exchange_ready() {
-            let queued_rows: usize = st.chunks.iter().map(|c| c.len()).sum();
+            let (unit_chunks, unit_rows) = st.units.ready_extent();
+            let queued_rows = st.chunks.iter().map(|c| c.len()).sum::<usize>() + unit_rows;
             debug!(
                 "exchange ready: task_key={} node_id={} expected_param={} expected_senders={} finished_senders={} queued_chunks={} queued_rows={} canceled={} ready_chunks={} ready_finished={}",
                 self.key.task_key_uuid(),
@@ -883,21 +884,22 @@ impl ExchangeReceiverPin {
                 expected_senders,
                 expected,
                 finished,
-                st.chunks.len(),
+                st.chunks.len() + unit_chunks,
                 queued_rows,
                 canceled,
                 has_chunks,
                 finished_ready
             );
         } else if !res && should_log_exchange_not_ready() {
-            let queued_rows: usize = st.chunks.iter().map(|c| c.len()).sum();
+            let (unit_chunks, unit_rows) = st.units.ready_extent();
+            let queued_rows = st.chunks.iter().map(|c| c.len()).sum::<usize>() + unit_rows;
             debug!(
                 "exchange not ready: task_key={} node_id={} expected_senders={} finished_senders={} queued_chunks={} queued_rows={} canceled={}",
                 self.key.task_key_uuid(),
                 self.key.node_id,
                 expected,
                 finished,
-                st.chunks.len(),
+                st.chunks.len() + unit_chunks,
                 queued_rows,
                 canceled
             );
@@ -956,11 +958,12 @@ impl ExecutionExchangeRegistry {
             guard.get(&key).cloned()
         }?;
         let st = receiver.mu.lock().expect("exchange receiver lock");
-        let queued_rows = st.chunks.iter().map(|c| c.len()).sum::<usize>();
+        let (unit_chunks, unit_rows) = st.units.ready_extent();
+        let queued_rows = st.chunks.iter().map(|c| c.len()).sum::<usize>() + unit_rows;
         Some(ExchangeReceiverSnapshot {
             expected_senders: st.expected_senders,
-            finished_senders: st.finished.len(),
-            queued_chunks: st.chunks.len(),
+            finished_senders: st.units.finished_senders(),
+            queued_chunks: st.chunks.len() + unit_chunks,
             queued_rows,
             canceled: st.canceled,
         })

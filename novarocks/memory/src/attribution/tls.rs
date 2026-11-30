@@ -25,6 +25,7 @@ const UNASSIGNED_SHARD: u8 = u8::MAX;
 struct ThreadState {
     ambient: RecordRef,
     explicit: RecordRef,
+    delivery: RecordRef,
     slot: SlotCore,
     shard: u8,
     role: u8,
@@ -34,6 +35,7 @@ impl ThreadState {
         Self {
             ambient: RecordRef::NONE,
             explicit: RecordRef::NONE,
+            delivery: RecordRef::NONE,
             slot: SlotCore::new(),
             shard: UNASSIGNED_SHARD,
             role: 0,
@@ -72,6 +74,29 @@ pub(crate) fn effective_owner() -> RecordRef {
         })
         .unwrap_or_else(|_| global_store().unattributed_ref(0, crate::lane::faults::stack_shard()))
 }
+// Explicit funded or service sources win over ordinary delivery.
+pub(crate) fn delivery_source() -> Option<RecordRef> {
+    STATE
+        .try_with(|cell| {
+            let state = cell.get();
+            (state.explicit.is_none() && state.delivery.is_record()).then_some(state.delivery)
+        })
+        .ok()
+        .flatten()
+}
+
+pub(crate) fn replace_delivery(reference: RecordRef) -> Option<RecordRef> {
+    STATE
+        .try_with(|cell| {
+            let mut state = cell.get();
+            let previous = state.delivery;
+            state.delivery = reference;
+            cell.set(state);
+            previous
+        })
+        .ok()
+}
+
 /// Stable execution-thread shard. It grants no owner or allocation access.
 pub(crate) fn current_shard() -> usize {
     STATE

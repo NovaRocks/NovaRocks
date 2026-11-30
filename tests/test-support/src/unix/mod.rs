@@ -86,7 +86,7 @@ unsafe extern "C" {
     fn fcntl(fd: i32, command: i32, ...) -> i32;
     fn dup2(old: i32, new: i32) -> i32;
     fn close(fd: i32) -> i32;
-    fn mkfifo(path: *const i8, mode: u32) -> i32;
+    fn mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32;
     fn clock_gettime(clock: i32, value: *mut Timespec) -> i32;
     fn waitid(kind: i32, pid: u32, info: *mut Siginfo, options: i32) -> i32;
     fn fstatfs(fd: i32, buffer: *mut c_void) -> i32;

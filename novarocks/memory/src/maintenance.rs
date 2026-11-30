@@ -190,14 +190,14 @@ impl MemoryAuthority {
             let protected = affiliation.0.control.load(Ordering::Acquire) != 0;
             if protected {
                 states[0].as_mut().unwrap().slack += final_backing;
-                crate::settlement::adjust_commitment(
+                let _ = crate::settlement::adjust_commitment(
                     &path,
                     &mut states,
                     final_payload,
                     final_backing,
                 );
             } else {
-                crate::settlement::adjust_commitment(&path, &mut states, final_payload, 0);
+                let _ = crate::settlement::adjust_commitment(&path, &mut states, final_payload, 0);
             }
             state.authorized = 0;
             state.committed = 0;
@@ -234,7 +234,7 @@ impl MemoryAuthority {
             if protected {
                 states[0].as_mut().unwrap().slack += metadata;
             } else {
-                crate::settlement::adjust_commitment(&path, &mut states, metadata, 0);
+                let _ = crate::settlement::adjust_commitment(&path, &mut states, metadata, 0);
             }
             return;
         }
@@ -391,14 +391,15 @@ impl FundingDomain {
                 states[0].as_mut().unwrap().slack += idle;
                 // Returning funded idle is a local reclassification. Released
                 // unbacked facts still lower total exposure; they never mint F.
-                crate::settlement::adjust_commitment(
+                let _ = crate::settlement::adjust_commitment(
                     &path,
                     &mut states,
                     s.committed,
                     desired.checked_add(idle).expect("valid protected exposure"),
                 );
             } else {
-                crate::settlement::adjust_commitment(&path, &mut states, s.committed, desired);
+                let _ =
+                    crate::settlement::adjust_commitment(&path, &mut states, s.committed, desired);
             }
             s.authorized = retained_authorization;
             s.committed = desired;

@@ -327,7 +327,7 @@ impl TableWriterOperatorFactory {
         let fragment_encoder = Arc::clone(&plan.fragment_encoder);
         let result_tracker = Arc::new(Mutex::new(None));
         let result_tracker_for_actor = Arc::clone(&result_tracker);
-        let writer = AsyncWriterOwner::new(
+        let writer = AsyncWriterOwner::new_dormant(
             Arc::clone(&plan.execution),
             request,
             AsyncWriterQueueConfig::default(),
@@ -663,12 +663,24 @@ impl OperatorLifecycle for TableWriterOperator {
         if let Some(partial) = self.partial_aggregate.as_mut() {
             partial.activate(state)?;
         }
+        if state.query_delivery_account().is_some() {
+            // The finish actor settles actual encoded backing in the original
+            // Work before the Provider releases deletion authority.
+            self.result_tracker
+                .lock()
+                .expect("table writer result tracker lock")
+                .take();
+        }
         let result = state
             .sink_io_executor()
             .map_err(crate::runtime::task::ExecutionFailure::from)
             .and_then(|executor| {
-                self.writer
-                    .bind(executor, state.error_state(), state.memory_observation())
+                self.writer.bind_with_delivery(
+                    executor,
+                    state.error_state(),
+                    state.memory_observation(),
+                    state.query_delivery_account(),
+                )
             });
         if result.is_err() {
             self.state = TableWriterState::Failed;

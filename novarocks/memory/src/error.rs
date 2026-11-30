@@ -29,6 +29,7 @@ pub enum MetadataRegistryLabel {
     Owners,
     Events,
     FundingRecords,
+    ObservationRecords,
 }
 impl fmt::Display for MetadataRegistryLabel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

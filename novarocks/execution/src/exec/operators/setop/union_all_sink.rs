@@ -162,7 +162,7 @@ impl SinkKernel for UnionAllSinkOperator {
 
     fn consume(
         &mut self,
-        _: &mut DriverStep<'_>,
+        ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
         let memory = self.memory.as_ref().ok_or_else(|| {
@@ -175,7 +175,8 @@ impl SinkKernel for UnionAllSinkOperator {
         let chunk = input.into_uncovered_chunk()?;
         let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
         if !chunk.is_empty() {
-            self.state.push_chunk(memory.tracker.as_ref(), chunk)?;
+            self.state
+                .publish_chunk(memory.tracker.as_ref(), chunk, ctx.prepare_delivery())?;
         }
         Ok(SinkStep::new(NextStep::NeedInput, rows))
     }

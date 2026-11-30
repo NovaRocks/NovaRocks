@@ -968,13 +968,6 @@
       "exit_condition": "Owner B7 installs the corresponding declared pure implementation and this exact unchanged test passes with the original complete result/key/lambda assertions; then remove this quarantine."
     },
     {
-      "unit": "rust-test:novarocks-server-application::json_object_invocation_runtime_funding::json_object_actual_runtime_whole_groups_keep_query_facts_until_cross_thread_last_alias",
-      "owner": "I3",
-      "review_by": "2026-12-15",
-      "reason": "D0-5(c), K11: this unchanged original unit requires every sibling Arrow payload allocation to stay physically alive until the final cohort alias. D0 custody changes expose a deterministic real regression at line 289: physical facts (81952, 2) instead of (82472, 3). Other unchanged bitwise/narrow-shift oracles require each independent backing to be physically freed at its own last alias. Shared funding responsibility does not decide this physical retention policy. I3 owns the unresolved compiled result/funding/lifetime contract; no existing typed policy simultaneously specifies both retention granularities. This is not a baseline/noise claim and does not waive cleanup, safety, or unrelated failures.",
-      "exit_condition": "I3 explicitly delivers and reviews the physical cohort versus shared funding contract. On one clean source and canonical artifacts, this original JSON whole-group oracle and the original bitwise/narrow-shift physical last-free oracles must all pass, or an explicitly approved oracle migration must preserve the intended real funding and actual last-exit guarantees. Remove this exact quarantine after that delivery; F3 merge, renaming, a different JSON test, or an isolated pass is insufficient."
-    },
-    {
       "unit": "system-scenario:mv/rewrite-final-target-binding",
       "reason": "Approved D0-5(a) named capability gap: sum_state/derived-v1 missing installed aggregate carrier implementation. Clean fffbffe8 actual native 1FE+3BE result remains FAIL (exit1), with complete formal and scene cleanup; business suffix remains unobserved. See independent evidence p30-system11-fff-independent-review-r1.json, ordinal 63.",
       "owner": "B1",

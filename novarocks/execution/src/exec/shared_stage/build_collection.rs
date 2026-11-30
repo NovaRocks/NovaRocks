@@ -25,7 +25,7 @@ use super::{
 use crate::{
     exec::{
         phased_work::{PhasedRangeWork, RangeObligation},
-        pipeline::operator::InputConstructionOwner,
+        pipeline::{driver_step::StepDelivery, operator::InputConstructionOwner},
     },
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
@@ -291,12 +291,22 @@ impl<I, A> BuildCollection<I, A> {
         self.completion.finalized_step();
         Ok(())
     }
-    /// Root's finalizer must independently hold real K Ready and the closed
-    /// range-phase barrier; no caller boolean substitutes for those facts.
+    #[cfg(test)]
     pub(crate) fn publish(
         &self,
         artifact: Arc<A>,
         rows: usize,
+    ) -> ExecutionResult<PublishResult<A>> {
+        self.publish_prepared(artifact, rows, StepDelivery::prepare(None)?)
+    }
+
+    /// The finalizer independently holds K Ready and the closed range-phase
+    /// barrier. The completion author settles the new artifact's delivery.
+    pub(crate) fn publish_prepared(
+        &self,
+        artifact: Arc<A>,
+        rows: usize,
+        delivery: StepDelivery<'_>,
     ) -> ExecutionResult<PublishResult<A>> {
         self.check()?;
         let begun = { self.state()?.begin_completed };
@@ -306,7 +316,7 @@ impl<I, A> BuildCollection<I, A> {
                     .contract_failure("published before begin completed"),
             ));
         }
-        self.completion.publish(artifact, rows)
+        self.completion.publish_prepared(artifact, rows, delivery)
     }
 }
 impl<I, A> BeginObligation<I, A> {

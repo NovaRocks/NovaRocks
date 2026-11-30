@@ -35,7 +35,7 @@ use crate::{
     exec::{
         hash_table::key_index::{BulkWork, IndexPurpose},
         operators::local_exchanger::LocalExchanger,
-        pipeline::driver_step::TurnWork,
+        pipeline::driver_step::{StepDelivery, TurnWork},
         shared_stage::key_bitmap::{
             BitmapFreeze, BitmapInitClaim, InitObligation, InitProgress, KeyBitmap, KeyBitmapInit,
         },
@@ -45,6 +45,7 @@ use crate::{
         task::{ExecutionFailure, ExecutionResult},
     },
 };
+use novarocks_memory::Account;
 use novarocks_type_contract::ValueTypeStorageLifetime;
 use std::{
     num::NonZeroUsize,
@@ -488,6 +489,7 @@ impl JoinBuildFrame {
         &self,
         active: &Arc<ActiveBuild>,
         work: &BulkWork<'_>,
+        account: Option<&Account>,
     ) -> ExecutionResult<FinalizeStep> {
         let Some(lookup) = active.projections.ready() else {
             return Ok(FinalizeStep::Blocked);
@@ -518,16 +520,21 @@ impl JoinBuildFrame {
                 _ => return Ok(FinalizeStep::Blocked),
             }
         }
-        let data = funded_shared(
-            work.owner,
-            FinalizedBuild {
-                rows: Arc::clone(&active.rows),
-                lookup,
-                matches,
-                _storage: work.owner.storage_lifetime(),
-            },
-        )?;
-        let publication = self.inputs.publish(data, active.rows.len())?;
+        let mut delivery = StepDelivery::prepare(account)?;
+        let data = delivery.run(|| {
+            funded_shared(
+                work.owner,
+                FinalizedBuild {
+                    rows: Arc::clone(&active.rows),
+                    lookup,
+                    matches,
+                    _storage: work.owner.storage_lifetime(),
+                },
+            )
+        })?;
+        let publication = self
+            .inputs
+            .publish_prepared(data, active.rows.len(), delivery)?;
         if let PublishResult::NotNeeded(data) = publication {
             drop(data);
             // The original state still retains all nested owners. The sole
@@ -623,20 +630,33 @@ impl FinalizeWorker {
             "join finalizer exited before its required build publication",
         ))
     }
+    #[cfg(test)]
     pub(crate) fn step(
         &mut self,
         frame: &JoinBuildFrame,
         turn: &mut TurnWork,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<FinalizeStep> {
-        self.step_inner(frame, turn, work)
+        self.step_with_delivery(frame, turn, work, None)
+    }
+
+    pub(crate) fn step_with_delivery(
+        &mut self,
+        frame: &JoinBuildFrame,
+        turn: &mut TurnWork,
+        work: &BulkWork<'_>,
+        account: Option<&Account>,
+    ) -> ExecutionResult<FinalizeStep> {
+        self.step_inner(frame, turn, work, account)
             .map_err(|cause| frame.fail(cause))
     }
+
     fn step_inner(
         &mut self,
         frame: &JoinBuildFrame,
         turn: &mut TurnWork,
         work: &BulkWork<'_>,
+        account: Option<&Account>,
     ) -> ExecutionResult<FinalizeStep> {
         frame.completion.check()?;
         work.control.checkpoint(0)?;
@@ -689,7 +709,7 @@ impl FinalizeWorker {
                 let worker =
                     self.projections[lane].get_or_insert_with(|| ProjectionWorker::new(work));
                 let before = worker.key_work_facts();
-                let result = worker.step(&slot.build, turn, work);
+                let result = worker.step_with_delivery(&slot.build, turn, work, account);
                 let after = worker.key_work_facts();
                 self.key_calls = self
                     .key_calls
@@ -774,7 +794,7 @@ impl FinalizeWorker {
         if !turn.try_consume(1) {
             return Ok(FinalizeStep::Yielded);
         }
-        frame.publish(&active, work)
+        frame.publish(&active, work, account)
     }
 }
 

@@ -42,6 +42,79 @@ impl ScalarStateAllocator for TestAllocator {
 }
 
 #[test]
+fn count_distinct_retains_the_actual_hash_reserve_refusal_and_capacity() {
+    use crate::aggregate_host_allocator::HostAggregateAllocator;
+    use crate::{AggregateStateAllocator, KernelCapacityRefusal, KernelFailure};
+    use novarocks_failure_contract::{FailureProjection, FailureReason, domain};
+    use std::num::NonZeroU16;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Host {
+        refuse: AtomicBool,
+    }
+    impl AggregateStateAllocator for Host {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<u8>, KernelFailure> {
+            if self.refuse.load(Ordering::Acquire) {
+                let request = layout.size() as u64;
+                return Err(KernelFailure::Capacity(KernelCapacityRefusal::new(
+                    FailureReason::new(domain::MEMORY, NonZeroU16::new(1).unwrap()),
+                    request,
+                    request - 1,
+                    request,
+                )));
+            }
+            Ok(Global.allocate(layout).unwrap().cast())
+        }
+        unsafe fn release(&self, block: NonNull<u8>, layout: Layout) {
+            // SAFETY: this host delegates every actual original layout to Global.
+            unsafe { Global.deallocate(block, layout) };
+        }
+    }
+
+    let host = Arc::new(Host {
+        refuse: AtomicBool::new(false),
+    });
+    let allocator = HostAggregateAllocator::try_new(host.clone()).unwrap();
+    let mut state = CountDistinctState::new(allocator.clone());
+    state.insert(vec![0]).unwrap();
+    let capacity = state.values.capacity();
+    assert!(capacity < 255);
+    for key in 1..capacity {
+        state.insert(vec![key as u8]).unwrap();
+    }
+    let contents = |current: &CountDistinctState<HostAggregateAllocator>| {
+        let mut values: Vec<_> = current.iter().map(|key| key[0]).collect();
+        values.sort_unstable();
+        values
+    };
+    let original = contents(&state);
+    let before = state.table_bytes();
+    host.refuse.store(true, Ordering::Release);
+    let failure = state.insert(vec![255]).unwrap_err();
+    assert_eq!(
+        failure.failure_fact().reason().domain(),
+        domain::MEMORY.get()
+    );
+    assert!(
+        failure
+            .failure_fact()
+            .resource()
+            .unwrap()
+            .requested
+            .unwrap()
+            > before as u64
+    );
+    assert_eq!(contents(&state), original);
+    assert_eq!(state.values.capacity(), capacity);
+    assert_eq!(state.table_bytes(), before);
+    assert_eq!(allocator.recorded_failure(), None);
+    host.refuse.store(false, Ordering::Release);
+    state.insert(vec![255]).unwrap();
+    assert_eq!(state.len(), capacity + 1);
+}
+
+#[test]
 fn count_distinct_core_high_cardinality_observation_work_stays_linear() {
     use crate::kernel_input::EvaluationCheckpoints;
     use crate::{KernelEvaluationControl, KernelFailure};

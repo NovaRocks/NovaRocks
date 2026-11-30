@@ -570,9 +570,6 @@ fn prepare_compiled_task_in(
             Arc::get_mut(&mut state)
                 .expect("newly constructed runtime state has no aliases")
                 .install_content_apply_insert_control(context.content_apply_insert_control.clone());
-            Arc::get_mut(&mut state)
-                .expect("newly constructed runtime state has no aliases")
-                .install_query_tracker_witness(context.query_tracker_witness.clone());
             if let Some((task, observer)) = context
                 .result_identity
                 .zip(context.task_protocol_test_observer.clone())
@@ -650,17 +647,16 @@ fn prepare_compiled_task_in(
                         .into(),
                     )
                 })?;
-                Some(Box::new(
-                    crate::exec::operators::RootResultSinkFactory::try_new(session, dop).map_err(
-                        |error| {
+                Some(
+                    crate::exec::operators::RootResultSinkFactory::try_new_boxed(session, dop)
+                        .map_err(|error| {
                             LocalTaskLaunchError::from_failure(
                                 LocalTaskLaunchStage::Materialize,
                                 LocalTaskLaunchErrorKind::Materialization,
                                 error.into(),
                             )
-                        },
-                    )?,
-                ) as Box<dyn OperatorFactory>)
+                        })? as Box<dyn OperatorFactory>,
+                )
             }
             Some(StaticSinkProgram::Result) => {
                 let session = resources.result_session().ok_or_else(|| {

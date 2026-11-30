@@ -135,6 +135,15 @@ pub struct ConnectorOpenWriterRequest {
     pub resources: Option<crate::connector::ConnectorExecutionResources>,
 }
 
+/// The original writer's complete but unsealed output inventory.
+pub trait ConnectorPreparedWriterFinish: Send {
+    fn fragments(&self) -> &[ConnectorCommitFragment];
+
+    /// Revoke the original writer's deletion authority and move its inventory.
+    /// This transition is infallible and does no allocation, I/O or callbacks.
+    fn seal(self: Box<Self>) -> Vec<ConnectorCommitFragment>;
+}
+
 /// A driver-local asynchronous writer.
 ///
 /// Every lifecycle future is polled by the writer's single-owner I/O task, never
@@ -168,7 +177,26 @@ pub trait ConnectorBatchWriter: Send {
     ///
     /// Failure before sealing keeps local cleanup with this same writer. An
     /// empty successful output is sealed too and is not a failure.
-    async fn finish(&mut self) -> Result<Vec<ConnectorCommitFragment>, ConnectorError>;
+    async fn finish(&mut self) -> Result<Vec<ConnectorCommitFragment>, ConnectorError> {
+        Ok(self.prepare_finish().await?.seal())
+    }
+
+    /// Complete fallible staging while keeping the original deletion journal
+    /// live. The returned borrow exposes the full inventory to the existing
+    /// output author. Dropping it ends the borrow without sealing: the original
+    /// writer remains the only author that can abort these staged artifacts.
+    async fn prepare_finish(
+        &mut self,
+    ) -> Result<Box<dyn ConnectorPreparedWriterFinish + '_>, ConnectorError> {
+        Err(ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            "Connector writer does not support pre-seal output authorization",
+        ))
+    }
+
+    /// Observe a completed seal from a caller using the prepared inventory.
+    /// Observation is performed after the actual seal, outside its transition.
+    fn observe_sealed_finish(&self, _fragments: usize) {}
 
     /// Local cleanup of still-unsealed artifacts after failure or cancellation.
     /// A successfully sealed writer must treat this as an idempotent no-op.

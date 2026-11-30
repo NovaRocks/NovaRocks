@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use novarocks_failure_contract::SharedFailureCause;
+use novarocks_spi::connector::read_stack::ConnectorWorkObservation;
 use novarocks_spi::connector::{StaticCredentialReference, StorageAccessDomainId};
 use opendal::layers::{ConcurrentLimitLayer, RetryLayer, TimeoutLayer};
 use opendal::raw::{
@@ -1215,23 +1216,36 @@ pub struct ObjectStoreProviderPool {
 
 impl ObjectStoreProviderPool {
     pub fn new(options: ObjectStoreProviderPoolOptions) -> FileResult<Self> {
-        Self::start(options.validate()?)
+        Self::new_observed(options, ConnectorWorkObservation::default())
+    }
+
+    pub fn new_observed(
+        options: ObjectStoreProviderPoolOptions,
+        transport_observation: ConnectorWorkObservation,
+    ) -> FileResult<Self> {
+        Self::start(options.validate()?, transport_observation)
     }
 
     #[cfg(test)]
     fn new_for_test(capacity: usize, idle_ttl: Duration) -> FileResult<Self> {
         debug_assert!(capacity > 0);
-        Self::start(ObjectStoreProviderPoolOptions { capacity, idle_ttl })
+        Self::start(
+            ObjectStoreProviderPoolOptions { capacity, idle_ttl },
+            ConnectorWorkObservation::default(),
+        )
     }
 
     #[expect(
         clippy::disallowed_methods,
         reason = "The provider pool owns its janitor service; see ADR-0218."
     )]
-    fn start(options: ObjectStoreProviderPoolOptions) -> FileResult<Self> {
+    fn start(
+        options: ObjectStoreProviderPoolOptions,
+        transport_observation: ConnectorWorkObservation,
+    ) -> FileResult<Self> {
         // Build both transport policies once, before publishing the pool or
         // starting its janitor. Operators clone these clients, not their pools.
-        let http_clients = ObjectStoreHttpClients::try_new()?;
+        let http_clients = ObjectStoreHttpClients::try_new(transport_observation)?;
         let state = Arc::new(ObjectStoreProviderPoolState {
             options,
             http_clients,
@@ -1496,16 +1510,17 @@ impl Debug for ObjectStoreProviderPool {
 // HTTP policy belongs to the process FS pool, independently of the operator
 // cache key, bucket, access domain, or credential provider identity.
 struct ObjectStoreHttpClients {
-    local: reqwest::Client,
-    remote: reqwest::Client,
+    local: Reqwest012Transport,
+    remote: Reqwest012Transport,
 }
 
 impl ObjectStoreHttpClients {
-    fn try_new() -> FileResult<Self> {
+    fn try_new(observation: ConnectorWorkObservation) -> FileResult<Self> {
         let build = |builder: reqwest::ClientBuilder| {
             builder
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
+                .map(|client| Reqwest012Transport::new(client, observation.clone()))
                 .map_err(|error| {
                     FileError::with_source(
                         FileErrorKind::Internal,
@@ -1520,7 +1535,7 @@ impl ObjectStoreHttpClients {
         })
     }
 
-    fn select(&self, endpoint: &ObjectStoreEndpointIdentity) -> reqwest::Client {
+    fn select(&self, endpoint: &ObjectStoreEndpointIdentity) -> Reqwest012Transport {
         if is_local_endpoint(&endpoint.endpoint) {
             self.local.clone()
         } else {
@@ -2354,7 +2369,7 @@ fn object_store_handle(
 fn build_object_store_operator(
     endpoint: &ObjectStoreEndpointIdentity,
     credentials: &ObjectStoreCredentialSource,
-    client: reqwest::Client,
+    transport: Reqwest012Transport,
 ) -> FileResult<Operator> {
     // Signing belongs to the Provider transport, after it sees the actual
     // SDK-selected request URI. The SDK must not load credentials first.
@@ -2381,10 +2396,7 @@ fn build_object_store_operator(
         // Preserve the original authority denial classifier below RetryLayer.
         operator = operator.layer(CredentialDenialLayer { denial });
     }
-    let signed_transport = HttpTransporter::new(S3SigningTransport::new(
-        Reqwest012Transport::new(client),
-        signer,
-    ));
+    let signed_transport = HttpTransporter::new(S3SigningTransport::new(transport, signer));
     let context = operator
         .base_context()
         .with_http_transport(signed_transport);
@@ -3761,12 +3773,13 @@ mod tests {
     }
 
     // Explicit fixture policy for tests that deliberately bypass the pool.
-    fn test_s3_http_client() -> reqwest::Client {
-        reqwest::Client::builder()
+    fn test_s3_http_transport() -> Reqwest012Transport {
+        let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .unwrap()
+            .unwrap();
+        Reqwest012Transport::new(client, ConnectorWorkObservation::default())
     }
 
     fn static_reference(generation: &str) -> StaticCredentialReference {
@@ -3970,7 +3983,7 @@ mod tests {
         let operator = build_object_store_operator(
             &endpoint,
             &static_source("listing"),
-            test_s3_http_client(),
+            test_s3_http_transport(),
         )
         .unwrap();
         let listing = runtime.block_on(async {
@@ -4749,7 +4762,7 @@ mod tests {
         let operator = build_object_store_operator(
             &endpoint,
             &ObjectStoreCredentialSource::Authority(Arc::clone(&authority)),
-            test_s3_http_client(),
+            test_s3_http_transport(),
         )
         .unwrap();
 
@@ -4789,7 +4802,7 @@ mod tests {
         let operator = build_object_store_operator(
             &endpoint,
             &ObjectStoreCredentialSource::Authority(Arc::clone(&authority)),
-            test_s3_http_client(),
+            test_s3_http_transport(),
         )
         .unwrap();
 
@@ -4930,7 +4943,7 @@ mod tests {
         let operator = build_object_store_operator(
             &endpoint,
             &ObjectStoreCredentialSource::Authority(authority.clone()),
-            test_s3_http_client(),
+            test_s3_http_transport(),
         )
         .unwrap();
         (operator, authority, source)
@@ -5383,7 +5396,7 @@ mod tests {
             let operator = build_object_store_operator(
                 &endpoint,
                 &ObjectStoreCredentialSource::Authority(authority.clone()),
-                test_s3_http_client(),
+                test_s3_http_transport(),
             )
             .unwrap();
             let result = runtime.block_on(operator.stat("sales/orders/part-0.parquet"));

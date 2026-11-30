@@ -44,6 +44,8 @@ use novarocks_execution_contract::ordered_retained_stream::exchange::{
     ExchangeUnitCloseDisposition, ExchangeUnitDemand, ExchangeUnitItem, ExchangeUnitSequence,
 };
 use novarocks_execution_contract::{ExchangeStreamIdentity, FragmentNodeId, TaskIdentity};
+use novarocks_memory::{Account, CapacityError, WorkPublicationError, lane::DeliveryError};
+use novarocks_memory_failure::WorkPublicationFailure;
 use novarocks_types::{BackendProcessId, QueryExecutionId, UniqueId};
 
 use super::execution_runtime::ExchangeFlowLimits;
@@ -60,7 +62,44 @@ pub enum ExchangeSlotError {
     InvalidCloseSet,
     ListenerAlreadyInstalled,
     Receipt(ExchangeReceiptError),
+    Publication(ExchangePublicationRefusal),
 }
+
+/// First Work outcome retained without allocating in the slot transaction.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExchangePublicationRefusal {
+    Capacity(CapacityError),
+    Delivery(DeliveryError),
+}
+
+impl From<WorkPublicationError> for ExchangePublicationRefusal {
+    fn from(error: WorkPublicationError) -> Self {
+        match error {
+            WorkPublicationError::Capacity(error) => Self::Capacity(error),
+            WorkPublicationError::Delivery(error) => Self::Delivery(error),
+        }
+    }
+}
+
+impl ExchangePublicationRefusal {
+    pub(crate) fn into_failure(self) -> WorkPublicationFailure {
+        WorkPublicationFailure(match self {
+            Self::Capacity(error) => WorkPublicationError::Capacity(error),
+            Self::Delivery(error) => WorkPublicationError::Delivery(error),
+        })
+    }
+}
+
+impl fmt::Display for ExchangePublicationRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Capacity(error) => error.fmt(f),
+            Self::Delivery(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ExchangePublicationRefusal {}
 
 impl From<ExchangeReceiptError> for ExchangeSlotError {
     fn from(error: ExchangeReceiptError) -> Self {
@@ -88,6 +127,7 @@ impl fmt::Display for ExchangeSlotError {
                 f.write_str("exchange slot state listener is already installed")
             }
             Self::Receipt(error) => error.fmt(f),
+            Self::Publication(error) => error.fmt(f),
         }
     }
 }
@@ -95,6 +135,7 @@ impl std::error::Error for ExchangeSlotError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Receipt(source) => Some(source),
+            Self::Publication(source) => Some(source),
             _ => None,
         }
     }
@@ -104,6 +145,7 @@ impl novarocks_failure_contract::FailureProjection for ExchangeSlotError {
         use novarocks_failure_contract::{FailureClass, FailureFact};
         match self {
             Self::Receipt(source) => source.failure_fact(),
+            Self::Publication(source) => source.clone().into_failure().failure_fact(),
             _ => FailureFact::new(
                 FailureClass::Invariant,
                 super::task::ExecutionReason::ExchangeStreamContract.reason(),
@@ -192,9 +234,21 @@ struct InstanceLedger {
     in_use: usize,
     borrowed: usize,
     closed: bool,
+    publication_refusal: Option<ExchangePublicationRefusal>,
 }
 
 impl InstanceLedger {
+    fn seal_work_publication(&mut self, error: ExchangePublicationRefusal) {
+        if self.publication_refusal.is_none() {
+            self.publication_refusal = Some(error);
+            for receipt in self.streams.values_mut() {
+                receipt.seal_decode_admission();
+            }
+            self.demand.clear();
+            self.queued.clear();
+        }
+    }
+
     fn receipt_mut(
         &mut self,
         stream: ExchangeStreamIdentity,
@@ -511,6 +565,10 @@ impl ExchangeSlotRegistry {
         Ok(())
     }
 
+    pub(super) fn instance_max_slots(&self) -> usize {
+        self.core.limits.instance_max_slots()
+    }
+
     /// Validate the complete batch before publishing any instance. Every
     /// installed instance has its own progress floor, independent of other
     /// instances and the shared floating pool.
@@ -559,6 +617,7 @@ impl ExchangeSlotRegistry {
                     in_use: 0,
                     borrowed: 0,
                     closed: false,
+                    publication_refusal: None,
                 }),
             });
             directory.insert(identity.key, Arc::clone(&instance));
@@ -805,6 +864,15 @@ impl ExchangeSlotInstance {
         stream: ExchangeStreamIdentity,
         item: ExchangeUnitItem,
     ) -> Result<ExchangeSlotAdmission, ExchangeSlotError> {
+        self.begin_work_admission(stream, item, None)
+    }
+
+    pub(super) fn begin_work_admission(
+        &self,
+        stream: ExchangeStreamIdentity,
+        item: ExchangeUnitItem,
+        work: Option<&Account>,
+    ) -> Result<ExchangeSlotAdmission, ExchangeSlotError> {
         let (start, observation, changed) = {
             let mut state = self
                 .instance
@@ -812,7 +880,22 @@ impl ExchangeSlotInstance {
                 .lock()
                 .expect("exchange slot instance lock");
             let before = state.observation(stream)?.facts;
+            if !state.closed
+                && state.publication_refusal.is_none()
+                && let Some(error) = work.and_then(Account::work_terminal_failure)
+            {
+                state.seal_work_publication(ExchangePublicationRefusal::Capacity(error));
+            }
             let start = state.receipt_mut(stream)?.begin_admission(item)?;
+            if matches!(
+                start,
+                ExchangeAdmissionStart::Rejected | ExchangeAdmissionStart::Closed
+            ) && !state.closed
+                && !before.sender_stopped
+                && let Some(refusal) = &state.publication_refusal
+            {
+                return Err(ExchangeSlotError::Publication(refusal.clone()));
+            }
             let observation = state.observation(stream)?;
             (start, observation, observation.facts != before)
         };
@@ -837,6 +920,9 @@ impl ExchangeSlotInstance {
                     facts: observation.facts,
                 }))
             }
+            ExchangeAdmissionStart::Rejected => {
+                unreachable!("a rejected decode retains an instance refusal")
+            }
             ExchangeAdmissionStart::Closed => {
                 self.core.replayed_items.fetch_add(1, Ordering::Relaxed);
                 Ok(ExchangeSlotAdmission::Observed(ExchangeUnitReceipt {
@@ -847,16 +933,26 @@ impl ExchangeSlotInstance {
         }
     }
 
-    /// A consumer transaction keeps the instance locked across queue inspection,
+    /// Transfer where no independent producer can change the observed marker.
+    pub fn consume_with<R>(
+        &self,
+        inspect: impl FnOnce() -> Option<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
+        transfer: impl FnOnce() -> R,
+    ) -> Result<R, ExchangeSlotError> {
+        self.consume_with_queue(|| (), |_| inspect(), |_| transfer())
+    }
+
+    /// A consumer transaction keeps the instance and queue locked across inspection,
     /// receipt validation and the actual transfer. `inspect` reports a marker
     /// only when this transfer moves the last batch of a unit. Other batches or
     /// an empty queue return None. The queue must use this transaction for every
     /// consumer, including concurrent drivers; neither callback may reenter it.
     /// Invalid handoff metadata is refused before `transfer` can pop anything.
-    pub fn consume_with<R>(
+    pub(super) fn consume_with_queue<Q, R>(
         &self,
-        inspect: impl FnOnce() -> Option<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
-        transfer: impl FnOnce() -> R,
+        queue: impl FnOnce() -> Q,
+        inspect: impl FnOnce(&Q) -> Option<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
+        transfer: impl FnOnce(&mut Q) -> R,
     ) -> Result<R, ExchangeSlotError> {
         let mut changes = Vec::new();
         let result = {
@@ -868,11 +964,13 @@ impl ExchangeSlotInstance {
             if state.closed {
                 return Err(ExchangeReceiptError::HandoffGap.into());
             }
-            let marker = inspect();
+            let mut queue = queue();
+            let marker = inspect(&queue);
             if let Some((stream, sequence)) = marker {
                 state.receipt_mut(stream)?.hand_off(sequence)?;
             }
-            let result = transfer();
+            let result = transfer(&mut queue);
+            drop(queue);
             if marker.is_some() {
                 state.in_use -= 1;
             }
@@ -885,7 +983,7 @@ impl ExchangeSlotInstance {
     }
 
     /// For queue owners whose transfer already knows its exact final-unit
-    /// marker. Multi-driver queue polling should use `consume_with` instead.
+    /// marker. Multi-driver queue polling should use `consume_with_queue`.
     pub fn hand_off_with<R>(
         &self,
         stream: ExchangeStreamIdentity,
@@ -1129,13 +1227,22 @@ impl ExchangeDecodeSlotPermit {
             .sequence()
     }
 
-    /// Called after decoding actually returns; `commit_queue` only mutates the
+    /// Called after decoding actually returns; commit_queue only mutates the
     /// composing queue in this same instance critical section.
     pub fn finish_with<R>(
-        mut self,
+        self,
         commit_queue: impl FnOnce(ExchangeSlotDecodeResult) -> R,
     ) -> Result<R, ExchangeSlotError> {
-        let token = self.token.take().expect("a decode lease completes once");
+        self.finish_publication(|| Ok(()), commit_queue)
+    }
+
+    /// Verify the original token and retirement before entering Work. The
+    /// success callback moves a prepared unit into the preallocated queue.
+    pub(super) fn finish_publication<R>(
+        mut self,
+        authorize: impl FnOnce() -> Result<(), WorkPublicationError>,
+        commit_queue: impl FnOnce(ExchangeSlotDecodeResult) -> R,
+    ) -> Result<R, ExchangeSlotError> {
         let mut changes = Vec::new();
         let result = {
             let mut state = self
@@ -1144,18 +1251,50 @@ impl ExchangeDecodeSlotPermit {
                 .lock()
                 .expect("exchange slot instance lock");
             let before = state.observation(self.stream)?.facts;
-            let disposition = state.receipt_mut(self.stream)?.finish_decode(token)?;
-            let observation = state.observation(self.stream)?;
-            let result = commit_queue(ExchangeSlotDecodeResult {
-                disposition,
-                receipt: ExchangeUnitReceipt {
-                    verdict: ExchangeAdmissionVerdict::Applied,
-                    facts: observation.facts,
-                },
-            });
-            if disposition == ExchangeDecodeCommit::Discarded {
+            let token = self.token.as_ref().expect("a decode lease completes once");
+            let eligibility = state
+                .receipt_mut(self.stream)?
+                .validate_decode_completion(token)?;
+            let refusal = if eligibility == ExchangeDecodeCommit::Committed {
+                state
+                    .publication_refusal
+                    .clone()
+                    .or_else(|| authorize().err().map(ExchangePublicationRefusal::from))
+            } else {
+                None
+            };
+            let token = self
+                .token
+                .take()
+                .expect("the validated lease owns its token");
+            let result = if let Some(refusal) = refusal {
+                // Seal every sender before this lease frees its real position.
+                state.seal_work_publication(refusal.clone());
+                state
+                    .receipt_mut(self.stream)?
+                    .reject_decode(token)
+                    .expect("the validated token remained live under the instance lock");
                 state.in_use -= 1;
-            }
+                Err(ExchangeSlotError::Publication(refusal))
+            } else {
+                let disposition = state
+                    .receipt_mut(self.stream)?
+                    .finish_decode(token)
+                    .expect("the validated token remained live under the instance lock");
+                let observation = state.observation(self.stream)?;
+                let result = commit_queue(ExchangeSlotDecodeResult {
+                    disposition,
+                    receipt: ExchangeUnitReceipt {
+                        verdict: ExchangeAdmissionVerdict::Applied,
+                        facts: observation.facts,
+                    },
+                });
+                if disposition == ExchangeDecodeCommit::Discarded {
+                    state.in_use -= 1;
+                }
+                Ok(result)
+            };
+            let observation = state.observation(self.stream)?;
             if observation.facts != before {
                 changes.push(observation);
             }
@@ -1164,7 +1303,7 @@ impl ExchangeDecodeSlotPermit {
             result
         };
         self.core.finish_transition(changes);
-        Ok(result)
+        result
     }
 
     /// Failed decoding reports its originating failure through its composing

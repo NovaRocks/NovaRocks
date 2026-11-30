@@ -323,6 +323,39 @@ async fn unsealed_data_and_equality_delete_still_clean_their_own_objects() {
 }
 
 #[tokio::test]
+async fn iceberg_preseal_inventory_can_abort_until_explicit_seal() {
+    for branch in [IcebergWriteBranch::Data, IcebergWriteBranch::EqualityDelete] {
+        for admit in [false, true] {
+            let fixture = Fixture::new();
+            let (mut writer, batch, stop) = fixture.writer(branch).await;
+            writer.append(batch).await.unwrap();
+            let prepared = writer.prepare_finish().await.unwrap();
+            assert_eq!(prepared.fragments().len(), 1);
+            let path = PathBuf::from(
+                fixture
+                    .adapter
+                    .commit_fragment(&prepared.fragments()[0])
+                    .unwrap()
+                    .path()
+                    .trim_start_matches("file://"),
+            );
+            assert!(path.is_file());
+            if admit {
+                let inventory = prepared.seal();
+                assert_eq!(inventory.len(), 1);
+            } else {
+                drop(prepared);
+            }
+            stop.request_stop();
+            writer.abort().await.unwrap();
+            assert_eq!(path.is_file(), admit);
+            writer.abort().await.unwrap();
+            assert_eq!(path.is_file(), admit);
+        }
+    }
+}
+
+#[tokio::test]
 async fn rejected_append_keeps_the_open_data_stream_abortable() {
     let fixture = Fixture::new();
     let (mut writer, batch, _) = fixture.writer(IcebergWriteBranch::Data).await;
