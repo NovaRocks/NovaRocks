@@ -26,8 +26,9 @@ use std::fmt::{Debug, Formatter};
 use std::path::{Path, PathBuf};
 
 use novarocks_fs::{
-    ObjectStoreConfig, ObjectStoreEndpointConfig, is_object_store_location_parse_only,
-    normalize_aws_s3_catalog_properties, object_store_config_from_aws_s3_catalog_properties,
+    AliyunEcsStorageScope, ObjectStoreConfig, ObjectStoreEndpointConfig,
+    is_object_store_location_parse_only, normalize_aws_s3_catalog_properties,
+    object_store_config_from_aws_s3_catalog_properties,
 };
 
 use novarocks_spi::connector::ConnectorMaintenanceDuration;
@@ -35,8 +36,33 @@ pub use novarocks_spi::connector::{
     EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
     REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
 };
+use novarocks_types::ClusterRole;
 
 use crate::rest_protocol::binding::{is_authentication_header, is_protocol_header};
+
+mod credential_origins;
+mod oauth2;
+pub use credential_origins::{
+    IcebergRestCredentialOrigins, InvalidIcebergRestCredentialOrigin,
+    REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY,
+};
+pub use oauth2::{IcebergOAuth2Credential, IcebergOAuth2Identity, IcebergOAuth2IdentityError};
+
+/// The canonical scopes covered by the declaration for each consumer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IcebergEcsStorageScopes {
+    pub metadata: AliyunEcsStorageScope,
+    pub data: AliyunEcsStorageScope,
+}
+
+impl IcebergEcsStorageScopes {
+    pub fn for_role(&self, role: ClusterRole) -> &AliyunEcsStorageScope {
+        match role {
+            ClusterRole::Fe => &self.metadata,
+            ClusterRole::Be => &self.data,
+        }
+    }
+}
 
 /// Catalog property declaring which request headers a REST server may supply
 /// through `/v1/config` and still route an execution node's requests (L15).

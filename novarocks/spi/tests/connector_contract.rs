@@ -53,31 +53,24 @@ fn provider_id_rejects_non_canonical_values() {
 }
 
 #[test]
-fn instance_id_normalizes_catalog_identity_without_accepting_paths() {
+fn provider_and_catalog_identities_keep_their_own_contracts() {
+    let name = format!("café.catalog-{}", "東".repeat(64));
+    let instance =
+        ConnectorInstanceId::parse(&name.to_uppercase()).expect("valid SQL catalog name");
+    assert_eq!(instance.as_str(), name);
     assert_eq!(
-        ConnectorInstanceId::parse("Lake.Catalog")
-            .expect("normalizable catalog instance")
-            .as_str(),
-        "lake.catalog"
+        ConnectorInstanceId::try_from_canonical(&name).expect("exact catalog name"),
+        instance
     );
-    assert!(matches!(
-        ConnectorInstanceId::parse("../lake").expect_err("path-like instance ID must fail"),
-        ConnectorIdentityError::InvalidInstanceId
-    ));
-}
 
-#[test]
-fn connector_ids_reject_values_past_their_contract_limits() {
-    assert!(matches!(
-        ConnectorProviderId::parse(&"a".repeat(65))
-            .expect_err("provider IDs over 64 bytes must fail"),
-        ConnectorIdentityError::InvalidProviderId
-    ));
-    assert!(matches!(
-        ConnectorInstanceId::parse(&format!("a{}", "a".repeat(128)))
-            .expect_err("instance IDs over 128 bytes must fail"),
-        ConnectorIdentityError::InvalidInstanceId
-    ));
+    assert_eq!(
+        ConnectorProviderId::parse(&"a".repeat(65)),
+        Err(ConnectorIdentityError::InvalidProviderId)
+    );
+    assert_eq!(
+        ConnectorInstanceId::parse(""),
+        Err(ConnectorIdentityError::InvalidInstanceId)
+    );
 }
 
 #[test]

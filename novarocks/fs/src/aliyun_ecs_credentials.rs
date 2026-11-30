@@ -35,22 +35,12 @@ use crate::{
 
 const METADATA_ORIGIN: &str = "http://100.100.100.200";
 
-/// Immutable deployment definition, never a snapshot of temporary material.
+/// Canonical directory scope shared by the deployment declaration and the signer.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct AliyunEcsRamRoleConfig {
-    role_name: Arc<str>,
-    scope_prefixes: Arc<[StorageCredentialScopePrefix]>,
-}
+pub struct AliyunEcsStorageScope(Arc<[StorageCredentialScopePrefix]>);
 
-impl AliyunEcsRamRoleConfig {
-    pub fn try_new(role_name: &str, prefixes: Vec<String>) -> FileResult<Self> {
-        if role_name.is_empty()
-            || !role_name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'@'))
-        {
-            return Err(FileError::invalid("invalid ECS RAM role name"));
-        }
+impl AliyunEcsStorageScope {
+    pub fn try_new(prefixes: &[String]) -> FileResult<Self> {
         if prefixes.is_empty() {
             return Err(FileError::invalid(
                 "ECS RAM role requires explicit storage scope prefixes",
@@ -72,10 +62,47 @@ impl AliyunEcsRamRoleConfig {
         if scope_prefixes.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(FileError::invalid("duplicate ECS storage scope prefix"));
         }
+        Ok(Self(scope_prefixes.into()))
+    }
+
+    pub fn prefixes(&self) -> &[StorageCredentialScopePrefix] {
+        &self.0
+    }
+}
+
+/// Immutable deployment definition, never a snapshot of temporary material.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct AliyunEcsRamRoleConfig {
+    role_name: Arc<str>,
+    scope: AliyunEcsStorageScope,
+}
+
+impl AliyunEcsRamRoleConfig {
+    pub fn try_new(role_name: &str, prefixes: Vec<String>) -> FileResult<Self> {
+        let role_name = Self::validate_role_name(role_name)?;
+        let scope = AliyunEcsStorageScope::try_new(&prefixes)?;
         Ok(Self {
             role_name: Arc::from(role_name),
-            scope_prefixes: scope_prefixes.into(),
+            scope,
         })
+    }
+
+    pub fn with_scope(role_name: &str, scope: AliyunEcsStorageScope) -> FileResult<Self> {
+        Ok(Self {
+            role_name: Arc::from(Self::validate_role_name(role_name)?),
+            scope,
+        })
+    }
+
+    fn validate_role_name(role_name: &str) -> FileResult<&str> {
+        if role_name.is_empty()
+            || !role_name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'@'))
+        {
+            return Err(FileError::invalid("invalid ECS RAM role name"));
+        }
+        Ok(role_name)
     }
 
     pub fn role_name(&self) -> &str {
@@ -83,7 +110,7 @@ impl AliyunEcsRamRoleConfig {
     }
 
     pub fn scope_prefixes(&self) -> &[StorageCredentialScopePrefix] {
-        &self.scope_prefixes
+        self.scope.prefixes()
     }
 
     /// The handle's locations must all fit one explicitly configured scope.
@@ -114,7 +141,7 @@ impl AliyunEcsRamRoleConfig {
         if canonical.is_empty() {
             return Err(FileError::invalid("ECS storage operation has no location"));
         }
-        self.scope_prefixes
+        self.scope_prefixes()
             .iter()
             .filter(|prefix| {
                 canonical.iter().all(|value| {
@@ -479,6 +506,22 @@ mod tests {
         );
         assert!(
             AliyunEcsRamRoleConfig::try_new("other/path", vec!["s3://bucket/".into()]).is_err()
+        );
+    }
+
+    #[test]
+    fn installed_role_reuses_the_canonical_deployment_scope() {
+        let scope =
+            AliyunEcsStorageScope::try_new(&["s3://bucket/z/".into(), "s3://bucket/a/".into()])
+                .unwrap();
+        let config = AliyunEcsRamRoleConfig::with_scope("test-role", scope.clone()).unwrap();
+        assert_eq!(scope.prefixes()[0].as_str(), "s3://bucket/a/");
+        assert!(std::ptr::eq(config.scope_prefixes(), scope.prefixes()));
+        assert_eq!(
+            config
+                .scope_for_locations(&["s3://bucket/a/table".into()])
+                .unwrap(),
+            scope.prefixes()[0],
         );
     }
 

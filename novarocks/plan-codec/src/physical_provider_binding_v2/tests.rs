@@ -191,6 +191,8 @@ fn provider_binding_namespace_receiving_requires_complete_catalog_and_sole_canon
             decode_provider_bindings(&[raw], SOURCE, limits(), &control),
             Err(Error::Identity(ConnectorIdentityError::InvalidProviderId))
         ));
+    }
+    for name in ["", "UPPER", "É"] {
         let raw = expected(0, name, "lake");
         assert!(matches!(
             decode_provider_bindings(&[raw], SOURCE, limits(), &control),
@@ -206,6 +208,12 @@ fn provider_binding_namespace_receiving_requires_complete_catalog_and_sole_canon
             ))
         ));
     }
+    let extended = format!("café catalog-{}.schema", "東".repeat(64));
+    let source = binding(&extended, &extended);
+    let inputs = [(0, &source)];
+    let encoded = encode_provider_bindings(&inputs, SOURCE, limits(), &control).unwrap();
+    let decoded = decode_provider_bindings(encoded.as_wire(), SOURCE, limits(), &control).unwrap();
+    assert_eq!(decoded.binding(0).unwrap(), Some(&source));
     let mut raw = expected(u32::MAX, "_a.b-c", "other_catalog");
     raw.provider_id = "provider-a_b9".into();
     let token =

@@ -655,6 +655,26 @@ mod tests {
     }
 
     #[test]
+    fn catalog_handle_preserves_the_complete_canonical_name() {
+        let name = format!("café catalog-{}.schema", "東".repeat(64));
+        let handle = CatalogHandle::new(
+            ConnectorInstanceId::try_from_canonical(&name).unwrap(),
+            CatalogVersion::from_bytes([7; CATALOG_VERSION_BYTES]),
+        );
+        let encoded = encode_catalog_handle(&handle);
+        assert_eq!(encoded.catalog_name, name);
+        assert_eq!(
+            decode_catalog_handle(encoded, FieldPath::root("handle")).unwrap(),
+            handle,
+        );
+        for invalid_name in ["", "Café"] {
+            let mut raw = encode_catalog_handle(&handle);
+            raw.catalog_name = invalid_name.into();
+            assert!(decode_catalog_handle(raw, FieldPath::root("handle")).is_err());
+        }
+    }
+
+    #[test]
     fn catalog_set_round_trips_exact_sorted_values() {
         let set = CatalogSet::new([properties("alpha", 1), properties("beta", 2)]).unwrap();
         let decoded = CatalogSet::parse(set.as_proto().clone())
