@@ -19,9 +19,9 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA lake_publication_${suite_uuid0}.ns_${uuid0};
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.source_rows (id INT);
-INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.source_rows VALUES (1), (2), (3);
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.source_rows (id INT);
+INSERT INTO ice_rest.ns_${uuid0}.source_rows VALUES (1), (2), (3);
 
 -- query 2
 -- The held final commit guarantees that Spark creates the competing table
@@ -30,18 +30,18 @@ INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.source_rows VALUES (1), 
 -- @publication_catalog_concurrent_shell=python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/lake-publication/verify_ctas_publication.py" race 'ns_${uuid0}' '${uuid0}' '${iceberg_rest_warehouse}' raced_plain
 -- @expect_trino_error=TABLE_ALREADY_EXISTS,USER_ERROR
 -- @expect_error=Table ns_${uuid0}.raced_plain already exists
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.raced_plain
+CREATE TABLE ice_rest.ns_${uuid0}.raced_plain
 WITH (location = '${iceberg_rest_warehouse}/ns_${uuid0}/rwm17a_ctas_raced_plain')
-AS SELECT id FROM lake_publication_${suite_uuid0}.ns_${uuid0}.source_rows;
+AS SELECT id FROM ice_rest.ns_${uuid0}.source_rows;
 
 -- query 3
 -- @publication_catalog_fault=table-commit,before-requirement-check-hold-for-concurrent-shell
 -- @publication_catalog_concurrent_shell=python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/lake-publication/verify_ctas_publication.py" race 'ns_${uuid0}' '${uuid0}' '${iceberg_rest_warehouse}' raced_if_not_exists
 -- @expect_trino_error=TABLE_ALREADY_EXISTS,USER_ERROR
 -- @expect_error=Table ns_${uuid0}.raced_if_not_exists already exists
-CREATE TABLE IF NOT EXISTS lake_publication_${suite_uuid0}.ns_${uuid0}.raced_if_not_exists
+CREATE TABLE IF NOT EXISTS ice_rest.ns_${uuid0}.raced_if_not_exists
 WITH (location = '${iceberg_rest_warehouse}/ns_${uuid0}/rwm17a_ctas_raced_if_not_exists')
-AS SELECT id FROM lake_publication_${suite_uuid0}.ns_${uuid0}.source_rows;
+AS SELECT id FROM ice_rest.ns_${uuid0}.source_rows;
 
 -- query 4
 -- Reject the final commit rather than stage-create, after the nonempty source
@@ -49,9 +49,9 @@ AS SELECT id FROM lake_publication_${suite_uuid0}.ns_${uuid0}.source_rows;
 -- @publication_catalog_fault=table-commit,before-dispatch-forbidden
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 -- @expect_error=Failed to commit the transaction during create table:
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.forbidden_after_write
+CREATE TABLE ice_rest.ns_${uuid0}.forbidden_after_write
 WITH (location = '${iceberg_rest_warehouse}/ns_${uuid0}/rwm17a_ctas_forbidden_after_write')
-AS SELECT id FROM lake_publication_${suite_uuid0}.ns_${uuid0}.source_rows;
+AS SELECT id FROM ice_rest.ns_${uuid0}.source_rows;
 
 -- query 5
 -- The real Catalog commits, but the exact marker cannot be read during the
@@ -60,19 +60,19 @@ AS SELECT id FROM lake_publication_${suite_uuid0}.ns_${uuid0}.source_rows;
 -- @publication_catalog_fault_target=namespace=ns_${uuid0},table=unobserved_commit
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 -- @expect_error=Failed to commit the transaction during create table: [CommitUnknown]
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.unobserved_commit
+CREATE TABLE ice_rest.ns_${uuid0}.unobserved_commit
 WITH (location = '${iceberg_rest_warehouse}/ns_${uuid0}/rwm17a_ctas_unobserved_commit')
-AS SELECT id FROM lake_publication_${suite_uuid0}.ns_${uuid0}.source_rows;
+AS SELECT id FROM ice_rest.ns_${uuid0}.source_rows;
 
 -- query 6
 SELECT case_id, id FROM (
-    SELECT 1 AS case_id, id FROM lake_publication_${suite_uuid0}.ns_${uuid0}.raced_plain
+    SELECT 1 AS case_id, id FROM ice_rest.ns_${uuid0}.raced_plain
     UNION ALL
-    SELECT 2 AS case_id, id FROM lake_publication_${suite_uuid0}.ns_${uuid0}.raced_if_not_exists
+    SELECT 2 AS case_id, id FROM ice_rest.ns_${uuid0}.raced_if_not_exists
 ) AS winners ORDER BY case_id, id;
 
 -- query 7
-SELECT id FROM lake_publication_${suite_uuid0}.ns_${uuid0}.unobserved_commit ORDER BY id;
+SELECT id FROM ice_rest.ns_${uuid0}.unobserved_commit ORDER BY id;
 
 -- query 8
 -- Spark bypasses the fault proxy. Check actual owned storage rather than
@@ -83,4 +83,4 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/lake-public
 -- query 9
 -- @cleanup=true
 -- @skip_result_check=true
-DROP SCHEMA IF EXISTS lake_publication_${suite_uuid0}.ns_${uuid0} CASCADE;
+DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0} CASCADE;

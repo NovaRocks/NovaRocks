@@ -283,16 +283,18 @@ pub fn preflight_keyed_document_set(
     l: &[u8],
     b: &[u8],
     m: &[u8],
-    c: &[u8],
+    c: Option<&[u8]>,
 ) -> Result<(), PersistenceCodecError> {
     for (content, schema) in [
         (d, wire::Schema::DefinitionDocument),
         (l, wire::Schema::InterpretationDocument),
         (b, wire::Schema::BindingDocument),
         (m, wire::Schema::StorageMappingDocument),
-        (c, wire::Schema::ConfigurationDocument),
     ] {
         wire::preflight(content, schema)?;
+    }
+    if let Some(content) = c {
+        wire::preflight(content, wire::Schema::ConfigurationDocument)?;
     }
     Ok(())
 }

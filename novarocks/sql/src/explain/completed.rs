@@ -4700,6 +4700,54 @@ mod tests {
     }
 
     #[test]
+    fn verbose_scan_reports_min_max_eligibility_for_canonical_byte_views() {
+        fn table_with_views(need: &CatalogRelationNeed) -> ResolvedAnalyzerTable {
+            let relation = need.relation();
+            let mut planner = resolved_table(need).planner;
+            planner.columns.extend(
+                [("pad", DataType::Utf8View), ("raw", DataType::BinaryView)]
+                    .into_iter()
+                    .map(|(name, data_type)| novarocks_types::schema::ColumnDef {
+                        name: name.to_owned(),
+                        data_type,
+                        nullable: false,
+                        write_default: None,
+                        logical_type: None,
+                    }),
+            );
+            ResolvedAnalyzerTable::from_planner(
+                Some(&relation.catalog),
+                &relation.namespace,
+                planner,
+            )
+        }
+
+        let completed = completed_external_sql_with_tables(
+            "select order_key, pad, raw from orders",
+            86,
+            PredicateGuaranteeKind::Exact,
+            SqlCompileIntent::Explain {
+                level: ExplainLevel::Verbose,
+                analyze: false,
+            },
+            table_with_views,
+        );
+        let contract = completed.render_explain_lines().unwrap();
+        assert!(contract.iter().any(|line| line.contains("type=Utf8View")));
+        assert!(contract.iter().any(|line| line.contains("type=BinaryView")));
+        let lines = crate::compiler::render_completed_plan_tree(
+            completed.plan(),
+            ExplainLevel::Verbose,
+            &SqlCompileControl::unbounded(),
+        )
+        .unwrap();
+        assert!(
+            lines.iter().any(|line| line.trim() == "min-max stats"),
+            "{lines:#?}"
+        );
+    }
+
+    #[test]
     fn ordinary_explain_renders_only_after_completion() {
         let completed = completed(
             SqlCompileIntent::Explain {

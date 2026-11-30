@@ -6,6 +6,7 @@ status: active
 supersedes: []
 superseded-by: null
 partially-supersedes: [ADR-0014, ADR-0222]
+partially-superseded-by: [ADR-0284]
 date: 2026-11-20
 provenance:
   - "discussion: 2026-11-20 independent Parquet reader sizing, complete output prefixes and source custody"

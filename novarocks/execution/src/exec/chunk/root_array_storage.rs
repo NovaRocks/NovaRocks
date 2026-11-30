@@ -20,12 +20,14 @@
 //! proof. Field/DataType/schema metadata and source ownership receipts are
 //! separate prerequisites; this value must never stand in for a Chunk proof.
 
+use std::alloc::Layout;
 use std::mem::{size_of, size_of_val};
 
 use arrow::array::*;
 use arrow::buffer::Buffer;
-use arrow::datatypes::{DataType, TimeUnit};
+use arrow::datatypes::{ByteViewType, DataType, TimeUnit};
 use novarocks_result_contract::RootProfileV1;
+use novarocks_type_contract::owned_resources::layout::arc_layout;
 
 /// No String allocation is needed on the inspection/failure path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -189,6 +191,12 @@ pub(crate) fn borrowed_root_batch_storage_with_types(
     Ok(state.bytes)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum BackingBase {
+    Buffer(usize),
+    ViewBufferTable(usize),
+}
+
 struct Inspection<'a> {
     inspect_type: &'a mut dyn FnMut(&DataType) -> Result<(), RootArrayStorageError>,
     limits: RootArrayStorageLimits,
@@ -198,7 +206,7 @@ struct Inspection<'a> {
     // so a nonempty allocation cannot be freed/reused under this identity.
     // Each entry is one exact base and its largest charged declared prefix,
     // not an allocation-owner identity. Overflow never skips capacity.
-    backing: [Option<(usize, usize)>; 64],
+    backing: [Option<(BackingBase, usize)>; 64],
 }
 
 impl Inspection<'_> {
@@ -216,27 +224,62 @@ impl Inspection<'_> {
         // sliced away by this view. A custom allocation (for example an IPC
         // slice of a received message) reports its declared region; the
         // complete message backing is accounted by the owner that received it.
-        let base = buffer.data_ptr().as_ptr() as usize;
-        let capacity = buffer.capacity();
+        self.retained_prefix(
+            BackingBase::Buffer(buffer.data_ptr().as_ptr() as usize),
+            buffer.capacity(),
+        )?;
+        self.charge(ARROW_BUFFER_OWNER_METADATA_BOUND)
+    }
+
+    /// Return true when this immutable allocation was already fully counted.
+    /// When the fixed cache fills, charge and traverse uncached aliases again.
+    fn retained_prefix(
+        &mut self,
+        base: BackingBase,
+        capacity: usize,
+    ) -> Result<bool, RootArrayStorageError> {
         if let Some(index) = self
             .backing
             .iter()
             .position(|entry| entry.is_some_and(|(known, _)| known == base))
         {
             let (_, charged) = self.backing[index].expect("matched declared prefix");
-            if capacity > charged {
-                // Same-base regions are nested prefixes. A later larger view
-                // extends their union; charge before publishing its new bound.
-                self.charge(capacity - charged)?;
-                self.backing[index] = Some((base, capacity));
+            if capacity <= charged {
+                return Ok(true);
             }
+            // Distinct custom buffers can declare larger same-base prefixes.
+            self.charge(capacity - charged)?;
+            self.backing[index] = Some((base, capacity));
         } else {
             self.charge(capacity)?;
             if let Some(slot) = self.backing.iter_mut().find(|slot| slot.is_none()) {
                 *slot = Some((base, capacity));
             }
         }
-        self.charge(ARROW_BUFFER_OWNER_METADATA_BOUND)
+        Ok(false)
+    }
+
+    fn view<T: ByteViewType + ?Sized>(
+        &mut self,
+        array: &GenericByteViewArray<T>,
+    ) -> Result<(), RootArrayStorageError> {
+        self.object(array)?;
+        self.buffer(array.views().inner())?;
+        self.nulls(array)?;
+        let table = array.data_buffers();
+        let payload = Layout::array::<Buffer>(table.len())
+            .map_err(|_| RootArrayStorageError::CapacityExceeded)?;
+        let bytes = arc_layout(payload)
+            .map_err(|_| RootArrayStorageError::CapacityExceeded)?
+            .size();
+        if !self.retained_prefix(BackingBase::ViewBufferTable(table.as_ptr() as usize), bytes)? {
+            // Pay for the complete table before visiting it. Every entry
+            // remains mounted, even when no visible descriptor references it.
+            for buffer in table.iter() {
+                self.buffer(buffer)?;
+            }
+        }
+        Ok(())
     }
 
     fn array(&mut self, array: &dyn Array, depth: usize) -> Result<(), RootArrayStorageError> {
@@ -304,8 +347,10 @@ impl Inspection<'_> {
             DataType::Timestamp(TimeUnit::Nanosecond, _) => primitive!(TimestampNanosecondArray),
             DataType::Utf8 => bytes!(StringArray),
             DataType::LargeUtf8 => bytes!(LargeStringArray),
+            DataType::Utf8View => self.view(exact::<StringViewArray>(array)?)?,
             DataType::Binary => bytes!(BinaryArray),
             DataType::LargeBinary => bytes!(LargeBinaryArray),
+            DataType::BinaryView => self.view(exact::<BinaryViewArray>(array)?)?,
             DataType::FixedSizeBinary(_) => {
                 let a = exact::<FixedSizeBinaryArray>(array)?;
                 self.object(a)?;

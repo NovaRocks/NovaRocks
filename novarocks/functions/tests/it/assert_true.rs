@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, BooleanArray, StringArray};
+use arrow_array::{ArrayRef, BooleanArray, StringArray, StringViewArray};
 use arrow_schema::DataType;
 use novarocks_functions::{
     EvaluatedArgument, FunctionArgument, FunctionBindingError, FunctionBindingRequest,
@@ -83,4 +83,60 @@ fn failed_assertion_uses_default_or_first_non_null_message_and_tracks_the_failed
             "assert_true failed due to null value"
         );
     }
+}
+
+#[test]
+fn failed_assertion_borrows_the_first_selected_view_message_and_keeps_null_failure() {
+    let condition: ArrayRef = Arc::new(BooleanArray::from(vec![
+        Some(true),
+        Some(true),
+        Some(false),
+        Some(false),
+        None,
+    ]));
+    let message: ArrayRef = Arc::new(StringViewArray::from(vec![
+        None,
+        Some("unselected earlier message"),
+        Some("Selected Brighton Marina failure"),
+        Some("unselected later message"),
+        Some("selected null condition uses its own failure"),
+    ]));
+    let arguments =
+        [DataType::Boolean, DataType::Utf8View].map(|data_type| FunctionArgument::Value {
+            value_type: FunctionValueType::new(data_type, true),
+            constant: None,
+        });
+    let request = FunctionBindingRequest {
+        arguments: &arguments,
+        logical_argument_count: arguments.len(),
+        expected_result_type: None,
+    };
+    let catalog = builtin_engine_function_catalog();
+    let bound = catalog
+        .resolve_bound_trusted("assert_true", FunctionKind::Scalar, request, &Control)
+        .unwrap();
+    let mut instance = prepare_bound(catalog, bound, request);
+    let values = [
+        EvaluatedArgument::Column(&condition),
+        EvaluatedArgument::Column(&message),
+    ];
+    let output = instance
+        .evaluate(
+            Selection::try_sparse(5, &[0, 2, 4]).unwrap(),
+            &values,
+            &Control,
+        )
+        .unwrap();
+    let result = output
+        .values()
+        .as_any()
+        .downcast_ref::<BooleanArray>()
+        .unwrap();
+    assert_eq!(result.iter().collect::<Vec<_>>(), [Some(true), None, None]);
+    let errors = output.errors();
+    assert_eq!(errors.len(), 2);
+    assert_eq!(errors[0].selected_ordinal(), 1);
+    assert_eq!(errors[0].message(), "Selected Brighton Marina failure");
+    assert_eq!(errors[1].selected_ordinal(), 2);
+    assert_eq!(errors[1].message(), "assert_true failed due to null value");
 }

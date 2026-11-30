@@ -202,9 +202,12 @@ enum FlatLeaf {
     IntervalDayTime,
     IntervalMonthDayNano,
     Utf8,
+    Utf8View,
     Char,
+    CharView,
     LargeUtf8,
     Binary,
+    BinaryView,
     LargeBinary,
     FixedSizeBinary,
     LargeInt,
@@ -251,8 +254,10 @@ impl FlatLeaf {
             DataType::Interval(IntervalUnit::DayTime) => Self::IntervalDayTime,
             DataType::Interval(IntervalUnit::MonthDayNano) => Self::IntervalMonthDayNano,
             DataType::Utf8 => Self::Utf8,
+            DataType::Utf8View => Self::Utf8View,
             DataType::LargeUtf8 => Self::LargeUtf8,
             DataType::Binary => Self::Binary,
+            DataType::BinaryView => Self::BinaryView,
             DataType::LargeBinary => Self::LargeBinary,
             DataType::FixedSizeBinary(_) => Self::FixedSizeBinary,
             _ => return None,
@@ -320,10 +325,11 @@ impl PreparedComparisonRecipe {
             let leaf = if let Some(declaration) = temporal {
                 FlatLeaf::Temporal(declaration)
             } else if character.is_some() {
-                if left.data_type() != &DataType::Utf8 {
-                    return Err(ComparisonPrepareError::Unsupported);
+                match left.data_type() {
+                    DataType::Utf8 => FlatLeaf::Char,
+                    DataType::Utf8View => FlatLeaf::CharView,
+                    _ => return Err(ComparisonPrepareError::Unsupported),
                 }
-                FlatLeaf::Char
             } else if left.logical_type() == ValueLogicalType::LargeInt {
                 FlatLeaf::LargeInt
             } else {
@@ -557,7 +563,7 @@ fn compare_flat(
                         work.step()?;
                         left.len().cmp(&right.len())
                     } else {
-                        byte_order(left, right, leaf == FlatLeaf::Char, work)?
+                        byte_order(left, right, matches!(leaf, FlatLeaf::Char | FlatLeaf::CharView), work)?
                     };
                 Ok(Some(order))
             }
@@ -645,8 +651,12 @@ fn compare_flat(
         FlatLeaf::IntervalDayTime => p!(IntervalDayTimeType),
         FlatLeaf::IntervalMonthDayNano => p!(IntervalMonthDayNanoType),
         FlatLeaf::Utf8 | FlatLeaf::Char => b!(StringArray, |a, i| a.value(i).as_bytes()),
+        FlatLeaf::Utf8View | FlatLeaf::CharView => {
+            b!(StringViewArray, |a, i| a.value(i).as_bytes())
+        }
         FlatLeaf::LargeUtf8 => b!(LargeStringArray, |a, i| a.value(i).as_bytes()),
         FlatLeaf::Binary => b!(BinaryArray, |a, i| a.value(i)),
+        FlatLeaf::BinaryView => b!(BinaryViewArray, |a, i| a.value(i)),
         FlatLeaf::LargeBinary => b!(LargeBinaryArray, |a, i| a.value(i)),
         FlatLeaf::FixedSizeBinary => b!(FixedSizeBinaryArray, |a, i| a.value(i)),
         FlatLeaf::LargeInt => {

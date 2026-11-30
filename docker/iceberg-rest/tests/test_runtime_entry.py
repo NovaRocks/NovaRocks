@@ -135,8 +135,11 @@ class RendererTests(RendererCase):
         self.assertNotIn("access-key-id", spark)
 
     def publication_hashes(self, directory):
+        names = list(runtime.ENTRY_FILES)
+        if (directory / publication.LEGACY_CATALOG_SQL).is_file():
+            names.append(publication.LEGACY_CATALOG_SQL)
         return {name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
-                for name in runtime.ENTRY_FILES}
+                for name in names}
 
     def test_full_snapshot_without_owner_facade_and_stable_runtime_data(self):
         first = self.bind()
@@ -173,17 +176,18 @@ class RendererTests(RendererCase):
 
         def render_legacy(staging, *args, **kwargs):
             render_current(staging, *args, **kwargs)
+            (staging / publication.LEGACY_CATALOG_SQL).write_text("-- Original catalog fixture\n")
             for role in ('fe', 'be'):
                 path = staging / f'{role}.toml'
                 text = path.read_text().replace('[runtime]\n',
                     '[runtime]\nexchange_wait_ms = 300000\nexchange_io_threads = 1\n')
                 path.write_text(text)
 
-        with mock.patch.object(publication, 'RENDERER_REVISION', publication.RENDERER_REVISION - 1), \
+        with mock.patch.object(publication, 'RENDERER_REVISION', 7), \
                 mock.patch.object(entry, 'render_role_configs', side_effect=render_legacy):
             first = self.bind()
         original = Path(first['published_dir'])
-        names = (*runtime.ENTRY_FILES, 'entry.json', 'files.json')
+        names = (*runtime.ENTRY_FILES, publication.LEGACY_CATALOG_SQL, 'entry.json', 'files.json')
         original_bytes = {name: (original / name).read_bytes() for name in names}
         second = self.bind()
         current = Path(second['published_dir'])
@@ -198,6 +202,31 @@ class RendererTests(RendererCase):
             self.assertNotIn('exchange_wait_ms', new_runtime)
             self.assertNotIn('exchange_io_threads', new_runtime)
             self.assertEqual(new_runtime, old_runtime)
+
+    def test_retired_mv_scheduler_settings_publish_a_new_revision(self):
+        render_current = entry.render_role_configs
+
+        def render_legacy(staging, *args, **kwargs):
+            render_current(staging, *args, **kwargs)
+            path = staging / 'fe.toml'
+            path.write_text(path.read_text().replace(
+                '[standalone_server]\n',
+                '[standalone_server]\nmv_refresh_scheduler_enabled = true\n',
+                1,
+            ))
+
+        with (mock.patch.object(publication, 'RENDERER_REVISION', 8),
+              mock.patch.object(entry, 'render_role_configs', side_effect=render_legacy)):
+            original = Path(self.bind()['published_dir'])
+        old_hashes = self.publication_hashes(original)
+
+        current = Path(self.bind()['published_dir'])
+        self.assertNotEqual(original, current)
+        self.assertEqual(self.publication_hashes(original), old_hashes)
+        original_fe = tomllib.loads((original / 'fe.toml').read_text())['standalone_server']
+        current_fe = tomllib.loads((current / 'fe.toml').read_text())['standalone_server']
+        self.assertTrue(original_fe['mv_refresh_scheduler_enabled'])
+        self.assertNotIn('mv_refresh_scheduler_enabled', current_fe)
 
     def test_same_configuration_reuses_exact_publication_and_env_bytes(self):
         first = self.bind()
@@ -293,6 +322,7 @@ class RendererTests(RendererCase):
 
         def mysql_renderer(context, output):
             original_renderer(context, output)
+            (output / publication.LEGACY_CATALOG_SQL).write_text("-- Original catalog fixture\n")
             path = output / 'sql-test.toml'
             fe_path = output / 'fe.toml'
             fe_text = fe_path.read_text().replace('[standalone_server]\n', '[standalone_server]\nmysql_port = 9030\n', 1)
@@ -304,7 +334,7 @@ class RendererTests(RendererCase):
             path.write_text(text.replace('\n[env]\n', 'password = ""\n\n[env]\n', 1))
 
         with (
-            mock.patch.object(publication, 'RENDERER_REVISION', publication.RENDERER_REVISION - 1),
+            mock.patch.object(publication, 'RENDERER_REVISION', 7),
             mock.patch.object(entry, 'render_entry', side_effect=mysql_renderer),
         ):
             previous = self.bind()
@@ -340,11 +370,13 @@ class RendererTests(RendererCase):
                    'publication_dir': str(old_directory), 'stable_runtime_dir': str(self.entry)}
         old_directory.mkdir()
         entry.render_entry(context, old_directory)
+        (old_directory / publication.LEGACY_CATALOG_SQL).write_text("-- Original catalog fixture\n")
         runtime.atomic_json(old_directory / 'entry.json', old_metadata)
         old_hashes = self.publication_hashes(old_directory)
         runtime.atomic_json(old_directory / 'files.json', old_hashes)
         (self.entry / 'published').unlink()
         (self.entry / 'published').symlink_to(Path('publications') / old_directory.name)
+        (self.entry / publication.LEGACY_CATALOG_SQL).symlink_to(Path('published') / publication.LEGACY_CATALOG_SQL)
         self.assertNotIn('renderer_revision', publication.read(self.entry))
         def interrupted(point):
             if point == 'publication.before_swap':
@@ -356,6 +388,8 @@ class RendererTests(RendererCase):
         self.assertEqual(final['renderer_revision'], publication.RENDERER_REVISION)
         self.assertNotEqual(final['published_dir'], str(old_directory))
         self.assertEqual(old_hashes, self.publication_hashes(old_directory))
+        self.assertFalse((self.entry / publication.LEGACY_CATALOG_SQL).is_symlink())
+        self.assertFalse((Path(final['published_dir']) / publication.LEGACY_CATALOG_SQL).exists())
 
     def test_new_activation_changes_identity_and_old_snapshot_remains_immutable(self):
         first = self.bind()

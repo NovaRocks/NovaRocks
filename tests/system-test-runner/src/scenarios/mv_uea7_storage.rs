@@ -17,8 +17,9 @@
 
 use super::mv_recovery::control_plan::{self, FeLaunchIntent};
 use super::mv_uea7::{
-    ManagedMvRestFixture, assert_rows, execute, full_refresh_orders, property, require_property,
-    require_three_backends, select_catalog_and_namespace, status, wait_for_status_phase,
+    ManagedMvRestFixture, assert_rows, execute, full_refresh_orders, property,
+    require_preconfigured_catalog, require_property, require_three_backends,
+    select_catalog_and_namespace, status, wait_for_status_phase,
 };
 use super::mv_uea7::{mv_properties, mv_public_error, mv_text_lines};
 use crate::actors::sql::SqlSession;
@@ -105,7 +106,7 @@ impl Scenario for MvStorageContract {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let (create_catalog_sql, rest_uri) = {
+        let rest_uri = {
             let fixture = self
                 .fixture
                 .lock()
@@ -113,19 +114,11 @@ impl Scenario for MvStorageContract {
             let fixture = fixture
                 .as_ref()
                 .context("managed MV fixture is missing after cluster launch")?;
-            (
-                fixture.create_catalog_sql().to_owned(),
-                fixture.rest_uri().to_owned(),
-            )
+            fixture.rest_uri().to_owned()
         };
 
         let mut conn = connect(context)?;
-        execute(
-            context,
-            &mut conn,
-            "create private REST catalog",
-            &create_catalog_sql,
-        )?;
+        require_preconfigured_catalog(&mut conn, CATALOG, context.deadline())?;
         execute(
             context,
             &mut conn,
@@ -157,7 +150,7 @@ impl Scenario for MvStorageContract {
             context,
             &mut conn,
             "create document-managed Iceberg MV without publishing",
-            "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, SUM(v2) AS total FROM orders GROUP BY k1",
+            "CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, SUM(v2) AS total FROM orders GROUP BY k1",
         )?;
         context.action(
             "verify CREATE wrote table-level D/L/M/B and configuration without a snapshot or P",

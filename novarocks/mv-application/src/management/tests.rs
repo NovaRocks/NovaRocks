@@ -228,15 +228,25 @@ fn keyed_management_view(
         instance_id: target.table().instance_id.clone(),
         incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
     };
-    view.slots
-        .get_mut(&crate::persistence::keyed_documents::management_slot_name().unwrap())
-        .unwrap()
-        .value = crate::persistence::keyed_documents::management_slot(
-        &owner(marker_owner),
-        &incarnation(marker_incarnation),
-    )
-    .unwrap();
+    set_legacy_management_slot(&mut view, marker_owner, marker_incarnation);
     view
+}
+
+fn set_legacy_management_slot(
+    view: &mut novarocks_spi::connector::KeyedDocumentView,
+    marker_owner: &str,
+    marker_incarnation: &str,
+) {
+    use crate::persistence::keyed_documents::{management_slot, management_slot_name};
+    use novarocks_spi::connector::ConnectorObservedSlot;
+
+    view.slots.insert(
+        management_slot_name().unwrap(),
+        ConnectorObservedSlot {
+            value: management_slot(&owner(marker_owner), &incarnation(marker_incarnation)).unwrap(),
+            writer: view.current_snapshot,
+        },
+    );
 }
 
 fn keyed_management_lease(
@@ -2198,7 +2208,7 @@ fn committed_create_reserves_the_target_until_observation_converges() {
 }
 
 #[test]
-fn create_known_uncommitted_can_retry_but_create_unknown_cannot() {
+fn create_terminal_outcomes_release_the_name() {
     let exact_target = target("new_mv", b"created-object");
     let entrance = ManagementEntrance::new(owner("deployment-a"), incarnation("inc-a"));
     let create = |identity| {
@@ -2234,12 +2244,10 @@ fn create_known_uncommitted_can_retry_but_create_unknown_cannot() {
     second
         .record_terminal(EffectDisposition::CommitUnknown)
         .unwrap();
-    assert_eq!(
+    assert!(
         entrance
             .acquire(create(EffectIdentity::from_bytes([25; 16])), || false)
-            .err()
-            .unwrap(),
-        ManagementAdmissionError::NameIsolated
+            .is_ok()
     );
     assert!(entrance.unsettled_effects(exact_target.table()).is_empty());
 }
@@ -2249,7 +2257,9 @@ fn create_intent_marks_before_stage_binds_once_and_blocks_a_lost_response() {
     let logical = table("created_mv");
     let exact = target("created_mv", b"created-object");
     let mismatch = target("other_mv", b"created-object");
-    let entrance = ManagementEntrance::new(owner("deployment-a"), incarnation("inc-a"));
+    let clock = VirtualManagementClock::new(ManagementTimestamp::from_unix_millis(1_000));
+    let entrance = starting_entrance(RemoteEffectPolicy::default(), &clock);
+    entrance.finish_startup_discovery(true);
     let lost_intent = CreateIntent::try_new(
         catalog(1),
         logical.clone(),
@@ -2648,7 +2658,7 @@ fn unknown_drop_blocks_same_name_create_and_retains_exact_effect() {
                 || false,
             )
             .err(),
-        Some(ManagementAdmissionError::NameIsolated)
+        Some(ManagementAdmissionError::EffectUnsettled)
     );
 }
 
@@ -3590,20 +3600,25 @@ fn keyed_create_narrowing_rejects_another_logical_target_before_provider_io() {
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
-/// Seed admission through a retained native observation, without constructing
-/// FreshManagementObservation or a full-observation token in the test.
-fn installed_keyed_drop_fixture() -> (
+type InstalledKeyedFixture = (
     ManagementEntrance,
     ManagedMvTarget,
     ManagementDependencySet,
     novarocks_spi::connector::ConnectorDocumentStorage,
     novarocks_spi::connector::KeyedDocumentObservationRequest,
     Arc<KeyedManagementObservationCaps>,
-) {
-    use crate::persistence::{
-        keyed_documents::{decode_current_keyed_documents, management_slot, management_slot_name},
-        test_support::{KeyedProjectionFixture, observed_current_keyed},
-    };
+);
+
+fn installed_legacy_drop_fixture() -> InstalledKeyedFixture {
+    installed_keyed_fixture(true)
+}
+
+fn installed_keyed_current_fixture() -> InstalledKeyedFixture {
+    installed_keyed_fixture(false)
+}
+
+fn installed_keyed_fixture(legacy_drop: bool) -> InstalledKeyedFixture {
+    use crate::persistence::test_support::{KeyedProjectionFixture, observed_current_keyed};
     let target = target("drop-mv", b"drop-object");
     let mut fixture = KeyedProjectionFixture::new(
         crate::product::MvTarget::from_parts(Some("iceberg"), "db", "drop-mv"),
@@ -3613,33 +3628,22 @@ fn installed_keyed_drop_fixture() -> (
     let facts = fixture.build().unwrap();
     let mut view = observed_current_keyed(&facts, target.catalog().clone()).view;
     view.owner.incarnation = ProviderBindingEpoch::from_bytes([7; 16]);
-    view.slots
-        .get_mut(&management_slot_name().unwrap())
-        .unwrap()
-        .value = management_slot(&owner("deployment-a"), &incarnation("inc-a")).unwrap();
+    if legacy_drop {
+        set_legacy_management_slot(&mut view, "deployment-a", "inc-a");
+    }
     let (lease, request, caps) = keyed_management_lease_with_caps(&target, Ok(view));
-    let mut observation = ManagementObservationState::try_new(
-        target.clone(),
-        owner("deployment-a"),
-        incarnation("inc-a"),
-        ManagementContinuation::SameOwner {
-            previous_incarnation: incarnation("inc-a"),
-        },
-        vec![],
-        None,
-        None,
-    )
-    .unwrap();
-    let pending = observation
-        .begin_current_observation(ManagementObservationRequestId::from_bytes([93; 16]))
-        .unwrap();
-    let (phase, view) = observation
-        .complete_keyed_current_observation(pending, &lease, request.clone())
-        .unwrap();
-    assert_eq!(phase, ManagementObservationPhase::Ready);
-    let documents = decode_current_keyed_documents(view, target.catalog().clone()).unwrap();
-    assert!(documents.publication.is_some());
-    let dependencies = documents.management_dependencies(lease.control_runtime_id());
+    let mut observation = ready_observation_state(target.clone(), "deployment-a", "inc-a");
+    if legacy_drop {
+        let pending = observation
+            .begin_current_observation(ManagementObservationRequestId::from_bytes([93; 16]))
+            .unwrap();
+        let (phase, _) = observation
+            .complete_keyed_current_observation(pending, &lease, request.clone())
+            .unwrap();
+        assert_eq!(phase, ManagementObservationPhase::Ready);
+    }
+    assert!(facts.publication().is_some());
+    let dependencies = facts.management_dependencies(lease.control_runtime_id());
     let entrance = ManagementEntrance::new(owner("deployment-a"), incarnation("inc-a"));
     entrance
         .install_observed_target(&observation, dependencies.clone())
@@ -3650,7 +3654,7 @@ fn installed_keyed_drop_fixture() -> (
 #[test]
 fn keyed_drop_of_external_data_snapshot_preserves_unattributed_current() {
     use crate::persistence::resolution::ApplicablePublication;
-    let (entrance, target, _, lease, request, caps) = installed_keyed_drop_fixture();
+    let (entrance, target, _, lease, request, caps) = installed_keyed_current_fixture();
     let original = caps.reply.lock().unwrap().as_ref().unwrap().clone();
     let mut external = original.clone();
     external.current_snapshot = Some(3);
@@ -3668,6 +3672,8 @@ fn keyed_drop_of_external_data_snapshot_preserves_unattributed_current() {
         &ApplicablePublication::Unattributed
     );
     assert!(observed.servable_publication().is_none());
+    set_legacy_management_slot(&mut external, "deployment-a", "inc-a");
+    *caps.reply.lock().unwrap() = Ok(external.clone());
     let (first, _) = entrance
         .observe_keyed_drop(&lease, request.clone())
         .unwrap();
@@ -3709,7 +3715,7 @@ fn keyed_drop_refuses_foreign_owner_and_incarnation_without_renewing_admission()
             MvManagementPhase::IncarnationMismatch,
         ),
     ] {
-        let (entrance, target, _, lease, request, caps) = installed_keyed_drop_fixture();
+        let (entrance, target, _, lease, request, caps) = installed_legacy_drop_fixture();
         caps.reply
             .lock()
             .unwrap()
@@ -3728,7 +3734,7 @@ fn keyed_drop_refuses_foreign_owner_and_incarnation_without_renewing_admission()
 #[test]
 fn keyed_drop_refuses_exact_scope_changes_before_observation() {
     for wrong_catalog in [false, true] {
-        let (entrance, target, _, lease, mut request, caps) = installed_keyed_drop_fixture();
+        let (entrance, target, _, lease, mut request, caps) = installed_legacy_drop_fixture();
         let calls = caps.calls.load(std::sync::atomic::Ordering::SeqCst);
         if wrong_catalog {
             request.catalog_handle = catalog(2);
@@ -3742,7 +3748,7 @@ fn keyed_drop_refuses_exact_scope_changes_before_observation() {
             MvManagementPhase::Manageable
         );
     }
-    let (entrance, target, _, _lease, request, caps) = installed_keyed_drop_fixture();
+    let (entrance, target, _, _lease, request, caps) = installed_legacy_drop_fixture();
     let view = caps.reply.lock().unwrap().clone();
     let (another_runtime, _, _) = keyed_management_lease(&target, view);
     assert!(
@@ -3758,7 +3764,7 @@ fn keyed_drop_does_not_bypass_publication_unknown_or_committed_convergence() {
         EffectDisposition::CommitUnknown,
         EffectDisposition::KnownCommitted,
     ] {
-        let (entrance, target, dependencies, lease, request, _) = installed_keyed_drop_fixture();
+        let (entrance, target, dependencies, lease, request, _) = installed_legacy_drop_fixture();
         let mut publication = entrance
             .acquire(
                 ManagementRequest::try_new(
@@ -3797,7 +3803,7 @@ fn keyed_drop_reconciles_soft_slot_evidence_through_the_retained_lease() {
         CommitConclusion, CommitProof, ConnectorSlotName, UnknownCommitEvidence,
         UnknownCommitIdentity,
     };
-    let (entrance, target, dependencies, lease, request, caps) = installed_keyed_drop_fixture();
+    let (entrance, target, dependencies, lease, request, caps) = installed_legacy_drop_fixture();
     let mut slot = entrance
         .acquire(
             ManagementRequest::try_new(
@@ -3862,7 +3868,7 @@ fn keyed_drop_reconciles_soft_slot_evidence_through_the_retained_lease() {
 
 #[test]
 fn keyed_drop_requires_an_intact_current_root_closure() {
-    let (entrance, target, _, lease, request, caps) = installed_keyed_drop_fixture();
+    let (entrance, target, _, lease, request, caps) = installed_legacy_drop_fixture();
     {
         let mut reply = caps.reply.lock().unwrap();
         let view = reply.as_mut().unwrap();
@@ -3878,9 +3884,9 @@ fn keyed_drop_requires_an_intact_current_root_closure() {
 
 #[test]
 fn fresh_foreign_keyed_admission_closes_old_authority_even_without_current_p() {
-    use crate::persistence::keyed_documents::{management_slot, management_slot_name};
     for publication in ["valid", "missing", "malformed"] {
-        let (entrance, target, dependencies, lease, request, caps) = installed_keyed_drop_fixture();
+        let (entrance, target, dependencies, lease, request, caps) =
+            installed_keyed_current_fixture();
         let (_, prior_admission, _) = entrance
             .observe_keyed_admission(&lease, request.clone())
             .unwrap();
@@ -3888,10 +3894,7 @@ fn fresh_foreign_keyed_admission_closes_old_authority_even_without_current_p() {
         {
             let mut reply = caps.reply.lock().unwrap();
             let view = reply.as_mut().unwrap();
-            view.slots
-                .get_mut(&management_slot_name().unwrap())
-                .unwrap()
-                .value = management_slot(&owner("deployment-b"), &incarnation("inc-b")).unwrap();
+            set_legacy_management_slot(view, "deployment-b", "inc-b");
             match publication {
                 "missing" => view.current_records.clear(),
                 "malformed" => {
@@ -3928,7 +3931,7 @@ fn keyed_drop_freezes_configuration_content_and_rejects_changed_root_semantics()
         },
         test_support::{KeyedProjectionFixture, observed_current_keyed},
     };
-    let (entrance, target, _, lease, request, caps) = installed_keyed_drop_fixture();
+    let (entrance, target, _, lease, request, caps) = installed_legacy_drop_fixture();
     let (first, _) = entrance
         .observe_keyed_drop(&lease, request.clone())
         .unwrap();
@@ -3940,7 +3943,7 @@ fn keyed_drop_freezes_configuration_content_and_rejects_changed_root_semantics()
             .get_mut(&configuration_slot_name().unwrap())
             .unwrap();
         let mut configuration = decode_configuration(&slot.value.content).unwrap();
-        configuration.paused = !configuration.paused;
+        configuration.max_staleness_ms = Some(123_456);
         slot.value = keyed_configuration_slot_change(&configuration)
             .unwrap()
             .slots
@@ -3971,9 +3974,7 @@ fn keyed_drop_freezes_configuration_content_and_rejects_changed_root_semantics()
 
 #[test]
 fn keyed_drop_revokes_foreign_management_before_corrupt_configuration_or_root() {
-    use crate::persistence::keyed_documents::{
-        configuration_slot_name, management_slot, management_slot_name,
-    };
+    use crate::persistence::keyed_documents::configuration_slot_name;
     use novarocks_spi::connector::{
         CommitConclusion, CommitProof, ConnectorSlotName, UnknownCommitEvidence,
         UnknownCommitIdentity,
@@ -3981,7 +3982,7 @@ fn keyed_drop_revokes_foreign_management_before_corrupt_configuration_or_root() 
     for after_resolution in [false, true] {
         for corrupt_configuration in [false, true] {
             let (entrance, target, dependencies, lease, request, caps) =
-                installed_keyed_drop_fixture();
+                installed_keyed_current_fixture();
             let (_, prior, _) = entrance
                 .observe_keyed_admission(&lease, request.clone())
                 .unwrap();
@@ -4025,11 +4026,7 @@ fn keyed_drop_revokes_foreign_management_before_corrupt_configuration_or_root() 
             })
             .unwrap();
             let mut foreign = caps.reply.lock().unwrap().as_ref().unwrap().clone();
-            foreign
-                .slots
-                .get_mut(&management_slot_name().unwrap())
-                .unwrap()
-                .value = management_slot(&owner("deployment-b"), &incarnation("inc-b")).unwrap();
+            set_legacy_management_slot(&mut foreign, "deployment-b", "inc-b");
             if corrupt_configuration {
                 foreign
                     .slots
@@ -4045,6 +4042,9 @@ fn keyed_drop_revokes_foreign_management_before_corrupt_configuration_or_root() 
                 .unwrap()
                 .push_back(CommitConclusion::Committed(CommitProof::SlotWriter));
             if after_resolution {
+                let mut reply = caps.reply.lock().unwrap();
+                let view = reply.as_mut().unwrap();
+                set_legacy_management_slot(view, "deployment-a", "inc-a");
                 *caps.after_resolution.lock().unwrap() = Some(foreign);
             } else {
                 *caps.reply.lock().unwrap() = Ok(foreign);
@@ -4072,13 +4072,14 @@ fn keyed_drop_revokes_foreign_management_before_corrupt_configuration_or_root() 
 fn keyed_drop_corrupt_configuration_or_root_still_refuses_for_the_matching_owner() {
     use crate::persistence::keyed_documents::configuration_slot_name;
     for corrupt_configuration in [false, true] {
-        let (entrance, _, _, lease, request, caps) = installed_keyed_drop_fixture();
+        let (entrance, _, _, lease, request, caps) = installed_keyed_current_fixture();
         let (_, prior, _) = entrance
             .observe_keyed_admission(&lease, request.clone())
             .unwrap();
         {
             let mut reply = caps.reply.lock().unwrap();
             let view = reply.as_mut().unwrap();
+            set_legacy_management_slot(view, "deployment-a", "inc-a");
             if corrupt_configuration {
                 view.slots
                     .get_mut(&configuration_slot_name().unwrap())
@@ -4096,20 +4097,16 @@ fn keyed_drop_corrupt_configuration_or_root_still_refuses_for_the_matching_owner
 
 #[test]
 fn keyed_drop_foreign_scope_does_not_revoke_another_targets_authority() {
-    use crate::persistence::keyed_documents::{management_slot, management_slot_name};
     for foreign_catalog in [false, true] {
         let (entrance, target, dependencies, lease, mut request, caps) =
-            installed_keyed_drop_fixture();
+            installed_keyed_current_fixture();
         let (_, prior, _) = entrance
             .observe_keyed_admission(&lease, request.clone())
             .unwrap();
         {
             let mut reply = caps.reply.lock().unwrap();
             let view = reply.as_mut().unwrap();
-            view.slots
-                .get_mut(&management_slot_name().unwrap())
-                .unwrap()
-                .value = management_slot(&owner("deployment-b"), &incarnation("inc-b")).unwrap();
+            set_legacy_management_slot(view, "deployment-b", "inc-b");
             if foreign_catalog {
                 request.catalog_handle = catalog(2);
             } else {
@@ -4144,25 +4141,21 @@ fn keyed_drop_foreign_scope_does_not_revoke_another_targets_authority() {
 #[test]
 fn shared_current_reader_revokes_foreign_authority_before_publication_decoding() {
     use crate::persistence::{
-        codec::PersistenceCodecError,
         documents::MvDocumentError,
-        keyed_documents::{
-            management_slot, management_slot_name, observe_current_keyed_documents_with_management,
-        },
-        resolution::ApplicablePublication,
+        keyed_documents::observe_current_keyed_documents_with_management,
     };
+    use novarocks_spi::connector::KeyedDocumentReadError;
+
     for publication in ["valid", "missing", "malformed"] {
-        let (entrance, target, dependencies, lease, request, caps) = installed_keyed_drop_fixture();
+        let (entrance, target, dependencies, lease, request, caps) =
+            installed_keyed_current_fixture();
         let (_, prior, _) = entrance
             .observe_keyed_admission(&lease, request.clone())
             .unwrap();
         {
             let mut reply = caps.reply.lock().unwrap();
             let view = reply.as_mut().unwrap();
-            view.slots
-                .get_mut(&management_slot_name().unwrap())
-                .unwrap()
-                .value = management_slot(&owner("deployment-b"), &incarnation("inc-b")).unwrap();
+            set_legacy_management_slot(view, "deployment-b", "inc-b");
             match publication {
                 "missing" => view.current_records.clear(),
                 "malformed" => view.current_records[0].payload = Bytes::from_static(b"invalid P"),
@@ -4175,31 +4168,12 @@ fn shared_current_reader_revokes_foreign_authority_before_publication_decoding()
             caps.calls.load(std::sync::atomic::Ordering::SeqCst),
             before + 1
         );
-        if publication == "malformed" {
-            assert!(matches!(
-                result,
-                Err(MvDocumentError::Codec(
-                    PersistenceCodecError::MalformedWire(_)
-                ))
-            ));
-        } else {
-            let (foreign, _) = result.unwrap();
-            assert_eq!(foreign.deployment_owner, owner("deployment-b"));
-            assert_eq!(foreign.process_incarnation, incarnation("inc-b"));
-            if publication == "valid" {
-                assert!(matches!(
-                    foreign.applicable_publication(),
-                    ApplicablePublication::Bound(_)
-                ));
-                assert!(foreign.servable_publication().is_some());
-            } else {
-                assert_eq!(
-                    foreign.applicable_publication(),
-                    &ApplicablePublication::Unattributed
-                );
-                assert!(foreign.servable_publication().is_none());
-            }
-        }
+        assert!(matches!(
+            result,
+            Err(MvDocumentError::KeyedStorage(
+                KeyedDocumentReadError::LegacyFormat { .. }
+            ))
+        ));
         assert!(!prior.is_open());
         assert_eq!(
             entrance.management_phase(target.table()),
@@ -4226,14 +4200,12 @@ fn shared_current_reader_revokes_foreign_authority_before_publication_decoding()
 
 #[test]
 fn shared_current_reader_revokes_from_the_actual_post_resolution_reload() {
-    use crate::persistence::keyed_documents::{
-        management_slot, management_slot_name, observe_current_keyed_documents_with_management,
-    };
+    use crate::persistence::keyed_documents::observe_current_keyed_documents_with_management;
     use novarocks_spi::connector::{
         CommitConclusion, CommitProof, ConnectorSlotName, UnknownCommitEvidence,
         UnknownCommitIdentity,
     };
-    let (entrance, target, dependencies, lease, request, caps) = installed_keyed_drop_fixture();
+    let (entrance, target, dependencies, lease, request, caps) = installed_keyed_current_fixture();
     let (_, prior, _) = entrance
         .observe_keyed_admission(&lease, request.clone())
         .unwrap();
@@ -4277,11 +4249,7 @@ fn shared_current_reader_revokes_from_the_actual_post_resolution_reload() {
     })
     .unwrap();
     let mut foreign = caps.reply.lock().unwrap().as_ref().unwrap().clone();
-    foreign
-        .slots
-        .get_mut(&management_slot_name().unwrap())
-        .unwrap()
-        .value = management_slot(&owner("deployment-b"), &incarnation("inc-b")).unwrap();
+    set_legacy_management_slot(&mut foreign, "deployment-b", "inc-b");
     foreign.current_records[0].payload = Bytes::from_static(b"invalid P after resolver");
     *caps.after_resolution.lock().unwrap() = Some(foreign);
     caps.conclusions
@@ -4305,10 +4273,8 @@ fn shared_current_reader_revokes_from_the_actual_post_resolution_reload() {
 
 #[test]
 fn shared_current_reader_foreign_scope_does_not_revoke_another_target() {
-    use crate::persistence::keyed_documents::{
-        management_slot, management_slot_name, observe_current_keyed_documents_with_management,
-    };
-    let (entrance, target, dependencies, lease, request, caps) = installed_keyed_drop_fixture();
+    use crate::persistence::keyed_documents::observe_current_keyed_documents_with_management;
+    let (entrance, target, dependencies, lease, request, caps) = installed_keyed_current_fixture();
     let (_, prior, _) = entrance
         .observe_keyed_admission(&lease, request.clone())
         .unwrap();
@@ -4316,10 +4282,7 @@ fn shared_current_reader_foreign_scope_does_not_revoke_another_target() {
         let mut reply = caps.reply.lock().unwrap();
         let view = reply.as_mut().unwrap();
         view.object_id = object(b"unrelated-object");
-        view.slots
-            .get_mut(&management_slot_name().unwrap())
-            .unwrap()
-            .value = management_slot(&owner("deployment-b"), &incarnation("inc-b")).unwrap();
+        set_legacy_management_slot(view, "deployment-b", "inc-b");
     }
     assert!(observe_current_keyed_documents_with_management(&lease, request, &entrance).is_err());
     assert!(prior.is_open());
@@ -4389,19 +4352,16 @@ fn borrowed_terminal_releases_real_activity_before_the_stable_lease_is_destroyed
 
 #[test]
 fn actual_provider_view_revokes_foreign_management_without_projection_or_another_observation() {
-    use crate::persistence::keyed_documents::{management_slot, management_slot_name};
     for publication in ["valid", "missing", "malformed"] {
-        let (entrance, target, dependencies, lease, request, caps) = installed_keyed_drop_fixture();
+        let (entrance, target, dependencies, lease, request, caps) =
+            installed_keyed_current_fixture();
         let (_, prior, _) = entrance
             .observe_keyed_admission(&lease, request.clone())
             .unwrap();
         {
             let mut reply = caps.reply.lock().unwrap();
             let view = reply.as_mut().unwrap();
-            view.slots
-                .get_mut(&management_slot_name().unwrap())
-                .unwrap()
-                .value = management_slot(&owner("deployment-b"), &incarnation("inc-b")).unwrap();
+            set_legacy_management_slot(view, "deployment-b", "inc-b");
             match publication {
                 "missing" => view.current_records.clear(),
                 "malformed" => view.current_records[0].payload = Bytes::from_static(b"invalid P"),
@@ -4447,21 +4407,14 @@ fn actual_provider_view_revokes_foreign_management_without_projection_or_another
 
 #[test]
 fn actual_foreign_provider_scope_cannot_revoke_another_management_target() {
-    let (entrance, target, _, lease, request, caps) = installed_keyed_drop_fixture();
+    let (entrance, target, _, lease, request, caps) = installed_keyed_current_fixture();
     let (_, prior, _) = entrance
         .observe_keyed_admission(&lease, request.clone())
         .unwrap();
     {
-        use crate::persistence::keyed_documents::{management_slot, management_slot_name};
-        caps.reply
-            .lock()
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .slots
-            .get_mut(&management_slot_name().unwrap())
-            .unwrap()
-            .value = management_slot(&owner("deployment-b"), &incarnation("inc-b")).unwrap();
+        let mut reply = caps.reply.lock().unwrap();
+        let view = reply.as_mut().unwrap();
+        set_legacy_management_slot(view, "deployment-b", "inc-b");
     }
     let view = lease.observe_keyed_documents(request.clone()).unwrap();
     let before = caps.calls.load(std::sync::atomic::Ordering::SeqCst);
@@ -4823,7 +4776,7 @@ async fn async_keyed_legacy_refusal_retains_the_actual_codec_source_and_fact() {
 async fn async_keyed_drop_preserves_the_original_pending_observation_and_exact_guard() {
     use std::future::Future;
     use std::sync::atomic::Ordering::SeqCst;
-    let (entrance, target, _, lease, request, caps) = installed_keyed_drop_fixture();
+    let (entrance, target, _, lease, request, caps) = installed_legacy_drop_fixture();
     let (release, gate) = tokio::sync::oneshot::channel();
     *caps.async_gate.lock().unwrap() = Some(gate);
     let mut original = Box::pin(entrance.observe_keyed_drop_async(&lease, request.clone()));
@@ -5082,11 +5035,13 @@ fn a_create_publication_receipt_releases_only_its_original_name() {
 }
 
 #[test]
-fn lost_non_aggregate_drop_isolates_the_name_until_exact_absence() {
+fn legacy_lost_non_aggregate_drop_isolates_the_name_until_exact_absence() {
     let mv = target("mv", b"object-a");
     let dependencies = ManagementDependencySet::new([1; 32], [2; 32], None, runtime_id(4));
     let observation = ready_observation_state(mv.clone(), "deployment-a", "inc-a");
-    let entrance = ManagementEntrance::new(owner("deployment-a"), incarnation("inc-a"));
+    let clock = VirtualManagementClock::new(ManagementTimestamp::from_unix_millis(1_000));
+    let entrance = starting_entrance(RemoteEffectPolicy::default(), &clock);
+    entrance.finish_startup_discovery(true);
     entrance
         .install_observed_target_with_kind(&observation, dependencies.clone(), false)
         .unwrap();

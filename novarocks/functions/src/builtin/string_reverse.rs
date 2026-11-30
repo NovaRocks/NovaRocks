@@ -19,7 +19,9 @@
 //! Checks cover requested-layout representability. Arrow construction and
 //! allocator internals remain opaque; this is not a formal host memory grant.
 
-use super::string_measure::{fixed_char_padding, fixed_char_width};
+use super::string_case::{observe_view_work, view_write_failure};
+use super::string_measure::{SelectedStrings, fixed_char_padding, fixed_char_width};
+use crate::selected_copy::ByteViewOutputCharge;
 use crate::{
     FunctionArgumentType, KernelEvaluationControl, KernelFailure, ScalarCallInput, SelectedValues,
     kernel_control::{internal, invalid},
@@ -29,6 +31,7 @@ use arrow_array::{Array, ArrayRef, BinaryArray, StringArray};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
 use novarocks_type_contract::ValueLogicalType;
+use novarocks_value_arrays::{ByteLayout, access::ByteSource, build::ValueBuilder};
 use std::{alloc::Layout, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -111,6 +114,7 @@ pub(super) fn evaluate_string_reverse<'a>(
     _op: StringReverseOp,
     input: ScalarCallInput<'_, 'a>,
     control: &dyn KernelEvaluationControl,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     control.checkpoint(0)?;
     let mut work = EvaluationCheckpoints::new(control);
@@ -125,7 +129,10 @@ pub(super) fn evaluate_string_reverse<'a>(
         };
         let target = input.contract().result_type();
         if source.logical_type() != ValueLogicalType::Physical
-            || !matches!(source.data_type(), DataType::Utf8 | DataType::Binary)
+            || !matches!(
+                source.data_type(),
+                DataType::Utf8 | DataType::Utf8View | DataType::Binary | DataType::BinaryView
+            )
             || target.logical_type() != ValueLogicalType::Physical
             || target.data_type() != source.data_type()
             || fixed_char_width(source) != fixed_char_width(target)
@@ -135,14 +142,21 @@ pub(super) fn evaluate_string_reverse<'a>(
             ));
         }
         let values = argument.array();
-        let strings = values.as_any().downcast_ref::<StringArray>();
-        let binaries = values.as_any().downcast_ref::<BinaryArray>();
-        let binary = source.data_type() == &DataType::Binary;
-        if (binary && binaries.is_none()) || (!binary && strings.is_none()) {
+        if values.data_type() != source.data_type() {
             return Err(internal(
                 "reversal selected carrier differs from its checked type",
             ));
         }
+        let layout = ByteLayout::from_data_type(source.data_type())
+            .ok_or_else(|| internal("reversal selected carrier is not a checked byte layout"))?;
+        let binary = !layout.is_utf8();
+        let strings = (!binary)
+            .then(|| SelectedStrings::bind(values))
+            .transpose()?;
+        let binaries = binary
+            .then(|| ByteSource::parse(values, layout, None))
+            .transpose()
+            .map_err(KernelFailure::from_domain)?;
         let width = fixed_char_width(source);
         let reverse_row = |row, work: &mut EvaluationCheckpoints<'_>| {
             if let Some(strings) = strings {
@@ -156,12 +170,89 @@ pub(super) fn evaluate_string_reverse<'a>(
                     })
                 }
             } else if let Some(binaries) = binaries {
-                Ok(ReverseRow::Binary(binaries.value(row)))
+                Ok(ReverseRow::Binary(
+                    binaries
+                        .value(row)
+                        .map_err(KernelFailure::from_domain)?
+                        .ok_or_else(|| internal("reversal lost its selected non-null value"))?,
+                ))
             } else {
                 Err(internal("reversal has no selected carrier"))
             }
         };
         let selection = input.selection();
+        if layout.is_view() {
+            let mut output = ValueBuilder::new(layout);
+            let charge = ByteViewOutputCharge::new(host)?;
+            let mut grow = |layout| charge.grow(layout);
+            for (ordinal, batch_row) in selection.iter().enumerate() {
+                let row = argument.value_row(ordinal, batch_row);
+                work.step()?;
+                if row >= values.len() {
+                    return Err(internal(
+                        "string reversal selected row is outside its carrier",
+                    ));
+                }
+                if values.is_null(row) {
+                    if !source.nullable() {
+                        return Err(internal(
+                            "string reversal non-null source contains selected SQL NULL",
+                        ));
+                    }
+                    output
+                        .append_null(&mut grow, &mut |units| observe_view_work(&mut work, units))
+                        .map_err(view_write_failure)?;
+                    continue;
+                }
+                let selected = reverse_row(row, &mut work)?;
+                let mut value = output.begin_row();
+                let mut observed = |units| observe_view_work(&mut work, units);
+                match selected {
+                    ReverseRow::Text {
+                        text,
+                        leading_spaces,
+                    } => {
+                        for _ in 0..leading_spaces {
+                            value
+                                .write_str(" ", &mut grow, &mut observed)
+                                .map_err(view_write_failure)?;
+                        }
+                        for character in text.chars().rev() {
+                            let mut encoded = [0; 4];
+                            value
+                                .write_str(
+                                    character.encode_utf8(&mut encoded),
+                                    &mut grow,
+                                    &mut observed,
+                                )
+                                .map_err(view_write_failure)?;
+                        }
+                    }
+                    ReverseRow::Binary(bytes) => {
+                        for chunk in bytes.rchunks(1024) {
+                            let mut reversed = [0; 1024];
+                            for (out, byte) in reversed.iter_mut().zip(chunk.iter().rev()) {
+                                *out = *byte;
+                            }
+                            value
+                                .write_bytes(&reversed[..chunk.len()], &mut grow, &mut observed)
+                                .map_err(view_write_failure)?;
+                        }
+                    }
+                }
+                value
+                    .commit(&mut grow, &mut observed)
+                    .map_err(view_write_failure)?;
+            }
+            let array = charge.finish(output, &mut work)?;
+            return SelectedValues::try_new_observed(
+                selection,
+                target.data_type(),
+                array,
+                Box::default(),
+                || work.step(),
+            );
+        }
         output_capacity(selection.len(), 0)?;
         let mut output_bytes = 0usize;
         for (ordinal, batch_row) in selection.iter().enumerate() {

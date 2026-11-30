@@ -88,7 +88,6 @@ async fn explain_original_inner(
     use crate::mv::domain::refresh::rewrite_context::RefreshRewriteInputs;
     use novarocks_mv_application::persistence::{
         codec::{Marker, PublicationEvidence},
-        keyed_documents::{MvKeyedDocumentProjection, StoredKeyedMvProjection},
         rebuild_classification::{
             RebuildEvidence, RefreshBindingClassification, classify_refresh_observation,
         },
@@ -100,7 +99,6 @@ async fn explain_original_inner(
         &input.current_database,
         &input.statement.name_parts,
     )?;
-    let projection = io.definition(ports, &target).await?;
     let binding = io.target_binding(ports, &target, context).await?;
     let schema = crate::mv::domain::storage_observation::observe_schema_validation(
         ports.storage_observation(),
@@ -117,9 +115,7 @@ async fn explain_original_inner(
     );
     let current = io.observe_current(ports, &documents, request).await?;
     if current.view.metadata_version != schema.exact_schema().metadata_version
-        || current.view.object_id != projection.facts.source_revision().target_object_id
         || current.view.current_snapshot != binding.current_snapshot_id()
-        || &current.versions != projection.facts.versions()
     {
         return Err("EXPLAIN REFRESH observed a different MV generation".into());
     }
@@ -167,20 +163,11 @@ async fn explain_original_inner(
         };
         return Ok(lines);
     }
-    // Strict replay owns its historical P check. An unattributed full refresh
-    // uses the exact observed target with no previous publication. EXPLAIN
-    // keeps this projection local to the statement.
-    let projection = if unattributed_full {
-        StoredKeyedMvProjection {
-            mv_id: projection.mv_id,
-            facts: MvKeyedDocumentProjection::try_from_current(current.clone())?,
-        }
-    } else {
-        if current.publication_revision != projection.facts.source_revision().publication_revision {
-            return Err("EXPLAIN REFRESH observed a different MV generation".into());
-        }
-        projection
-    };
+    // The local index may be empty or stale after a restart. Rebuild the
+    // Accelerator from the exact Current without opening a mutation.
+    let projection = io
+        .install_named_current(ports, current.clone(), None, context.clone())
+        .await?;
     let can_incrementally_refresh =
         eligibility.automatic_refresh && !eligibility.automatic_reuse_blocked;
     let analyzed =
@@ -274,7 +261,9 @@ async fn explain_original_inner(
             ExecutableRefreshDecision::MetadataOnly => {
                 return Ok(vec!["MV refresh: MetadataOnly".into()]);
             }
-            ExecutableRefreshDecision::SkipEmpty | ExecutableRefreshDecision::Incremental => {}
+            ExecutableRefreshDecision::SkipEmpty
+            | ExecutableRefreshDecision::NoChange
+            | ExecutableRefreshDecision::Incremental => {}
         }
     }
     let pin = io.capture_pin(ports, &projection, context).await?;

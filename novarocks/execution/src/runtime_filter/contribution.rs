@@ -1122,6 +1122,7 @@ fn ordered_key_type_supported(data_type: &DataType) -> bool {
             | DataType::Int32
             | DataType::Int64
             | DataType::Utf8
+            | DataType::Utf8View
             | DataType::Date32
             | DataType::Timestamp(_, _)
             | DataType::Decimal128(_, _)
@@ -1741,13 +1742,19 @@ pub fn derive_value_domain_from_array(
     array: &ArrayRef,
     max_canonical_bytes: usize,
 ) -> Result<ValueDomainArrayEncodingOutcome, MembershipContributionEncodingError> {
-    if array.data_type() != data_type {
+    if !super::evaluator::row_carrier_matches(data_type, array.data_type()) {
         return Err(MembershipContributionEncodingError::TypeMismatch {
             expected: type_description(data_type),
             actual: type_description(array.data_type()),
         });
     }
-    let domain = value_domain_from_array(array.as_ref(), data_type)?;
+    let domain = if data_type == &DataType::Utf8View
+        || matches!(array.data_type(), DataType::Dictionary(..))
+    {
+        text_domain_from_array(array, data_type)?
+    } else {
+        value_domain_from_array(array.as_ref(), data_type)?
+    };
     match encode_value_domain(&domain, max_canonical_bytes) {
         Ok(_) => Ok(ValueDomainArrayEncodingOutcome::ValueDomain(domain)),
         Err(
@@ -1817,14 +1824,19 @@ pub fn encode_membership_contributions(
             "membership producer does not carry a membership execution contract",
         ));
     };
-    let expected = schema.data_type().clone();
-    if array.data_type() != &expected {
+    let key_type = schema.key_data_type();
+    if !super::evaluator::row_carrier_matches(key_type, array.data_type()) {
         return Err(MembershipContributionEncodingError::TypeMismatch {
-            expected: type_description(&expected),
+            expected: type_description(key_type),
             actual: type_description(array.data_type()),
         });
     }
-    let domain = if let DataType::FixedSizeBinary(width @ (10 | 12 | 14)) = expected {
+    let expected = schema.data_type().clone();
+    let domain = if matches!(key_type, DataType::Utf8View)
+        || matches!(array.data_type(), DataType::Dictionary(..))
+    {
+        text_domain_from_array(array, key_type)?
+    } else if let DataType::FixedSizeBinary(width @ (10 | 12 | 14)) = expected {
         let ty = schema
             .value_type()
             .filter(|value_type| value_type.data_type() == &expected)
@@ -1899,6 +1911,34 @@ pub fn encode_membership_contributions(
             canonical_bytes,
         ),
     ]))
+}
+
+fn text_domain_from_array(
+    array: &ArrayRef,
+    key_type: &DataType,
+) -> Result<ValueDomainDelta, MembershipContributionEncodingError> {
+    use novarocks_value_arrays::{ByteLayout, access::ByteSource};
+    let layout = ByteLayout::from_data_type(key_type)
+        .ok_or_else(|| invalid_array(key_type, "invalid UTF-8 membership layout"))?;
+    let source = ByteSource::parse(array, layout, None)
+        .map_err(|_| invalid_array(key_type, "invalid UTF-8 membership carrier"))?;
+    let mut values = BTreeSet::new();
+    let mut contains_null = false;
+    for row in 0..array.len() {
+        match super::evaluator::borrowed_utf8_value(&source, row)
+            .map_err(|_| invalid_array(key_type, "invalid UTF-8 membership cell"))?
+        {
+            Some(value) if !values.contains(value) => {
+                values.insert(value.to_owned());
+            }
+            Some(_) => {}
+            None => contains_null = true,
+        }
+    }
+    Ok(ValueDomainDelta::new(
+        MembershipValues::Utf8(values),
+        contains_null,
+    ))
 }
 
 fn contract_error(
@@ -2133,7 +2173,7 @@ fn decode_scalar(
         DataType::FixedSizeBinary(width) if *width == LARGEINT_BYTE_WIDTH => {
             OrderedScalar::LargeInt(r.i128()?)
         }
-        DataType::Utf8 => {
+        DataType::Utf8 | DataType::Utf8View => {
             let len =
                 usize::try_from(r.u64()?).map_err(|_| ContributionCodecError::LengthOverflow)?;
             OrderedScalar::Utf8(
@@ -2159,7 +2199,7 @@ fn scalar_ref_matches(value: OrderedScalarRef<'_>, key: &RuntimeOrderKey) -> boo
         | (OrderedScalarRef::Int16(_), DataType::Int16)
         | (OrderedScalarRef::Int32(_), DataType::Int32)
         | (OrderedScalarRef::Int64(_), DataType::Int64)
-        | (OrderedScalarRef::Utf8(_), DataType::Utf8)
+        | (OrderedScalarRef::Utf8(_), DataType::Utf8 | DataType::Utf8View)
         | (OrderedScalarRef::Date32(_), DataType::Date32)
         | (OrderedScalarRef::Timestamp(_), DataType::Timestamp(_, _)) => true,
         (OrderedScalarRef::Decimal128(value), DataType::Decimal128(precision, _)) => 10_i128

@@ -14,7 +14,9 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-use arrow_array::{Array, ArrayRef, ListArray, StringArray, StructArray, UInt32Array};
+use arrow_array::{
+    Array, ArrayRef, ListArray, StringArray, StringViewArray, StructArray, UInt32Array,
+};
 use arrow_select::take::take;
 use std::sync::Arc;
 
@@ -287,29 +289,33 @@ fn parse_constant_field_name<P: ProjectionPort>(
     field_name_arr: &dyn Array,
     port: &mut P,
 ) -> Result<String, P::Failure> {
-    let arr = field_name_arr
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .ok_or_else(|| {
-            P::Failure::from(collection_arrow::contract(format_args!(
-                "__array_struct_subfield field-name argument must be VARCHAR"
-            )))
-        })?;
-    if arr.is_empty() {
+    let offsets = field_name_arr.as_any().downcast_ref::<StringArray>();
+    let view = field_name_arr.as_any().downcast_ref::<StringViewArray>();
+    if offsets.is_none() && view.is_none() {
+        return Err(P::Failure::from(collection_arrow::contract(format_args!(
+            "__array_struct_subfield field-name argument must be VARCHAR"
+        ))));
+    }
+    let name = |row| match (offsets, view) {
+        (Some(array), _) => array.value(row),
+        (_, Some(array)) => array.value(row),
+        _ => unreachable!("checked field-name carrier"),
+    };
+    if field_name_arr.is_empty() {
         return Err(port.value_error(format_args!(
             "__array_struct_subfield field-name argument is empty"
         )));
     }
-    let first = if arr.is_null(0) {
+    let first = if field_name_arr.is_null(0) {
         return Err(port.value_error(format_args!(
             "__array_struct_subfield field-name argument must be non-null"
         )));
     } else {
-        arr.value(0)
+        name(0)
     };
-    for i in 1..arr.len() {
+    for i in 1..field_name_arr.len() {
         port.step()?;
-        if arr.is_null(i) || arr.value(i) != first {
+        if field_name_arr.is_null(i) || name(i) != first {
             return Err(port.value_error(format_args!(
                 "__array_struct_subfield field-name argument must be constant"
             )));

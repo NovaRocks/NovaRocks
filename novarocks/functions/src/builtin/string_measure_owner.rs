@@ -319,13 +319,22 @@ impl PreparedScalarKernel for PreparedStringMeasure {
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        self.create_instance_with_allocator(None)
+    }
+
+    fn create_instance_with_allocator(
+        &self,
+        host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
         Ok(Box::new(StringMeasureInstance {
+            host,
             operation: self.operation,
         }))
     }
 }
 
 struct StringMeasureInstance {
+    host: Option<Arc<dyn crate::AggregateStateAllocator>>,
     operation: StringMeasureOp,
 }
 impl ScalarKernelInstance for StringMeasureInstance {
@@ -334,7 +343,12 @@ impl ScalarKernelInstance for StringMeasureInstance {
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        super::string_measure::evaluate_string_measure(self.operation, input, control)
+        super::string_measure::evaluate_string_measure(
+            self.operation,
+            input,
+            self.host.as_ref(),
+            control,
+        )
     }
 
     fn retained_bytes(&self) -> usize {

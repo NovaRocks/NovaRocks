@@ -461,12 +461,9 @@ fn evaluate_not<'a>(
 
 fn evaluated_utf8<'a>(
     argument: crate::EvaluatedArgument<'a>,
-) -> Result<&'a arrow_array::StringArray, KernelFailure> {
-    argument
-        .array()
-        .as_any()
-        .downcast_ref::<arrow_array::StringArray>()
-        .ok_or_else(|| invalid("LIKE requires exact UTF-8 inputs"))
+) -> Result<super::string_measure::SelectedStrings<'a>, KernelFailure> {
+    super::string_measure::SelectedStrings::bind(argument.array())
+        .map_err(|_| invalid("LIKE requires exact UTF-8 inputs"))
 }
 
 fn evaluate_like<'a>(
@@ -476,7 +473,7 @@ fn evaluate_like<'a>(
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     use crate::kernel_input::EvaluationCheckpoints;
     use crate::native_like::{LikeError, LikeObservation, like_in_observed};
-    use arrow_array::{Array, builder::BooleanBuilder};
+    use arrow_array::builder::BooleanBuilder;
     use arrow_schema::DataType;
 
     let mut work = EvaluationCheckpoints::new(control);

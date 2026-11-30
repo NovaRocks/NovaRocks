@@ -53,7 +53,7 @@ pub(crate) fn plain_fixed_width(
     }
 }
 
-pub(crate) fn contains_plain_fixed(
+pub(crate) fn contains_sql_read_projection(
     fields: &[Arc<crate::iceberg::spec::NestedField>],
     nominals: &super::nominal_declaration::NominalSourceDeclarations,
     creation: &mut ConnectorReadSchemaCreation<'_>,
@@ -62,21 +62,29 @@ pub(crate) fn contains_plain_fixed(
         creation.work(1)?;
         let contains = match field.field_type.as_ref() {
             Type::Primitive(primitive) => {
-                matches!(primitive, PrimitiveType::Fixed(_)) && !nominals.contains_key(&field.id)
+                matches!(
+                    primitive,
+                    PrimitiveType::String | PrimitiveType::Binary | PrimitiveType::Fixed(_)
+                ) && !nominals.contains_key(&field.id)
             }
-            Type::Struct(fields) => contains_plain_fixed(fields.fields(), nominals, creation)?,
-            Type::List(list) => contains_plain_fixed(
+            Type::Struct(fields) => {
+                contains_sql_read_projection(fields.fields(), nominals, creation)?
+            }
+            Type::List(list) => contains_sql_read_projection(
                 std::slice::from_ref(&list.element_field),
                 nominals,
                 creation,
             )?,
             Type::Map(map) => {
-                contains_plain_fixed(std::slice::from_ref(&map.key_field), nominals, creation)?
-                    || contains_plain_fixed(
-                        std::slice::from_ref(&map.value_field),
-                        nominals,
-                        creation,
-                    )?
+                contains_sql_read_projection(
+                    std::slice::from_ref(&map.key_field),
+                    nominals,
+                    creation,
+                )? || contains_sql_read_projection(
+                    std::slice::from_ref(&map.value_field),
+                    nominals,
+                    creation,
+                )?
             }
             Type::Variant(_) => false,
         };
@@ -115,6 +123,22 @@ pub(crate) fn from_declaration(
         integer,
         &Default::default(),
         DeclarationPurpose::Storage,
+        creation,
+    )
+}
+
+pub(crate) fn from_system_read_declaration(
+    declaration: &Type,
+    nullable: bool,
+    creation: &mut ConnectorReadSchemaCreation<'_>,
+) -> Result<DeclaredValue, Failure> {
+    from_declaration_with_nominals(
+        declaration,
+        nullable,
+        None,
+        None,
+        &Default::default(),
+        DeclarationPurpose::Read(IcebergReadProjection::Sql),
         creation,
     )
 }
@@ -294,9 +318,10 @@ fn author(
                 domain => ValueKind::Nominal(domain),
             };
             let layout = match purpose {
-                DeclarationPurpose::Read(projection) if !raw_fixed => {
-                    projection.byte_carrier(&data_type, domain)
-                }
+                DeclarationPurpose::Read(projection) => projection.byte_carrier(&data_type, domain),
+                DeclarationPurpose::CanonicalWriteInput if !raw_fixed => kind
+                    .ordinary_byte_execution_layout()
+                    .unwrap_or_else(|| data_type.clone()),
                 _ => data_type.clone(),
             };
             (source, layout, kind)

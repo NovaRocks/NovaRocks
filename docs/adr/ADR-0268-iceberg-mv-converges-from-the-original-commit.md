@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0282
+    scope: "Current named observations and exact lake conditions replace old writer registration and startup grace."
+    link: "ADR-0282-materialized-view-mutations-use-lake-evidence.md"
   - id: ADR-0278
     scope: "The non-aggregate cross-process takeover compromise is replaced by strict replay from Pending and conditional main publication."
     link: "ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md"

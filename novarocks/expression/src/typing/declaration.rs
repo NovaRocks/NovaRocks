@@ -211,6 +211,7 @@ fn resolve_parts(
             ));
         }
     };
+    let carrier = kind.ordinary_byte_execution_layout().unwrap_or(carrier);
     let value = ValueTypeRef::try_new_observed(kind, nullable, storage, |units| {
         for _ in 0..units {
             work.step()

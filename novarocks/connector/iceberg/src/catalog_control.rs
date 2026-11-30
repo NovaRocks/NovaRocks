@@ -227,6 +227,7 @@ mod tests {
             read: Default::default(),
             add_files_enabled: false,
             maintenance: Default::default(),
+            deployment_sensitivity: Default::default(),
         });
 
         assert!(!state.is_s3());
@@ -254,6 +255,7 @@ mod tests {
                 read: Default::default(),
                 add_files_enabled: false,
                 maintenance: Default::default(),
+                deployment_sensitivity: Default::default(),
             })
         };
         registry

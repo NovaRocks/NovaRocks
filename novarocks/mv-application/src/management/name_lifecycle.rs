@@ -59,6 +59,7 @@ pub(super) struct NameLifecycle {
     policy: RemoteEffectPolicy,
     prior_incarnations: BTreeSet<ProcessIncarnation>,
     discovery_complete: bool,
+    keep_startup_name_barrier: bool,
     effects: HashMap<ConnectorTableIdentity, NameEffect>,
 }
 
@@ -92,6 +93,7 @@ impl NameLifecycle {
             policy,
             prior_incarnations: BTreeSet::new(),
             discovery_complete: true,
+            keep_startup_name_barrier: started_at.is_some(),
             effects: HashMap::new(),
         }
     }
@@ -229,7 +231,7 @@ impl NameLifecycle {
         else {
             return;
         };
-        if disposition == EffectDisposition::CommitUnknown {
+        if disposition == EffectDisposition::CommitUnknown && self.keep_startup_name_barrier {
             // The original holder can still dispatch later stages until it reports
             // the terminal outcome or drops. Measure from that boundary.
             effect.unknown = true;
@@ -268,6 +270,20 @@ impl NameLifecycle {
             .get(table)
             .is_some_and(|effect| effect.operation == ConnectorDocumentManagementOperation::Create)
             && !self.isolated(table)
+        {
+            self.effects.remove(table);
+        }
+    }
+
+    pub(super) fn release_displaced_drop_name(
+        &mut self,
+        catalog: &CatalogHandle,
+        table: &ConnectorTableIdentity,
+        observed_object: &ConnectorTableObjectId,
+    ) {
+        if self
+            .unresolved_drop(catalog, table)
+            .is_some_and(|(_, original)| original != observed_object)
         {
             self.effects.remove(table);
         }

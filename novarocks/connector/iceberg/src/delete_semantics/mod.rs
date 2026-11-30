@@ -32,7 +32,9 @@ mod partition_codec;
 mod set_view;
 
 pub use candidate_index::*;
-pub(crate) use canonical_json::{canonical_metadata_json, canonical_schema_json};
+pub(crate) use canonical_json::{
+    canonical_metadata_json, canonical_metadata_value, canonical_schema_json,
+};
 pub use facts::*;
 pub use metrics::*;
 pub use partition_codec::*;

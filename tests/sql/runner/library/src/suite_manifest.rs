@@ -28,6 +28,14 @@ use std::path::Path;
 #[serde(default, deny_unknown_fields)]
 pub struct SuiteManifest {
     pub explicit_only: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fixture_catalogs: Vec<crate::preconfigured_catalogs::CatalogPurpose>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub fixture_case_catalogs: BTreeMap<String, Vec<crate::preconfigured_catalogs::CatalogPurpose>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub fixture_case_add_files_targets: BTreeMap<String, Vec<AddFilesTarget>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub fixture_case_local_views: BTreeMap<String, Vec<LocalViewTarget>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub case_input: Option<CaseInputRecipe>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -39,6 +47,31 @@ pub struct SuiteManifest {
     pub reuse: ReuseDeclaration,
     #[serde(skip_serializing_if = "SuiteSessionDefaults::is_empty")]
     pub session: SuiteSessionDefaults,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AddFilesTarget {
+    pub catalog: crate::preconfigured_catalogs::CatalogPurpose,
+    pub table: String,
+}
+
+/// An exact view operation target in the FE's built-in local catalog.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LocalViewTarget {
+    pub schema: String,
+    pub view: String,
+    #[serde(default)]
+    pub operation: LocalViewOperation,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+pub enum LocalViewOperation {
+    #[default]
+    View,
+    CreateMaterializedView,
 }
 
 /// Closed fixture-owned input recipes. No commands or capture expressions are accepted.
@@ -168,9 +201,46 @@ impl DatasetName {
 }
 
 impl SuiteManifest {
+    pub(crate) fn catalogs_for_case(
+        &self,
+        case: &str,
+    ) -> impl Iterator<Item = crate::preconfigured_catalogs::CatalogPurpose> + '_ {
+        self.fixture_catalogs.iter().copied().chain(
+            self.fixture_case_catalogs
+                .get(case)
+                .into_iter()
+                .flatten()
+                .copied(),
+        )
+    }
+
+    pub(crate) fn has_preconfigured_catalogs(&self) -> bool {
+        !self.fixture_catalogs.is_empty() || !self.fixture_case_catalogs.is_empty()
+    }
+
     pub fn parse(content: &str) -> Result<Self> {
         let manifest: Self = toml::from_str(content).context("failed to parse suite manifest")?;
         manifest.session.validate()?;
+        for (case, targets) in &manifest.fixture_case_add_files_targets {
+            for target in targets {
+                anyhow::ensure!(
+                    manifest
+                        .catalogs_for_case(case)
+                        .any(|catalog| catalog == target.catalog),
+                    "ADD FILES comparison target requires a declared case catalog"
+                );
+            }
+        }
+        for targets in manifest.fixture_case_local_views.values() {
+            for target in targets {
+                anyhow::ensure!(
+                    !target.view.is_empty()
+                        && (target.schema == "${case_db}"
+                            || (target.schema == "default" && target.view.contains("${uuid0}"))),
+                    "local view targets require a case schema or a case-generated view name in default"
+                );
+            }
+        }
         anyhow::ensure!(
             manifest.reference_inputs.is_empty()
                 || (manifest.explicit_only && manifest.heavy.is_some()),

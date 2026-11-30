@@ -274,18 +274,27 @@ impl PreparedScalarKernel for PreparedStringConcatWs {
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        Ok(Box::new(StringConcatWsInstance))
+        self.create_instance_with_allocator(None)
+    }
+
+    fn create_instance_with_allocator(
+        &self,
+        allocator: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        Ok(Box::new(StringConcatWsInstance { allocator }))
     }
 }
 
-struct StringConcatWsInstance;
+struct StringConcatWsInstance {
+    allocator: Option<Arc<dyn crate::AggregateStateAllocator>>,
+}
 impl ScalarKernelInstance for StringConcatWsInstance {
     fn evaluate<'a>(
         &mut self,
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        super::string_concat_ws::evaluate_string_concat_ws(input, control)
+        super::string_concat_ws::evaluate_string_concat_ws(input, control, self.allocator.as_ref())
     }
 
     fn retained_bytes(&self) -> usize {

@@ -3439,7 +3439,7 @@ mod tests {
                             result_leaf.logical_type(),
                             novarocks_type_contract::ValueLogicalType::Physical
                         );
-                        assert_eq!(result_leaf.data_type(), &DataType::Utf8);
+                        assert_eq!(result_leaf.data_type(), &DataType::Utf8View);
                     }
                 }
             }

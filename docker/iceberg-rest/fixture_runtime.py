@@ -44,7 +44,7 @@ from urllib.parse import quote
 SCRIPT_DIR = Path(__file__).resolve().parent
 ENTRY_FILES = (
     "env.sh", "manifest.json", "README.md", "fe.toml", "be.toml",
-    "sql-test.toml", "ice-rest-catalog.sql", "spark-defaults.conf",
+    "sql-test.toml", "spark-defaults.conf",
     "spark-iceberg-v3-smoke.sql",
 )
 ENVIRONMENT_KEYS = {

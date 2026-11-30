@@ -41,7 +41,6 @@ use crate::access_binding::IcebergReadBinding;
 use crate::iceberg::spec::{NestedField, PartitionSpec, PrimitiveType, Schema, Type};
 
 use super::page_source::create_iceberg_page_stream;
-use super::runtime::IcebergReadLayout;
 use super::split::{IcebergFileFormat, IcebergSplitParams};
 use super::{
     DeleteEvaluationMode, DeleteManager, IcebergColumnHandle, IcebergPageSourceRequest,
@@ -143,9 +142,7 @@ pub fn open_view_scan(
         affinity_key: None,
     })
     .unwrap();
-    let relation = IcebergReadRelation::of_table(&table, 0)
-        .unwrap()
-        .with_output_layout(IcebergReadLayout::View);
+    let relation = IcebergReadRelation::of_table(&table, 0).unwrap();
     let context = FileReadContext {
         cancellation: FileCancellation::new(),
         deadline: Some(Instant::now() + Duration::from_secs(60)),

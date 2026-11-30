@@ -57,12 +57,15 @@ use novarocks_query_application::preparation::{
     CatalogFactPort, MaterializedViewFactPort, ProviderReadFactPort, QueryCompletionFactSource,
     StatisticsFactPort, TableSequenceArgumentFactPort,
 };
+#[cfg(novarocks_dev_controls)]
+use novarocks_spi::connector::ConnectorOperationControl;
 use novarocks_spi::connector::{
     ConnectorRequestContext, MvStorageObservationPort, read_stack::ConnectorSession,
 };
 use novarocks_sql::compiler::{
     CatalogRelationFact, CatalogRelationNeed, MaterializedViewFact, MaterializedViewNeed,
-    StatisticsFact, StatisticsNeed, TableSequenceArgumentFact, TableSequenceArgumentNeed,
+    SqlCompileError, StatisticsFact, StatisticsNeed, TableSequenceArgumentFact,
+    TableSequenceArgumentNeed,
 };
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
@@ -74,7 +77,9 @@ use crate::catalog_application::query_materializer::{
 };
 use crate::connector::UnifiedStatisticsResolver;
 use crate::mv::domain::readiness::MvCandidateReader;
-use crate::mv::domain::rewrite_prep::freeze_materialized_view_fact_with_ports_async;
+use crate::mv::domain::rewrite_prep::{
+    freeze_materialized_view_fact_with_ports_async, is_statement_control_failure,
+};
 use crate::query_execution::planning::statistics::resolve_statistics_need_async;
 use crate::query_execution::provider_read_facts::{
     FrontendProviderReadFacts, FrozenProviderRead, ProviderCreatorMode,
@@ -186,6 +191,8 @@ pub(crate) struct StatementFactScope {
     query_observer_principal: Option<Arc<str>>,
     capacity: QueryResultCapacityBinding,
     planning: Option<StatementPlanningInputs>,
+    #[cfg(novarocks_dev_controls)]
+    rewrite_observation: Option<Arc<ReadRewriteInput>>,
     query_local_overlays:
         Vec<crate::catalog_application::query_materializer::QueryLocalTableOverlay>,
 }
@@ -228,8 +235,18 @@ impl StatementFactScope {
             query_observer_principal: None,
             capacity,
             planning: None,
+            #[cfg(novarocks_dev_controls)]
+            rewrite_observation: None,
             query_local_overlays: Vec::new(),
         })
+    }
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn with_rewrite_observation(
+        mut self,
+        observer: Option<Arc<ReadRewriteInput>>,
+    ) -> Self {
+        self.rewrite_observation = observer;
+        self
     }
     /// Retained pre-Original callers select their legacy MV adapter explicitly.
     /// Their Provider I/O is governed, but their StateStore migration is separate.
@@ -496,14 +513,12 @@ impl FrontendMaterializedViewFacts {
 
 #[async_trait]
 impl MaterializedViewFactPort for FrontendMaterializedViewFacts {
-    /// Rewrite is an accelerator, so an inventory that cannot answer produces a
-    /// fact saying the view is unavailable. There is deliberately no error
-    /// path here that a working query could take: a query that would have run
-    /// without the rewrite must not fail because of it.
+    /// A missing candidate is an optional fact. Original statement control
+    /// failures retain their typed outcome.
     async fn resolve_materialized_views(
         &self,
         needs: &[MaterializedViewNeed],
-    ) -> Result<Vec<MaterializedViewFact>, String> {
+    ) -> Result<Vec<MaterializedViewFact>, SqlCompileError> {
         let candidate = match &self.scope.state_store {
             StatementStateStore::Legacy => self.owners.materialized_views.clone(),
             StatementStateStore::Governed(Some(requests)) => self
@@ -529,21 +544,50 @@ impl MaterializedViewFactPort for FrontendMaterializedViewFacts {
             // original relation needs on the catalog fact owner's same memo.
             // Optional discovery cannot change the error outcome of base SQL.
             if let Err(error) = self.catalog.resolve_relations(need.relation_needs()).await {
+                if is_statement_control_failure(&error) {
+                    return Err(error);
+                }
                 tracing::debug!(%error, "skip MV rewrite without original catalog observations");
                 facts.push(MaterializedViewFact::observed(need, Vec::new()));
                 continue;
             }
-            facts.push(
-                freeze_materialized_view_fact_with_ports_async(
-                    need,
-                    &candidate,
-                    self.owners.connector_control.as_ref(),
-                    &self.scope.bindings,
-                    Some(self.catalog.as_ref()),
-                    &self.scope.connector_context,
+            let fact = freeze_materialized_view_fact_with_ports_async(
+                need,
+                &candidate,
+                self.owners.connector_control.as_ref(),
+                &self.scope.bindings,
+                Some(self.catalog.as_ref()),
+                &self.scope.connector_context,
+            )
+            .await?;
+            #[cfg(novarocks_dev_controls)]
+            if let Some(rewrite) = &self.scope.rewrite_observation
+                && matches!(
+                    fact.outcome(),
+                    novarocks_sql::compiler::MaterializedViewOutcome::Observed(definitions)
+                    if !definitions.is_empty()
                 )
-                .await,
-            );
+                && let Err(error) = rewrite
+                    .controls
+                    .after_verified_rewrite_candidate(
+                        rewrite.catalog.as_deref(),
+                        &rewrite.database,
+                        &rewrite.query,
+                        rewrite.target.as_ref(),
+                        &rewrite.cancellation,
+                    )
+                    .await
+            {
+                self.scope
+                    .connector_context
+                    .original_operation_control()
+                    .check_active()
+                    .map_err(|cause| {
+                        CatalogResolutionError::from_connector(cause).into_compile()
+                    })?;
+                return Err(SqlCompileError::InvalidRequest(error.into()));
+            }
+            facts.push(fact);
         }
         Ok(facts)
     }
@@ -611,7 +655,6 @@ impl TableSequenceArgumentFactPort for FrontendTableSequenceFacts {
         &self,
         needs: &[TableSequenceArgumentNeed],
     ) -> Result<Vec<TableSequenceArgumentFact>, novarocks_sql::compiler::SqlCompileError> {
-        use novarocks_sql::compiler::SqlCompileError;
         let planning = self
             .scope
             .planning

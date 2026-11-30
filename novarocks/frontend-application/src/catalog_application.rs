@@ -236,23 +236,6 @@ impl CatalogRuntimeProjection {
         })
     }
 
-    /// Every catalog runtime this process currently admits.
-    ///
-    /// Startup rediscovery consumes this instead of a durable scan: the
-    /// attachment record lives in StateStore and only the Frontend controller
-    /// may read it.
-    pub(crate) fn published_observations(
-        &self,
-    ) -> Result<Vec<CatalogRuntimeObservation>, CatalogApplicationError> {
-        let published = self.published.lock().map_err(|_| {
-            CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Internal,
-                "catalog runtime publication lock is poisoned",
-            )
-        })?;
-        Ok(published.values().cloned().collect())
-    }
-
     fn require_exact(
         &self,
         observation: &CatalogRuntimeObservation,

@@ -532,7 +532,6 @@ impl TypedCommandRoute {
                 mv_call.try_execute_typed_call(
                     &statement,
                     context.session().current_database(),
-                    command_context.principal(),
                     command_context.connector_context(),
                 )
             },

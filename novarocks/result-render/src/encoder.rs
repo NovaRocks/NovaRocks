@@ -74,8 +74,10 @@ fn bytes(a: &ArrayRef, row: usize) -> Result<&[u8], RenderError> {
     match a.data_type() {
         DataType::Utf8 => Ok(down::<StringArray>(a)?.value(row).as_bytes()),
         DataType::LargeUtf8 => Ok(down::<LargeStringArray>(a)?.value(row).as_bytes()),
+        DataType::Utf8View => Ok(down::<StringViewArray>(a)?.value(row).as_bytes()),
         DataType::Binary => Ok(down::<BinaryArray>(a)?.value(row)),
         DataType::LargeBinary => Ok(down::<LargeBinaryArray>(a)?.value(row)),
+        DataType::BinaryView => Ok(down::<BinaryViewArray>(a)?.value(row)),
         DataType::FixedSizeBinary(_) => Ok(down::<FixedSizeBinaryArray>(a)?.value(row)),
         _ => Err(error(E::UnsupportedCarrier)),
     }
@@ -1389,8 +1391,11 @@ fn validate_field(f: &RenderField, d: &DataType, nested: bool) -> Result<(), Ren
         | (N::LargeInt | N::Uuid, DataType::FixedSizeBinary(16))
         | (N::Float32, DataType::Float32)
         | (N::Float64, DataType::Float64)
-        | (N::String | N::BoundedCharacter(_), DataType::Utf8 | DataType::LargeUtf8)
-        | (N::Binary, DataType::Binary | DataType::LargeBinary)
+        | (
+            N::String | N::BoundedCharacter(_),
+            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View,
+        )
+        | (N::Binary, DataType::Binary | DataType::LargeBinary | DataType::BinaryView)
         | (N::Opaque(_), DataType::Binary)
         | (N::Json | N::Variant, DataType::LargeBinary)
         | (N::Date, DataType::Date32) => true,

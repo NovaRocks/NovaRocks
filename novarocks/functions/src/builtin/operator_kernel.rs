@@ -217,6 +217,7 @@ pub(super) fn comparison_recipe(
                     | Float32
                     | Float64
                     | Utf8
+                    | Utf8View
                     | Date32
                     | Timestamp(_, None)
                     | Decimal128(..)

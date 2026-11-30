@@ -121,7 +121,10 @@ pub(super) fn request_types(
 /// A closed, constant-size view of complete scalar argument declarations.
 /// The request arm is published only after the original ordered Lambda gate.
 #[derive(Clone, Copy)]
-pub(super) struct ScalarTypes<'a>(ScalarTypeSource<'a>);
+pub(super) struct ScalarTypes<'a> {
+    source: ScalarTypeSource<'a>,
+    expected: Option<&'a FunctionValueType>,
+}
 #[derive(Clone, Copy)]
 enum ScalarTypeSource<'a> {
     Values(&'a [FunctionValueType]),
@@ -129,16 +132,22 @@ enum ScalarTypeSource<'a> {
 }
 impl<'a> ScalarTypes<'a> {
     pub(super) fn from_values(values: &'a [FunctionValueType]) -> Self {
-        Self(ScalarTypeSource::Values(values))
+        Self {
+            source: ScalarTypeSource::Values(values),
+            expected: None,
+        }
+    }
+    pub(super) fn expected(self) -> Option<&'a FunctionValueType> {
+        self.expected
     }
     pub(super) fn len(self) -> usize {
-        match self.0 {
+        match self.source {
             ScalarTypeSource::Values(values) => values.len(),
             ScalarTypeSource::Arguments(arguments) => arguments.len(),
         }
     }
     pub(super) fn get(self, index: usize) -> Option<&'a FunctionValueType> {
-        match self.0 {
+        match self.source {
             ScalarTypeSource::Values(values) => values.get(index),
             ScalarTypeSource::Arguments(arguments) => arguments.get(index).map(|argument| {
                 let FunctionArgument::Value { value_type, .. } = argument else {
@@ -207,7 +216,10 @@ pub(super) fn scalar_types<'a>(
             }
         }
     }
-    Ok(ScalarTypes(ScalarTypeSource::Arguments(request.arguments)))
+    Ok(ScalarTypes {
+        source: ScalarTypeSource::Arguments(request.arguments),
+        expected: request.expected_result_type,
+    })
 }
 
 pub(super) fn argument_types(

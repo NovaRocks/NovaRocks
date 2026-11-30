@@ -80,7 +80,9 @@ pub fn supports_provider_scan_comparison(ty: &ValueType) -> bool {
                 None,
             )
             | DataType::Utf8
-            | DataType::Binary => true,
+            | DataType::Utf8View
+            | DataType::Binary
+            | DataType::BinaryView => true,
             DataType::Timestamp(TimeUnit::Microsecond | TimeUnit::Nanosecond, Some(zone)) => {
                 zone.eq_ignore_ascii_case("UTC")
             }

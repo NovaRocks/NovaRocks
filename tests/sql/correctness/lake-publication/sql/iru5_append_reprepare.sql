@@ -23,11 +23,11 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA lake_publication_${suite_uuid0}.ns_${uuid0};
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.append_rows (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.append_rows (
   id BIGINT, writer VARCHAR(16)
 ) WITH (partitioning = ARRAY['id'], format_version = 3, max_commit_retry = 3, extra_properties = MAP(ARRAY['commit.manifest.target-size-bytes', 'commit.retry.min-wait-ms', 'commit.retry.max-wait-ms', 'commit.retry.total-timeout-ms'], ARRAY['1024', '0', '0', '60000']));
-INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.append_rows VALUES ROW(1, 'seed');
+INSERT INTO ice_rest.ns_${uuid0}.append_rows VALUES ROW(1, 'seed');
 
 -- query 2
 -- @result_contains=IRU5_APPEND_TRAFFIC_BASELINE_OK
@@ -49,14 +49,14 @@ PYTHON
 -- @publication_catalog_fault=table-commit,before-requirement-check-hold-for-concurrent-shell
 -- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/iru5-append-companion-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "INSERT INTO ice_rest.ns_${uuid0}.append_rows VALUES (2, 'spark');" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 -- @skip_result_check=true
-INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.append_rows VALUES
+INSERT INTO ice_rest.ns_${uuid0}.append_rows VALUES
   ROW(3, 'nova'), ROW(4, 'nova'), ROW(5, 'nova'), ROW(6, 'nova'), ROW(7, 'nova'), ROW(8, 'nova'), ROW(9, 'nova'), ROW(10, 'nova'),
   ROW(11, 'nova'), ROW(12, 'nova'), ROW(13, 'nova'), ROW(14, 'nova'), ROW(15, 'nova'), ROW(16, 'nova'), ROW(17, 'nova'), ROW(18, 'nova'),
   ROW(19, 'nova'), ROW(20, 'nova'), ROW(21, 'nova'), ROW(22, 'nova'), ROW(23, 'nova'), ROW(24, 'nova'), ROW(25, 'nova'), ROW(26, 'nova'),
   ROW(27, 'nova'), ROW(28, 'nova'), ROW(29, 'nova'), ROW(30, 'nova'), ROW(31, 'nova'), ROW(32, 'nova'), ROW(33, 'nova'), ROW(34, 'nova');
 
 -- query 4
-SELECT id, writer FROM lake_publication_${suite_uuid0}.ns_${uuid0}.append_rows ORDER BY id;
+SELECT id, writer FROM ice_rest.ns_${uuid0}.append_rows ORDER BY id;
 
 -- query 5
 -- One real 409 and precisely two forwarded table-commit requests distinguish
@@ -120,4 +120,4 @@ printf '%s\n' "$spark_out" | grep -F IRU5_APPEND_REPREPARE_OK
 
 -- query 6
 -- @skip_result_check=true
-DROP SCHEMA lake_publication_${suite_uuid0}.ns_${uuid0} CASCADE;
+DROP SCHEMA ice_rest.ns_${uuid0} CASCADE;

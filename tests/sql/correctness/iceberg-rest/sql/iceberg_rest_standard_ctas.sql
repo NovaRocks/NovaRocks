@@ -21,38 +21,38 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.ctas_db_${uuid0};
+CREATE SCHEMA ice_rest.ctas_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE iceberg_rest_${suite_uuid0}.ctas_db_${uuid0}.src_${uuid0} (
+CREATE TABLE ice_rest.ctas_db_${uuid0}.src_${uuid0} (
   id INT,
   name VARCHAR
 );
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO iceberg_rest_${suite_uuid0}.ctas_db_${uuid0}.src_${uuid0}
+INSERT INTO ice_rest.ctas_db_${uuid0}.src_${uuid0}
 VALUES ROW(1, 'alice'), ROW(2, 'bob');
 
 -- query 4
 -- @skip_result_check=true
-CREATE TABLE iceberg_rest_${suite_uuid0}.ctas_db_${uuid0}.dst_${uuid0} AS SELECT id, UPPER(name) AS uname
-FROM iceberg_rest_${suite_uuid0}.ctas_db_${uuid0}.src_${uuid0};
+CREATE TABLE ice_rest.ctas_db_${uuid0}.dst_${uuid0} AS SELECT id, UPPER(name) AS uname
+FROM ice_rest.ctas_db_${uuid0}.src_${uuid0};
 
 -- query 5
 SELECT id, uname
-FROM iceberg_rest_${suite_uuid0}.ctas_db_${uuid0}.dst_${uuid0}
+FROM ice_rest.ctas_db_${uuid0}.dst_${uuid0}
 ORDER BY id;
 
 -- query 6
 -- @skip_result_check=true
-DROP TABLE iceberg_rest_${suite_uuid0}.ctas_db_${uuid0}.dst_${uuid0};
+DROP TABLE ice_rest.ctas_db_${uuid0}.dst_${uuid0};
 
 -- query 7
 -- @skip_result_check=true
-DROP TABLE iceberg_rest_${suite_uuid0}.ctas_db_${uuid0}.src_${uuid0};
+DROP TABLE ice_rest.ctas_db_${uuid0}.src_${uuid0};
 
 -- query 8
 -- @skip_result_check=true
-DROP SCHEMA iceberg_rest_${suite_uuid0}.ctas_db_${uuid0};
+DROP SCHEMA ice_rest.ctas_db_${uuid0};

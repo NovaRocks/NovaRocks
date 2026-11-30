@@ -83,7 +83,7 @@ fn all_output_columns_share_one_complete_prefix_and_a_wide_row_can_progress() {
 #[test]
 fn fixed_byte_projection_preserves_selected_bytes_and_nulls_after_binding() {
     use crate::iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
-    use arrow::array::{BinaryArray, FixedSizeBinaryArray};
+    use arrow::array::{BinaryViewArray, FixedSizeBinaryArray};
 
     let runtime = tokio_runtime();
     let context = read_context(&runtime);
@@ -98,15 +98,15 @@ fn fixed_byte_projection_preserves_selected_bytes_and_nulls_after_binding() {
     let bound = crate::typed_read::schema_binding::annotated_read_schema(&frozen).unwrap();
     let target = super::super::output_carrier(
         bound.field(0),
-        super::super::IcebergReadProjection::Sql(super::super::IcebergReadLayout::Offsets),
+        super::super::IcebergReadProjection::Sql,
         &Default::default(),
         &frozen,
     )
     .unwrap();
-    assert_eq!(target, DataType::Binary);
+    assert_eq!(target, DataType::BinaryView);
     let storage_target = super::super::output_carrier(
         bound.field(0),
-        super::super::IcebergReadProjection::DataRewrite,
+        super::super::IcebergReadProjection::Storage,
         &Default::default(),
         &frozen,
     )
@@ -135,7 +135,10 @@ fn fixed_byte_projection_preserves_selected_bytes_and_nulls_after_binding() {
     .unwrap();
     let page = cursor.next_page(&context).unwrap().unwrap();
     let (_, columns) = page.into_columns().unwrap();
-    let array = columns[0].as_any().downcast_ref::<BinaryArray>().unwrap();
+    let array = columns[0]
+        .as_any()
+        .downcast_ref::<BinaryViewArray>()
+        .unwrap();
     assert_eq!(array.value(0), &[1, 2, 3, 4]);
     assert!(array.is_null(1));
     assert_eq!(array.value(2), &[0, 255, 128, 34]);

@@ -407,26 +407,15 @@ fn totals_need_both_fields_and_external_current_record_is_empty() {
     );
 }
 #[test]
-fn management_content_is_exact_lp32_and_rejects_trailing() {
-    let mut body = Vec::new();
-    for value in ["materialized-view", "owner", "incarnation"] {
-        body.extend_from_slice(&(value.len() as u32).to_be_bytes());
-        body.extend_from_slice(value.as_bytes());
-    }
+fn detects_retired_management_slot_without_decoding_its_contents() {
     let name = ConnectorSlotName::try_new("novarocks.storage", "management").unwrap();
-    let value = ConnectorSlotValue {
-        format: format(),
-        content: Bytes::from(body.clone()),
-    };
     let base = metadata(HashMap::from([(
         slot_key(&name),
-        encode_slot(&name, &value, None).unwrap(),
+        "contents written by a retired producer".to_owned(),
     )]));
     let view = project_view(&base, &request(&base), committed(&base)).unwrap();
-    assert_eq!(view.management.unwrap().owner(), "owner");
-    body.push(0);
-    assert!(decode_management(&slot_key(&name), &body).is_err());
-    assert!(decode_management(&slot_key(&name), &body[..2]).is_err());
+    assert!(view.retired_mv_management_slot);
+    assert!(!view.slots.contains_key(&name));
 }
 #[test]
 fn scope_mismatch_is_rejected() {
@@ -523,7 +512,7 @@ fn present_invalid_file_totals_are_corrupt_instead_of_unknown() {
 }
 
 #[test]
-fn keyed_create_has_six_exact_document_properties_and_null_writers() {
+fn keyed_create_has_five_exact_document_properties_and_no_management_slot() {
     let definition = version();
     let layout = ConnectorDocumentVersion::try_new(
         "novarocks.mv",
@@ -550,27 +539,16 @@ fn keyed_create_has_six_exact_document_properties_and_null_writers() {
     };
     let documents = KeyedCreate {
         versions: vec![definition, layout, binding.clone()],
-        slots: BTreeMap::from([
-            (slot_name(), configuration.clone()),
-            (
-                ConnectorSlotName::try_new("novarocks.storage", "management").unwrap(),
-                configuration,
-            ),
-        ]),
+        slots: BTreeMap::from([(slot_name(), configuration)]),
         roots: BTreeMap::from([("novarocks.mv".into(), binding.identity())]),
     };
     let properties = super::write::create_properties(&documents).unwrap();
-    assert_eq!(properties.len(), 6);
-    assert_eq!(properties.len() + 1, 7); // CTAS operation marker; expectation bound is 32.
+    assert_eq!(properties.len(), 5);
+    assert_eq!(properties.len() + 1, 6); // CTAS operation marker; expectation bound is 32.
     assert!(properties.len() + 1 < 32);
-    assert_eq!(parse_properties(&properties).unwrap().slots.len(), 2);
-    assert!(
-        parse_properties(&properties)
-            .unwrap()
-            .slots
-            .values()
-            .all(|slot| slot.writer.is_none())
-    );
+    let observed = parse_properties(&properties).unwrap();
+    assert_eq!(observed.slots.len(), 1);
+    assert!(observed.slots[&slot_name()].writer.is_none());
 }
 
 #[test]

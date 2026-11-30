@@ -421,4 +421,132 @@ mod tests {
             &MembershipValues::decimal128(12, 3, [42]).unwrap()
         );
     }
+
+    #[test]
+    fn native_text_membership_uses_canonical_bytes_across_view_contribute_merge_and_probe() {
+        use crate::runtime_filter::artifact::{ArtifactKind, ConsumerArtifactProfile};
+        use crate::runtime_filter::{
+            artifact_query::BackendRuntimeFilterArtifactQuery,
+            materializer::{
+                MaterializationAdmission, MaterializationOutcome, materialize_membership,
+            },
+        };
+        use arrow::{
+            array::{ArrayRef, DictionaryArray, Int32Array, StringArray, StringViewArray},
+            datatypes::Int32Type,
+        };
+        use novarocks_execution::runtime_filter::{
+            FunctionValueType, LogicalVersion, RuntimeFilterArtifactQuery, RuntimeFilterBindingId,
+            RuntimeFilterChannelId, RuntimeFilterExecutionContract, RuntimeFilterMembershipSchema,
+            RuntimeFilterProducerContract, RuntimeFilterRowEvaluation,
+            contribution::{
+                ContributionCodecExpectation, MembershipContributionEncodingOutcome,
+                RuntimeFilterContribution, decode_contribution, encode_membership_contributions,
+            },
+            evaluator::evaluate_rows,
+        };
+        use novarocks_local_program::FilterMembershipSchemaError;
+        use std::{collections::BTreeSet, sync::Arc};
+
+        let semantics = RuntimeFilterNullSemantics::NullSafeEqual;
+        let schema =
+            RuntimeFilterMembershipSchema::new_value_typed_observed::<FilterMembershipSchemaError>(
+                FunctionValueType::new(DataType::Utf8View, true),
+                semantics,
+                |_| Ok(()),
+                |_| Ok(()),
+            )
+            .unwrap();
+        let old = RuntimeFilterMembershipSchema::new(&DataType::Utf8, semantics).unwrap();
+        assert_eq!(schema.canonical_bytes(), old.canonical_bytes());
+        assert_eq!(schema.digest(), old.digest());
+        assert_eq!(schema.data_type(), &DataType::Utf8);
+        assert_eq!(schema.key_data_type(), &DataType::Utf8View);
+        let producer = RuntimeFilterProducerContract::membership(
+            RuntimeFilterBindingId::new(7),
+            RuntimeFilterChannelId::new(9),
+            RuntimeFilterExecutionContract::Membership(schema.clone()),
+        )
+        .unwrap();
+        let view: ArrayRef = Arc::new(StringViewArray::from(vec![
+            Some("Brighton Marina"),
+            None,
+            Some("Brighton Marina"),
+        ]));
+        let dictionary: ArrayRef = Arc::new(
+            DictionaryArray::<Int32Type>::try_new(
+                Int32Array::from(vec![Some(2), Some(2), Some(0)]),
+                Arc::new(StringArray::from(vec![
+                    None,
+                    Some("unreferenced"),
+                    Some("Oslo Harbour"),
+                ])),
+            )
+            .unwrap(),
+        );
+        let mut reducer =
+            MembershipReducer::try_new(schema.data_type().clone(), semantics).unwrap();
+        for input in [&view, &dictionary] {
+            let MembershipContributionEncodingOutcome::Contributions(parts) =
+                encode_membership_contributions(&producer, input, 4096).unwrap()
+            else {
+                panic!("each original domain contribution fits");
+            };
+            assert_eq!(parts.len(), 1);
+            let RuntimeFilterContribution::Membership(delta) = decode_contribution(
+                parts[0].canonical_bytes(),
+                &schema.digest(),
+                ContributionCodecExpectation::membership(schema.data_type(), schema.digest()),
+                4096,
+            )
+            .unwrap() else {
+                panic!("the original member bytes decode as a value domain");
+            };
+            reducer.preflight(&delta).unwrap();
+            reducer.commit_preflighted(&delta).unwrap();
+        }
+        let domain = reducer.into_domain();
+        assert_eq!(
+            domain.values(),
+            &MembershipValues::utf8(["Brighton Marina", "Oslo Harbour"])
+        );
+        assert!(domain.contains_null());
+        let profile = ConsumerArtifactProfile::new(
+            BTreeSet::from([ArtifactKind::ValueSet, ArtifactKind::EmptyDomain]),
+            None,
+        )
+        .unwrap();
+        let MaterializationOutcome::Published(bundle) = materialize_membership(
+            9,
+            &domain,
+            &schema,
+            LogicalVersion::FIRST,
+            &profile,
+            MaterializationAdmission::new(4096),
+        ) else {
+            panic!("native membership profile materializes the complete canonical text domain");
+        };
+        let query = BackendRuntimeFilterArtifactQuery::membership_typed(&bundle, &schema).unwrap();
+        assert_eq!(query.data_type(), &DataType::Utf8View);
+        let input: ArrayRef = Arc::new(StringViewArray::from(vec![
+            Some("Brighton Marina"),
+            Some("unreferenced"),
+            Some("Oslo Harbour"),
+            None,
+        ]));
+        let outcome = evaluate_rows(
+            RuntimeFilterBindingId::new(7),
+            LogicalVersion::FIRST,
+            &query,
+            &input,
+        )
+        .unwrap();
+        let RuntimeFilterRowEvaluation::Evaluated { mask, .. } = outcome.evaluation() else {
+            panic!("native text membership artifact is probeable");
+        };
+        assert_eq!(
+            mask.iter().collect::<Vec<_>>(),
+            [Some(true), Some(false), Some(true), Some(true)]
+        );
+    }
 }

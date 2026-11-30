@@ -171,3 +171,63 @@ fn recursive_provider_type_matches_the_sql_field_layout() {
         );
     }
 }
+
+#[test]
+fn ordinary_provider_byte_views_preserve_exact_field_and_layout_identity() {
+    use novarocks_mv_application::persistence::identity::FieldIdentity;
+    use novarocks_spi::connector::{
+        IcebergSourcePrimitive as Primitive, IcebergSourceType, IcebergSourceTypeNode as Node,
+        ProviderSourceType,
+    };
+
+    let field = |primitive, nullable| MvPhysicalFieldFacts {
+        field_id: FieldIdentity::try_new(vec![0xfe, 1]).unwrap(),
+        name: "group_key".into(),
+        ordinal: 0,
+        source_type: ProviderSourceType::Iceberg(
+            IcebergSourceType::try_new(vec![Node::Primitive(primitive)]).unwrap(),
+        ),
+        nullable,
+    };
+    for (primitive, offsets, view, other) in [
+        (
+            Primitive::String,
+            DataType::Utf8,
+            DataType::Utf8View,
+            DataType::BinaryView,
+        ),
+        (
+            Primitive::Binary,
+            DataType::Binary,
+            DataType::BinaryView,
+            DataType::Utf8View,
+        ),
+    ] {
+        for nullable in [false, true] {
+            let field = field(primitive, nullable);
+            validate_physical_column(&field, "group_key", &offsets, nullable).unwrap();
+            validate_physical_column(&field, "group_key", &view, nullable).unwrap();
+            assert!(validate_physical_column(&field, "group_key", &other, nullable).is_err());
+            assert!(validate_physical_column(&field, "other_key", &view, nullable).is_err());
+            assert!(validate_physical_column(&field, "group_key", &view, !nullable).is_err());
+        }
+    }
+    for (primitive, schema_type) in [
+        (Primitive::Variant, DataType::LargeBinary),
+        (Primitive::Uuid, DataType::FixedSizeBinary(16)),
+        (Primitive::Fixed(8), DataType::FixedSizeBinary(8)),
+    ] {
+        let field = field(primitive, false);
+        validate_physical_column(&field, "group_key", &schema_type, false).unwrap();
+        assert!(
+            validate_physical_column(&field, "group_key", &DataType::BinaryView, false).is_err()
+        );
+    }
+    let state = field(Primitive::Binary, false);
+    validate_physical_column(&state, "group_key", &DataType::LargeBinary, false).unwrap();
+    let fixed = field(Primitive::Fixed(8), false);
+    assert!(
+        validate_physical_column(&fixed, "group_key", &DataType::FixedSizeBinary(16), false)
+            .is_err()
+    );
+}

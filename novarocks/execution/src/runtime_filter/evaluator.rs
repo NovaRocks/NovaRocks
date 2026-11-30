@@ -25,9 +25,12 @@
 mod controlled;
 pub(crate) use controlled::evaluate_rows_controlled;
 
-use arrow::array::{Array, ArrayData, ArrayRef, BooleanArray};
+use arrow::array::{
+    Array, ArrayData, ArrayRef, BooleanArray, LargeStringArray, StringArray, StringViewArray,
+};
 use arrow::datatypes::{DataType, TimeUnit};
 use novarocks_spi::connector::ConnectorScalarValue;
+use novarocks_value_arrays::{ByteLayout, ValueError, ValueViolation, access::ByteSource};
 
 use super::{
     LogicalVersion, RuntimeFilterBindingId, RuntimeFilterContractViolation,
@@ -253,10 +256,9 @@ impl RuntimeFilterRowEffect {
 
 /// Evaluates one Arrow input column through an immutable artifact query.
 ///
-/// The input type must exactly equal the artifact's frozen type.  A mismatch
-/// is an invalid fragment contract, not a best-effort conversion.  Supported
-/// Arrow values are converted into [`RuntimeFilterScalarRef`] one row at a
-/// time, so participant adapters never receive Arrow memory.
+/// The input must carry the artifact's frozen type or its admitted string
+/// dictionary. Arrow values are projected one row at a time into the scalar
+/// port, so participant adapters never receive Arrow memory.
 pub fn evaluate_rows(
     binding_id: RuntimeFilterBindingId,
     logical_version: LogicalVersion,
@@ -308,6 +310,14 @@ impl RowQueryPolicy for LegacyRowQueryPolicy {
     }
 }
 
+pub(super) fn row_carrier_matches(expected: &DataType, actual: &DataType) -> bool {
+    expected == actual
+        || (matches!(expected, DataType::Utf8 | DataType::Utf8View)
+            && matches!(actual, DataType::Dictionary(key, value)
+            if key.as_ref() == &DataType::Int32
+                && novarocks_type_contract::dictionary_value_layout(expected).as_ref() == Some(value.as_ref())))
+}
+
 fn evaluate_rows_with<P: RowQueryPolicy>(
     policy: &mut P,
     binding_id: RuntimeFilterBindingId,
@@ -315,11 +325,31 @@ fn evaluate_rows_with<P: RowQueryPolicy>(
     artifact: &dyn RuntimeFilterArtifactQuery,
     input: &ArrayRef,
 ) -> Result<RuntimeFilterRowOutcome, P::Error> {
-    if input.data_type() != artifact.data_type() {
+    let expected = artifact.data_type();
+    if !row_carrier_matches(expected, input.data_type()) {
         return Err(violation(
             "runtime-filter row input type differs from the immutable artifact type",
         )
         .into());
+    }
+    if expected == &DataType::Utf8View
+        || (expected == &DataType::Utf8 && matches!(input.data_type(), DataType::Dictionary(..)))
+    {
+        let layout = ByteLayout::from_data_type(expected)
+            .ok_or_else(|| violation("runtime-filter text has no byte layout"))?;
+        let source = ByteSource::parse(input, layout, None).map_err(|_| {
+            violation("runtime-filter row input type differs from the immutable artifact type")
+        })?;
+        let evaluation =
+            evaluate_scalar_rows(policy, artifact, input.len(), logical_version, |row| {
+                borrowed_utf8_value(&source, row)
+                    .map(|value| value.map(RuntimeFilterScalarRef::Utf8))
+                    .map_err(|_| violation("invalid UTF-8 runtime filter key"))
+            })?;
+        return Ok(RuntimeFilterRowOutcome {
+            binding_id,
+            evaluation,
+        });
     }
 
     let data = input.to_data();
@@ -547,19 +577,34 @@ fn evaluate_data<P: RowQueryPolicy>(
             "runtime-filter Arrow array physical data differs from its declared input type or length",
         ).into());
     }
+    evaluate_scalar_rows(policy, artifact, data.len(), logical_version, |row| {
+        if row_is_null(data, row)? {
+            Ok(None)
+        } else {
+            scalar(data, row).map(Some)
+        }
+    })
+}
+
+fn evaluate_scalar_rows<'a, P: RowQueryPolicy>(
+    policy: &mut P,
+    artifact: &dyn RuntimeFilterArtifactQuery,
+    row_count: usize,
+    logical_version: LogicalVersion,
+    scalar: impl Fn(usize) -> Result<Option<RuntimeFilterScalarRef<'a>>, RuntimeFilterContractViolation>,
+) -> Result<RuntimeFilterRowEvaluation, P::Error> {
     let mut mask = Vec::new();
-    if mask.try_reserve_exact(data.len()).is_err() {
+    if mask.try_reserve_exact(row_count).is_err() {
         return Ok(RuntimeFilterRowEvaluation::NotEvaluated {
             reason: RuntimeFilterRowNotEvaluatedReason::ResourceUnavailable,
             observed_version: logical_version,
         });
     }
-    for index in 0..data.len() {
+    for index in 0..row_count {
         policy.before_row()?;
-        let result = if row_is_null(data, index)? {
-            policy.matches_null(artifact)?
-        } else {
-            policy.non_null_value_may_match(artifact, scalar(data, index)?)?
+        let result = match scalar(index)? {
+            None => policy.matches_null(artifact)?,
+            Some(value) => policy.non_null_value_may_match(artifact, value)?,
         };
         match result {
             Ok(matched) => mask.push(matched),
@@ -587,6 +632,33 @@ fn evaluate_data<P: RowQueryPolicy>(
         mask: BooleanArray::from(mask),
         logical_version,
     })
+}
+
+/// Return the original checked Arrow string without scanning its already
+/// validated bytes. ByteSource owns dictionary mapping and physical bounds.
+pub(crate) fn borrowed_utf8_value<'a>(
+    source: &ByteSource<'a>,
+    row: usize,
+) -> Result<Option<&'a str>, ValueError> {
+    let Some(row) = source.mapped_row(row)? else {
+        return Ok(None);
+    };
+    let values = source.values();
+    macro_rules! string {
+        ($array:ty) => {{
+            let array = values
+                .as_any()
+                .downcast_ref::<$array>()
+                .ok_or(ValueError::Invariant(ValueViolation::Carrier))?;
+            Ok((!array.is_null(row)).then(|| array.value(row)))
+        }};
+    }
+    match source.value_layout() {
+        ByteLayout::Utf8 => string!(StringArray),
+        ByteLayout::LargeUtf8 => string!(LargeStringArray),
+        ByteLayout::Utf8View => string!(StringViewArray),
+        _ => Err(ValueError::Invariant(ValueViolation::Layout)),
+    }
 }
 
 pub(crate) fn row_is_null(

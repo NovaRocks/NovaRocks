@@ -44,7 +44,7 @@ fn resource_creation() -> CreationFailure {
 pub(super) fn publish(
     relation: &IcebergRuntimeRelation,
     columns: &[&IcebergColumnHandle],
-    layout: crate::typed_read::runtime::IcebergReadLayout,
+
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<ConnectorReadPublicSchema, CreationFailure> {
     creation.work(1)?;
@@ -152,7 +152,9 @@ pub(super) fn publish(
             column.nullable(),
             column_nominals,
             column.scalar_integer_domain(),
-            relation.read_projection(layout),
+            relation
+                .read_projection()
+                .for_column(column.base_field_id()),
             creation,
         )?;
         let source_name = creation.text(&source.name)?;

@@ -536,6 +536,60 @@ fn write_projection_needs_the_corresponding_storage_fixed_leaf() {
 }
 
 #[test]
+fn catalog_fixed_read_view_proof_preserves_exact_write_projection() {
+    let storage = FunctionValueType::new(DataType::FixedSizeBinary(4), false);
+    let offsets = FunctionValueType::new(DataType::Binary, false);
+    let view = FunctionValueType::new(DataType::BinaryView, false);
+    fn binding(value: &FunctionValueType) -> crate::BorrowedTypedValueBinding<'_> {
+        value.typed_binding().borrowed()
+    }
+    let check = || Ok::<(), std::convert::Infallible>(());
+
+    for read in [&offsets, &view] {
+        assert!(
+            binding(&storage)
+                .matches_catalog_read_projection_observed(binding(read), check)
+                .unwrap()
+        );
+    }
+    assert!(
+        binding(&offsets)
+            .same_declaration_across_byte_layouts_observed(binding(&view), check)
+            .unwrap()
+    );
+    assert!(checked_write_projection(&storage, &offsets, Some(&storage)).is_some());
+    assert!(checked_write_projection(&storage, &view, Some(&storage)).is_none());
+
+    for wrong in [
+        FunctionValueType::new(DataType::BinaryView, true),
+        FunctionValueType::new(DataType::LargeBinary, false),
+        FunctionValueType::new(DataType::Utf8View, false),
+    ] {
+        assert!(
+            !binding(&storage)
+                .matches_catalog_read_projection_observed(binding(&wrong), check)
+                .unwrap()
+        );
+        assert!(
+            !binding(&offsets)
+                .same_declaration_across_byte_layouts_observed(binding(&wrong), check)
+                .unwrap()
+        );
+    }
+    let uuid = FunctionValueType::try_with_logical_type(
+        DataType::FixedSizeBinary(16),
+        false,
+        ValueLogicalType::Uuid,
+    )
+    .unwrap();
+    assert!(
+        !binding(&uuid)
+            .matches_catalog_read_projection_observed(binding(&view), check)
+            .unwrap()
+    );
+}
+
+#[test]
 fn write_projection_checks_each_nested_occurrence_and_all_storage_null_flags() {
     let tree = |fixed: DataType, root_null, child_null| {
         FunctionValueType::new(
@@ -679,7 +733,7 @@ fn write_projection_keeps_nominal_names_offsets_and_map_order_exact() {
 }
 
 #[test]
-fn write_projection_exact_mode_reuses_only_the_original_null_relation() {
+fn write_projection_keeps_nominal_identity_and_decimal_scale_exact() {
     let original = list(ValueLogicalType::Json, false, false);
     let nullable = list(ValueLogicalType::Json, true, true);
     assert!(checked_write_projection(&nullable, &original, None).is_some());
@@ -748,13 +802,14 @@ fn write_projection_observer_refusal_has_no_tail_and_needs_no_error_conversion()
 }
 
 #[test]
-fn write_projection_never_unwraps_other_byte_layouts_or_union_identity() {
+fn write_projection_preserves_the_fixed_licence_and_other_explicit_layouts() {
     let input = FunctionValueType::new(DataType::Binary, false);
     let storage = FunctionValueType::new(DataType::FixedSizeBinary(4), false);
-    for carrier in [DataType::LargeBinary, DataType::BinaryView] {
-        let source = FunctionValueType::new(carrier, false);
-        assert!(checked_write_projection(&source, &input, Some(&storage)).is_none());
-    }
+    let large = FunctionValueType::new(DataType::LargeBinary, false);
+    assert!(checked_write_projection(&large, &input, Some(&storage)).is_none());
+    let view = FunctionValueType::new(DataType::BinaryView, false);
+    assert!(checked_write_projection(&view, &input, Some(&storage)).is_some());
+    assert!(checked_write_projection(&storage, &view, Some(&storage)).is_none());
     let union = |id, ty| {
         FunctionValueType::new(
             DataType::Union(

@@ -20,6 +20,11 @@ use super::*;
 // exercise package/manifest structure, not Iceberg execution or publication.
 #[test]
 fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
+    use arrow::{
+        array::{Array, StringArray},
+        datatypes::Field,
+    };
+    use novarocks_functions::ConstantPool;
     use novarocks_query_application::preparation::{
         CompletedPhysicalPlanCandidate, CompletedPlanWithAccess, ReadAccessSink,
     };
@@ -28,8 +33,10 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         ConnectorWriteRouteId, write_stack::WriteTargetOrdinal,
     };
     use novarocks_sql::compiler::{
-        SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler, SqlOptimizeRequest,
-        SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
+        SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler,
+        SqlConstantExpressionSite, SqlConstantQueryStep, SqlExpressionConstant, SqlOptimizeRequest,
+        SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlRelationStep, SqlSessionContext,
+        SqlStatementInput,
     };
     use novarocks_sql::planning::dml::{
         ConnectorWriteInputBinding, DmlChangeStreamStatisticsTarget, DmlFinalPlanContext,
@@ -37,6 +44,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         DmlFinalizedWriteTargetSet, DmlStatisticsSnapshot, DmlWritePlanInput, DmlWritePlanShape,
         DmlWriteTarget, DmlWriteTargetField,
     };
+    use novarocks_type_contract::{CompilePhase, FunctionValueType};
 
     let columns = vec![col("id"), col("v")];
     // Two source rows exercise the same matched UPDATE and unmatched INSERT
@@ -44,7 +52,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     // locator and v3 lineage columns consumed by the production SQL builder.
     let query = merge_query_fixture(
         "(SELECT CAST(2 AS BIGINT) AS id, CAST(2 AS BIGINT) AS v, \
-         CAST('fixture.parquet' AS VARCHAR) AS _file, CAST(0 AS BIGINT) AS _pos, \
+         NULL AS _file, CAST(0 AS BIGINT) AS _pos, \
          CAST(20 AS BIGINT) AS _row_id, \
          CAST(1 AS BIGINT) AS _last_updated_sequence_number, CAST(0 AS INTEGER) AS _spec_id, \
          CAST(NULL AS ROW(bucket INTEGER)) AS _partition) AS t",
@@ -61,11 +69,38 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         true,
     );
     let control = SqlCompileControl::unbounded();
+    // The transport's locator is supplied by Iceberg with an offsets layout.
+    // Bind that exact typed source at its projection in the literal relation.
+    let constant_policy = crate::application::test_constant_policy();
+    let locator = ConstantPool::try_new(
+        Arc::new(Field::new("_file", DataType::Utf8, false)),
+        FunctionValueType::new(DataType::Utf8, false),
+        StringArray::from(vec!["fixture.parquet"]).to_data(),
+        constant_policy,
+        CompilePhase::Validate,
+        &control,
+    )
+    .unwrap()
+    .value(0)
+    .unwrap();
+    let statement = SqlStatementInput::query_with_expression_constants(
+        Box::new(query),
+        vec![SqlExpressionConstant::new(
+            vec![SqlConstantQueryStep::SelectFromDerived {
+                relation_path: vec![SqlRelationStep::JoinRight, SqlRelationStep::Aliased],
+            }],
+            SqlConstantExpressionSite::SelectProjection { column: 2 },
+            locator,
+        )]
+        .into(),
+        &control,
+    )
+    .unwrap();
     let catalog = novarocks_sql::planning::catalog::PlannerMemoryCatalog::default();
     let snapshot = SqlPlannerTableSnapshot::new(&catalog);
     let functions = novarocks_sql::compiler::build_builtin_engine_function_catalog().unwrap();
     let analyzed = SqlCompiler::analyze(SqlAnalyzeRequest::new(
-        SqlStatementInput::parsed_query(Box::new(query)),
+        statement,
         SqlCompileIntent::ChangeStreamWrite,
         SqlSessionContext {
             current_catalog: None,
@@ -78,7 +113,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         &functions,
         novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
         None,
-        crate::application::test_constant_policy(),
+        constant_policy,
         control.clone(),
     ))
     .expect("real analysis of the production MERGE match query")

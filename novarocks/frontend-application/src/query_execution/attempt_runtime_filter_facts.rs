@@ -812,6 +812,7 @@ pub(crate) fn feedback_value_type_supported(value: &arrow::datatypes::DataType) 
             | DataType::Float32
             | DataType::Float64
             | DataType::Utf8
+            | DataType::Utf8View
             | DataType::Date32
             | DataType::Decimal128(_, _)
             | DataType::FixedSizeBinary(_)

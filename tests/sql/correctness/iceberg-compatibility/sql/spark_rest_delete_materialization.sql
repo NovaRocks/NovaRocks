@@ -26,12 +26,12 @@ root="${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/rwm-6/delete-materialization-${uuid0}"
 
 -- query 2
 SELECT id, p, value
-FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm6_${uuid0}_materialization_history
+FROM ice_rest_add_files.${case_db}.rwm6_${uuid0}_materialization_history
 ORDER BY id;
 
 -- query 3
 -- @skip_result_check=true
-DELETE FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm6_${uuid0}_materialization_history WHERE id IN (2,9);
+DELETE FROM ice_rest_add_files.${case_db}.rwm6_${uuid0}_materialization_history WHERE id IN (2,9);
 
 -- query 4
 -- @result_contains=UEA4G_FIXTURE_OK
@@ -41,8 +41,8 @@ root="${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/rwm-6/delete-materialization-${uuid0}"
 
 -- query 5
 SELECT id, p, value
-FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm6_${uuid0}_materialization_history
+FROM ice_rest_add_files.${case_db}.rwm6_${uuid0}_materialization_history
 ORDER BY id;
 
 -- query 6
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.rwm6_${uuid0}_materialization_history ;
+DROP TABLE ice_rest_add_files.${case_db}.rwm6_${uuid0}_materialization_history ;

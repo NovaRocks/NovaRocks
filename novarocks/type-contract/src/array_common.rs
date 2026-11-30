@@ -350,9 +350,10 @@ pub fn array_common_coercion_types_valid_observed<E>(
             return Ok(true);
         }
         if varchar_leaf(source.kind()) && varchar_leaf(target.kind()) {
-            return Ok(source_layout == &DataType::Utf8
-                && target_layout == &DataType::Utf8
-                && crate::trino_can_coerce_scalar(source.kind(), target.kind()));
+            return Ok(matches!(
+                (source_layout, target_layout),
+                (DataType::Utf8, DataType::Utf8) | (DataType::Utf8View, DataType::Utf8View)
+            ) && crate::trino_can_coerce_scalar(source.kind(), target.kind()));
         }
         if let (ValueKind::Temporal(source), ValueKind::Temporal(target)) =
             (source.kind(), target.kind())

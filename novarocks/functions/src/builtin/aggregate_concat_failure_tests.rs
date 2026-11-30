@@ -133,6 +133,7 @@ fn listagg_contributors(
             distinct,
             &[true],
             &[false],
+            &arrow_schema::DataType::Utf8,
             &mut work,
         )
     };
@@ -273,8 +274,14 @@ fn listagg_releases_emission_scratch_on_allocator_refusal() {
 
     let retained = host.ledger.lock().unwrap().bytes;
     arm_refusal(&host, 1, KernelFailure::ResourceExhausted);
-    let result =
-        core::build_listagg_array(std::iter::once(&state), true, &[true], &[false], &mut work);
+    let result = core::build_listagg_array(
+        std::iter::once(&state),
+        true,
+        &[true],
+        &[false],
+        &arrow_schema::DataType::Utf8,
+        &mut work,
+    );
     assert!(matches!(result, Err(KernelFailure::ResourceExhausted)));
     assert_eq!(host.ledger.lock().unwrap().bytes, retained);
     state.latch_failure();

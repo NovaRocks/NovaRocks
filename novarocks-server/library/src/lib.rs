@@ -52,6 +52,7 @@ pub mod catalog_source_config;
 pub mod cgroup_memory;
 mod compiled_composition;
 pub mod composition;
+pub mod deployment_config;
 mod env_reference;
 pub mod launch;
 pub mod logging;

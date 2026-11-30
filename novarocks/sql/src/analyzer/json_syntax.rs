@@ -188,7 +188,7 @@ impl AnalyzerContext<'_> {
             }
             source = self.cast_with_trino_mode(
                 source,
-                FunctionValueType::new(DataType::Utf8, true),
+                FunctionValueType::new(DataType::Utf8View, true),
                 TrinoCastMode::Explicit,
                 expr.span(),
             )?;
@@ -211,7 +211,7 @@ impl AnalyzerContext<'_> {
         {
             JsonFunction::ReadText { null_on_error }
         } else if (ty.value_type().kind() == &ValueKind::Binary
-            && ty.data_type() == &DataType::Binary)
+            && matches!(ty.data_type(), DataType::Binary | DataType::BinaryView))
             || ty.data_type() == &DataType::Null
         {
             JsonFunction::ReadBinary {
@@ -248,14 +248,14 @@ impl AnalyzerContext<'_> {
             })
             .transpose()?
             .unwrap_or_else(|| {
-                FunctionValueType::new(DataType::Utf8, source.value_type.nullable())
+                FunctionValueType::new(DataType::Utf8View, source.value_type.nullable())
             });
         let format = format.unwrap_or(ast::JsonFormat::Json);
         if allows_json && format == ast::JsonFormat::Json && is_json(&target) {
             return Ok(source);
         }
         if target.value_type().kind() == &ValueKind::Binary
-            && target.data_type() == &DataType::Binary
+            && matches!(target.data_type(), DataType::Binary | DataType::BinaryView)
         {
             return self.bind_json_call(
                 JsonFunction::SerializeBinary(json_encoding(format)),
@@ -540,10 +540,10 @@ mod tests {
             panic!("expected the selected VARCHAR parameter conversion");
         };
         assert_eq!(*cast_mode, Some(TrinoCastMode::Implicit));
-        assert_eq!(target, &DataType::Utf8);
+        assert_eq!(target, &DataType::Utf8View);
         assert_eq!(
             argument.value_type,
-            FunctionValueType::new(DataType::Utf8, false)
+            FunctionValueType::new(DataType::Utf8View, false)
         );
         assert_eq!(
             expr.value_type.value_type().kind(),
@@ -969,7 +969,7 @@ mod tests {
             span,
         };
         let result = ctx.analyze_json_array_syntax(&array, &scope).unwrap();
-        assert_eq!(result.value_type.data_type(), &DataType::Utf8);
+        assert_eq!(result.value_type.data_type(), &DataType::Utf8View);
         let ExprKind::FunctionCall { binding, args, .. } = &result.kind else {
             panic!("Expected text output wrapper");
         };

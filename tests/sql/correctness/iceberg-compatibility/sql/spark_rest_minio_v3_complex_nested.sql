@@ -67,8 +67,8 @@ SELECT id,
        tags[1] AS first_tag,
        attrs['score'] AS score,
        events[1].weight AS first_event_weight
-FROM iceberg_compat_${suite_uuid0}.${case_db}.spark_v3_complex_${uuid0}
+FROM ice_rest_add_files.${case_db}.spark_v3_complex_${uuid0}
 ORDER BY id;
 
 -- query 3
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.spark_v3_complex_${uuid0} ;
+DROP TABLE ice_rest_add_files.${case_db}.spark_v3_complex_${uuid0} ;

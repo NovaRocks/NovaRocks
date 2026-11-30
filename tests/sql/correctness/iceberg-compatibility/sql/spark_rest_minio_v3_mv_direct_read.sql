@@ -21,10 +21,10 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA IF NOT EXISTS iceberg_compat_${suite_uuid0}.${case_db};
-USE iceberg_compat_${suite_uuid0}.${case_db};
+CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
+USE ice_rest_add_files.${case_db};
 DROP MATERIALIZED VIEW IF EXISTS mv_direct_read_${uuid0};
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.mv_direct_base_${uuid0} ;
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.mv_direct_base_${uuid0} ;
 CREATE TABLE mv_direct_base_${uuid0} (
   id BIGINT,
   metric INT
@@ -92,6 +92,6 @@ printf 'SPARK_SQL_OK\n'
 -- query 3
 -- @cleanup=true
 -- @skip_result_check=true
-USE iceberg_compat_${suite_uuid0}.${case_db};
+USE ice_rest_add_files.${case_db};
 DROP MATERIALIZED VIEW IF EXISTS ${case_db}.mv_direct_read_${uuid0};
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.mv_direct_base_${uuid0} ;
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.mv_direct_base_${uuid0} ;

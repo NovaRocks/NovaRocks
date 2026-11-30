@@ -29,36 +29,35 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mvsc_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
 
 -- query 2
 -- @skip_result_check=true
-CREATE SCHEMA mvsc_${uuid0}.ns_${uuid0};
+CREATE SCHEMA ice_rest.ns_${uuid0};
 
 -- query 3
 -- @skip_result_check=true
-CREATE TABLE mvsc_${uuid0}.ns_${uuid0}.readings (
+CREATE TABLE ice_rest.ns_${uuid0}.readings (
   sensor VARCHAR,
   value BIGINT
 ) WITH (format_version = 3);
 -- A source without any snapshot has no exact read point. Leave a current
 -- snapshot whose visible rows are empty, so the first refresh can publish a
 -- proven zero-row result rather than skip an unversioned source.
-INSERT INTO mvsc_${uuid0}.ns_${uuid0}.readings VALUES ROW('seed', 0);
-DELETE FROM mvsc_${uuid0}.ns_${uuid0}.readings WHERE sensor = 'seed';
+INSERT INTO ice_rest.ns_${uuid0}.readings VALUES ROW('seed', 0);
+DELETE FROM ice_rest.ns_${uuid0}.readings WHERE sensor = 'seed';
 
 -- query 4
 -- @skip_result_check=true
 
 -- query 5
 -- @skip_result_check=true
-USE mvsc_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 6
 -- The source is empty at CREATE and still empty at the first refresh.
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.readings_total,publications=0,slot-changes=0
-CREATE MATERIALIZED VIEW readings_total WITH (refresh_policy = 'MANUAL') AS SELECT sensor, SUM(value) AS total FROM readings GROUP BY sensor;
+CREATE MATERIALIZED VIEW readings_total AS SELECT sensor, SUM(value) AS total FROM readings GROUP BY sensor;
 
 -- query 7
 -- @skip_result_check=true
@@ -74,11 +73,11 @@ SELECT sensor, total FROM readings_total ORDER BY sensor;
 -- @skip_result_check=true
 -- @result_contains=readings_total
 -- @result_contains=MANAGEABLE
-SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'mvsc_${uuid0}' AND schema_name = 'ns_${uuid0}';
+SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 10
 -- @skip_result_check=true
-INSERT INTO mvsc_${uuid0}.ns_${uuid0}.readings VALUES ROW('a', 10), ROW('a', 20), ROW('b', 7);
+INSERT INTO ice_rest.ns_${uuid0}.readings VALUES ROW('a', 10), ROW('a', 20), ROW('b', 7);
 
 -- query 11
 -- @skip_result_check=true
@@ -92,7 +91,7 @@ SELECT sensor, total FROM readings_total ORDER BY sensor;
 -- AVG stores its state and shows its value; the two are not the same columns.
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.readings_avg,publications=0,slot-changes=0
-CREATE MATERIALIZED VIEW readings_avg WITH (refresh_policy = 'MANUAL') AS SELECT sensor, AVG(value) AS mean FROM readings GROUP BY sensor;
+CREATE MATERIALIZED VIEW readings_avg AS SELECT sensor, AVG(value) AS mean FROM readings GROUP BY sensor;
 
 -- query 14
 -- @skip_result_check=true
@@ -104,7 +103,7 @@ SELECT sensor, mean FROM readings_avg ORDER BY sensor;
 
 -- query 16
 -- @skip_result_check=true
-INSERT INTO mvsc_${uuid0}.ns_${uuid0}.readings VALUES ROW('a', 60), ROW('b', 3);
+INSERT INTO ice_rest.ns_${uuid0}.readings VALUES ROW('a', 60), ROW('b', 3);
 
 -- query 17
 -- @skip_result_check=true
@@ -117,11 +116,11 @@ SELECT sensor, mean FROM readings_avg ORDER BY sensor;
 -- query 19
 -- @cleanup=true
 -- @skip_result_check=true
-USE mvsc_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS readings_avg;
 DROP MATERIALIZED VIEW IF EXISTS readings_total;
-DROP TABLE mvsc_${uuid0}.ns_${uuid0}.readings ;
-DROP SCHEMA mvsc_${uuid0}.ns_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.readings ;
+DROP SCHEMA ice_rest.ns_${uuid0};
 
 -- query 20
 -- @cleanup=true
@@ -130,4 +129,3 @@ DROP SCHEMA mvsc_${uuid0}.ns_${uuid0};
 -- same physical MV discoverable under two catalog names, and its management
 -- binds to whichever attachment discovered it first -- so the next case's
 -- status query, which names its own catalog, would find nothing.
-DROP CATALOG mvsc_${uuid0};

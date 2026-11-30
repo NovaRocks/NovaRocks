@@ -18,6 +18,9 @@
 //! Native multi-file and short-range reads through scenario-owned Iceberg and S3.
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
+use super::mv_uea7::{
+    install_static_catalogs, preconfigured_rest_catalog, require_preconfigured_catalog,
+};
 use super::provider_mysql_actors::{
     ActorStatements, ProviderActor, ProviderCheck, finish_provider_operation,
     provider_failure_receipt, record_cancelled_proxy_read, run_checks, unsigned_pairs,
@@ -65,20 +68,6 @@ struct SeedFile {
 fn credential_overlay(purpose: &str) -> String {
     format!(
         "[[connector.credentials]]\npurpose = \"{purpose}\"\nname = \"{CREDENTIAL_NAME}\"\ngeneration = \"{CREDENTIAL_GENERATION}\"\nkind = \"s3\"\naccess_key_id = \"${{ENV:{ACCESS_KEY_ENV}}}\"\naccess_key_secret = \"${{ENV:{SECRET_KEY_ENV}}}\"\n{FUNCTIONAL_CACHE_OVERLAY}"
-    )
-}
-
-fn sql_string(value: &str) -> String {
-    value.replace('\'', "''")
-}
-
-fn catalog_sql(rest: &IsolatedIcebergRestFixture, endpoint: &str) -> String {
-    let rest = rest.endpoints();
-    format!(
-        "CREATE CATALOG {CATALOG} USING iceberg WITH (\"iceberg.catalog.type\" = 'rest',\"uri\" = '{}',\"iceberg.catalog.warehouse\" = '{}',\"aws.s3.endpoint\" = '{}',\"aws.s3.region\" = 'us-east-1',\"aws.s3.enable_path_style_access\" = 'true',\"credential.object-store-metadata.consumer-role\" = 'frontend',\"credential.object-store-metadata.mode\" = 'static',\"credential.object-store-metadata.name\" = '{CREDENTIAL_NAME}',\"credential.object-store-metadata.generation\" = '{CREDENTIAL_GENERATION}',\"credential.object-store-data.consumer-role\" = 'backend',\"credential.object-store-data.mode\" = 'static',\"credential.object-store-data.name\" = '{CREDENTIAL_NAME}',\"credential.object-store-data.generation\" = '{CREDENTIAL_GENERATION}')",
-        sql_string(&rest.rest_uri),
-        sql_string(&rest.rest_warehouse),
-        sql_string(endpoint),
     )
 }
 
@@ -291,7 +280,16 @@ impl Scenario for RangeFunctional {
                 .context("source file is not S3")?;
             proxy.label_object(&format!("/{path}"), &format!("range_data_{index}"))?;
         }
-        fixture.proxy = Some(proxy);
+        let proxy = fixture.proxy.insert(proxy);
+        let endpoints = fixture.rest.endpoints();
+        let catalog = preconfigured_rest_catalog(
+            CATALOG,
+            &endpoints.rest_uri,
+            &endpoints.rest_warehouse,
+            proxy.endpoint(),
+            (CREDENTIAL_NAME, CREDENTIAL_GENERATION),
+            Default::default(),
+        )?;
         let identity = fixture.rest.static_s3_identity();
         let mut child = CrossProcessChildEnvironment::default();
         for role in [&mut child.fe, &mut child.be] {
@@ -301,7 +299,7 @@ impl Scenario for RangeFunctional {
                 identity.secret_access_key.clone(),
             );
         }
-        Ok(ScenarioLaunchConfig {
+        let mut launch = ScenarioLaunchConfig {
             child_environment: child,
             config_overlay: CrossProcessConfigOverlay {
                 fe: Some(credential_overlay("object-store-metadata")),
@@ -309,7 +307,9 @@ impl Scenario for RangeFunctional {
                 ..Default::default()
             },
             ..Default::default()
-        })
+        };
+        install_static_catalogs(scenario_root, &mut launch, &[catalog])?;
+        Ok(launch)
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -329,10 +329,7 @@ impl Scenario for RangeFunctional {
         let table = format!("{CATALOG}.{NAMESPACE}.{TABLE}");
         let mut connection =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-        connection
-            .execute(catalog_sql(&fixture.rest, proxy.endpoint()))
-            .map(|_| ())
-            .context("create functional Iceberg catalog")?;
+        require_preconfigured_catalog(&mut connection, CATALOG, context.deadline())?;
         if self.short {
             drop(connection);
             run_range_clients(context, &table, true)?;

@@ -381,6 +381,12 @@ struct PreparedConversion {
     // allocation grant and final-free integration remains a separate obligation.
     _recipe_retained_bytes: usize,
 }
+impl PreparedConversion {
+    fn has_view_text_result(&self) -> bool {
+        self.contract.result_type().data_type() == &arrow_schema::DataType::Utf8View
+    }
+}
+
 impl PreparedScalarKernel for PreparedConversion {
     fn contract(&self) -> &Arc<ScalarCallContract> {
         &self.contract
@@ -392,12 +398,30 @@ impl PreparedScalarKernel for PreparedConversion {
         // Shared immutable preparation backing belongs to its preparation owner,
         // as for ScalarKernelInstanceHandle. This is the boxed instance handle,
         // not a MEM charge, allocation authorization or recipe backing invoice.
-        std::mem::size_of::<ConversionInstance>()
+        if self.has_view_text_result() {
+            std::mem::size_of::<ConversionViewInstance>()
+        } else {
+            std::mem::size_of::<ConversionInstance>()
+        }
     }
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        Ok(Box::new(ConversionInstance {
-            recipe: Arc::clone(&self.recipe),
-        }))
+        self.create_instance_with_allocator(None)
+    }
+
+    fn create_instance_with_allocator(
+        &self,
+        host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        if self.has_view_text_result() {
+            Ok(Box::new(ConversionViewInstance {
+                recipe: Arc::clone(&self.recipe),
+                host,
+            }))
+        } else {
+            Ok(Box::new(ConversionInstance {
+                recipe: Arc::clone(&self.recipe),
+            }))
+        }
     }
 }
 
@@ -410,7 +434,24 @@ impl ScalarKernelInstance for ConversionInstance {
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        self.recipe.evaluate(input, control)
+        self.recipe.evaluate(input, None, control)
+    }
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+    }
+}
+
+struct ConversionViewInstance {
+    recipe: Arc<ConversionRecipe>,
+    host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+}
+impl ScalarKernelInstance for ConversionViewInstance {
+    fn evaluate<'a>(
+        &mut self,
+        input: ScalarCallInput<'_, 'a>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<SelectedValues<'a>, KernelFailure> {
+        self.recipe.evaluate(input, self.host.as_ref(), control)
     }
     fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()

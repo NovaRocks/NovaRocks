@@ -19,8 +19,8 @@
 -- Parser-level rejects: empty parens, duplicate keys, unsupported grammar.
 
 -- query 1
-CREATE SCHEMA iceberg_ddl_cat_${suite_uuid0}.tblprops_grammar_${uuid0};
-USE iceberg_ddl_cat_${suite_uuid0}.tblprops_grammar_${uuid0};
+CREATE SCHEMA ice_hadoop.tblprops_grammar_${uuid0};
+USE ice_hadoop.tblprops_grammar_${uuid0};
 DROP TABLE IF EXISTS p;
 CREATE TABLE p (id INT) WITH (format_version = 2);
 
@@ -42,4 +42,4 @@ ALTER TABLE p EXECUTE unset_extra_properties(keys => ARRAY['a', 'a'], if_exists 
 
 -- query 6
 DROP TABLE p;
-DROP SCHEMA iceberg_ddl_cat_${suite_uuid0}.tblprops_grammar_${uuid0};
+DROP SCHEMA ice_hadoop.tblprops_grammar_${uuid0};

@@ -15,10 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Array concat rejects a single output beyond the Utf8 child offset limit.
+//! Array concat preserves byte views and rejects a real List offset overflow.
 
-use super::execution_failure::{INDEPENDENT_SQL, NEXT_SQL, run_rejection_policy};
+use super::execution_failure::{
+    INDEPENDENT_SQL, NEXT_SQL, assert_text_rows, run_original_pending, run_rejection_policy,
+};
 use super::native_sql_controls::{SqlIntentOwner, StatementSpec};
+use crate::actors::sql::SqlSession;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::QueryLifecycleStructuredSnapshot;
@@ -27,10 +30,21 @@ use novarocks_execution_contract::failure::{
 };
 use std::{path::Path, time::Instant};
 
-// The volatile wait supplies one runtime value. The array copies its 1 MiB
-// string into 32 positions. Each concat argument references the same array,
-// yielding 2^31 child bytes for the format preflight.
+// Each level repeats the same inexpensive UNKNOWN child list. The last concat
+// needs 2^31 child slots, which one List offset cannot represent.
 fn representation_sql() -> String {
+    let inputs = ["items"; 32].join(", ");
+    format!(
+        "WITH leaf AS (SELECT repeat(NULL, 65535 + CAST(sleep(0) AS BIGINT)) AS items \
+                      FROM TABLE(sequence(1, 1))), \
+                middle AS (SELECT concat({inputs}) AS items FROM leaf), \
+                large AS (SELECT concat({inputs}) AS items FROM middle) \
+         SELECT CAST(cardinality(concat({inputs})) AS VARCHAR) AS payload FROM large"
+    )
+}
+
+// These aliases have 2 GiB of logical text and only 2048 child slots.
+fn repeated_view_bytes_sql() -> String {
     let elements = ["cell"; 32].join(", ");
     let inputs = ["items"; 64].join(", ");
     format!(
@@ -108,15 +122,22 @@ impl Scenario for RepresentationRecoveryPolicy {
             context,
             &self.intent,
             FailureClass::Representation,
-            assert_utf8_concat_single_output,
-        )
+            assert_list_concat_single_output,
+        )?;
+        let deadline = context.deadline();
+        let mut session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
+        let pending = session.submit(repeated_view_bytes_sql())?;
+        let result = run_original_pending(&mut session, pending, deadline)?;
+        assert_text_rows(&result, &["2048"])?;
+        context.action("verified the original repeated-text array cardinality");
+        Ok(())
     }
 }
 
-fn assert_utf8_concat_single_output(terminal: &QueryLifecycleStructuredSnapshot) -> Result<()> {
+fn assert_list_concat_single_output(terminal: &QueryLifecycleStructuredSnapshot) -> Result<()> {
     ensure!(
         terminal.execution_id.is_some() && terminal.attempt_id == 1,
-        "Utf8 concatenation rejection replaced its original attempt"
+        "List concatenation rejection replaced its original attempt"
     );
     let fact = terminal
         .failure_fact
@@ -125,30 +146,30 @@ fn assert_utf8_concat_single_output(terminal: &QueryLifecycleStructuredSnapshot)
         fact.class() == FailureClass::Representation
             && fact.evidence() == FailureEvidence::Originating
             && fact.reason().domain() == domain::KERNEL.get()
-            && fact.reason().code() == 259,
-        "Utf8 concatenation rejected with another original cause: {fact:?}"
+            && fact.reason().code() == 320,
+        "List concatenation rejected with another original cause: {fact:?}"
     );
     ensure!(
         fact.resource().is_none(),
-        "Utf8 concatenation extent acquired invented resource measurements"
+        "List concatenation extent acquired invented resource measurements"
     );
-    // CopyExtentFailure is projected directly by the kernel. The row-data
-    // journal has no row to attach to this complete-output extent failure.
+    // The List offset author reports the complete output extent before
+    // constructing the output. There is no row-specific error to journal.
     ensure!(
         fact.row_position().is_none(),
-        "outer Utf8 extent acquired an unauthored row position"
+        "outer List extent acquired an unauthored row position"
     );
     let representation = fact
         .representation()
-        .context("Utf8 concatenation extent lost its physical boundary facts")?;
+        .context("List concatenation extent lost its physical boundary facts")?;
     ensure!(
         representation.boundary == RepresentationBoundary::SingleOutput
             && representation.layout.domain == domain::KERNEL
-            && representation.layout.code.get() == 44
-            && representation.required == Some(2147483648)
-            && representation.extent_limit == Some(2147483647)
+            && representation.layout.code.get() == 63
+            && representation.required == Some(i32::MAX as u64 + 1)
+            && representation.extent_limit == Some(i32::MAX as u64)
             && representation.representable_prefix.is_none(),
-        "Utf8 concatenation extent changed its required size, limit, layout, or prefix: {representation:?}"
+        "List concatenation extent changed its required size, limit, layout, or prefix: {representation:?}"
     );
     ensure!(
         terminal.worker_participations_converged,

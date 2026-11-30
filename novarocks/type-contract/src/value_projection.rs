@@ -98,7 +98,7 @@ pub fn variant_get_target_type(type_str: &str) -> Result<DataType, VariantTarget
         "bigint" | "long" | "int64" => Ok(DataType::Int64),
         "float" | "float32" => Ok(DataType::Float32),
         "double" | "float64" => Ok(DataType::Float64),
-        "string" | "varchar" => Ok(DataType::Utf8),
+        "string" | "varchar" => Ok(DataType::Utf8View),
         "date" => Ok(DataType::Date32),
         "datetime" | "timestamp" => Ok(DataType::Timestamp(TimeUnit::Microsecond, None)),
         other => Err(VariantTargetTypeError(

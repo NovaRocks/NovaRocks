@@ -215,14 +215,17 @@ pub struct StatementResult {
 }
 impl StatementResult {
     /// Ordinary command count rows remain completions. Trino table execution
-    /// explicitly carries a relation together with its ALTER TABLE EXECUTE update type.
+    /// carries a relation together with its EXECUTE update type.
     pub fn is_completion(&self) -> bool {
         self.update_type.is_some() && !self.is_result_set()
     }
     pub fn is_result_set(&self) -> bool {
         self.has_columns()
             && (self.update_type.is_none()
-                || self.update_type.as_deref() == Some("ALTER TABLE EXECUTE"))
+                || matches!(
+                    self.update_type.as_deref(),
+                    Some("ALTER TABLE EXECUTE" | "ALTER MATERIALIZED VIEW EXECUTE")
+                ))
     }
     pub fn has_columns(&self) -> bool {
         !self.columns.is_empty()

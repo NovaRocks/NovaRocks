@@ -30,85 +30,84 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG ice_ivm_union_reject_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA ice_ivm_union_reject_${uuid0}.ns_${uuid0};
-CREATE TABLE ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t1 (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.t1 (
   id BIGINT NOT NULL,
   region VARCHAR,
   amount BIGINT
 ) WITH (format_version = 3);
-CREATE TABLE ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t2 (
+CREATE TABLE ice_rest.ns_${uuid0}.t2 (
   id BIGINT NOT NULL,
   region VARCHAR,
   amount BIGINT
 ) WITH (format_version = 3);
-CREATE TABLE ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t3 (
+CREATE TABLE ice_rest.ns_${uuid0}.t3 (
   id BIGINT NOT NULL,
   region VARCHAR,
   amount BIGINT
 ) WITH (format_version = 3);
 -- Give every source a real v3 snapshot before testing unrelated UNION shape admission.
-INSERT INTO ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t1 VALUES ROW(1, 'seed', 1);
-INSERT INTO ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t2 VALUES ROW(1, 'seed', 1);
-INSERT INTO ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t3 VALUES ROW(1, 'seed', 1);
-USE ice_ivm_union_reject_${uuid0}.ns_${uuid0};
+INSERT INTO ice_rest.ns_${uuid0}.t1 VALUES ROW(1, 'seed', 1);
+INSERT INTO ice_rest.ns_${uuid0}.t2 VALUES ROW(1, 'seed', 1);
+INSERT INTO ice_rest.ns_${uuid0}.t3 VALUES ROW(1, 'seed', 1);
+USE ice_rest.ns_${uuid0};
 
 -- query 2
 -- @expect_error=Iceberg IMV refresh contract only supports UNION ALL set operations
 CREATE MATERIALIZED VIEW union_distinct_mv_${uuid0} AS SELECT id, region
-FROM ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t1
+FROM ice_rest.ns_${uuid0}.t1
 UNION
 SELECT id, region
-FROM ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t2;
+FROM ice_rest.ns_${uuid0}.t2;
 
 -- query 3
 -- @expect_error=requires homogeneous UNION ALL branches
 CREATE MATERIALIZED VIEW union_mixed_mv_${uuid0} AS SELECT region, amount
-FROM ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t1
+FROM ice_rest.ns_${uuid0}.t1
 UNION ALL
 SELECT region, SUM(amount) AS amount
-FROM ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t2
+FROM ice_rest.ns_${uuid0}.t2
 GROUP BY region;
 
 -- query 4
 -- @expect_error=Iceberg IMV refresh contract requires compatible aggregate branch contracts
 CREATE MATERIALIZED VIEW union_incompatible_agg_mv_${uuid0} AS SELECT region, COUNT(*) AS c, SUM(amount) AS s
-FROM ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t1
+FROM ice_rest.ns_${uuid0}.t1
 GROUP BY region
 UNION ALL
 SELECT region, amount, COUNT(*) AS c
-FROM ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t2
+FROM ice_rest.ns_${uuid0}.t2
 GROUP BY region, amount;
 
 -- query 5
 -- @skip_result_check=true
 CREATE MATERIALIZED VIEW union_duplicate_base_mv_${uuid0} AS SELECT region, COUNT(*) AS c
-FROM ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t1
+FROM ice_rest.ns_${uuid0}.t1
 GROUP BY region
 UNION ALL
 SELECT region, COUNT(*) AS c
-FROM ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t1
+FROM ice_rest.ns_${uuid0}.t1
 GROUP BY region;
 
 -- query 6
 -- @skip_result_check=true
 CREATE MATERIALIZED VIEW union_reserved_branch_id_mv_${uuid0} AS SELECT id AS __branch_id__, region
-FROM ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t1
+FROM ice_rest.ns_${uuid0}.t1
 UNION ALL
 SELECT id AS __branch_id__, region
-FROM ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t2;
+FROM ice_rest.ns_${uuid0}.t2;
 REFRESH MATERIALIZED VIEW union_reserved_branch_id_mv_${uuid0};
 
 -- query 7
 -- @expect_error=a composed UNION ALL of aggregates is only supported when every branch shares the same base tables and structure
 CREATE MATERIALIZED VIEW union_hetero_composed_join_agg_mv_${uuid0} AS SELECT t1.region, COUNT(*) AS c, SUM(t2.amount) AS s
-FROM ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t1 t1
-JOIN ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t2 t2 ON t1.id = t2.id
+FROM ice_rest.ns_${uuid0}.t1 t1
+JOIN ice_rest.ns_${uuid0}.t2 t2 ON t1.id = t2.id
 GROUP BY t1.region
 UNION ALL
 SELECT t1.region, COUNT(*) AS c, SUM(t3.amount) AS s
-FROM ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t1 t1
-JOIN ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t3 t3 ON t1.id = t3.id
+FROM ice_rest.ns_${uuid0}.t1 t1
+JOIN ice_rest.ns_${uuid0}.t3 t3 ON t1.id = t3.id
 GROUP BY t1.region;
 
 -- query 8
@@ -116,10 +115,10 @@ GROUP BY t1.region;
 CREATE MATERIALIZED VIEW union_join_of_aggregate_reject_${uuid0} AS SELECT d.region, SUM(g.sv) AS total
 FROM (
     SELECT id, SUM(amount) AS sv
-    FROM ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t1
+    FROM ice_rest.ns_${uuid0}.t1
     GROUP BY id
 ) AS g
-JOIN ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t2 AS d ON g.id = d.id
+JOIN ice_rest.ns_${uuid0}.t2 AS d ON g.id = d.id
 GROUP BY d.region;
 
 -- query 9
@@ -139,8 +138,7 @@ SELECT region, COUNT(*) AS __branch_id__ FROM t1 GROUP BY region;
 DROP MATERIALIZED VIEW IF EXISTS union_aggregate_reserved_branch_id_mv_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS union_reserved_branch_id_mv_${uuid0};
 DROP MATERIALIZED VIEW union_duplicate_base_mv_${uuid0};
-DROP TABLE ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t1 ;
-DROP TABLE ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t2 ;
-DROP TABLE ice_ivm_union_reject_${uuid0}.ns_${uuid0}.t3 ;
-DROP SCHEMA ice_ivm_union_reject_${uuid0}.ns_${uuid0};
-DROP CATALOG ice_ivm_union_reject_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.t1 ;
+DROP TABLE ice_rest.ns_${uuid0}.t2 ;
+DROP TABLE ice_rest.ns_${uuid0}.t3 ;
+DROP SCHEMA ice_rest.ns_${uuid0};

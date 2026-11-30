@@ -73,7 +73,9 @@ fn canonical_scalar_types_match_exact_storage_and_nullability() {
         (S::Float32, D::Float32),
         (S::Float64, D::Float64),
         (S::String, D::Utf8),
+        (S::String, D::Utf8View),
         (S::Binary, D::Binary),
+        (S::Binary, D::BinaryView),
         (S::Date, D::Date32),
         (S::TimeMicros, D::Time64(U::Microsecond)),
     ];
@@ -291,10 +293,11 @@ fn semantic_identity_is_declared_even_when_physical_storage_is_shared() {
 }
 
 #[test]
-fn view_large_and_dictionary_carriers_do_not_become_static_fallbacks() {
+fn large_and_dictionary_carriers_do_not_become_static_fallbacks() {
+    assert!(!matches(&scalar(S::Json, true), D::Utf8View, true));
+    assert!(!matches(&scalar(S::Variant, true), D::BinaryView, true));
     for wrong in [
         D::LargeUtf8,
-        D::Utf8View,
         D::Dictionary(Box::new(D::Int32), Box::new(D::Utf8)),
     ] {
         assert!(!matches(&scalar(S::String, true), wrong.clone(), true));
@@ -302,7 +305,6 @@ fn view_large_and_dictionary_carriers_do_not_become_static_fallbacks() {
     }
     for wrong in [
         D::LargeBinary,
-        D::BinaryView,
         D::Dictionary(Box::new(D::Int32), Box::new(D::Binary)),
     ] {
         assert!(!matches(&scalar(S::Binary, true), wrong, true));

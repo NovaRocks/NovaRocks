@@ -145,7 +145,7 @@ impl PartitionHashAlgorithm {
                     || matches!(
                         data_type,
                         DataType::List(field)
-                            if matches!(field.data_type(), DataType::Utf8 | DataType::Int32)
+                            if matches!(field.data_type(), DataType::Utf8 | DataType::Utf8View | DataType::Int32)
                     )
             }
         }
@@ -203,7 +203,9 @@ fn canonical_key_leaf(data_type: &DataType) -> bool {
             | DataType::Int32
             | DataType::Int64
             | DataType::Utf8
+            | DataType::Utf8View
             | DataType::Binary
+            | DataType::BinaryView
             | DataType::LargeBinary
             | DataType::Date32
             | DataType::Timestamp(_, _)
@@ -418,6 +420,40 @@ mod tests {
         assert!(exchange.supports_partition_key(&DataType::LargeUtf8));
         assert!(!exchange.supports_partition_key(&list_of(DataType::LargeUtf8)));
         assert!(!exchange.supports_partition_key(&list_of(DataType::UInt32)));
+    }
+
+    #[test]
+    fn ordinary_view_keys_preserve_the_existing_partition_hash_domains() {
+        let list = |item| DataType::List(Arc::new(Field::new("item", item, true)));
+        for algorithm in [
+            PartitionHashAlgorithm::NativeExchangeV1,
+            PartitionHashAlgorithm::NativeExchangeV2,
+            PartitionHashAlgorithm::NativeHierarchicalV1,
+            PartitionHashAlgorithm::NativeBucketCrc32V1,
+        ] {
+            for data_type in [
+                DataType::Utf8View,
+                DataType::BinaryView,
+                list(DataType::Utf8View),
+            ] {
+                let ty = crate::FunctionValueType::new(data_type, false);
+                assert!(
+                    algorithm.supports_partition_value_type(&ty),
+                    "{algorithm:?}: {ty:?}"
+                );
+            }
+            let dictionary =
+                DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
+            assert!(!algorithm.supports_partition_key(&dictionary));
+        }
+        assert!(
+            !PartitionHashAlgorithm::NativeBucketCrc32V1
+                .supports_partition_key(&list(DataType::BinaryView))
+        );
+        assert!(
+            PartitionHashAlgorithm::NativeExchangeV1
+                .supports_partition_key(&list(DataType::BinaryView))
+        );
     }
 
     #[test]

@@ -1284,10 +1284,18 @@ impl WriteRepository<'_> {
         {
             return Err(invalid("keyed projection replacement target differs"));
         }
+        let retired = if expected.is_none() {
+            self.read_repository()
+                .find_retired_projection(&target)
+                .await?
+        } else {
+            None
+        };
         self.run(InstallProjection {
             operation_id,
             facts,
             expected,
+            retired,
         })
         .await?;
         self.read_repository()
@@ -1374,6 +1382,7 @@ struct InstallProjection {
     operation_id: Uuid,
     facts: crate::persistence::keyed_documents::MvKeyedDocumentProjection,
     expected: Option<keyed::LoadedKeyedMvProjection>,
+    retired: Option<keyed::LoadedRetiredMvProjection>,
 }
 #[async_trait::async_trait]
 impl WriteCommand for InstallProjection {
@@ -1384,13 +1393,14 @@ impl WriteCommand for InstallProjection {
             operation_id,
             facts,
             expected,
+            retired,
         } = self;
 
         let target = facts.target();
         let index =
             target_key(&target).map_err(|error| T::from_store(invalid_state_store(error)))?;
-        let (id, condition, previous) = match expected {
-            Some(expected) => {
+        let (id, condition, previous) = match (expected, retired) {
+            (Some(expected), None) => {
                 let root = projection_by_id_key(expected.projection.mv_id)
                     .map_err(|error| T::from_store(invalid_state_store(error)))?;
                 let record = transaction.read_get(&root).await?.ok_or_else(|| {
@@ -1426,7 +1436,38 @@ impl WriteCommand for InstallProjection {
                     previous,
                 )
             }
-            None => {
+            (None, Some(retired)) => {
+                let id = retired.entry.mv_id;
+                let root = projection_by_id_key(id)
+                    .map_err(|error| T::from_store(invalid_state_store(error)))?;
+                let row = transaction.read_get(&root).await?.ok_or_else(|| {
+                    T::from_store(conflict_state_store("retired MV projection vanished"))
+                })?;
+                if retired
+                    .entry
+                    .retired_version
+                    .as_ref()
+                    .map(|v| v.store_version())
+                    != Some(&row.version)
+                {
+                    return Err(T::from_store(conflict_state_store(
+                        "retired MV projection changed",
+                    )));
+                }
+                let lookup = transaction.read_get(&index).await?.ok_or_else(|| {
+                    T::from_store(conflict_state_store("retired MV target index vanished"))
+                })?;
+                let lookup: DecodedMvRecord<MvTargetLookup> = decode_record(&index, &lookup.value)
+                    .map_err(|error| T::from_store(invalid_state_store(error)))?;
+                if lookup.value.mv_id != id {
+                    return Err(T::from_store(conflict_state_store(
+                        "retired MV target index changed",
+                    )));
+                }
+                (id, Precondition::Version(row.version), retired.dependencies)
+            }
+            (Some(_), Some(_)) => unreachable!("only one MV projection version can be replaced"),
+            (None, None) => {
                 if transaction.read_get(&index).await?.is_some() {
                     return Err(T::from_store(conflict_state_store(
                         "MV target exists before keyed create",

@@ -325,6 +325,15 @@ struct PreparedConcat {
     kind: ConcatKind,
     contract: Arc<ScalarCallContract>,
 }
+impl PreparedConcat {
+    fn has_view_output(&self) -> bool {
+        matches!(
+            self.contract.result_type().data_type(),
+            arrow_schema::DataType::Utf8View | arrow_schema::DataType::BinaryView
+        )
+    }
+}
+
 impl PreparedScalarKernel for PreparedConcat {
     fn contract(&self) -> &Arc<ScalarCallContract> {
         &self.contract
@@ -337,6 +346,9 @@ impl PreparedScalarKernel for PreparedConcat {
 
     fn instance_retained_upper_bound(&self) -> usize {
         match self.kind {
+            ConcatKind::String | ConcatKind::TrinoScalar if self.has_view_output() => {
+                std::mem::size_of::<StringConcatViewInstance>()
+            }
             ConcatKind::String | ConcatKind::TrinoScalar => {
                 std::mem::size_of::<StringConcatInstance>()
             }
@@ -345,7 +357,17 @@ impl PreparedScalarKernel for PreparedConcat {
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        self.create_instance_with_allocator(None)
+    }
+
+    fn create_instance_with_allocator(
+        &self,
+        host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
         Ok(match self.kind {
+            ConcatKind::String | ConcatKind::TrinoScalar if self.has_view_output() => {
+                Box::new(StringConcatViewInstance { host })
+            }
             ConcatKind::String | ConcatKind::TrinoScalar => Box::new(StringConcatInstance),
             kind => Box::new(ArrayConcatInstance(kind)),
         })
@@ -359,7 +381,24 @@ impl ScalarKernelInstance for StringConcatInstance {
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        super::string_concat::evaluate_string_concat(input, control)
+        super::string_concat::evaluate_string_concat(input, None, control)
+    }
+
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+    }
+}
+
+struct StringConcatViewInstance {
+    host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+}
+impl ScalarKernelInstance for StringConcatViewInstance {
+    fn evaluate<'a>(
+        &mut self,
+        input: ScalarCallInput<'_, 'a>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<SelectedValues<'a>, KernelFailure> {
+        super::string_concat::evaluate_string_concat(input, self.host.as_ref(), control)
     }
 
     fn retained_bytes(&self) -> usize {

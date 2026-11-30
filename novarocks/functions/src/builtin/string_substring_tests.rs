@@ -866,3 +866,45 @@ fn string_substring_constant_null_is_deferred_and_no_unrelated_string_size_cap_i
     assert!(!result.is_null(0));
     assert_eq!(result.value(0).as_bytes(), large.as_bytes());
 }
+
+#[test]
+fn string_substring_view_keeps_selected_long_span_in_original_backing() {
+    use arrow_array::StringViewArray;
+
+    let text: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("an inactive source row"),
+        Some("xBrighton Marina quay"),
+        None,
+    ]));
+    let start = integers(vec![Some(99), Some(2), Some(2)]);
+    let length = integers(vec![Some(0), Some(15), Some(15)]);
+    let mut input_types = sources(3);
+    input_types[0] = FunctionValueType::new(DataType::Utf8View, true);
+    let prepared =
+        prepared_for_test_with_policy("substr", &input_types, DecimalOverflowPolicy::OutputNull)
+            .unwrap();
+    assert_eq!(prepared.contract().result_type(), &input_types[0]);
+    let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
+    let selection = Selection::try_sparse(3, &[1, 2]).unwrap();
+    let arguments = [
+        EvaluatedArgument::Column(&text),
+        EvaluatedArgument::Column(&start),
+        EvaluatedArgument::Column(&length),
+    ];
+    let result = kernel
+        .evaluate(selection, &arguments, &Control::default())
+        .unwrap();
+    assert!(result.errors().is_empty());
+    let output = result
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    let original = text.as_any().downcast_ref::<StringViewArray>().unwrap();
+    assert_eq!(output.value(0), "Brighton Marina");
+    assert_eq!(
+        output.value(0).as_ptr(),
+        original.value(1).as_ptr().wrapping_add(1)
+    );
+    assert!(output.is_null(1));
+}

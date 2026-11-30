@@ -18,6 +18,7 @@ async-trait.workspace = true
 arrow.workspace = true
 bytes.workspace = true
 futures.workspace = true
+novarocks-config-value.workspace = true
 novarocks-connector-contract.workspace = true
 novarocks-secret.workspace = true
 novarocks-type-contract.workspace = true

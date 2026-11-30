@@ -21,7 +21,6 @@ use novarocks_failpoint::scope::{ActionClaim, GrantHandle, ProcessBinding};
 use novarocks_failpoint::target_binding::{StatementInputNomination, StatementWorkNomination};
 use novarocks_mv_application::state_family::MV_ACCELERATOR_STATE_FAMILY;
 use novarocks_parser::ast::Query;
-use novarocks_query_application::api::ExecutionFailurePresentation;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -61,25 +60,20 @@ enum Action {
         target: Target,
         directory: PathBuf,
     },
-    Scheduler {
-        target: Target,
-        directory: PathBuf,
-    },
-    SchedulerOutcome {
-        target: Target,
-        directory: PathBuf,
-    },
-    TransientPreparation {
-        target: Target,
-        directory: PathBuf,
-    },
     Rewrite {
         catalog: String,
         namespace: String,
         query: Box<Query>,
         statement_run_token: String,
         directory: PathBuf,
+        phase: RewritePhase,
     },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RewritePhase {
+    VerifiedCandidate,
+    CompletedScanBinding,
 }
 
 // The original finite claim stays owned across either release wait.
@@ -93,104 +87,6 @@ struct AuthorizedAction {
     action: Action,
     frozen_input: Mutex<Option<StatementInputNomination>>,
     frozen_nomination: Mutex<Option<StatementWorkNomination>>,
-    scheduler_outcome: Mutex<SchedulerOutcomeState>,
-}
-
-// This is a finite request-outcome observation, not a publication or Task attempt.
-#[derive(Clone)]
-struct SchedulerRequestIdentity {
-    mv_id: i64,
-    source: novarocks_mv_application::persistence::definition::MvAcceleratorSourceRevision,
-}
-impl SchedulerRequestIdentity {
-    fn same_binding(&self, other: &Self) -> bool {
-        self.mv_id == other.mv_id
-            && self.source.target == other.source.target
-            && self.source.target_object_id == other.source.target_object_id
-            && self.source.definition_revision == other.source.definition_revision
-            && self.source.interpretation_revision == other.source.interpretation_revision
-            && self.source.configuration_revision == other.source.configuration_revision
-            && self.source.deployment_owner == other.source.deployment_owner
-            && self.source.process_incarnation == other.source.process_incarnation
-    }
-    fn document(&self) -> serde_json::Value {
-        let source = &self.source;
-        serde_json::json!({
-            "mv_id": self.mv_id,
-            "target": format!("{:?}", source.target),
-            "target_object": format!("{:?}", source.target_object_id),
-            "definition_revision": source.definition_revision.as_bytes(),
-            "interpretation_revision": source.interpretation_revision.as_bytes(),
-            "configuration_revision": source.configuration_revision.as_bytes(),
-            "publication_revision": source.publication_revision.as_ref().map(|p| p.as_bytes()),
-            "metadata_version": format!("{:?}", source.metadata_version),
-            "publication_output_version": format!("{:?}", source.publication_output_version),
-            "deployment_owner": format!("{:?}", source.deployment_owner),
-            "process_incarnation": format!("{:?}", source.process_incarnation),
-        })
-    }
-}
-#[derive(Default)]
-struct SchedulerOutcomeState {
-    first: Option<SchedulerRequestIdentity>,
-    next_sequence: u64,
-    published: bool,
-}
-/// Created only on the actual admitted scheduler branch and returned to that
-/// same local call after complete. The sequence is observation-local only.
-pub(crate) struct SchedulerOutcomeRequest {
-    action_index: usize,
-    request: SchedulerRequestIdentity,
-    sequence: u64,
-    process: ProcessBinding,
-    session_id: String,
-    launch_id: String,
-    grant_id: String,
-}
-
-const SCHEDULER_OUTCOME_MAX_BYTES: usize = 64 * 1024;
-
-struct SchedulerDocumentWriter(Vec<u8>);
-impl std::io::Write for SchedulerDocumentWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() > SCHEDULER_OUTCOME_MAX_BYTES.saturating_sub(self.0.len()) {
-            return Err(std::io::Error::other(
-                "finite scheduler observation exceeds its byte bound",
-            ));
-        }
-        self.0.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn publish_scheduler_document(
-    directory: &Path,
-    name: &str,
-    value: &serde_json::Value,
-) -> Result<(), String> {
-    use std::io::Write;
-    let mut encoded = SchedulerDocumentWriter(Vec::new());
-    serde_json::to_writer(&mut encoded, value)
-        .map_err(|e| format!("encode bounded MV observation: {e}"))?;
-    std::fs::create_dir_all(directory)
-        .map_err(|e| format!("create MV observation directory: {e}"))?;
-    let pending = directory.join(format!(".{name}.pending"));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&pending)
-        .map_err(|e| format!("create finite MV observation: {e}"))?;
-    file.write_all(&encoded.0)
-        .map_err(|e| format!("write finite MV observation: {e}"))?;
-    file.sync_all()
-        .map_err(|e| format!("flush finite MV observation: {e}"))?;
-    // Publish a complete inode without replacing an existing immutable slot.
-    std::fs::hard_link(&pending, directory.join(name))
-        .map_err(|e| format!("publish finite MV observation: {e}"))?;
-    std::fs::remove_file(&pending).map_err(|e| format!("remove MV observation staging name: {e}"))
 }
 
 pub struct MvRewriteStatementTarget {
@@ -329,7 +225,6 @@ impl MvTestControls {
                 action,
                 frozen_input: Mutex::new(None),
                 frozen_nomination: Mutex::new(None),
-                scheduler_outcome: Mutex::new(SchedulerOutcomeState::default()),
             });
         }
         Ok(Self { process, actions })
@@ -649,267 +544,6 @@ impl MvTestControls {
         Ok(Some(AuthorizedBarrier { claim, trigger }))
     }
 
-    pub(crate) async fn scheduler_async(
-        &self,
-        target: &novarocks_sql::planning::mv::SqlMvTarget,
-        cancellation: &novarocks_query_application::cancellation::QueryCancellationView,
-    ) -> Result<bool, String> {
-        if let Some(barrier) = self.claim_scheduler_barrier(target)? {
-            wait_release_async(
-                &barrier.claim,
-                &barrier.trigger,
-                Duration::from_secs(120),
-                || cancellation.is_cancelled(),
-            )
-            .await?;
-        }
-        Ok(cancellation.is_cancelled())
-    }
-    fn claim_scheduler_barrier(
-        &self,
-        target: &novarocks_sql::planning::mv::SqlMvTarget,
-    ) -> Result<Option<AuthorizedBarrier>, String> {
-        for action in &self.actions {
-            let Action::Scheduler {
-                target: expected,
-                directory,
-            } = &action.action
-            else {
-                continue;
-            };
-            if !expected.matches(
-                target.catalog.as_deref().unwrap_or(""),
-                &target.database,
-                &target.name,
-            ) {
-                continue;
-            }
-            let mut claim = match action.grant.claim_once(self.process) {
-                Ok(claim) => claim,
-                Err(_) => continue,
-            };
-            std::fs::write(
-                directory.join(format!("mvx4-scheduler-admitted-{}.marker", target.name)),
-                "admitted\n",
-            )
-            .map_err(|error| format!("write authorized MV scheduler marker: {error}"))?;
-            claim.record_hit().map_err(|error| error.to_string())?;
-            return Ok(Some(AuthorizedBarrier {
-                claim,
-                trigger: directory.join("mvx4-scheduler-hold.trigger"),
-            }));
-        }
-        Ok(None)
-    }
-
-    /// Pin the first real admitted object and D/L/C. P and provider versions
-    /// may advance through successful refreshes; each request retains its own
-    /// complete immutable source revision until that same call completes.
-    pub(crate) fn scheduler_request_admitted(
-        &self,
-        target: &novarocks_sql::planning::mv::SqlMvTarget,
-        mv_id: i64,
-        source: &novarocks_mv_application::persistence::definition::MvAcceleratorSourceRevision,
-    ) -> Result<Option<SchedulerOutcomeRequest>, String> {
-        for (action_index, action) in self.actions.iter().enumerate() {
-            let Action::SchedulerOutcome {
-                target: expected,
-                directory,
-            } = &action.action
-            else {
-                continue;
-            };
-            if !expected.matches(
-                target.catalog.as_deref().unwrap_or(""),
-                &target.database,
-                &target.name,
-            ) {
-                continue;
-            }
-            if !action.grant.cancellation().is_active() {
-                return Err("MV scheduler observation authorization is closed".into());
-            }
-            let mut state = action
-                .scheduler_outcome
-                .lock()
-                .map_err(|_| "MV scheduler observation lock poisoned")?;
-            if state.published {
-                return Ok(None);
-            }
-            let request = SchedulerRequestIdentity {
-                mv_id,
-                source: source.clone(),
-            };
-            if let Some(first) = &state.first {
-                if !first.same_binding(&request) {
-                    publish_scheduler_document(
-                        directory,
-                        "scheduler-outcome-error.json",
-                        &serde_json::json!({
-                            "schema_version":1,"status":"UNKNOWN","reason":"scheduler target binding changed",
-                            "grant_id":action.grant.grant_id(),"first_admitted_source":first.document(),"rejected_source":request.document(),
-                        }),
-                    )?;
-                    state.published = true;
-                    return Err("MV scheduler observation cannot rebind its frozen target".into());
-                }
-            } else {
-                if directory.join("scheduler-outcome.json").exists()
-                    || directory.join("scheduler-outcome-error.json").exists()
-                {
-                    return Err("MV scheduler observation slot is not fresh".into());
-                }
-                state.first = Some(request.clone());
-            }
-            state.next_sequence = state
-                .next_sequence
-                .checked_add(1)
-                .ok_or("MV scheduler observation sequence exhausted")?;
-            return Ok(Some(SchedulerOutcomeRequest {
-                action_index,
-                request,
-                sequence: state.next_sequence,
-                process: self.process,
-                session_id: action.grant.cancellation().session_id().to_owned(),
-                launch_id: action.grant.cancellation().launch_id().to_owned(),
-                grant_id: action.grant.grant_id().to_owned(),
-            }));
-        }
-        Ok(None)
-    }
-
-    /// Observe only the decision returned by the actual scheduler.complete.
-    /// Success, transient backoff, and NoChange do not claim or consume the slot.
-    pub(crate) fn scheduler_request_completed(
-        &self,
-        admitted: SchedulerOutcomeRequest,
-        decision: &novarocks_mv_application::scheduler_runtime::MvRefreshRuntimeDecision,
-    ) -> Result<(), String> {
-        use novarocks_execution_contract::failure::FailureProjection;
-        use novarocks_query_application::execution_error::{
-            ExecutionFailureInput, ExecutionFailureSite,
-        };
-        use novarocks_type_contract::CompileControlError;
-        use prost::Message;
-        if !matches!(
-            decision,
-            novarocks_mv_application::scheduler_runtime::MvRefreshRuntimeDecision::Blocked { .. }
-        ) {
-            return Ok(());
-        }
-        let action = self
-            .actions
-            .get(admitted.action_index)
-            .ok_or("MV scheduler observation has no grant")?;
-        let Action::SchedulerOutcome { target, directory } = &action.action else {
-            return Err("MV scheduler observation grant mismatch".into());
-        };
-        let scope = action.grant.cancellation();
-        if admitted.process != self.process
-            || admitted.session_id != scope.session_id()
-            || admitted.launch_id != scope.launch_id()
-            || admitted.grant_id != action.grant.grant_id()
-        {
-            return Err("MV scheduler observation belongs to another exact launch".into());
-        }
-        if !action.grant.cancellation().is_active() {
-            return Err("MV scheduler observation authorization is closed".into());
-        }
-        let mut state = action
-            .scheduler_outcome
-            .lock()
-            .map_err(|_| "MV scheduler observation lock poisoned")?;
-        if state.published {
-            return Ok(());
-        }
-        let first = state
-            .first
-            .as_ref()
-            .ok_or("MV scheduler outcome has no actual admission")?;
-        if !first.same_binding(&admitted.request) {
-            return Err("MV scheduler outcome changed its admitted target".into());
-        }
-        let mut claim = action
-            .grant
-            .claim_once(self.process)
-            .map_err(|e| e.to_string())?;
-        // The Source identity is the original typed failure origin. Native
-        // execution facts remain distinct from compiler-control Source errors.
-        let original_fact = decision
-            .execution_failure()
-            .map(|input| input.fact())
-            .or_else(|| match decision.compile_control_error() {
-                Some(CompileControlError::Source(source)) => Some(source.failure_fact()),
-                _ => None,
-            });
-        let (fact, public_message) = match original_fact {
-            Some(fact) => {
-                // SafeDetail is bounded, not a redactor. Do not copy arbitrary
-                // original execution/Source text into a new artifact.
-                let input = ExecutionFailureInput::new(
-                    fact,
-                    novarocks_execution_contract::SafeDetail::truncating(
-                        "MV scheduler request blocked; source diagnostic retained in FE role logs",
-                    ),
-                    ExecutionFailureSite::Coordinator,
-                );
-                (
-                    Some(novarocks_task_codec::status::encode_failure_fact(fact).encode_to_vec()),
-                    Some(input.user_error().to_string()),
-                )
-            }
-            None => (None, None),
-        };
-        let cancellation = action.grant.cancellation();
-        let document = serde_json::json!({
-            "schema_version":1,"semantic_scope":"scheduler-request-outcome","decision":"Blocked",
-            "grant_id":action.grant.grant_id(),"session_id":cancellation.session_id(),"launch_id":cancellation.launch_id(),"process":self.process.process_id(),
-            "target":{"catalog":target.catalog,"namespace":target.namespace,"mv":target.mv},
-            "first_admitted_source":first.document(),"blocked_request_source":admitted.request.document(),
-            "admission_observation_sequence":admitted.sequence,
-            "failure_identity":if fact.is_some() { "Source" } else { "UNKNOWN" },
-            "failure_fact":fact,"public_message":public_message,
-            "message_scope":"safe canonical projection; not original Source text or client SQL response",
-            "actual_publication_attempt":"NOT_OBSERVED","actual_task_attempt":"NOT_OBSERVED","actual_base_snapshots":"NOT_OBSERVED",
-        });
-        // Record the actual authorized event before publishing its payload.
-        // An observation failure may not leave a successfully readable typed slot.
-        claim.record_hit().map_err(|e| e.to_string())?;
-        publish_scheduler_document(directory, "scheduler-outcome.json", &document)?;
-        state.published = true;
-        Ok(())
-    }
-
-    pub(crate) fn transient_preparation(
-        &self,
-        catalog: &str,
-        namespace: &str,
-        mv: &str,
-    ) -> Result<bool, String> {
-        for action in &self.actions {
-            let Action::TransientPreparation { target, directory } = &action.action else {
-                continue;
-            };
-            if !target.matches(catalog, namespace, mv) {
-                continue;
-            }
-            let trigger =
-                directory.join(format!("mvx4-scheduler-transient-preparation-{mv}.trigger"));
-            if !trigger.exists() {
-                continue;
-            }
-            let mut claim = match action.grant.claim_once(self.process) {
-                Ok(claim) => claim,
-                Err(_) => continue,
-            };
-            std::fs::rename(&trigger, trigger.with_extension("consumed"))
-                .map_err(|error| format!("consume authorized MV transient fault: {error}"))?;
-            claim.record_hit().map_err(|error| error.to_string())?;
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
     pub(crate) fn rewrite(
         &self,
         catalog: Option<&str>,
@@ -922,8 +556,59 @@ impl MvTestControls {
         if !selected {
             return Ok(());
         }
+        if let Some(barrier) = self.claim_rewrite_barrier(
+            catalog,
+            namespace,
+            query,
+            statement_target,
+            RewritePhase::CompletedScanBinding,
+        )? {
+            wait_release(
+                &barrier.claim,
+                &barrier.trigger,
+                Duration::from_secs(120),
+                || cancellation.is_cancelled(),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn after_verified_rewrite_candidate(
+        &self,
+        catalog: Option<&str>,
+        namespace: &str,
+        query: &Query,
+        statement_target: Option<&MvRewriteStatementTarget>,
+        cancellation: &novarocks_query_application::cancellation::QueryCancellationView,
+    ) -> Result<(), String> {
+        if let Some(barrier) = self.claim_rewrite_barrier(
+            catalog,
+            namespace,
+            query,
+            statement_target,
+            RewritePhase::VerifiedCandidate,
+        )? {
+            wait_release_async(
+                &barrier.claim,
+                &barrier.trigger,
+                Duration::from_secs(120),
+                || cancellation.is_cancelled(),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    fn claim_rewrite_barrier(
+        &self,
+        catalog: Option<&str>,
+        namespace: &str,
+        query: &Query,
+        statement_target: Option<&MvRewriteStatementTarget>,
+        phase: RewritePhase,
+    ) -> Result<Option<AuthorizedBarrier>, String> {
         let Some(statement_target) = statement_target else {
-            return Ok(());
+            return Ok(None);
         };
         if statement_target.actual_statement != statement_target.nominated_statement {
             return Err("MV rewrite nomination is stale".into());
@@ -935,6 +620,7 @@ impl MvTestControls {
                 query: expected_query,
                 statement_run_token,
                 directory,
+                phase: expected_phase,
             } = &action.action
             else {
                 continue;
@@ -943,6 +629,7 @@ impl MvTestControls {
                 || namespace != expected_namespace
                 || query != expected_query.as_ref()
                 || &statement_target.run_token != statement_run_token
+                || phase != *expected_phase
             {
                 continue;
             }
@@ -961,7 +648,17 @@ impl MvTestControls {
                 return Err("MV rewrite statement differs from its frozen original target".into());
             }
             drop(frozen);
-            let hold = directory.join("mvx4-rewrite-hold.trigger");
+            let (trigger, marker) = match phase {
+                RewritePhase::VerifiedCandidate => (
+                    "mv-rewrite-candidate-hold.trigger",
+                    "mv-rewrite-candidate-frozen.marker",
+                ),
+                RewritePhase::CompletedScanBinding => (
+                    "mvx4-rewrite-hold.trigger",
+                    "mvx4-completed-mv-target-frozen.marker",
+                ),
+            };
+            let hold = directory.join(trigger);
             if !hold.exists() {
                 continue;
             }
@@ -972,14 +669,15 @@ impl MvTestControls {
             std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(directory.join("mvx4-completed-mv-target-frozen.marker"))
+                .open(directory.join(marker))
                 .map_err(|error| format!("create authorized frozen MV marker: {error}"))?;
             claim.record_hit().map_err(|error| error.to_string())?;
-            wait_release(&claim, &hold, Duration::from_secs(120), || {
-                cancellation.is_cancelled()
-            })?;
+            return Ok(Some(AuthorizedBarrier {
+                claim,
+                trigger: hold,
+            }));
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -1024,32 +722,21 @@ fn same_selection(left: &Action, right: &Action) -> bool {
             Action::ContentTargetEnumerationClose { target: a, .. },
             Action::ContentTargetEnumerationClose { target: b, .. },
         )
-        | (Action::KnownCommitted { target: a, .. }, Action::KnownCommitted { target: b, .. })
-        | (Action::Scheduler { target: a, .. }, Action::Scheduler { target: b, .. })
-        | (
-            Action::TransientPreparation { target: a, .. },
-            Action::TransientPreparation { target: b, .. },
-        ) => a == b,
-        (
-            Action::SchedulerOutcome {
-                target: a,
-                directory: x,
-            },
-            Action::SchedulerOutcome {
-                target: b,
-                directory: y,
-            },
-        ) => a == b || x == y,
+        | (Action::KnownCommitted { target: a, .. }, Action::KnownCommitted { target: b, .. }) => {
+            a == b
+        }
         (
             Action::Rewrite {
                 statement_run_token: a,
+                phase: a_phase,
                 ..
             },
             Action::Rewrite {
                 statement_run_token: b,
+                phase: b_phase,
                 ..
             },
-        ) => a == b,
+        ) => a == b && a_phase == b_phase,
         _ => false,
     }
 }
@@ -1086,16 +773,14 @@ fn parse_action(value: &serde_json::Value) -> Result<Action, String> {
             "directory",
             "token",
         ],
-        "known-committed-hold"
-        | "scheduler-hold"
-        | "scheduler-outcome"
-        | "transient-preparation" => &["action", "catalog", "namespace", "mv", "directory"],
+        "known-committed-hold" => &["action", "catalog", "namespace", "mv", "directory"],
         "rewrite-hold" => &[
             "action",
             "catalog",
             "namespace",
             "sql",
             "statement_run_token",
+            "phase",
             "directory",
         ],
         _ => return Err("unknown MV control action".into()),
@@ -1125,6 +810,13 @@ fn parse_action(value: &serde_json::Value) -> Result<Action, String> {
             query: Box::new(query),
             statement_run_token: text("statement_run_token")?.into(),
             directory: directory()?,
+            phase: match object.get("phase") {
+                None => RewritePhase::CompletedScanBinding,
+                Some(value) if value.as_str() == Some("verified-candidate") => {
+                    RewritePhase::VerifiedCandidate
+                }
+                _ => return Err("invalid MV rewrite barrier phase".into()),
+            },
         });
     }
     let target = Target {
@@ -1192,18 +884,6 @@ fn parse_action(value: &serde_json::Value) -> Result<Action, String> {
             }
         }
         "known-committed-hold" => Action::KnownCommitted {
-            target,
-            directory: directory()?,
-        },
-        "scheduler-hold" => Action::Scheduler {
-            target,
-            directory: directory()?,
-        },
-        "scheduler-outcome" => Action::SchedulerOutcome {
-            target,
-            directory: directory()?,
-        },
-        "transient-preparation" => Action::TransientPreparation {
             target,
             directory: directory()?,
         },
@@ -1346,361 +1026,6 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             self.close();
             std::fs::remove_dir_all(&self.root).unwrap();
-        }
-    }
-
-    mod scheduler_outcome_tests {
-        use super::*;
-        use novarocks_execution_contract::failure::{FailureClass, FailureProjection};
-        use novarocks_mv_application::persistence::definition::{
-            MvAcceleratorSourceRevision, test_source_revision,
-        };
-        use novarocks_mv_application::scheduler_runtime::{
-            MvRefreshFailure, MvRefreshRuntimeDecision,
-        };
-        use novarocks_query_application::api::ExecutionFailurePresentation;
-        use novarocks_type_contract::CompileControlError;
-        use prost::Message;
-
-        struct Fixture {
-            session: TestSession,
-            controls: MvTestControls,
-            directory: PathBuf,
-        }
-        impl Fixture {
-            fn new() -> Self {
-                let directory =
-                    PathBuf::from("/tmp").join(format!("nr-mv-outcome-{}", uuid::Uuid::now_v7()));
-                let session = TestSession::new(
-                    vec![
-                        json!({"action":"scheduler-outcome","catalog":"ice","namespace":"sales","mv":"orders","directory":directory}),
-                    ],
-                    SessionRole::Fe,
-                    30000,
-                );
-                let controls = session.controls().unwrap();
-                Self {
-                    session,
-                    controls,
-                    directory,
-                }
-            }
-            fn target() -> novarocks_sql::planning::mv::SqlMvTarget {
-                novarocks_sql::planning::mv::SqlMvTarget {
-                    catalog: Some("ice".into()),
-                    database: "sales".into(),
-                    name: "orders".into(),
-                }
-            }
-            fn source() -> MvAcceleratorSourceRevision {
-                test_source_revision(
-                    "ice",
-                    "sales",
-                    "orders",
-                    novarocks_spi::connector::ConnectorTableObjectId::try_new(
-                        bytes::Bytes::from_static(b"object-a"),
-                    )
-                    .unwrap(),
-                    None,
-                )
-            }
-            fn admit(&self, source: &MvAcceleratorSourceRevision) -> SchedulerOutcomeRequest {
-                self.controls
-                    .scheduler_request_admitted(&Self::target(), 7, source)
-                    .unwrap()
-                    .unwrap()
-            }
-            fn record(&self) -> Value {
-                serde_json::from_slice(
-                    &std::fs::read(self.directory.join("scheduler-outcome.json")).unwrap(),
-                )
-                .unwrap()
-            }
-        }
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                if self.directory.exists() {
-                    std::fs::remove_dir_all(&self.directory).unwrap();
-                }
-            }
-        }
-        fn blocked(source: Option<CompileControlError>) -> MvRefreshRuntimeDecision {
-            use novarocks_mv_application::scheduler::MvSchedulerConfig;
-            use novarocks_mv_application::scheduler_runtime::{
-                MvRefreshDisposition, MvRefreshSchedulerRuntime,
-            };
-            let mut scheduler = MvRefreshSchedulerRuntime::<i64, ()>::new(MvSchedulerConfig::new(
-                true, 1, 1, 10, 40,
-            ));
-            let decision = scheduler.record(
-                &7,
-                MvRefreshDisposition::InvalidDefinition(MvRefreshFailure::new(
-                    "[UnsupportedCompiledShape] untrusted diagnostic only",
-                    source,
-                )),
-                100,
-            );
-            assert!(matches!(decision, MvRefreshRuntimeDecision::Blocked { .. }));
-            decision
-        }
-        fn capability() -> CompileControlError {
-            CompileControlError::Source(novarocks_failure_contract::SharedFailureCause::new(
-                novarocks_plan_codec::PhysicalEncodeError::UnsupportedCapability("router".into()),
-            ))
-        }
-        fn fact(record: &Value) -> novarocks_execution_contract::failure::FailureFact {
-            let bytes: Vec<u8> = serde_json::from_value(record["failure_fact"].clone()).unwrap();
-            let dto =
-                novarocks_proto_models::novarocks::FailureFact::decode(bytes.as_slice()).unwrap();
-            novarocks_task_codec::status::decode_failure_fact(
-                &dto,
-                novarocks_proto_codec::FieldPath::root("test"),
-            )
-            .unwrap()
-        }
-        #[test]
-        fn original_native_execution_fact_roundtrips_through_authorized_scheduler_outcome() {
-            use novarocks_mv_application::{
-                scheduler::MvSchedulerConfig,
-                scheduler_runtime::{MvRefreshDisposition, MvRefreshSchedulerRuntime},
-            };
-            use novarocks_query_application::execution_error::{
-                ExecutionFailureInput, ExecutionFailureSite,
-            };
-            for original in [
-                novarocks_local_compiler::FragmentCompileError::Unsupported {
-                    node: Some(novarocks_physical_plan::NodeId::new(2)),
-                    feature: "private Native capability diagnostic",
-                },
-                novarocks_local_compiler::FragmentCompileError::Invalid(
-                    "unsupported private text must not choose a capability identity",
-                ),
-            ] {
-                let input = ExecutionFailureInput::new(
-                    original.failure_fact(),
-                    novarocks_execution_contract::SafeDetail::truncating(
-                        "private original Native execution diagnostic",
-                    ),
-                    ExecutionFailureSite::Coordinator,
-                );
-                let mut scheduler = MvRefreshSchedulerRuntime::<i64, ()>::new(
-                    MvSchedulerConfig::new(true, 1, 1, 10, 40),
-                );
-                let decision = scheduler.record(
-                    &7,
-                    MvRefreshDisposition::InvariantViolation(
-                        MvRefreshFailure::new("private scheduler detail", None)
-                            .with_execution_failure(Some(input.clone())),
-                    ),
-                    100,
-                );
-                assert_eq!(decision.execution_failure(), Some(&input));
-                assert_eq!(decision.compile_control_error(), None);
-                let fixture = Fixture::new();
-                fixture
-                    .controls
-                    .scheduler_request_completed(fixture.admit(&Fixture::source()), &decision)
-                    .unwrap();
-                let record = fixture.record();
-                assert_eq!(record["failure_identity"], "Source");
-                assert_eq!(fact(&record), input.fact());
-                let safe = ExecutionFailureInput::new(
-                    input.fact(),
-                    novarocks_execution_contract::SafeDetail::truncating(
-                        "MV scheduler request blocked; source diagnostic retained in FE role logs",
-                    ),
-                    ExecutionFailureSite::Coordinator,
-                );
-                assert_eq!(record["public_message"], safe.user_error().to_string());
-                assert!(!record.to_string().contains("private"));
-                assert_eq!(record["actual_task_attempt"], "NOT_OBSERVED");
-                assert_eq!(record["actual_publication_attempt"], "NOT_OBSERVED");
-            }
-            let fixture = Fixture::new();
-            fixture
-                .controls
-                .scheduler_request_completed(fixture.admit(&Fixture::source()), &blocked(None))
-                .unwrap();
-            let record = fixture.record();
-            assert_eq!(record["failure_identity"], "UNKNOWN");
-            assert!(record["failure_fact"].is_null());
-            assert!(record["public_message"].is_null());
-        }
-
-        #[test]
-        fn actual_admission_success_and_transient_do_not_consume_later_blocked_slot() {
-            let fixture = Fixture::new();
-            let source = Fixture::source();
-            fixture
-                .controls
-                .scheduler_request_completed(
-                    fixture.admit(&source),
-                    &MvRefreshRuntimeDecision::Success,
-                )
-                .unwrap();
-            fixture
-                .controls
-                .scheduler_request_completed(
-                    fixture.admit(&source),
-                    &MvRefreshRuntimeDecision::TransientBackoff {
-                        error: "temporarily unavailable".into(),
-                        retry_at_ms: 20,
-                    },
-                )
-                .unwrap();
-            assert!(!fixture.directory.join("scheduler-outcome.json").exists());
-            let mut next = source.clone();
-            next.publication_revision = Some(novarocks_mv_application::persistence::identity::DocumentRevision::from_canonical_bytes(b"new P"));
-            let original = capability();
-            let CompileControlError::Source(cause) = &original else {
-                unreachable!()
-            };
-            fixture
-                .controls
-                .scheduler_request_completed(fixture.admit(&next), &blocked(Some(original.clone())))
-                .unwrap();
-            let record = fixture.record();
-            assert_eq!(fact(&record), cause.failure_fact());
-            assert_eq!(fact(&record).class(), FailureClass::Unsupported);
-            assert!(record["first_admitted_source"]["publication_revision"].is_null());
-            assert!(!record["blocked_request_source"]["publication_revision"].is_null());
-            assert_eq!(record["admission_observation_sequence"], 3);
-            assert_eq!(record["actual_publication_attempt"], "NOT_OBSERVED");
-            assert!(!record.to_string().contains("untrusted diagnostic"));
-        }
-        #[test]
-        fn first_blocked_is_immutable_and_late_peek_does_not_rearm_or_execute() {
-            let mut fixture = Fixture::new();
-            let source = Fixture::source();
-            let admitted_before_terminal = fixture.admit(&source);
-            fixture
-                .controls
-                .scheduler_request_completed(fixture.admit(&source), &blocked(Some(capability())))
-                .unwrap();
-            let bytes = std::fs::read(fixture.directory.join("scheduler-outcome.json")).unwrap();
-            fixture
-                .controls
-                .scheduler_request_completed(admitted_before_terminal, &blocked(None))
-                .unwrap();
-            assert_eq!(
-                bytes,
-                std::fs::read(fixture.directory.join("scheduler-outcome.json")).unwrap()
-            );
-            assert!(
-                fixture
-                    .controls
-                    .scheduler_request_admitted(&Fixture::target(), 7, &source)
-                    .unwrap()
-                    .is_none()
-            );
-            fixture.session.close();
-            assert_eq!(fixture.record()["decision"], "Blocked");
-            assert_eq!(
-                bytes,
-                std::fs::read(fixture.directory.join("scheduler-outcome.json")).unwrap()
-            );
-        }
-        #[test]
-        fn missing_source_and_invalid_source_never_become_capability_from_text() {
-            for source in [
-                None,
-                Some(CompileControlError::Source(
-                    novarocks_failure_contract::SharedFailureCause::new(
-                        novarocks_plan_codec::PhysicalEncodeError::Invalid(
-                            "unsupported router".into(),
-                        ),
-                    ),
-                )),
-            ] {
-                let fixture = Fixture::new();
-                fixture
-                    .controls
-                    .scheduler_request_completed(
-                        fixture.admit(&Fixture::source()),
-                        &blocked(source.clone()),
-                    )
-                    .unwrap();
-                let record = fixture.record();
-                if source.is_none() {
-                    assert!(record["failure_fact"].is_null());
-                    assert!(record["public_message"].is_null());
-                } else {
-                    assert_ne!(fact(&record).class(), FailureClass::Unsupported);
-                }
-            }
-        }
-        #[test]
-        fn recreated_object_and_changed_configuration_cannot_rebind_frozen_target() {
-            for configuration in [false, true] {
-                let fixture = Fixture::new();
-                let mut changed = Fixture::source();
-                drop(fixture.admit(&changed));
-                if configuration {
-                    changed.configuration_revision = novarocks_mv_application::persistence::identity::DocumentRevision::from_canonical_bytes(b"different C");
-                } else {
-                    changed.target_object_id =
-                        novarocks_spi::connector::ConnectorTableObjectId::try_new(
-                            bytes::Bytes::from_static(b"object-b"),
-                        )
-                        .unwrap();
-                }
-                assert!(
-                    fixture
-                        .controls
-                        .scheduler_request_admitted(&Fixture::target(), 7, &changed)
-                        .is_err()
-                );
-                assert!(
-                    fixture
-                        .directory
-                        .join("scheduler-outcome-error.json")
-                        .exists()
-                );
-                assert!(!fixture.directory.join("scheduler-outcome.json").exists());
-            }
-        }
-        #[test]
-        fn oversized_document_is_refused_before_any_observation_file_is_created() {
-            let fixture = Fixture::new();
-            let value = json!({"payload":"x".repeat(SCHEDULER_OUTCOME_MAX_BYTES + 1)});
-            assert!(
-                publish_scheduler_document(&fixture.directory, "scheduler-outcome.json", &value)
-                    .is_err()
-            );
-            assert!(!fixture.directory.exists());
-        }
-
-        #[test]
-        fn wrong_target_foreign_launch_and_closed_grant_cannot_capture_a_terminal() {
-            let mut fixture = Fixture::new();
-            let mut target = Fixture::target();
-            target.name = "other".into();
-            assert!(
-                fixture
-                    .controls
-                    .scheduler_request_admitted(&target, 7, &Fixture::source())
-                    .unwrap()
-                    .is_none()
-            );
-            let foreign = Fixture::new();
-            assert!(
-                fixture
-                    .controls
-                    .scheduler_request_completed(
-                        foreign.admit(&Fixture::source()),
-                        &blocked(Some(capability()))
-                    )
-                    .is_err()
-            );
-            let admitted = fixture.admit(&Fixture::source());
-            fixture.session.close();
-            assert!(
-                fixture
-                    .controls
-                    .scheduler_request_completed(admitted, &blocked(Some(capability())))
-                    .is_err()
-            );
-            assert!(!fixture.directory.join("scheduler-outcome.json").exists());
         }
     }
 
@@ -1861,109 +1186,6 @@ pub(crate) mod tests {
             !directory
                 .join("mvx4-completed-mv-target-frozen.marker")
                 .exists()
-        );
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-    #[test]
-    fn transient_preparation_matches_exact_target_and_records_actual_single_action() {
-        let directory = std::env::temp_dir().join(format!("nrtransient-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir(&directory).unwrap();
-        let trigger = directory.join("mvx4-scheduler-transient-preparation-orders.trigger");
-        std::fs::write(&trigger, "inject").unwrap();
-        let session = TestSession::new(
-            vec![
-                json!({"action":"transient-preparation","catalog":"ice","namespace":"sales","mv":"orders","directory":directory}),
-            ],
-            SessionRole::Fe,
-            3000,
-        );
-        let controls = session.controls().unwrap();
-        assert!(
-            !controls
-                .transient_preparation("other", "sales", "orders")
-                .unwrap()
-        );
-        assert!(trigger.exists());
-        assert!(session.role.scope().observations().is_empty());
-        assert!(
-            controls
-                .transient_preparation("ice", "sales", "orders")
-                .unwrap()
-        );
-        assert!(!trigger.exists());
-        assert!(trigger.with_extension("consumed").exists());
-        std::fs::write(&trigger, "second injection").unwrap();
-        assert!(
-            !controls
-                .transient_preparation("ice", "sales", "orders")
-                .unwrap()
-        );
-        assert!(trigger.exists());
-        assert_eq!(
-            session
-                .role
-                .scope()
-                .observations()
-                .iter()
-                .filter(|event| event.event == "hit")
-                .count(),
-            1
-        );
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn session_close_releases_scheduler_barrier_and_actual_waiter_is_joined() {
-        let directory = std::env::temp_dir().join(format!("nrscheduler-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir(&directory).unwrap();
-        std::fs::write(directory.join("mvx4-scheduler-hold.trigger"), "hold").unwrap();
-        let mut session = TestSession::new(
-            vec![
-                json!({"action":"scheduler-hold","catalog":"ice","namespace":"sales","mv":"orders","directory":directory}),
-            ],
-            SessionRole::Fe,
-            3000,
-        );
-        let controls = session.controls().unwrap();
-        let waiter = tokio::spawn(async move {
-            let cancellation =
-                novarocks_query_application::cancellation::QueryCancellationSource::new();
-            controls
-                .scheduler_async(
-                    &novarocks_sql::planning::mv::SqlMvTarget {
-                        catalog: Some("ice".into()),
-                        database: "sales".into(),
-                        name: "orders".into(),
-                    },
-                    &cancellation.view(),
-                )
-                .await
-        });
-        let until = Instant::now() + Duration::from_secs(1);
-        while !directory
-            .join("mvx4-scheduler-admitted-orders.marker")
-            .exists()
-        {
-            assert!(Instant::now() < until);
-            tokio::task::yield_now().await;
-        }
-        session.close();
-        assert!(
-            waiter
-                .await
-                .unwrap()
-                .unwrap_err()
-                .contains("session closed")
-        );
-        assert_eq!(
-            session
-                .role
-                .scope()
-                .observations()
-                .iter()
-                .filter(|event| event.event == "hit")
-                .count(),
-            1
         );
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -2490,76 +1712,6 @@ pub(crate) mod tests {
                 .unwrap(),
         );
         std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn scheduler_async_yields_to_release_and_keeps_the_original_claim() {
-        let directory =
-            std::env::temp_dir().join(format!("nrmvasyncscheduler-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir(&directory).unwrap();
-        let trigger = directory.join("mvx4-scheduler-hold.trigger");
-        std::fs::write(&trigger, "hold").unwrap();
-        let session = TestSession::new(
-            vec![
-                json!({"action":"scheduler-hold","catalog":"ice","namespace":"sales","mv":"orders","directory":directory}),
-            ],
-            SessionRole::Fe,
-            3000,
-        );
-        let controls = session.controls().unwrap();
-        let observed = session.role.scope().clone();
-        let marker = directory.join("mvx4-scheduler-admitted-orders.marker");
-        let release = trigger.clone();
-        let caller = std::thread::current().id();
-        let releaser = tokio::spawn(async move {
-            assert_eq!(std::thread::current().id(), caller);
-            assert!(marker.exists());
-            assert_eq!(
-                observed
-                    .observations()
-                    .iter()
-                    .filter(|event| event.event == "hit")
-                    .count(),
-                1
-            );
-            std::fs::remove_file(release).unwrap();
-        });
-        let cancellation =
-            novarocks_query_application::cancellation::QueryCancellationSource::new();
-        assert!(
-            !controls
-                .scheduler_async(
-                    &novarocks_sql::planning::mv::SqlMvTarget {
-                        catalog: Some("ice".into()),
-                        database: "sales".into(),
-                        name: "orders".into()
-                    },
-                    &cancellation.view()
-                )
-                .await
-                .unwrap()
-        );
-        releaser.await.unwrap();
-        assert!(!trigger.exists());
-        assert!(
-            controls.actions[0]
-                .grant
-                .claim_once(controls.process)
-                .is_err()
-        );
-        for expected in ["claimed", "hit", "claim-released"] {
-            assert_eq!(
-                session
-                    .role
-                    .scope()
-                    .observations()
-                    .iter()
-                    .filter(|event| event.event == expected)
-                    .count(),
-                1
-            );
-        }
-        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[tokio::test(flavor = "current_thread")]

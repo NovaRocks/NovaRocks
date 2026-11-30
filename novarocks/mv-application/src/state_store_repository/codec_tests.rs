@@ -17,14 +17,14 @@
 
 use std::collections::BTreeSet;
 
-use super::super::catalog::schema_catalog;
+use super::super::catalog::{FIRST_SLOTLESS_PROJECTION_SCHEMA, schema_catalog};
 use super::super::key::{
     MvKeyKind, decode_key, dependency_by_downstream_key, dependency_by_upstream_key,
     projection_by_id_key, sequence_key, target_lookup_key,
 };
 use super::{
-    DecodedMvRecord, MvRecordKind, MvSequence, decode_keyed_projection, decode_record,
-    encode_keyed_projection, encode_record,
+    DecodedMvRecord, MvRecordKind, MvSequence, ProjectionRow, decode_keyed_projection,
+    decode_record, encode_keyed_projection, encode_record,
 };
 use crate::dependency::{MvDependencyObjectRef, MvDependencyObjectType, MvDependencyStorageEngine};
 use crate::persistence::keyed_documents::StoredKeyedMvProjection;
@@ -121,8 +121,6 @@ fn projection_codec_round_trips_complete_source_revision_and_waterline() {
     assert_eq!(source.target.instance_id.as_str(), "ice");
     assert_eq!(source.target.namespace.as_ref(), "sales");
     assert_eq!(source.target.table.as_ref(), "orders_mv");
-    assert_eq!(source.deployment_owner.as_str(), "test-deployment");
-    assert_eq!(source.process_incarnation.as_str(), "test-process");
     assert!(source.publication_revision.is_some());
     assert_eq!(
         source
@@ -179,7 +177,7 @@ fn sequence_contains_only_the_internal_mv_id_high_water_mark() {
 fn schema_catalog_contains_exactly_four_current_accelerator_subjects() {
     let catalog = schema_catalog().expect("MV Accelerator schema catalog");
     catalog.validate_unique_entries().unwrap();
-    catalog.validate_full_transitive().unwrap();
+    catalog.validate_compatibility().unwrap();
     assert_eq!(
         catalog.subjects().collect::<BTreeSet<_>>(),
         BTreeSet::from([
@@ -195,7 +193,7 @@ fn schema_catalog_contains_exactly_four_current_accelerator_subjects() {
         assert_eq!(
             catalog.latest(subject).unwrap().id(),
             if subject == "mv.accelerator_projection" {
-                7
+                FIRST_SLOTLESS_PROJECTION_SCHEMA
             } else {
                 3
             }
@@ -205,7 +203,7 @@ fn schema_catalog_contains_exactly_four_current_accelerator_subjects() {
         catalog.entry("mv.accelerator_projection", 3).unwrap().id(),
         3
     );
-    for version in [3, 4, 5, 6, 7] {
+    for version in [3, 4, 5, 6, 7, FIRST_SLOTLESS_PROJECTION_SCHEMA] {
         let entry = catalog.entry("mv.accelerator_projection", version).unwrap();
         let json: serde_json::Value = serde_json::from_str(entry.raw_schema()).unwrap();
         let fields = json["fields"].as_array().unwrap();
@@ -329,7 +327,7 @@ fn keyed_projection_requires_binding_and_preserves_file_total_semantics() {
 }
 
 #[test]
-fn projection_preserves_history_and_eligibility_across_writer_versions() {
+fn projection_preserves_history_and_decodes_retired_row_identity() {
     use crate::persistence::keyed_documents::{
         MvKeyedDocumentProjection, keyed_view_fixture, resolve_current_keyed_documents,
     };
@@ -361,7 +359,7 @@ fn projection_preserves_history_and_eligibility_across_writer_versions() {
             .data_eligibility(),
         Some(MvCurrentDataEligibility::NeverPublished),
     );
-    for version in [5, 6] {
+    for version in [5, 6, 7] {
         let schema = schema_catalog()
             .unwrap()
             .entry("mv.accelerator_projection", version)
@@ -371,8 +369,24 @@ fn projection_preserves_history_and_eligibility_across_writer_versions() {
             unreachable!()
         };
         fields.retain(|(name, _)| {
-            name != "data_eligibility" && (version >= 6 || name != "never_published")
+            (version >= 7 || name != "data_eligibility")
+                && (version >= 6 || name != "never_published")
         });
+        let (_, apache_avro::types::Value::Record(source)) = fields
+            .iter_mut()
+            .find(|(name, _)| name == "source_revision")
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        source.push((
+            "deployment_owner".into(),
+            apache_avro::types::Value::String("old-owner".into()),
+        ));
+        source.push((
+            "process_incarnation".into(),
+            apache_avro::types::Value::String("old-process".into()),
+        ));
         let payload =
             apache_avro::to_avro_datum(schema.schema(), apache_avro::types::Value::Record(fields))
                 .unwrap();
@@ -385,13 +399,14 @@ fn projection_preserves_history_and_eligibility_across_writer_versions() {
         envelope.extend_from_slice(&(payload.len() as u32).to_be_bytes());
         envelope.extend_from_slice(&payload);
         let legacy = Value::try_from(Bytes::from(envelope)).unwrap();
-        let cached = decode_keyed_projection(&key, &legacy).unwrap().value;
-        assert_eq!(
-            cached.facts.source_revision(),
-            original.facts.source_revision()
-        );
-        assert_eq!(cached.facts.never_published, (version >= 6).then_some(true));
-        assert_eq!(cached.facts.data_eligibility(), None);
+        let ProjectionRow::Retired { mv_id, source } =
+            super::decode_projection_row(&key, &legacy).unwrap().value
+        else {
+            panic!("a retired row cannot become a Ready projection")
+        };
+        assert_eq!(mv_id, original.mv_id);
+        assert_eq!(source.as_ref(), original.facts.source_revision());
+        assert!(decode_keyed_projection(&key, &legacy).is_err());
     }
 
     let mut same_zero_totals = view;

@@ -1324,12 +1324,11 @@ impl CoreStandardCtasTargetSession {
             intent: ConnectorWriteIntent::Append,
             purpose: ConnectorWriteAdmissionPurpose::OrdinaryDml,
             input: ConnectorWriteInputRequest::Data {
-                fields: if source_columns
-                    .iter()
-                    .any(novarocks_sql::planning::dml::DmlSourceColumn::has_temporal_type)
-                {
-                    // A temporal source can carry finer precision than the
-                    // staged table. Bind SQL assignment to the signed target.
+                fields: if source_columns.iter().any(
+                    novarocks_sql::planning::dml::DmlSourceColumn::uses_provider_write_projection,
+                ) {
+                    // The staged provider owns the complete writer and storage
+                    // type. Bind the SQL source to that signed declaration.
                     Vec::new()
                 } else {
                     crate::query_execution::dml::iceberg_ctas::source_columns_to_write_fields(

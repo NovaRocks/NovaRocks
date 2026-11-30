@@ -13,9 +13,8 @@ use novarocks_mv_application::activity::CanonicalMvTarget;
 use novarocks_mv_application::readiness::{
     MvCurrentProjectionRequest, MvKeyedCandidateReader as ProductCandidateReader,
     MvKeyedCurrentProjectionSource, MvKeyedDropReadiness, MvKeyedProjectionDeleteGuard,
-    MvKeyedProjectionInstallOutcome, MvKeyedReadOnlyCurrentProjectionSource,
-    MvKeyedReadinessExecution as ProductReadinessExecution, MvKeyedReadinessService,
-    MvProjectionError,
+    MvKeyedProjectionInstallOutcome, MvKeyedReadinessExecution as ProductReadinessExecution,
+    MvKeyedReadinessService, MvProjectionError,
 };
 #[cfg(novarocks_dev_controls)]
 use std::sync::Arc;
@@ -60,7 +59,7 @@ pub(crate) struct MvCandidateReader {
 #[derive(Clone)]
 enum CandidateExecution {
     Legacy,
-    Original(std::sync::Arc<dyn novarocks_state_store_api::StateStoreExecutionRequests>),
+    Original,
 }
 
 /// Borrower only: the caller keeps the same Source/Root in stable custody.
@@ -71,19 +70,6 @@ pub(crate) struct MvReadinessExecution<'a> {
 }
 
 impl MvReadinessPort {
-    pub(crate) fn remember_retired_mv(
-        &self,
-        status: novarocks_mv_application::persistence::keyed_documents::RetiredMvStatus,
-    ) {
-        self.service.remember_retired_mv(status);
-    }
-
-    pub(crate) fn retired_mv_statuses(
-        &self,
-    ) -> Vec<novarocks_mv_application::persistence::keyed_documents::RetiredMvStatus> {
-        self.service.retired_mv_statuses()
-    }
-
     pub(crate) fn is_retired_mv(&self, target: &MvTarget) -> bool {
         self.service.is_retired_mv(&canonical_mv_target(target))
     }
@@ -194,49 +180,6 @@ impl MvReadinessPort {
         )
     }
 
-    pub(crate) fn observe_current_read_only_and_install(
-        &self,
-        operation_id: Uuid,
-        request: MvCurrentProjectionRequest,
-        source: &dyn MvKeyedReadOnlyCurrentProjectionSource,
-    ) -> Result<MvKeyedProjectionInstallOutcome, MvProjectionError> {
-        self.block_on(self.service.observe_current_read_only_and_install(
-            operation_id,
-            request,
-            source,
-            "read-only lake observation requires management readmission".to_string(),
-        ))
-    }
-
-    pub(crate) fn quarantine(
-        &self,
-        target: CanonicalMvTarget,
-        reason: String,
-    ) -> Result<(), MvProjectionError> {
-        self.block_on(self.service.invalidate_current(target, reason))
-    }
-
-    /// Isolate every retained projection in one catalog after an incomplete
-    /// enumeration.  This is intentionally process-local: a later complete
-    /// lake observation is the only operation that may make a target ready.
-    pub(crate) fn quarantine_catalog(
-        &self,
-        catalog: &str,
-        reason: String,
-    ) -> Result<(), MvProjectionError> {
-        let projections =
-            self.block_on(self.service.candidate_reader().list_candidate_definitions())?;
-        for projection in projections {
-            if projection.facts.target().catalog() == Some(catalog) {
-                self.block_on(
-                    self.service
-                        .invalidate_current(projection.facts.target().clone(), reason.clone()),
-                )?;
-            }
-        }
-        Ok(())
-    }
-
     pub(crate) fn list_ready_projections(
         &self,
     ) -> Result<Vec<LoadedKeyedMvProjection>, MvRepositoryError> {
@@ -278,7 +221,7 @@ impl MvReadinessPort {
     }
 
     // Design: ADR-0174 (docs/adr/ADR-0174-test-capabilities-and-finite-role-authorization.md)
-    /// Permanently stop MV admission and join the existing product workers
+    /// Stop foreground admission and require its original leases to be idle
     /// before the authorized whole-family wipe. The caller must stop/reap this
     /// FE immediately; this operation cannot resume its old MV runtime.
     #[cfg(novarocks_dev_controls)]
@@ -292,8 +235,9 @@ impl MvReadinessPort {
             return Err("MV wipe authorization expired before stopping".into());
         }
         product.begin_stopping();
-        self.block_on(product.shutdown_background_workers_until(claim.cancellation().deadline()))
-            .map_err(|error| format!("stop MV background work before wipe: {error}"))?;
+        if product.has_active_activity() {
+            return Err("MV foreground activity remains active before wipe".into());
+        }
         self.ensure_no_active_publications()
             .map_err(|error| error.to_string())?;
         if !claim.cancellation().is_active() {
@@ -306,6 +250,39 @@ impl MvReadinessPort {
 }
 
 impl MvReadinessExecution<'_> {
+    pub(crate) async fn observe_named_current_and_install(
+        &self,
+        observed: super::lake_rebuild::NamedCurrent,
+        context: novarocks_spi::connector::ConnectorRequestContext,
+    ) -> Result<
+        novarocks_mv_application::persistence::keyed_documents::StoredKeyedMvProjection,
+        MvProjectionError,
+    > {
+        let table = &observed.0.view.table;
+        let target = CanonicalMvTarget::from_parts(
+            Some(table.instance_id.as_str()),
+            &table.namespace,
+            &table.table,
+        );
+        let request = MvCurrentProjectionRequest::try_new(
+            observed.0.management_target.catalog().clone(),
+            target,
+            context,
+        )?;
+        match self
+            .service
+            .observe_named_current_and_install(Uuid::now_v7(), request, &observed)
+            .await?
+        {
+            MvKeyedProjectionInstallOutcome::Installed(loaded)
+            | MvKeyedProjectionInstallOutcome::Unchanged(loaded) => Ok(loaded.projection),
+            _ => Err(MvProjectionError::new(
+                novarocks_mv_application::readiness::MvProjectionErrorKind::SourceConflict,
+                "named MV Current projection changed during installation",
+            )),
+        }
+    }
+
     pub(crate) fn candidate_reader(&self) -> MvCandidateReader {
         self.port
             .candidate_reader()
@@ -319,21 +296,6 @@ impl MvReadinessExecution<'_> {
     ) -> Result<MvKeyedProjectionInstallOutcome, MvProjectionError> {
         self.service
             .observe_and_install(operation, request, source)
-            .await
-    }
-    pub(crate) async fn observe_current_read_only_and_install(
-        &self,
-        operation: Uuid,
-        request: MvCurrentProjectionRequest,
-        source: &dyn MvKeyedReadOnlyCurrentProjectionSource,
-    ) -> Result<MvKeyedProjectionInstallOutcome, MvProjectionError> {
-        self.service
-            .observe_current_read_only_and_install(
-                operation,
-                request,
-                source,
-                "read-only lake observation requires management readmission".into(),
-            )
             .await
     }
     #[cfg(test)]
@@ -353,52 +315,22 @@ impl MvReadinessExecution<'_> {
             .load_ready_settled(&canonical_mv_target(target))
             .await
     }
-    pub(crate) async fn load_renewal_base(
-        &self,
-        target: &MvTarget,
-    ) -> Result<Option<(LoadedKeyedMvProjection, bool)>, MvRepositoryError> {
-        self.service
-            .load_renewal_base(&canonical_mv_target(target))
-            .await
-    }
     /// The returned inventory already retains this same weak request selection;
     /// its next_ready/next_listable methods are async product methods.
+    #[cfg(test)]
     pub(crate) async fn local_projection_inventory(
         &self,
     ) -> Result<novarocks_mv_application::readiness::MvKeyedProjectionInventory, MvRepositoryError>
     {
         self.service.projection_inventory().await
     }
-    pub(crate) async fn list_ready_projections(
-        &self,
-    ) -> Result<Vec<LoadedKeyedMvProjection>, MvRepositoryError> {
-        self.service.list_ready_projections().await
-    }
-    pub(crate) async fn list_ready_dependencies_by_downstream(
-        &self,
-        projection: &LoadedKeyedMvProjection,
-    ) -> Result<Vec<StoredMvDependency>, MvRepositoryError> {
-        self.service
-            .list_ready_dependencies_by_downstream(projection)
-            .await
-    }
-
-    pub(crate) async fn prepare_drop(
-        &self,
-        target: &MvTarget,
-        if_exists: bool,
-    ) -> Result<MvKeyedDropReadiness, MvProjectionError> {
-        self.service
-            .prepare_drop(&canonical_mv_target(target), if_exists)
-            .await
-    }
-    pub(crate) async fn prepare_retired_drop(
+    pub(crate) async fn prepare_named_drop(
         &self,
         target: &MvTarget,
         observation: &novarocks_mv_application::management::MvDropManagementObservation,
     ) -> Result<MvKeyedDropReadiness, MvProjectionError> {
         self.service
-            .prepare_retired_drop(&canonical_mv_target(target), observation)
+            .prepare_named_drop(&canonical_mv_target(target), observation)
             .await
     }
     pub(crate) async fn delete_after_provider_drop(
@@ -433,13 +365,13 @@ impl MvCandidateReader {
             service: self.service.clone(),
             management: self.management.clone(),
             handle: self.handle.clone(),
-            execution: CandidateExecution::Original(execution),
+            execution: CandidateExecution::Original,
         }
     }
     fn require_legacy_sync(&self) -> Result<(), MvRepositoryError> {
         match &self.execution {
             CandidateExecution::Legacy => Ok(()),
-            CandidateExecution::Original(_) => Err(MvRepositoryError::new(
+            CandidateExecution::Original => Err(MvRepositoryError::new(
                 novarocks_mv_application::repository::MvRepositoryErrorKind::InvalidRequest,
                 "original MV candidate request requires asynchronous execution",
             )),
@@ -452,6 +384,7 @@ impl MvCandidateReader {
             Err(_) => handle.block_on(future),
         }
     }
+    #[cfg(test)]
     pub(crate) fn list_candidate_definitions(
         &self,
     ) -> Result<Vec<StoredKeyedMvProjection>, MvRepositoryError> {
@@ -499,111 +432,15 @@ impl MvCandidateReader {
         novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
         novarocks_query_application::session_error::QueryServiceError,
     > {
-        let Self {
-            service,
-            management,
-            ..
-        } = self;
-        let (mut observed,convergence)=novarocks_mv_application::persistence::keyed_documents::observe_current_keyed_documents_with_management_async(lease,request.clone(),management).await.map_err(document_application_error)?;
-        if observed.deployment_owner != *management.owner()
-            || observed.process_incarnation != *management.incarnation()
-        {
-            management
-                .close_on_keyed_current_management_mismatch_async(lease, request.clone())
-                .await
-                .map_err(document_application_error)?;
-            struct ReadOnly(novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments);
-            #[async_trait::async_trait]
-            impl MvKeyedReadOnlyCurrentProjectionSource for ReadOnly {
-                async fn observe_current_keyed_read_only(&self,_:MvCurrentProjectionRequest)->Result<novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,MvProjectionError>{
-                    Ok(self.0.clone())
-                }
-            }
-            let target = CanonicalMvTarget::from_parts(
-                Some(request.target.instance_id.as_str()),
-                &request.target.namespace,
-                &request.target.table,
-            );
-            let projection_request = MvCurrentProjectionRequest::try_new(
-                request.catalog_handle,
-                target,
-                request.context,
-            )
-            .map_err(projection_application_error)?;
-            let operation = Uuid::now_v7();
-            let source = ReadOnly(observed.clone());
-            let reason = "fresh MV management slot names another writer".into();
-            match &self.execution {
-                CandidateExecution::Legacy => {
-                    service
-                        .observe_current_read_only_and_install(
-                            operation,
-                            projection_request,
-                            &source,
-                            reason,
-                        )
-                        .await
-                }
-                CandidateExecution::Original(execution) => {
-                    service
-                        .in_requests(std::sync::Arc::clone(execution))
-                        .observe_current_read_only_and_install(
-                            operation,
-                            projection_request,
-                            &source,
-                            reason,
-                        )
-                        .await
-                }
-            }
-            .map_err(projection_application_error)?;
-            return Ok(observed);
-        }
-        if convergence.reinstall_current_projection {
-            let (fresh, admission, _) = management
-                .observe_keyed_admission_async(lease, request.clone())
-                .await
-                .map_err(document_application_error)?;
-            observed = fresh;
-            struct Source{observed:novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,admission:std::sync::Mutex<Option<novarocks_mv_application::management::MvCurrentManagementAdmission>>}
-            #[async_trait::async_trait]
-            impl MvKeyedCurrentProjectionSource for Source {
-                async fn observe_current_keyed(&self,_:MvCurrentProjectionRequest)->Result<(novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,novarocks_mv_application::management::MvCurrentManagementAdmission),MvProjectionError>{
-                    Ok((self.observed.clone(), self.admission.lock().map_err(|_|MvProjectionError::new(novarocks_mv_application::readiness::MvProjectionErrorKind::SourceConflict,"slot projection admission lock poisoned"))?.take().ok_or_else(||MvProjectionError::new(novarocks_mv_application::readiness::MvProjectionErrorKind::SourceConflict,"slot projection admission already consumed"))?))
-                }
-            }
-            let target = CanonicalMvTarget::from_parts(
-                Some(request.target.instance_id.as_str()),
-                &request.target.namespace,
-                &request.target.table,
-            );
-            let projection_request = MvCurrentProjectionRequest::try_new(
-                request.catalog_handle,
-                target,
-                request.context,
-            )
-            .map_err(projection_application_error)?;
-            let operation = Uuid::now_v7();
-            let source = Source {
-                observed: observed.clone(),
-                admission: std::sync::Mutex::new(Some(admission)),
-            };
-            match &self.execution {
-                CandidateExecution::Legacy => {
-                    service
-                        .observe_and_install(operation, projection_request, &source)
-                        .await
-                }
-                CandidateExecution::Original(execution) => {
-                    service
-                        .in_requests(std::sync::Arc::clone(execution))
-                        .observe_and_install(operation, projection_request, &source)
-                        .await
-                }
-            }
-            .map_err(projection_application_error)?;
-        }
-        Ok(observed)
+        let catalog = request.catalog_handle.clone();
+        let view = lease
+            .observe_keyed_documents_async(request)
+            .await
+            .map_err(|error| document_application_error(error.into()))?;
+        novarocks_mv_application::persistence::keyed_documents::resolve_current_keyed_documents(
+            view, catalog,
+        )
+        .map_err(document_application_error)
     }
 }
 
@@ -646,6 +483,7 @@ pub(crate) fn document_application_error(
     }
 }
 
+#[cfg(test)]
 fn projection_application_error(
     error: MvProjectionError,
 ) -> novarocks_query_application::session_error::QueryServiceError {
@@ -675,12 +513,9 @@ mod controlled_wipe_tests {
     use novarocks_failpoint::session::SessionRole;
     use novarocks_mv_application::{
         activity::{MvActivityGateError, MvActivityOwner},
-        process_runtime::MvBackgroundRuntime,
         product::MvTarget,
         service::MvKeyedProductService,
     };
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Duration, Instant};
 
     async fn product_and_port() -> (
         MvKeyedProductService,
@@ -708,42 +543,27 @@ mod controlled_wipe_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn background_actual_exit_precedes_wipe_and_old_admission_stays_stopped() {
+    async fn active_foreground_lease_preserves_accelerator_until_actual_release() {
         let session = TestSession::new(vec![wipe_grant()], SessionRole::Fe, 3000);
         let controls = session.controls().unwrap();
         let mut claim = controls
             .claim_call("ice", "sales", "orders", "wipe")
             .unwrap();
         let (product, port, repository) = product_and_port().await;
-        let stop = novarocks_mv_application::process_runtime::MvBackgroundStop::default();
-        let refresh_stop = stop.clone();
-        let maintenance_stop = stop.clone();
-        let (wakeup_tx, _wakeup_rx) = tokio::sync::mpsc::channel(1);
-        let refresh_exited = Arc::new(AtomicBool::new(false));
-        let maintenance_exited = Arc::new(AtomicBool::new(false));
-        let refresh_fact = refresh_exited.clone();
-        let maintenance_fact = maintenance_exited.clone();
-        let runtime = MvBackgroundRuntime::new(
-            stop,
-            tokio::spawn(async move {
-                refresh_stop.cancelled().await;
-                refresh_fact.store(true, Ordering::Release);
-            }),
-            wakeup_tx,
-            tokio::spawn(async move {
-                maintenance_stop.cancelled().await;
-                maintenance_fact.store(true, Ordering::Release);
-            }),
-        );
-        product
-            .begin_background_start()
-            .unwrap()
-            .install(runtime)
+        let target =
+            novarocks_mv_application::product::MvTarget::from_parts(Some("ice"), "sales", "orders");
+        let activity = product
+            .acquire_foreground(target.clone(), MvActivityOwner::ManualRefresh, || false)
             .unwrap();
+        let before = repository.list_keyed_projections().await.unwrap();
+        let error = port
+            .wipe_accelerator_for_test(&product, Uuid::now_v7(), &mut claim)
+            .expect_err("active foreground work forbids the wipe");
+        assert!(error.contains("foreground activity remains active"));
+        assert_eq!(repository.list_keyed_projections().await.unwrap(), before);
+        drop(activity);
         port.wipe_accelerator_for_test(&product, Uuid::now_v7(), &mut claim)
             .unwrap();
-        assert!(refresh_exited.load(Ordering::Acquire));
-        assert!(maintenance_exited.load(Ordering::Acquire));
         assert!(
             repository
                 .list_keyed_projections()
@@ -752,83 +572,9 @@ mod controlled_wipe_tests {
                 .is_empty()
         );
         assert!(matches!(
-            product.request_activity(
-                canonical_mv_target(&novarocks_sql::planning::mv::SqlMvTarget {
-                    catalog: Some("ice".into()),
-                    database: "sales".into(),
-                    name: "orders".into()
-                }),
-                MvActivityOwner::ScheduledRefresh
-            ),
+            product.request_activity(target, MvActivityOwner::ManualRefresh),
             Err(MvActivityGateError::Stopping)
         ));
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn unjoined_background_worker_preserves_accelerator_and_joins_on_cleanup() {
-        let session = TestSession::new(vec![wipe_grant()], SessionRole::Fe, 400);
-        let controls = session.controls().unwrap();
-        let mut claim = controls
-            .claim_call("ice", "sales", "orders", "wipe")
-            .unwrap();
-        let (product, port, repository) = product_and_port().await;
-        let before = repository.list_keyed_projections().await.unwrap();
-        let (wakeup_tx, _wakeup_rx) = tokio::sync::mpsc::channel(1);
-        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        let runtime = MvBackgroundRuntime::new(
-            novarocks_mv_application::process_runtime::MvBackgroundStop::default(),
-            tokio::spawn(async move {
-                release_rx.await.unwrap();
-            }),
-            wakeup_tx,
-            tokio::spawn(async {}),
-        );
-        product
-            .begin_background_start()
-            .unwrap()
-            .install(runtime)
-            .unwrap();
-        let result = port.wipe_accelerator_for_test(&product, Uuid::now_v7(), &mut claim);
-        release_tx.send(()).unwrap();
-        product
-            .shutdown_background_workers_until(Instant::now() + Duration::from_secs(1))
-            .await
-            .unwrap();
-        assert!(result.unwrap_err().contains("shared shutdown deadline"));
-        assert_eq!(repository.list_keyed_projections().await.unwrap(), before);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn background_join_failure_preserves_accelerator() {
-        let session = TestSession::new(vec![wipe_grant()], SessionRole::Fe, 3000);
-        let controls = session.controls().unwrap();
-        let mut claim = controls
-            .claim_call("ice", "sales", "orders", "wipe")
-            .unwrap();
-        let (product, port, repository) = product_and_port().await;
-        let before = repository.list_keyed_projections().await.unwrap();
-        let (wakeup_tx, _wakeup_rx) = tokio::sync::mpsc::channel(1);
-        let runtime = MvBackgroundRuntime::new(
-            novarocks_mv_application::process_runtime::MvBackgroundStop::default(),
-            tokio::spawn(async {
-                panic!("injected MV worker panic");
-            }),
-            wakeup_tx,
-            tokio::spawn(async {}),
-        );
-        product
-            .begin_background_start()
-            .unwrap()
-            .install(runtime)
-            .unwrap();
-        let result = port.wipe_accelerator_for_test(&product, Uuid::now_v7(), &mut claim);
-        let repeated = product
-            .shutdown_background_workers_until(Instant::now() + Duration::from_secs(1))
-            .await
-            .expect_err("an observed original panic remains a shutdown failure");
-        assert!(repeated.contains("panicked"));
-        assert!(result.unwrap_err().contains("panicked"));
-        assert_eq!(repository.list_keyed_projections().await.unwrap(), before);
     }
 }
 
@@ -1051,8 +797,7 @@ mod original_request_tests {
             SqlNeedBatch::MaterializedViews(needs) if needs.len() == 1 => needs[0].clone(),
             other => panic!("expected the original MV need, got {other:?}"),
         };
-        let connector_control =
-            crate::query_execution::compiler::TestConnectorControlRegistry::default();
+        let connector_control = novarocks_catalog_application::ConnectorControlHost::new();
         let bindings =
             crate::catalog_application::query_bindings::QueryTableBindingStore::try_new().unwrap();
         let stop = novarocks_spi::connector::ConnectorStopOwner::new();
@@ -1066,7 +811,8 @@ mod original_request_tests {
             None,
             &connector_request,
         )
-        .await;
+        .await
+        .unwrap();
         assert_eq!(fact.id(), need.id());
         match fact.outcome() {
             MaterializedViewOutcome::Missing { reason } => assert_eq!(

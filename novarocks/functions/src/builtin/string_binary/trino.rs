@@ -23,6 +23,11 @@ use arrow_array::{Array, ArrayRef, BinaryArray, Int64Array, StringArray, builder
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
 use md5::Md5;
+use novarocks_value_arrays::{
+    ByteLayout, ValueFailure,
+    access::ByteSource,
+    build::{ValueBuilder, WriteFailure},
+};
 use sha2::{Sha256, Sha512};
 
 use super::{
@@ -79,20 +84,29 @@ impl TrinoByteOp {
 
     pub(super) fn accepts(self, arguments: &[&DataType]) -> bool {
         match (self, arguments) {
-            (Self::ToUtf8, [DataType::Utf8]) | (Self::ToBigEndian64, [DataType::Int64]) => true,
-            (Self::FromUtf8, [DataType::Binary, DataType::Utf8 | DataType::Int64]) => true,
-            (Self::FromHex | Self::FromBase64, [DataType::Utf8]) => true,
+            (Self::ToUtf8, [DataType::Utf8 | DataType::Utf8View])
+            | (Self::ToBigEndian64, [DataType::Int64]) => true,
+            (
+                Self::FromUtf8,
+                [
+                    DataType::Binary | DataType::BinaryView,
+                    DataType::Utf8 | DataType::Utf8View | DataType::Int64,
+                ],
+            ) => true,
+            (Self::FromHex | Self::FromBase64, [DataType::Utf8 | DataType::Utf8View]) => true,
             (Self::ToUtf8 | Self::ToBigEndian64, _) => false,
-            (_, [DataType::Binary]) => true,
+            (_, [DataType::Binary | DataType::BinaryView]) => true,
             _ => false,
         }
     }
 
-    pub(super) fn result_type(self) -> DataType {
+    pub(super) fn accepts_result(self, result: &DataType) -> bool {
         match self {
-            Self::Crc32 => DataType::Int64,
-            Self::FromUtf8 | Self::ToHex | Self::ToBase64 => DataType::Utf8,
-            _ => DataType::Binary,
+            Self::Crc32 => result == &DataType::Int64,
+            Self::FromUtf8 | Self::ToHex | Self::ToBase64 => {
+                matches!(result, DataType::Utf8 | DataType::Utf8View)
+            }
+            _ => matches!(result, DataType::Binary | DataType::BinaryView),
         }
     }
 }
@@ -110,7 +124,16 @@ pub(super) fn evaluate<'a>(
     control.checkpoint(0)?;
     let mut work = EvaluationCheckpoints::new(control);
     let result = (|| {
-        let source = row_reader(input.arguments())?;
+        let source = row_reader(
+            input.arguments(),
+            &input.contract().selected().argument_types,
+        )?;
+        let target = input.contract().result_type().data_type();
+        if let Some(layout) = ByteLayout::from_data_type(target).filter(|layout| layout.is_view()) {
+            return build_views(
+                operation, input, layout, &source, host, char_width, &mut work,
+            );
+        }
         let host = host
             .zip(allocator)
             .map(|(host, allocator)| {
@@ -131,7 +154,7 @@ pub(super) fn evaluate<'a>(
                 let mut values = Int64Builder::with_capacity(rows);
                 for (ordinal, row) in input.selection().iter().enumerate() {
                     work.step()?;
-                    match source.value(ordinal, row) {
+                    match source.value(ordinal, row)? {
                         Some(ByteRow::Bytes(bytes, _)) => {
                             values.append_value(i64::from(crc32_zlib_observed(bytes, work)?));
                         }
@@ -157,7 +180,7 @@ pub(super) fn evaluate<'a>(
         let mut error_count = 0;
         for (ordinal, row) in selection.iter().enumerate() {
             work.step()?;
-            if let Some(row) = source.value(ordinal, row) {
+            if let Some(row) = source.value(ordinal, row)? {
                 match measure(operation, row, char_width, &mut work)? {
                     Ok(length) => bytes = add(bytes, length)?,
                     Err(_) => error_count += 1,
@@ -197,7 +220,7 @@ pub(super) fn evaluate<'a>(
                 for (ordinal, row) in selection.iter().enumerate() {
                     work.step()?;
                     let mut valid = false;
-                    if let Some(row) = source.value(ordinal, row) {
+                    if let Some(row) = source.value(ordinal, row)? {
                         let start = payload.len();
                         let mut exceeded = false;
                         let emitted = visit(operation, row, char_width, work, |chunk| {
@@ -239,7 +262,7 @@ pub(super) fn evaluate<'a>(
                 let offsets = OffsetBuffer::new(offsets.into());
                 let payload = Buffer::from(payload);
                 let nulls = has_null.then(|| NullBuffer::new(validity.finish()));
-                match operation.result_type() {
+                match target {
                     DataType::Binary => BinaryArray::try_new(offsets, payload, nulls)
                         .map(|array| Arc::new(array) as ArrayRef)
                         .map_err(|_| internal("invalid selected Binary result")),
@@ -252,13 +275,105 @@ pub(super) fn evaluate<'a>(
         )?;
         SelectedValues::try_new_observed(
             selection,
-            &operation.result_type(),
+            target,
             output,
             errors.into_boxed_slice(),
             || work.step(),
         )
     })();
     work.finish_result(result)
+}
+
+fn build_views<'a>(
+    operation: TrinoByteOp,
+    input: ScalarCallInput<'_, 'a>,
+    layout: ByteLayout,
+    source: &Reader<'a>,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
+    char_width: Option<usize>,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<SelectedValues<'a>, KernelFailure> {
+    use crate::selected_copy::{ByteViewOutputCharge, observe_byte_view_work};
+    let write_failure = |error| match error {
+        WriteFailure::Full => KernelFailure::ResourceExhausted,
+        WriteFailure::Failure(ValueFailure::Caller(cause)) => cause,
+        WriteFailure::Failure(ValueFailure::Value(cause)) => KernelFailure::from_domain(cause),
+    };
+    let selection = input.selection();
+    let charge = ByteViewOutputCharge::new(host)?;
+    let scratch = host
+        .cloned()
+        .map(OpaqueRetainedCharge::try_new)
+        .transpose()?;
+    let mut output = ValueBuilder::new(layout);
+    let mut errors = Vec::new();
+    let mut grow = |request| charge.grow(request);
+    for (ordinal, row) in selection.iter().enumerate() {
+        work.step()?;
+        let selected = source.value(ordinal, row)?;
+        let valid = match selected {
+            None => None,
+            Some(row) => match measure(operation, row, char_width, work)? {
+                Ok(length) => Some((row, length)),
+                Err(message) => {
+                    errors
+                        .try_reserve(1)
+                        .map_err(|_| KernelFailure::ResourceExhausted)?;
+                    errors.push(RowDataError::with_reason(
+                        ordinal,
+                        crate::DataFailureReason::Domain(
+                            novarocks_function_contract::kernel_failure::INVALID_FUNCTION_ARGUMENT,
+                        ),
+                        message,
+                    ));
+                    None
+                }
+            },
+        };
+        let Some((row, length)) = valid else {
+            output
+                .append_null(&mut grow, &mut |units| observe_byte_view_work(work, units))
+                .map_err(write_failure)?;
+            continue;
+        };
+        i32::try_from(length).map_err(|_| KernelFailure::ResourceExhausted)?;
+        work.flush()?;
+        let _scratch = scratch
+            .as_ref()
+            .map(|charge| charge.reserve_operation(length))
+            .transpose()?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(length)
+            .map_err(|_| KernelFailure::ResourceExhausted)?;
+        let emitted = visit(operation, row, char_width, work, |chunk| {
+            if chunk.len() > length - bytes.len() {
+                return Err(internal("byte result exceeded its measured extent"));
+            }
+            bytes.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        if emitted.is_err() || bytes.len() != length {
+            return Err(internal("byte result differs from its measured extent"));
+        }
+        let mut check = |units| observe_byte_view_work(work, units);
+        if layout.is_utf8() {
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| internal("byte operation emitted invalid UTF-8"))?;
+            output.append_str(text, &mut grow, &mut check)
+        } else {
+            output.append_bytes(&bytes, &mut grow, &mut check)
+        }
+        .map_err(write_failure)?;
+    }
+    let output = charge.finish(output, work)?;
+    SelectedValues::try_new_observed(
+        selection,
+        input.contract().result_type().data_type(),
+        output,
+        errors.into_boxed_slice(),
+        || work.step(),
+    )
 }
 
 fn add(left: usize, right: usize) -> Result<usize, KernelFailure> {
@@ -298,32 +413,28 @@ enum ByteRow<'a> {
 }
 
 enum Values<'a> {
-    Binary(&'a BinaryArray),
-    Text(&'a StringArray),
+    Bytes(ByteSource<'a>),
     Integer(&'a Int64Array),
 }
 
 impl<'a> Values<'a> {
-    fn checked(argument: EvaluatedArgument<'a>) -> Result<Self, KernelFailure> {
-        let array = argument.array().as_any();
-        if let Some(bytes) = array.downcast_ref::<BinaryArray>() {
-            Ok(Self::Binary(bytes))
-        } else if let Some(text) = array.downcast_ref::<StringArray>() {
-            Ok(Self::Text(text))
-        } else if let Some(int) = array.downcast_ref::<Int64Array>() {
+    fn checked(
+        argument: EvaluatedArgument<'a>,
+        ty: &crate::FunctionArgumentType,
+    ) -> Result<Self, KernelFailure> {
+        let crate::FunctionArgumentType::Value(ty) = ty else {
+            return Err(invalid("byte operation requires a checked value channel"));
+        };
+        if let Some(layout) = ByteLayout::from_data_type(ty.data_type()) {
+            ByteSource::parse(argument.array(), layout, None)
+                .map(Self::Bytes)
+                .map_err(KernelFailure::from_domain)
+        } else if let Some(int) = argument.array().as_any().downcast_ref::<Int64Array>() {
             Ok(Self::Integer(int))
         } else {
             Err(internal(
                 "byte operation argument differs from its frozen carrier",
             ))
-        }
-    }
-
-    fn is_null(&self, row: usize) -> bool {
-        match self {
-            Self::Binary(array) => array.is_null(row),
-            Self::Text(array) => array.is_null(row),
-            Self::Integer(array) => array.is_null(row),
         }
     }
 }
@@ -333,12 +444,19 @@ struct Reader<'a> {
     replacement: Option<(EvaluatedArgument<'a>, Values<'a>)>,
 }
 
-fn row_reader<'a>(arguments: &[EvaluatedArgument<'a>]) -> Result<Reader<'a>, KernelFailure> {
-    let (source, replacement) = match arguments {
-        [source] => (*source, None),
-        [source, replacement] => (
+fn row_reader<'a>(
+    arguments: &[EvaluatedArgument<'a>],
+    types: &[crate::FunctionArgumentType],
+) -> Result<Reader<'a>, KernelFailure> {
+    let (source, ty, replacement) = match (arguments, types) {
+        ([source], [ty]) => (*source, ty, None),
+        ([source, replacement], [ty, replacement_type]) => (
             *source,
-            Some((*replacement, Values::checked(*replacement)?)),
+            ty,
+            Some((
+                *replacement,
+                Values::checked(*replacement, replacement_type)?,
+            )),
         ),
         _ => {
             return Err(invalid(
@@ -347,37 +465,48 @@ fn row_reader<'a>(arguments: &[EvaluatedArgument<'a>]) -> Result<Reader<'a>, Ker
         }
     };
     Ok(Reader {
-        source: (source, Values::checked(source)?),
+        source: (source, Values::checked(source, ty)?),
         replacement,
     })
 }
 
 impl<'a> Reader<'a> {
-    fn value(&self, ordinal: usize, row: usize) -> Option<ByteRow<'a>> {
+    fn value(&self, ordinal: usize, row: usize) -> Result<Option<ByteRow<'a>>, KernelFailure> {
         let (argument, source) = &self.source;
         let source_row = argument.value_row(ordinal, row);
-        if source.is_null(source_row) {
-            return None;
-        }
+        let bytes = match source {
+            Values::Bytes(source) => source
+                .value(source_row)
+                .map_err(KernelFailure::from_domain)?,
+            Values::Integer(source) => {
+                return Ok((!source.is_null(source_row))
+                    .then(|| ByteRow::Integer(source.value(source_row))));
+            }
+        };
+        let Some(bytes) = bytes else {
+            return Ok(None);
+        };
         let replacement = match &self.replacement {
             None => Replacement::Default,
             Some((argument, values)) => {
                 let row = argument.value_row(ordinal, row);
-                if values.is_null(row) {
-                    return None;
-                }
                 match values {
-                    Values::Text(text) => Replacement::Text(text.value(row)),
+                    Values::Bytes(source) => {
+                        let Some(bytes) = source.value(row).map_err(KernelFailure::from_domain)?
+                        else {
+                            return Ok(None);
+                        };
+                        let text = std::str::from_utf8(bytes).map_err(|_| {
+                            internal("byte operation replacement is not admitted UTF-8")
+                        })?;
+                        Replacement::Text(text)
+                    }
+                    Values::Integer(code) if code.is_null(row) => return Ok(None),
                     Values::Integer(code) => Replacement::CodePoint(code.value(row)),
-                    Values::Binary(_) => unreachable!("checked UTF-8 replacement carrier"),
                 }
             }
         };
-        Some(match source {
-            Values::Binary(array) => ByteRow::Bytes(array.value(source_row), replacement),
-            Values::Text(array) => ByteRow::Bytes(array.value(source_row).as_bytes(), replacement),
-            Values::Integer(array) => ByteRow::Integer(array.value(source_row)),
-        })
+        Ok(Some(ByteRow::Bytes(bytes, replacement)))
     }
 }
 

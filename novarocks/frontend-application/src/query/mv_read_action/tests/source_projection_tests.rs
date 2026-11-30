@@ -62,7 +62,6 @@ pub(super) struct SourceFixture {
     schema_projections: AtomicUsize,
     captured_context: Mutex<Option<ConnectorRequestContext>>,
     snapshot: i64,
-    background_composition: bool,
     initial_schema: InitialSourceSchema,
 }
 /// Build the visible-only target for a non-aggregate MV. Source occurrences
@@ -113,7 +112,7 @@ fn row_projection(
 }
 
 impl SourceFixture {
-    fn new(self_join: bool, background_composition: bool) -> Arc<Self> {
+    fn new(self_join: bool) -> Arc<Self> {
         let mut fixture = KeyedProjectionFixture::new(
             novarocks_mv_application::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
             Some(11),
@@ -145,7 +144,6 @@ impl SourceFixture {
             schema_projections: AtomicUsize::new(0),
             captured_context: Mutex::new(None),
             snapshot: 18,
-            background_composition,
             initial_schema: InitialSourceSchema::Original,
         });
         let facts = source.bind_original_projection();
@@ -246,7 +244,7 @@ impl SourceFixture {
         .unwrap();
         let sql = analysis.refresh_input.create_persistence_facts().unwrap();
         let observed =
-            observe_mv_binding(self.as_ref(), &sql, &bindings, &[], context.clone()).unwrap();
+            observe_mv_binding(self.as_ref(), &sql, &bindings, false, context.clone()).unwrap();
         let property = derive_fragment_property(&analysis, &control).unwrap();
         let storage = metadata(false);
         let schema = crate::mv::domain::storage_observation::observe_schema_validation(
@@ -619,36 +617,6 @@ impl SourceFixture {
         entrance: Arc<ManagementEntrance>,
     ) -> IcebergMvCorePorts {
         let host = self.control_host();
-        if self.background_composition {
-            // Exercise the same composition factory used by the production
-            // background bindings, then the real SourceRead/public adapter path.
-            return {
-                let trc_catalog = Arc::new(
-                    crate::catalog_application::query_catalog::new_query_catalog_service(),
-                );
-                let trc_controls = host.clone();
-                let trc_system_relations = std::sync::Arc::new(
-                    novarocks_query_application::system_tables::SystemTableRegistry::try_new([])
-                        .expect("sealed declaration fixture"),
-                );
-                crate::capabilities::MvBackgroundPorts::new(
-                    Arc::new(
-                        novarocks_sql::compiler::build_builtin_engine_function_catalog().unwrap(),
-                    ),
-                    trc_catalog.clone(),
-                    None,
-                    trc_controls.clone(),
-                    readiness,
-                    self.clone(),
-                    entrance,
-                    crate::application::test_constant_policy(),
-                    Arc::new(novarocks_query_application::view::QueryViewService::new()),
-                    trc_system_relations,
-                    novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                )
-            }
-            .into_core_ports(host);
-        }
         {
             let trc_catalog =
                 Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service());
@@ -1453,15 +1421,11 @@ async fn seed(fixture: &mut Fixture, source: &SourceFixture) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn original_explain_union_occurrences_prepare_once_across_a_and_b_without_splits() {
-    explain_counted(false, false).await;
+    explain_counted(false).await;
 }
 #[tokio::test(flavor = "current_thread")]
 async fn original_explain_self_join_binds_one_window_for_both_occurrences() {
-    explain_counted(true, false).await;
-}
-#[tokio::test(flavor = "current_thread")]
-async fn background_composed_generation_prepares_actual_source_read_once() {
-    explain_counted(false, true).await;
+    explain_counted(true).await;
 }
 #[tokio::test(flavor = "current_thread")]
 async fn original_explain_classifies_initial_definition_drift_without_preparing_frozen_to() {
@@ -1479,7 +1443,7 @@ async fn original_explain_classifies_initial_definition_drift_without_preparing_
             "MV refresh: NeedsRebuild",
         ),
     ] {
-        let mut source = SourceFixture::new(false, false);
+        let mut source = SourceFixture::new(false);
         Arc::get_mut(&mut source).unwrap().initial_schema = drift;
         let mut fixture = Fixture::with_source_explain(
             Some(novarocks_sql::compiler::ExplainLevel::Costs),
@@ -1515,23 +1479,14 @@ async fn original_explain_classifies_initial_definition_drift_without_preparing_
 
 #[tokio::test(flavor = "current_thread")]
 async fn original_explain_uses_initial_schema_for_admission_and_frozen_to_for_reads() {
-    explain_counted_with_initial_schema(false, false, InitialSourceSchema::UnrelatedField).await;
+    explain_counted_with_initial_schema(false, InitialSourceSchema::UnrelatedField).await;
 }
 
-async fn explain_counted(self_join: bool, background_composition: bool) {
-    explain_counted_with_initial_schema(
-        self_join,
-        background_composition,
-        InitialSourceSchema::Original,
-    )
-    .await;
+async fn explain_counted(self_join: bool) {
+    explain_counted_with_initial_schema(self_join, InitialSourceSchema::Original).await;
 }
-async fn explain_counted_with_initial_schema(
-    self_join: bool,
-    background_composition: bool,
-    initial_schema: InitialSourceSchema,
-) {
-    let mut source = SourceFixture::new(self_join, background_composition);
+async fn explain_counted_with_initial_schema(self_join: bool, initial_schema: InitialSourceSchema) {
+    let mut source = SourceFixture::new(self_join);
     Arc::get_mut(&mut source).unwrap().initial_schema = initial_schema;
     let mut fixture = Fixture::with_source_explain(
         Some(novarocks_sql::compiler::ExplainLevel::Costs),

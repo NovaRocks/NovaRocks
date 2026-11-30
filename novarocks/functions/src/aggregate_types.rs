@@ -69,6 +69,7 @@ impl<'a> AggregateTypeArguments<'a> {
 pub enum AggregateTypeRecipe<'a> {
     Scalar(DataType),
     Argument(AggregateTypeArguments<'a>, usize),
+    ExtremaByteState(AggregateTypeArguments<'a>, DataType),
     List(AggregateTypeArguments<'a>, usize),
     FloatList,
     OrderedLists(AggregateTypeArguments<'a>),
@@ -152,8 +153,12 @@ impl<'a> AggregateTypeRecipe<'a> {
                 matches!(actual.value_type().kind(), ValueKind::Nominal(value) if *value == domain)
             } else {
                 match expected {
-                    DataType::Utf8 => matches!(actual.value_type().kind(), ValueKind::String),
-                    DataType::Binary => matches!(actual.value_type().kind(), ValueKind::Binary),
+                    DataType::Utf8 | DataType::Utf8View => {
+                        matches!(actual.value_type().kind(), ValueKind::String)
+                    }
+                    DataType::Binary | DataType::BinaryView => {
+                        matches!(actual.value_type().kind(), ValueKind::Binary)
+                    }
                     _ => {
                         matches!(actual.value_type().kind(), ValueKind::Scalar(value) if value == expected)
                     }
@@ -163,6 +168,14 @@ impl<'a> AggregateTypeRecipe<'a> {
         Ok(match self {
             Self::Scalar(expected) => scalar(actual, expected, domain, work)?,
             Self::Argument(source, index) => same_source(*source, *index, actual, work)?,
+            Self::ExtremaByteState(source, layout) => {
+                let source = source
+                    .value_type(0)
+                    .ok_or(crate::FunctionBindingError::NoMatchingOverload)?;
+                work.step()?;
+                actual.data_type() == layout
+                    && actual.value_type().kind() == source.value_type().kind()
+            }
             Self::List(source, index) => match recipe_list_child(actual, work)? {
                 Some(child) => same_source(*source, *index, child, work)?,
                 None => false,
@@ -319,6 +332,19 @@ impl<'a> AggregateTypeRecipe<'a> {
                     layout.clone(),
                     nullable,
                     domain,
+                )
+                .map_err(Into::into);
+            }
+            Self::ExtremaByteState(source, layout) => {
+                let source = value(*source, 0)?.with_nullable(nullable)?;
+                let layout = ValueLayout::try_from_normalized_arrow(
+                    layout.clone(),
+                    ValueTypeStorageLifetime::pure(),
+                )
+                .map_err(novarocks_type_contract::ValueTypeError::from)?;
+                return crate::FunctionValueType::try_from_value(
+                    source.value_type().clone(),
+                    layout,
                 )
                 .map_err(Into::into);
             }
@@ -482,7 +508,7 @@ impl<'a> AggregateTypeRecipe<'a> {
             )
         };
         match self {
-            Self::Scalar(ty) => ty.clone(),
+            Self::Scalar(ty) | Self::ExtremaByteState(_, ty) => ty.clone(),
             Self::Argument(source, index) => argument(*source, *index),
             Self::List(source, index) => list(argument(*source, *index)),
             Self::FloatList => list(DataType::Float64),
@@ -667,10 +693,25 @@ fn aggregate_type_recipes_core<'a>(
                 }),
             )
         }
-        "min" | "max" | "any_value" => (existing(), existing()),
-        "group_concat" | "string_agg" | "listagg" => {
-            (scalar(DataType::Utf8), R::OrderedLists(arguments))
-        }
+        // The original state-v1 byte carrier and its i32 offset ceiling
+        // are part of the merge format. Only the logical result uses views.
+        "min" | "max" => (
+            existing(),
+            match first {
+                DataType::Utf8View => R::ExtremaByteState(arguments, DataType::Utf8),
+                DataType::BinaryView => R::ExtremaByteState(arguments, DataType::Binary),
+                _ => existing(),
+            },
+        ),
+        "any_value" => (existing(), existing()),
+        "group_concat" | "string_agg" | "listagg" => (
+            scalar(if *first == DataType::Utf8View {
+                DataType::Utf8View
+            } else {
+                DataType::Utf8
+            }),
+            R::OrderedLists(arguments),
+        ),
         "bool_or" | "bool_and" | "boolor_agg" | "booland_agg" | "every" => {
             (scalar(DataType::Boolean), scalar(DataType::Boolean))
         }

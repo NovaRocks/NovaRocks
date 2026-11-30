@@ -16,10 +16,10 @@
 // under the License.
 
 use arrow_array::{
-    Array, BinaryArray, BooleanArray, Date32Array, Decimal128Array, FixedSizeBinaryArray,
-    Float32Array, Float64Array, Int8Array, Int16Array, Int32Array, Int64Array, LargeBinaryArray,
-    LargeStringArray, StringArray, Time64MicrosecondArray, TimestampMicrosecondArray,
-    TimestampNanosecondArray,
+    Array, BinaryArray, BinaryViewArray, BooleanArray, Date32Array, Decimal128Array,
+    FixedSizeBinaryArray, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
+    Int64Array, LargeBinaryArray, LargeStringArray, StringArray, StringViewArray,
+    Time64MicrosecondArray, TimestampMicrosecondArray, TimestampNanosecondArray,
 };
 use arrow_schema::{DataType, TimeUnit};
 
@@ -65,9 +65,9 @@ impl CanonicalKind {
             DataType::Time64(TimeUnit::Microsecond) => Ok(Self::TimeMicros),
             DataType::Timestamp(TimeUnit::Microsecond, _) => Ok(Self::TimestampMicros),
             DataType::Timestamp(TimeUnit::Nanosecond, _) => Ok(Self::TimestampNanos),
-            DataType::Utf8 => Ok(Self::String),
+            DataType::Utf8 | DataType::Utf8View => Ok(Self::String),
             DataType::LargeUtf8 => Ok(Self::LargeString),
-            DataType::Binary => Ok(Self::Binary),
+            DataType::Binary | DataType::BinaryView => Ok(Self::Binary),
             DataType::LargeBinary => Ok(Self::LargeBinary),
             DataType::FixedSizeBinary(width) if *width > 0 => Ok(Self::Fixed),
             _ => Err(IcebergThetaError::UnsupportedInputType(
@@ -112,9 +112,9 @@ impl CanonicalKind {
             Self::TimeMicros => "time64(microsecond)",
             Self::TimestampMicros => "timestamp(microsecond,timezone?)",
             Self::TimestampNanos => "timestamp(nanosecond,timezone?)",
-            Self::String => "utf8",
+            Self::String => "utf8|utf8-view",
             Self::LargeString => "large-utf8",
-            Self::Binary => "binary",
+            Self::Binary => "binary|binary-view",
             Self::LargeBinary => "large-binary",
             Self::Fixed => "fixed-size-binary(width>0)",
         }
@@ -136,8 +136,10 @@ pub enum PreparedCanonicalBatch<'a> {
     TimestampMicros(&'a TimestampMicrosecondArray),
     TimestampNanos(&'a TimestampNanosecondArray),
     String(&'a StringArray),
+    StringView(&'a StringViewArray),
     LargeString(&'a LargeStringArray),
     Binary(&'a BinaryArray),
+    BinaryView(&'a BinaryViewArray),
     LargeBinary(&'a LargeBinaryArray),
     Fixed(&'a FixedSizeBinaryArray),
 }
@@ -174,8 +176,14 @@ impl<'a> PreparedCanonicalBatch<'a> {
             CanonicalKind::TimestampNanos => {
                 downcast!(TimestampNanos, TimestampNanosecondArray)
             }
+            CanonicalKind::String if array.data_type() == &DataType::Utf8View => {
+                downcast!(StringView, StringViewArray)
+            }
             CanonicalKind::String => downcast!(String, StringArray),
             CanonicalKind::LargeString => downcast!(LargeString, LargeStringArray),
+            CanonicalKind::Binary if array.data_type() == &DataType::BinaryView => {
+                downcast!(BinaryView, BinaryViewArray)
+            }
             CanonicalKind::Binary => downcast!(Binary, BinaryArray),
             CanonicalKind::LargeBinary => downcast!(LargeBinary, LargeBinaryArray),
             CanonicalKind::Fixed => downcast!(Fixed, FixedSizeBinaryArray),
@@ -241,10 +249,16 @@ impl<'a> PreparedCanonicalBatch<'a> {
             Self::String(array) => {
                 (!array.is_null(row)).then(|| CanonicalBytes::Borrowed(array.value(row).as_bytes()))
             }
+            Self::StringView(array) => {
+                (!array.is_null(row)).then(|| CanonicalBytes::Borrowed(array.value(row).as_bytes()))
+            }
             Self::LargeString(array) => {
                 (!array.is_null(row)).then(|| CanonicalBytes::Borrowed(array.value(row).as_bytes()))
             }
             Self::Binary(array) => {
+                (!array.is_null(row)).then(|| CanonicalBytes::Borrowed(array.value(row)))
+            }
+            Self::BinaryView(array) => {
                 (!array.is_null(row)).then(|| CanonicalBytes::Borrowed(array.value(row)))
             }
             Self::LargeBinary(array) => {
@@ -288,8 +302,10 @@ pub(crate) const fn canonical_width(batch: &PreparedCanonicalBatch<'_>) -> usize
         | PreparedCanonicalBatch::TimestampNanos(_) => 8,
         PreparedCanonicalBatch::Decimal(_)
         | PreparedCanonicalBatch::String(_)
+        | PreparedCanonicalBatch::StringView(_)
         | PreparedCanonicalBatch::LargeString(_)
         | PreparedCanonicalBatch::Binary(_)
+        | PreparedCanonicalBatch::BinaryView(_)
         | PreparedCanonicalBatch::LargeBinary(_)
         | PreparedCanonicalBatch::Fixed(_) => 0,
     }

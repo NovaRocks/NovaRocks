@@ -19,31 +19,34 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE TABLE ${case_db}.dictionary_output (label VARCHAR) WITH (format_version = 3);
+CREATE TABLE ${case_db}.dictionary_output (id INTEGER NOT NULL, label VARCHAR, payload VARBINARY) WITH (format_version = 3);
 
 -- query 2
 -- @skip_result_check=true
-INSERT INTO ${case_db}.dictionary_output VALUES 'blue','red','blue','red','red',NULL;
+INSERT INTO ${case_db}.dictionary_output VALUES
+    ROW(7, 'Brighton Marina', X'000102030405060708090A0B0C'),
+    ROW(19, 'Brighton Marina', X'FF00'),
+    ROW(27, 'Björk Harbour', X''),
+    ROW(35, NULL, NULL);
 
 -- query 3
--- @be_log_contains=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK utf8_offsets=1 utf8_view=0 utf8_dictionary=0
-SELECT label, count(*) AS n FROM ${case_db}.dictionary_output GROUP BY label ORDER BY label NULLS LAST;
-
--- query 4
--- @iceberg_scan_layout=view
 -- @be_log_contains=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK utf8_offsets=0 utf8_view=1 utf8_dictionary=0
 SELECT label, count(*) AS n FROM ${case_db}.dictionary_output GROUP BY label ORDER BY label NULLS LAST;
 
--- query 5
+-- query 4
 -- @iceberg_dictionary_output=true
 -- @be_log_contains=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK utf8_offsets=0 utf8_view=0 utf8_dictionary=1
 SELECT label, count(*) AS n FROM ${case_db}.dictionary_output GROUP BY label ORDER BY label NULLS LAST;
 
+-- query 5
+-- @iceberg_dictionary_output=false
+-- @be_log_contains=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK utf8_offsets=0 utf8_view=1 utf8_dictionary=0 binary_offsets=0 binary_view=1
+SELECT payload, label FROM ${case_db}.dictionary_output ORDER BY id;
+
 -- query 6
--- @iceberg_scan_layout=view
 -- @iceberg_dictionary_output=true
--- @be_log_contains=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK utf8_offsets=0 utf8_view=0 utf8_dictionary=1
-SELECT label, count(*) AS n FROM ${case_db}.dictionary_output GROUP BY label ORDER BY label NULLS LAST;
+-- @be_log_contains=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK utf8_offsets=0 utf8_view=0 utf8_dictionary=1 binary_offsets=0 binary_view=1
+SELECT payload, label FROM ${case_db}.dictionary_output ORDER BY id;
 
 -- query 7
 -- @skip_result_check=true
@@ -54,7 +57,6 @@ CREATE TABLE ${case_db}.dictionary_plain_fallback (label VARCHAR) WITH (format_v
 INSERT INTO ${case_db}.dictionary_plain_fallback SELECT rpad(CAST(generate_series AS VARCHAR), 16384, 'x') FROM TABLE(sequence(1, 512)) AS generate_series(generate_series);
 
 -- query 9
--- @iceberg_scan_layout=view
 -- @iceberg_dictionary_output=true
 -- @be_log_contains=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK utf8_offsets=0 utf8_view=1 utf8_dictionary=0
 SELECT count(label) AS n, sum(length(label)) AS total FROM ${case_db}.dictionary_plain_fallback;

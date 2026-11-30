@@ -190,6 +190,7 @@ impl PreparedAggregateKernel for ListaggKernel {
                 distinct,
                 &self.ascending,
                 &self.nulls_first,
+                self.contract.final_type().data_type(),
                 &mut work,
             )
         })

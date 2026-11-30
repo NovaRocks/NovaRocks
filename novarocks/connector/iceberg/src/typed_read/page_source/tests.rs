@@ -21,7 +21,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use arrow::array::StringArray;
+use arrow::array::{StringArray, StringViewArray};
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
 use novarocks_fs::{
     FileCancellation, FileIoRuntime, FileIoSpawner, FileRangeScope, FileRangeService,
@@ -1303,12 +1303,13 @@ fn the_partition_only_fast_path_never_opens_the_data_file() {
         let column = page.block(0).expect("partition constant").clone();
         let regions = column
             .as_any()
-            .downcast_ref::<StringArray>()
-            .expect("utf8 constant");
-        // Two full constants fit the construction target, but three do not.
-        assert_eq!(page.position_count(), 2);
+            .downcast_ref::<StringViewArray>()
+            .expect("utf8 view constant");
+        // The descriptors fit the original output policy with shared backing.
+        assert_eq!(page.position_count() as i64, records);
         for row in 0..regions.len() {
             assert_eq!(regions.value(row), region_value);
+            assert_eq!(regions.value(row).as_ptr(), regions.value(0).as_ptr());
         }
         positions += page.position_count();
     }

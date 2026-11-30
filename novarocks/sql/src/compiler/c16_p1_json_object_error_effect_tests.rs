@@ -213,7 +213,7 @@ fn c16_p1_json_object_native_nested_index_keeps_accurate_types_and_row_error_for
                     OperatorFunction::ArraySubscript.function_id_text()
                 );
                 assert_eq!(key_access.len(), 2);
-                assert_eq!(arena.data_type(args[0]), &DataType::Utf8);
+                assert_eq!(arena.data_type(args[0]), &DataType::Utf8View);
                 let ScalarNode::FunctionCall {
                     binding,
                     args: access,
@@ -229,7 +229,7 @@ fn c16_p1_json_object_native_nested_index_keeps_accurate_types_and_row_error_for
                 assert_eq!(access.len(), 2);
                 let inner = DataType::List(std::sync::Arc::new(arrow::datatypes::Field::new(
                     "item",
-                    DataType::Utf8,
+                    DataType::Utf8View,
                     true,
                 )));
                 assert_eq!(arena.data_type(key_access[0]), &inner);

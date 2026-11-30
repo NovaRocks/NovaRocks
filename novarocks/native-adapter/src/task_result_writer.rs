@@ -369,6 +369,137 @@ mod tests {
         session.abort(ResultAbort::NeverStarted);
     }
 
+    #[tokio::test]
+    async fn bounded_typed_result_ipc_preserves_plain_view_carriers_and_values() {
+        use arrow::array::{Array, BinaryViewArray, StringViewArray};
+        use arrow::ipc::reader::StreamReader;
+        use novarocks_execution::runtime::task::ExecutionFailure;
+        use novarocks_execution_contract::ResultByteLimit;
+        use novarocks_type_contract::{
+            TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
+        };
+        use novarocks_worker::result_buffer::{
+            TryFetchTypedResult, discard_task, wait_fetch_task_typed,
+        };
+        use std::time::Duration;
+
+        let text = "borrowed, non-inline UTF-8 é";
+        let bytes = b"\x00\xff\x80long binary payload".as_slice();
+        let fields: [(DataType, ValueKind, ArrayRef); 2] = [
+            (
+                DataType::Utf8View,
+                ValueKind::String,
+                Arc::new(StringViewArray::from(vec![Some(text), None])),
+            ),
+            (
+                DataType::BinaryView,
+                ValueKind::Binary,
+                Arc::new(BinaryViewArray::from(vec![None, Some(bytes)])),
+            ),
+        ];
+        let pure = ValueTypeStorageLifetime::pure();
+        let mut slots = Vec::new();
+        let mut arrays = Vec::new();
+        for (index, (data_type, value, array)) in fields.into_iter().enumerate() {
+            let binding = TypedValueBinding::try_new(
+                ValueTypeRef::try_new(value, true, pure.clone()).unwrap(),
+                ValueLayout::try_new(&data_type, pure.clone()).unwrap(),
+            )
+            .unwrap();
+            slots.push(
+                ChunkSlotSchema::try_new_typed(
+                    SlotId::new(index as u32 + 1),
+                    Arc::new(Field::new(format!("field_{index}"), data_type, true)),
+                    binding,
+                    None,
+                    pure.clone(),
+                )
+                .unwrap(),
+            );
+            arrays.push(array);
+        }
+        let schema = Arc::new(ChunkSchema::try_new_typed(slots, pure).unwrap());
+        let chunk = Chunk::try_new_typed_with_columns_observed::<ExecutionFailure, _>(
+            schema,
+            arrays,
+            2,
+            |_| Ok(()),
+        )
+        .unwrap();
+        let capacity = NonZeroUsize::new(1024 * 1024).unwrap();
+        let identity = task_identity(813);
+        let session = native_result_writer(ResultRetainedBudget::new(capacity), capacity)
+            .open(
+                ResultWriteSpec::new(
+                    UniqueId::new(813, 1),
+                    ResultPresentation::ArrowIpc,
+                    None,
+                    true,
+                )
+                .with_task_identity(identity),
+            )
+            .unwrap();
+        let ResultWriteAdmission::Granted(credit) = session
+            .try_acquire(session.reservation_bytes((&chunk).into()).unwrap())
+            .unwrap()
+        else {
+            panic!("fresh typed result owns its joint reservation");
+        };
+        session
+            .write_with_credit(
+                chunk,
+                credit,
+                actual_result_factory().as_ref(),
+                &ResultTestControl,
+            )
+            .unwrap();
+        session.finish().unwrap();
+
+        let limit = ResultByteLimit::new(u64::try_from(capacity.get()).unwrap()).unwrap();
+        let TryFetchTypedResult::Ready(data) =
+            wait_fetch_task_typed(identity, None, Duration::ZERO, limit).await
+        else {
+            panic!("bounded writer produced a retained data packet");
+        };
+        assert!(!data.eos);
+        assert_eq!(data.packet_seq, 0);
+        let expected_header = b"NRX1\x01\x01\x02\0\0\0\x01\0\0\0\x02\0\0\0";
+        assert!(data.payload.starts_with(expected_header));
+        let mut reader =
+            StreamReader::try_new(&data.payload[expected_header.len()..], None).unwrap();
+        let batch = reader.next().unwrap().unwrap();
+        assert!(reader.next().is_none());
+        assert_eq!(batch.num_rows(), 2);
+        let strings = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        let binary = batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<BinaryViewArray>()
+            .unwrap();
+        assert_eq!(strings.value(0), text);
+        assert!(strings.is_null(1));
+        assert!(binary.is_null(0));
+        assert_eq!(binary.value(1), bytes);
+
+        let TryFetchTypedResult::Ready(end) =
+            wait_fetch_task_typed(identity, Some(data.packet_seq), Duration::ZERO, limit).await
+        else {
+            panic!("bounded writer emitted End after the data packet");
+        };
+        assert!(end.eos);
+        assert!(end.payload.is_empty());
+        assert!(matches!(
+            wait_fetch_task_typed(identity, Some(end.packet_seq), Duration::ZERO, limit).await,
+            TryFetchTypedResult::EndAcknowledged
+        ));
+        drop(data);
+        assert_eq!(discard_task(identity), ResultPublication::Removed);
+    }
+
     #[test]
     fn only_terminal_ready_is_a_published_result_terminal() {
         assert!(publishes_terminal(ResultPublication::TerminalReady));

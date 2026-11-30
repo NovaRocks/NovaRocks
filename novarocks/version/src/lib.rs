@@ -88,11 +88,13 @@ impl StaticPlanInterpreter {
 
 /// Explicit compatibility epoch for an execution-contract change that cannot
 /// be represented by the descriptor or the closed carrier manifest.
+/// Epoch 19 freezes ordinary byte views through scan, execution, online
+/// Exchange and Root. An epoch-18 worker cannot publish these exact layouts.
 /// Epoch 18 combines explicit cast contexts, guarded TRY, typed row failures,
 /// bounded characters, and the exact hash key match relation.
 /// Native JSON bytes replace the text carrier with plan revision 46, new
 /// root-result descriptor discriminants, and a changed sealed function catalog.
-/// Those exact inputs separate the compatibility islands under epoch 18.
+/// Those exact inputs separate the compatibility islands under epoch 19.
 /// Plan revision 50 combines ContentApply, single-message RecordBatch constants,
 /// and the ordered aggregate's Single contract. The exact plan revision
 /// separates this compatibility island from revisions 48 and 49.
@@ -164,7 +166,7 @@ impl StaticPlanInterpreter {
 /// boundary under the synchronous creation and direct release contract, so
 /// the two never share an island.
 #[cfg(not(feature = "native-compatibility-test-fixture"))]
-pub const NATIVE_COMPAT_EPOCH: u64 = 18;
+pub const NATIVE_COMPAT_EPOCH: u64 = 19;
 
 /// Test-only alternate epoch used to produce an actual different-island binary.
 #[cfg(feature = "native-compatibility-test-fixture")]
@@ -796,7 +798,7 @@ mod tests {
         #[cfg(feature = "native-compatibility-test-fixture")]
         assert_eq!(NATIVE_COMPAT_EPOCH, 13);
         #[cfg(not(feature = "native-compatibility-test-fixture"))]
-        assert_eq!(NATIVE_COMPAT_EPOCH, 18);
+        assert_eq!(NATIVE_COMPAT_EPOCH, 19);
     }
     #[test]
     fn receiver_authorized_exchange_isolates_the_previous_write_runtime_and_test_island() {

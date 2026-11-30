@@ -481,7 +481,10 @@ fn equality_delete_literal_ast(value: &Expr, data_type: &DataType) -> Result<Exp
     lower_literal(value)?;
     if let Expr::Literal(literal) = value
         && let LiteralKind::String(text) = &literal.kind
-        && matches!(data_type, DataType::Binary | DataType::LargeBinary)
+        && matches!(
+            data_type,
+            DataType::Binary | DataType::LargeBinary | DataType::BinaryView
+        )
     {
         let bytes = novarocks_sql::literal::latin1_string_to_bytes(text)?;
         return Ok(Expr::Literal(ast::Literal {
@@ -519,18 +522,21 @@ fn equality_delete_input_fields(
                 .ok_or_else(|| {
                     "equality-delete key lacks its complete provider declaration".to_string()
                 })?;
-            // The provider's canonical carrier may differ from its format
-            // field, for example for a zoned instant. Keep the original
-            // equality domain and exclude any data-writer storage override.
-            let input = metadata
+            // Only an exact provider input can supply the canonical field.
+            // Retain the original equality domain when a data-writer override
+            // changes that domain, as with a plain Fixed storage field.
+            let (input, value) = metadata
                 .planning_facts
                 .column_facts()
                 .get(ordinal)
                 .and_then(|facts| facts.write_input())
-                .filter(|input| {
-                    input.storage_type().is_none() && input.execution_type() == Some(value)
-                })
-                .map_or(column, |input| input.field());
+                .map_or((column, value), |input| {
+                    if input.execution_type() == Some(value) {
+                        (input.field(), value)
+                    } else {
+                        (column, input.storage_type().unwrap_or(value))
+                    }
+                });
             ConnectorWriteFieldRequest::try_new_typed(input.clone(), value.clone())
                 .map_err(|error| error.to_string())
         })
@@ -1508,30 +1514,138 @@ pub(in crate::query_execution) mod tests {
             kind: novarocks_parser::ast::LiteralKind::String(text),
             span,
         });
-        let fields = [
-            novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
-                Field::new("key", DataType::Binary, true),
-                novarocks_type_contract::FunctionValueType::new(DataType::Binary, true),
-            )
-            .unwrap(),
-        ];
-        let query = super::build_equality_delete_sink_query(&fields, &[vec![value]]).unwrap();
-        let novarocks_parser::ast::Expr::Literal(literal) =
-            novarocks_parser::ast::ValuesRowCells::new(&sink_values(&query).rows[0])
-                .get(0)
+        for data_type in [DataType::Binary, DataType::BinaryView] {
+            let fields = [
+                novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
+                    Field::new("key", data_type.clone(), true),
+                    novarocks_type_contract::FunctionValueType::new(data_type.clone(), true),
+                )
+                .unwrap(),
+            ];
+            let query =
+                super::build_equality_delete_sink_query(&fields, &[vec![value.clone()]]).unwrap();
+            let novarocks_parser::ast::Expr::Literal(literal) =
+                novarocks_parser::ast::ValuesRowCells::new(&sink_values(&query).rows[0])
+                    .get(0)
+                    .unwrap()
+            else {
+                panic!("hexadecimal binary value");
+            };
+            assert_eq!(
+                literal.kind,
+                novarocks_parser::ast::LiteralKind::Binary(vec![0x00, 0xFF, 0x5C, 0x27])
+            );
+            assert_eq!(literal.span, span);
+            let unsupported = novarocks_parser::build::string("雪");
+            let error = super::equality_delete_literal_ast(&unsupported, &data_type).unwrap_err();
+            assert_eq!(error, "literal contains non-LATIN1 character: \"雪\"");
+            assert!(super::ensure_supported_equality_key_type(&data_type, "key").is_err());
+        }
+    }
+
+    #[test]
+    fn equality_input_uses_signed_text_view_but_retains_fixed_storage_domain() {
+        use novarocks_connector_contract::ConnectorReadExecutionSchema;
+        use novarocks_spi::connector::ConnectorWriteFieldRequest;
+        use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+
+        for (storage, read, write, expected, literal) in [
+            (
+                DataType::Utf8,
+                DataType::Utf8View,
+                DataType::Utf8View,
+                DataType::Utf8View,
+                Literal::String("東京".to_owned()),
+            ),
+            (
+                DataType::FixedSizeBinary(16),
+                DataType::BinaryView,
+                DataType::Binary,
+                DataType::FixedSizeBinary(16),
+                Literal::Null,
+            ),
+        ] {
+            let field =
+                Field::new("key", storage, true).with_metadata(std::collections::HashMap::from([
+                    ("field-id".into(), "17".into()),
+                ]));
+            let schema = |field| Arc::new(ArrowSchema::new(vec![field]));
+            let lifetime = ValueTypeStorageLifetime::pure();
+            let declared = |field: Field| {
+                let value = FunctionValueType::new(field.data_type().clone(), field.is_nullable());
+                ConnectorReadExecutionSchema::try_new(
+                    schema(field.with_metadata(arrow::datatypes::Metadata::default())),
+                    Box::new([value]),
+                    lifetime.clone(),
+                )
                 .unwrap()
-        else {
-            panic!("hexadecimal binary value");
-        };
-        assert_eq!(
-            literal.kind,
-            novarocks_parser::ast::LiteralKind::Binary(vec![0x00, 0xFF, 0x5C, 0x27])
-        );
-        assert_eq!(literal.span, span);
-        let unsupported = novarocks_parser::build::string("雪");
-        let error =
-            super::equality_delete_literal_ast(&unsupported, &DataType::Binary).unwrap_err();
-        assert_eq!(error, "literal contains non-LATIN1 character: \"雪\"");
+            };
+            let original = declared(field.clone());
+            let execution = declared(field.clone().with_data_type(read));
+            let signed = ConnectorWriteFieldRequest::try_new_typed(
+                field.clone().with_data_type(write.clone()),
+                FunctionValueType::new(write, true),
+            )
+            .unwrap()
+            .with_storage_type(original.binding(0).unwrap().clone())
+            .unwrap();
+            let format = schema(field.clone());
+            let context = request_context();
+            let planning_facts = ConnectorTablePlanningFacts::try_new(
+                &format,
+                vec![
+                    ConnectorTableColumnPlanningFact::new(
+                        0,
+                        ConnectorTableColumnVisibility::Sql,
+                        ConnectorTableColumnSemanticKind::None,
+                        ConnectorTableColumnRole::Ordinary,
+                    )
+                    .with_write_input(Some(signed)),
+                ],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                &context,
+            )
+            .unwrap();
+            let base = plain_table();
+            let metadata =
+                crate::connector::schema_creation::with_schema_creation(&context, |creation| {
+                    ConnectorTableMetadata::try_new_with_read_projection(
+                        novarocks_spi::connector::ConnectorTableMetadataHeader {
+                            identity: base.identity,
+                            planning_facts,
+                            definition_facts: base.definition_facts,
+                            version: None,
+                            statistics_data_version: None,
+                            table: base.table,
+                        },
+                        format,
+                        execution,
+                        Some(&original),
+                        creation,
+                        |_, _, _, _| Ok(false),
+                    )
+                })
+                .unwrap();
+            let rows = [vec![literal]];
+            let input = super::resolve_equality_delete_input(&metadata, &["key".into()], &rows)
+                .expect("original provider field and complete equality domain");
+            assert_eq!(input.columns.as_slice(), std::slice::from_ref(&field));
+            assert_eq!(
+                input.fields[0].field(),
+                &field.with_data_type(expected.clone())
+            );
+            assert_eq!(
+                input.fields[0].execution_type(),
+                Some(&FunctionValueType::new(expected.clone(), true)),
+            );
+            assert!(input.fields[0].storage_type().is_none());
+            assert_eq!(
+                input.validate(&rows).is_ok(),
+                expected == DataType::Utf8View
+            );
+        }
     }
 
     /// Both production routes use these two stages. Resolving the complete

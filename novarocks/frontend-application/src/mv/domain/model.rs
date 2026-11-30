@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 pub(crate) enum MvStorageEngine {
     /// Legacy persisted state only. Native DDL rejects this value; future
     /// StarRocks support must be represented by an external connector.
+    #[cfg(test)]
     StarRocks,
     Iceberg,
 }
@@ -28,6 +29,7 @@ pub(crate) enum MvStorageEngine {
 impl MvStorageEngine {
     pub(crate) fn as_sql_str(self) -> &'static str {
         match self {
+            #[cfg(test)]
             Self::StarRocks => "starrocks",
             Self::Iceberg => "iceberg",
         }
@@ -39,6 +41,7 @@ impl MvStorageEngine {
     )]
     pub(crate) fn backend_name(self) -> &'static str {
         match self {
+            #[cfg(test)]
             Self::StarRocks => "starrocks",
             Self::Iceberg => "iceberg",
         }

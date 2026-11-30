@@ -423,12 +423,12 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
         (TypeSpec::Float32, DataType::Float32) => true,
         (TypeSpec::Float64, DataType::Float64) => true,
         (TypeSpec::Utf8, DataType::Utf8) => true,
-        (TypeSpec::Utf8, DataType::LargeUtf8) => true,
+        (TypeSpec::Utf8, DataType::LargeUtf8 | DataType::Utf8View) => true,
         (TypeSpec::Json, DataType::LargeBinary) => true,
         (TypeSpec::Uuid, DataType::FixedSizeBinary(16)) => true,
         (TypeSpec::Bitmap, DataType::Binary) => true,
         (TypeSpec::Binary, DataType::Binary) => true,
-        (TypeSpec::Binary, DataType::LargeBinary) => true,
+        (TypeSpec::Binary, DataType::LargeBinary | DataType::BinaryView) => true,
         (TypeSpec::Date, DataType::Date32) => true,
         (TypeSpec::Datetime, DataType::Timestamp(_, _)) => true,
         (TypeSpec::AnyDecimal128, DataType::Decimal128(_, _)) => true,
@@ -525,12 +525,13 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings) -> Result<DataType, 
         TypeSpec::Int64 => DataType::Int64,
         TypeSpec::Float32 => DataType::Float32,
         TypeSpec::Float64 => DataType::Float64,
-        TypeSpec::Utf8 => DataType::Utf8,
+        TypeSpec::Utf8 => bindings.ordinary_string_layout(),
         TypeSpec::Json => DataType::LargeBinary,
         TypeSpec::Uuid => DataType::FixedSizeBinary(16),
         TypeSpec::Character(..) => {
             return Err("character declarations require complete SQL value types".into());
         }
+        TypeSpec::Binary if bindings.ordinary_views => DataType::BinaryView,
         TypeSpec::Binary | TypeSpec::Bitmap => DataType::Binary,
         TypeSpec::Date => DataType::Date32,
         TypeSpec::Datetime => DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, None),
@@ -619,9 +620,45 @@ pub(crate) enum BindMode {
 pub(crate) struct Bindings {
     entries: Vec<(&'static str, FunctionValueType)>,
     character_widths: Vec<(&'static str, Option<u32>)>,
+    ordinary_views: bool,
+    ordinary_offsets: bool,
 }
 
 impl Bindings {
+    pub(super) fn observe_ordinary_view(&mut self, value: &FunctionValueType) {
+        // Explicit input binding keeps a real retained declaration. A type
+        // variable keeps its complete signature separately from this hint.
+        let data_type = value.data_type();
+        match (value.value_type().kind(), data_type) {
+            (
+                ValueKind::String | ValueKind::BoundedCharacter(_),
+                DataType::Utf8 | DataType::LargeUtf8,
+            )
+            | (ValueKind::Binary, DataType::Binary | DataType::LargeBinary) => {
+                self.ordinary_offsets = true;
+            }
+            (_, DataType::Utf8View | DataType::BinaryView) => self.ordinary_views = true,
+            (_, DataType::List(item)) => match item.data_type() {
+                DataType::Utf8View | DataType::BinaryView => self.ordinary_views = true,
+                DataType::Utf8 | DataType::Binary => self.ordinary_offsets = true,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    pub(super) fn default_ordinary_views(&mut self) {
+        self.ordinary_views |= !self.ordinary_offsets;
+    }
+
+    pub(super) fn ordinary_string_layout(&self) -> DataType {
+        if self.ordinary_views {
+            DataType::Utf8View
+        } else {
+            DataType::Utf8
+        }
+    }
+
     fn bind_character_width<E>(
         &mut self,
         name: &'static str,

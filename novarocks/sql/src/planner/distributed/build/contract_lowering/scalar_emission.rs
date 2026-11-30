@@ -216,11 +216,11 @@ impl ScalarEmission<'_, '_> {
             self.add_scoped_expression(source_type, ContractExprKind::input(source_value))?;
         let path_expression = self.lower_constant_expression(
             source.canonical_path(),
-            ValueType::new(DataType::Utf8, false),
+            source.canonical_path().value_type().clone(),
         )?;
         let type_expression = self.lower_constant_expression(
             source.type_literal(),
-            ValueType::new(DataType::Utf8, false),
+            source.type_literal().value_type().clone(),
         )?;
         let mut channels = self.reserve_call_channels(3)?;
         channels.push(LoweredOperationalChannel {

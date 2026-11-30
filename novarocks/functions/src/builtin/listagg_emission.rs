@@ -18,7 +18,7 @@
 use crate::aggregate_scalar::{ScalarStateAllocator, ScalarWork, TrackedAggScalarValue};
 use crate::{KernelFailure, kernel_control::invalid};
 use allocator_api2::vec::Vec as ScalarVec;
-use arrow_array::{Array, ArrayRef, BooleanArray, StringArray};
+use arrow_array::{Array, ArrayRef, BooleanArray, StringArray, StringViewArray};
 use arrow_schema::DataType;
 use hashbrown::{HashSet, hash_map::DefaultHashBuilder};
 use novarocks_failure_contract::{
@@ -80,11 +80,15 @@ impl<'a> Arguments<'a> {
         }
         let strings = |index: usize| {
             let (source, row) = columns[index];
-            source
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .map(|value| value.value(row))
-                .ok_or_else(|| invalid("LISTAGG text has a foreign value carrier"))
+            if let Some(view) = source.as_any().downcast_ref::<StringViewArray>() {
+                Ok(view.value(row))
+            } else {
+                source
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .map(|value| value.value(row))
+                    .ok_or_else(|| invalid("LISTAGG text has a foreign value carrier"))
+            }
         };
         let flags = |index: usize| {
             let (source, row) = columns[index];

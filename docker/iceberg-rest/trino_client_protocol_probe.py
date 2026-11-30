@@ -166,12 +166,12 @@ class Probe:
         self.values, self.manifest, self.budget = fixture_run.admit(self.env_file)
         if self.budget is None:
             raise ProbeBlocked("a shared fixture with an original RunBudget is required")
+        self.nova_catalog = args.nova_catalog
         self.purpose = SCRATCH_PURPOSES[args.mode]
         self.namespace = self.budget.identity.resource_name(self.purpose)
         self.scope = self.budget.identity.scope_root + "/rest/" + self.namespace
         self.containers = []
         self.namespace_intent = False
-        self.catalog_owned = False
         self.image = args.trino_image
         self.oracle = None
         self.sequence = 0
@@ -180,7 +180,7 @@ class Probe:
     def ledger(self):
         write_json(self.root / "resource-intents.json", {
             "schema": 1, "namespace": self.namespace, "purpose": self.purpose, "scope": self.scope,
-            "namespace_intent": self.namespace_intent, "catalog_owned": self.catalog_owned,
+            "namespace_intent": self.namespace_intent, "nova_catalog": self.nova_catalog,
             "containers": self.containers, "image_id": self.image, "run": self.budget.as_dict(),
         })
 
@@ -340,13 +340,20 @@ class Probe:
             self.budget.check()
         return result
 
-    def setup_catalog(self):
-        source = Path(self.values["NOVAROCKS_ICE_REST_CATALOG_SQL"])
-        result = self.query("nova", source.read_text(), "create-nova-catalog")
-        if "error" in result:
-            raise ProbeFailure("fresh NovaRocks cluster could not create the fixture catalog")
-        self.catalog_owned = True
-        self.ledger()
+    def require_catalog(self):
+        attempt = 0
+        while True:
+            self.budget.check(work=True)
+            attempt += 1
+            result = self.query(
+                "nova", f"USE {self.nova_catalog}.information_schema", f"preconfigured-catalog-{attempt}"
+            )
+            error = result.get("error")
+            if error is None:
+                return
+            if error.get("errorName") != "SERVER_STARTING_UP":
+                raise ProbeFailure(f"preconfigured NovaRocks catalog is unavailable: {error}")
+            time.sleep(min(0.25, self.budget.remaining_seconds(work=True)))
 
     def prepare_tables(self):
         self.namespace_intent = True
@@ -389,9 +396,9 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
             "timestamp_precision_values": [0, 3, 6], "variant": "conditional on both endpoint reads"})
 
     def encoding(self):
+        self.require_catalog()
         self.prepare_tables()
         self.start_oracle()
-        self.setup_catalog()
         differences, compared = [], []
         for capability in ("", "PARAMETRIC_DATETIME"):
             mode = "legacy-time" if not capability else "parametric-time"
@@ -431,7 +438,7 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
         write_json(self.root / "g1b-differences.json", {"status": "PASS", "registered_owners": REGISTERED_OWNERS, "differences": differences})
 
     def read_encoding_column(self, endpoint, table, column, label, capabilities="PARAMETRIC_DATETIME"):
-        catalog = {"trino": "iceberg", "nova": "ice_rest"}[endpoint]
+        catalog = {"trino": "iceberg", "nova": self.nova_catalog}[endpoint]
         sql = f"SELECT {column} FROM {catalog}.{self.namespace}.{table} ORDER BY id"
         return self.query(endpoint, sql, label, capabilities)
 
@@ -504,13 +511,6 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
 ''', "cleanup-owned-prefix", cleanup=True)
             except BaseException as error:
                 errors.append(str(error))
-        if self.catalog_owned and not preserve_jdbc_data:
-            try:
-                result = self.query("nova", "DROP CATALOG ice_rest", "cleanup-nova-catalog")
-                if "error" in result:
-                    errors.append("NovaRocks catalog cleanup returned " + result["error"]["errorName"])
-            except BaseException as error:
-                errors.append(str(error))
         for record in reversed(self.containers):
             identity = record.get("id")
             if identity is None:
@@ -537,15 +537,15 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
             raise ProbeFailure("external cleanup failed: " + "; ".join(errors))
 
     def cli(self):
+        self.require_catalog()
         self.prepare_tables()
-        self.setup_catalog()
-        catalog = "ice_rest"
+        catalog = self.nova_catalog
         sql = f"SELECT id, payload FROM cli_pages ORDER BY id;"
         result = self.invoke_cli(["--catalog", catalog, "--schema", self.namespace, "--output-format", "CSV", "--execute", sql], "cli-multipage")
         if len(result.stdout) <= 1024 * 1024 or result.stdout.count(b"\n") != 96:
             raise ProbeFailure("official CLI did not print the complete multipage fixture")
         # sql_mode is observable through the existing MySQL dialect's || semantics.
-        session_sql = f"USE ice_rest.{self.namespace};\nSET sql_mode='PIPES_AS_CONCAT';\nSELECT 'a' || 'b';\nSELECT id FROM cli_pages ORDER BY id LIMIT 1;\n"
+        session_sql = f"USE {catalog}.{self.namespace};\nSET sql_mode='PIPES_AS_CONCAT';\nSELECT 'a' || 'b';\nSELECT id FROM cli_pages ORDER BY id LIMIT 1;\n"
         path = self.root / "cli-session.sql"
         runtime.atomic_bytes(path, session_sql.encode())
         result = self.invoke_cli(["--catalog", catalog, "--schema", "default", "--output-format", "CSV", "--file", "/probe/session.sql"],
@@ -574,8 +574,9 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
     def interrupt_cli(self):
         # The helper below records the actual full container identity and delivered SIGINT.
         # Native scenario additionally observes the original cluster's resource convergence.
+        table = f"{self.nova_catalog}.{self.namespace}.cli_pages"
         result = self.invoke_cli(["--probe-interrupt", "--execute",
-            f"SELECT COUNT(*) FROM ice_rest.{self.namespace}.cli_pages a CROSS JOIN ice_rest.{self.namespace}.cli_pages b CROSS JOIN ice_rest.{self.namespace}.cli_pages c CROSS JOIN ice_rest.{self.namespace}.cli_pages d CROSS JOIN ice_rest.{self.namespace}.cli_pages e CROSS JOIN ice_rest.{self.namespace}.cli_pages f"],
+            f"SELECT COUNT(*) FROM {table} a CROSS JOIN {table} b CROSS JOIN {table} c CROSS JOIN {table} d CROSS JOIN {table} e CROSS JOIN {table} f"],
             "cli-sigint", check=False)
         if result.returncode == 0 or not any(word in (result.stdout + result.stderr).lower() for word in (b"cancel", b"interrupt", b"abort")):
             raise ProbeFailure("official CLI did not report interruption/cancellation")
@@ -583,6 +584,7 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
     def jdbc(self):
         if not self.args.trino_jdbc_jar:
             raise ProbeFailure("JDBC requires --trino-jdbc-jar from the run entry's declared reference inputs")
+        self.require_catalog()
         self.namespace_intent = True
         self.ledger()
         table = f"ice_rest.{self.namespace}.jdbc_prepared"
@@ -590,11 +592,11 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
         self.spark(f"CREATE NAMESPACE ice_rest.{self.namespace};\n"
                    f"CREATE TABLE {table} (id BIGINT) USING iceberg LOCATION '{scope}/jdbc_prepared';\n",
                    "prepare-jdbc-table")
-        self.setup_catalog()
+        nova_table = f"{self.nova_catalog}.{self.namespace}.jdbc_prepared"
         source = self.repository / "tests/system-test-runner/src/scenarios/trino_interop/JdbcProbe.java"
         result = self.command([sys.executable, Path(__file__).with_name("trino_run.py"), "jdbc", "--env-file", self.env_file,
             "--image", self.image, "--evidence-dir", self.root / "jdbc-container", "--source", source, "--jdbc-jar", self.args.trino_jdbc_jar,
-            "--", self.args.nova, self.args.user, table], "jdbc-probe")
+            "--", self.args.nova, self.args.user, nova_table], "jdbc-probe")
         if not re.search(rb"^JDBC_PROBE_OK validated=true server_version=\S[^\r\n]*$", result.stdout, re.MULTILINE):
             raise ProbeFailure("JDBC probe did not confirm validated HEAD /v1/statement and /v1/info version")
         if b"JDBC_JSON_OK direct=true nested=true sql_null=true json_null=true" not in result.stdout.splitlines():
@@ -603,7 +605,7 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
             if b"JDBC_PREPARED_OK explicitPrepare=" + mode not in result.stdout:
                 raise ProbeFailure("JDBC prepared mode did not finish: " + mode.decode())
         write_json(self.root / "jdbc-probe.json", {"status": "PASS", "jar": str(self.args.trino_jdbc_jar),
-                                                  "prepared_modes": ["explicit", "immediate"], "table": table,
+                                                  "prepared_modes": ["explicit", "immediate"], "table": nova_table,
                                                   "json": ["direct", "nested", "sql_null", "json_null"]})
 
 
@@ -634,9 +636,10 @@ def resume_cleanup(args):
                     raise ProbeFailure("cleanup CID file does not contain an exact full ID")
                 record["id"] = identity
     probe.namespace_intent = ledger["namespace_intent"]
-    # The native runner has already shut down the FE. Its invocation-owned local
-    # projection does not own external tables or data; Spark still removes those.
-    probe.catalog_owned = False
+    # Ledgers from before static fixture setup used the fixed NovaRocks alias.
+    probe.nova_catalog = ledger.get("nova_catalog", "ice_rest")
+    if args.nova_catalog is not None and args.nova_catalog != probe.nova_catalog:
+        raise ProbeFailure("cleanup catalog differs from the original launch")
     probe.image, probe.oracle = ledger.get("image_id"), None
     probe.sequence = max([int(path.name.split("-")[1]) for path in probe.root.glob("command-*-*")] or [0])
     for name in ("cleanup.json", "result.json"):
@@ -654,12 +657,17 @@ def main(argv=None):
     parser.add_argument("--trino-jdbc-jar", type=Path, help="declared host JDBC driver path")
     parser.add_argument("--env-file", required=True)
     parser.add_argument("--nova", required=True)
+    parser.add_argument("--nova-catalog", help="preconfigured alias from the original NovaRocks launch")
     parser.add_argument("--user", default="root")
     parser.add_argument("--output", required=True)
     parser.add_argument("--metrics", required=True)
     args = parser.parse_args(argv)
     if args.mode != "cleanup" and not args.trino_image:
         parser.error("--trino-image is required; resolve it with provision.sh --consumer image:trino --result <file>")
+    if args.nova_catalog is None and args.mode != "cleanup":
+        parser.error("--nova-catalog is required for the preconfigured NovaRocks fixture")
+    if args.nova_catalog is not None and not re.fullmatch(r"[a-z][a-z0-9_]*", args.nova_catalog):
+        parser.error("--nova-catalog must be a lowercase unquoted SQL identifier")
     if args.mode == "jdbc-probe" and not args.trino_jdbc_jar:
         parser.error("jdbc-probe requires --trino-jdbc-jar from the run entry's declared reference inputs")
     runtime.install_signal_handlers()

@@ -20,9 +20,9 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA IF NOT EXISTS iceberg_compat_${suite_uuid0}.${case_db};
-CREATE TABLE iceberg_compat_${suite_uuid0}.${case_db}.rwm16_dml_v2_${uuid0} (id BIGINT, part BIGINT, keep BOOLEAN) WITH (partitioning = ARRAY['part'], format_version = 2, extra_properties = MAP(ARRAY['commit.manifest.target-size-bytes'], ARRAY['1024']));
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.rwm16_dml_v2_${uuid0} VALUES
+CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
+CREATE TABLE ice_rest_add_files.${case_db}.rwm16_dml_v2_${uuid0} (id BIGINT, part BIGINT, keep BOOLEAN) WITH (partitioning = ARRAY['part'], format_version = 2, extra_properties = MAP(ARRAY['commit.manifest.target-size-bytes'], ARRAY['1024']));
+INSERT INTO ice_rest_add_files.${case_db}.rwm16_dml_v2_${uuid0} VALUES
   ROW(1, 1, true), ROW(2, 1, false), ROW(3, 2, true), ROW(4, 2, false), ROW(5, 3, true), ROW(6, 3, false),
   ROW(7, 4, true), ROW(8, 4, false), ROW(9, 5, true), ROW(10, 5, false), ROW(11, 6, true), ROW(12, 6, false),
   ROW(13, 7, true), ROW(14, 7, false), ROW(15, 8, true), ROW(16, 8, false), ROW(17, 9, true), ROW(18, 9, false),
@@ -31,8 +31,8 @@ INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.rwm16_dml_v2_${uuid0} VALUE
   ROW(31, 16, true), ROW(32, 16, false), ROW(33, 17, true), ROW(34, 17, false), ROW(35, 18, true), ROW(36, 18, false),
   ROW(37, 19, true), ROW(38, 19, false), ROW(39, 20, true), ROW(40, 20, false), ROW(41, 21, true), ROW(42, 21, false),
   ROW(43, 22, true), ROW(44, 22, false), ROW(45, 23, true), ROW(46, 23, false), ROW(47, 24, true), ROW(48, 24, false);
-CREATE TABLE iceberg_compat_${suite_uuid0}.${case_db}.rwm16_dml_v3_${uuid0} (id BIGINT, part BIGINT, keep BOOLEAN) WITH (partitioning = ARRAY['part'], format_version = 3, extra_properties = MAP(ARRAY['commit.manifest.target-size-bytes'], ARRAY['1024']));
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.rwm16_dml_v3_${uuid0} VALUES
+CREATE TABLE ice_rest_add_files.${case_db}.rwm16_dml_v3_${uuid0} (id BIGINT, part BIGINT, keep BOOLEAN) WITH (partitioning = ARRAY['part'], format_version = 3, extra_properties = MAP(ARRAY['commit.manifest.target-size-bytes'], ARRAY['1024']));
+INSERT INTO ice_rest_add_files.${case_db}.rwm16_dml_v3_${uuid0} VALUES
   ROW(1, 1, true), ROW(2, 1, false), ROW(3, 2, true), ROW(4, 2, false), ROW(5, 3, true), ROW(6, 3, false),
   ROW(7, 4, true), ROW(8, 4, false), ROW(9, 5, true), ROW(10, 5, false), ROW(11, 6, true), ROW(12, 6, false),
   ROW(13, 7, true), ROW(14, 7, false), ROW(15, 8, true), ROW(16, 8, false), ROW(17, 9, true), ROW(18, 9, false),
@@ -44,24 +44,24 @@ INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.rwm16_dml_v3_${uuid0} VALUE
 
 -- query 2
 -- @skip_result_check=true
-DELETE FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm16_dml_v2_${uuid0} WHERE keep = false;
-DELETE FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm16_dml_v3_${uuid0} WHERE keep = false;
+DELETE FROM ice_rest_add_files.${case_db}.rwm16_dml_v2_${uuid0} WHERE keep = false;
+DELETE FROM ice_rest_add_files.${case_db}.rwm16_dml_v3_${uuid0} WHERE keep = false;
 
 -- query 3
 SELECT count(*) = 24 AND count(DISTINCT part) = 24 AND sum(id) = 576 AS rows_match
-FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm16_dml_v2_${uuid0};
+FROM ice_rest_add_files.${case_db}.rwm16_dml_v2_${uuid0};
 
 -- query 4
 SELECT count(*) = 24 AND count(DISTINCT part) = 24 AND sum(id) = 576 AS rows_match
-FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm16_dml_v3_${uuid0};
+FROM ice_rest_add_files.${case_db}.rwm16_dml_v3_${uuid0};
 
 -- query 5
 -- @skip_result_check=true
-UPDATE iceberg_compat_${suite_uuid0}.${case_db}.rwm16_dml_v3_${uuid0} SET id = id + 1000 WHERE keep = true;
+UPDATE ice_rest_add_files.${case_db}.rwm16_dml_v3_${uuid0} SET id = id + 1000 WHERE keep = true;
 
 -- query 6
 SELECT count(*) = 24 AND count(DISTINCT part) = 24 AND sum(id) = 24576 AS rows_match
-FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm16_dml_v3_${uuid0};
+FROM ice_rest_add_files.${case_db}.rwm16_dml_v3_${uuid0};
 
 -- query 7
 -- @result_contains=SPARK_RWM16_ROW_DELTA_OK
@@ -100,5 +100,5 @@ printf '%s\n' "$spark_out" | tr '\r' '\n' | grep -Fx SPARK_RWM16_ROW_DELTA_OK
 -- query 8
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.rwm16_dml_v2_${uuid0} ;
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.rwm16_dml_v3_${uuid0} ;
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.rwm16_dml_v2_${uuid0} ;
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.rwm16_dml_v3_${uuid0} ;

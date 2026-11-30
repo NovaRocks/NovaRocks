@@ -1,0 +1,23 @@
+-- query 5
+-- types	varchar	varchar	bigint
+city	upper_city	n
+Brighton Marina	BRIGHTON MARINA	2
+
+-- query 6
+-- types	integer	varchar	bigint	varchar
+visit_id	city	chars	hex_bytes
+1	Brighton Marina	15	FF00
+3	Brighton Marina	15	00
+5	Björk Harbour	13	000102030405060708090A0B0C
+
+-- query 7
+-- types	varchar	bigint
+city	n
+Björk Harbour	1
+Brighton Marina	2
+
+-- query 10
+-- types	varchar
+city
+Brighton Marina
+Brighton Marina

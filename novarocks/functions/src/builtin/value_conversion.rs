@@ -254,7 +254,7 @@ pub(super) fn definition_parts()
         (LARGEINT_DECIMAL, "LargeInt(FixedSizeBinary16)->Physical(Decimal128|Decimal256)", "explicit exact decimal target; checked integer scaling; negative scale truncates toward zero; frozen decimal overflow policy; NULL preserved"),
         (LARGEINT_FLOAT, "LargeInt(FixedSizeBinary16)->Physical(Float32|Float64)", "explicit exact target; existing i128 as float rounding; NULL preserved"),
         (LARGEINT_TEXT, "LargeInt(FixedSizeBinary16)->Physical(Utf8)", "explicit exact target; original signed big-endian i128 text; NULL preserved"),
-        (UTF8_LARGEINT, "Physical Utf8->LargeInt(FixedSizeBinary16)", "explicit nullable exact LargeInt target; trim then signed i128 parse; invalid or out-of-range text returns NULL; NULL preserved"),
+        (UTF8_LARGEINT, "Physical Utf8|Utf8View->LargeInt(FixedSizeBinary16)", "explicit nullable exact LargeInt target; trim then signed i128 parse; invalid or out-of-range text returns NULL; NULL preserved"),
         (NULL_LIFT, "Physical Null(nullable=true)->explicit complete nullable target", "evaluate child eagerly; strict NULL protocol produces typed NULL without row implementation"),
         (TEMPORAL, "exact temporal source and target; strict, independent of statement time", "checked selected temporal conversion, no statement dependencies"),
         (TEMPORAL_WIDEN, "same datetime family and unchanged or wider fractional precision", "exact datetime value unchanged; no statement dependencies or row errors"),
@@ -611,7 +611,7 @@ fn pair_matches(id: &str, source: &FunctionValueType, target: &FunctionValueType
         }
         UTF8_LARGEINT => {
             source.logical_type() == ValueLogicalType::Physical
-                && source.data_type() == &DataType::Utf8
+                && matches!(source.data_type(), DataType::Utf8 | DataType::Utf8View)
                 && target.logical_type() == ValueLogicalType::LargeInt
                 && target.data_type() == &DataType::FixedSizeBinary(16)
                 && target.nullable()

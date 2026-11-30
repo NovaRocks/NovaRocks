@@ -24,7 +24,7 @@ use crate::{
     EvaluatedArgument, KernelEvaluationControl, KernelFailure, MAX_UNOBSERVED_KERNEL_WORK,
     Selection,
 };
-use arrow_array::Array;
+use arrow_array::{Array, ArrayRef};
 use arrow_schema::DataType;
 use novarocks_type_contract::{CompileCheckpoints, FunctionValueType};
 
@@ -74,6 +74,10 @@ impl<'a> EvaluationCheckpoints<'a> {
         self.pending = 0;
         Ok(())
     }
+    pub(crate) fn control(&self) -> &'a dyn KernelEvaluationControl {
+        self.control
+    }
+
     pub(crate) fn regexp_search_progress(&mut self, offset: usize) -> Result<(), KernelFailure> {
         self.flush()?;
         if let Err(cause) = self.control.regexp_search_progress(offset) {
@@ -214,6 +218,43 @@ pub fn validate_argument_observed(
             })?;
         }
         Ok(())
+    })();
+    work.finish_result(result)
+}
+
+/// Validate the demanded values of the original root input after its physical
+/// carrier was proved. The batch proof is independent of this row selection.
+pub fn validate_required_input_rows_observed(
+    array: &ArrayRef,
+    selection: Selection<'_>,
+    ty: &FunctionValueType,
+    control: &dyn KernelEvaluationControl,
+) -> Result<(), KernelFailure> {
+    control.checkpoint(0)?;
+    let mut work = EvaluationCheckpoints::new(control);
+    let result = (|| {
+        if !ty.nullable() {
+            for row in selection.iter() {
+                if logical_is_null(array.as_ref(), row, 1, &mut work)? {
+                    return Err(invalid("non-null argument contains a selected SQL NULL"));
+                }
+            }
+        }
+        novarocks_value_arrays::hydrate::validate_required_rows_in_proven_carrier_observed(
+            array,
+            ty.typed_binding(),
+            selection.iter(),
+            &mut |units| {
+                for _ in 0..units {
+                    work.step()?;
+                }
+                Ok(())
+            },
+        )
+        .map_err(|cause| match cause {
+            novarocks_value_arrays::ValueFailure::Caller(cause) => cause,
+            novarocks_value_arrays::ValueFailure::Value(cause) => KernelFailure::from_domain(cause),
+        })
     })();
     work.finish_result(result)
 }

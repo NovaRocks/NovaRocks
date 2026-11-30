@@ -377,6 +377,43 @@ impl FixtureEndpoints {
         matches!(self.object_store, FixtureObjectStore::NodeLocal)
     }
 
+    pub(crate) fn catalog_credentials(
+        &self,
+    ) -> Result<Vec<novarocks_spi::connector::CatalogCredentialBinding>> {
+        use novarocks_spi::connector::{
+            CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
+            CredentialConsumerRole, NodeLocalCredentialReference, StaticCredentialReference,
+        };
+        [
+            (
+                &self.metadata_name,
+                CatalogCredentialPurpose::ObjectStoreMetadata,
+                CredentialConsumerRole::Frontend,
+            ),
+            (
+                &self.data_name,
+                CatalogCredentialPurpose::ObjectStoreData,
+                CredentialConsumerRole::Backend,
+            ),
+        ]
+        .into_iter()
+        .map(|(name, purpose, role)| {
+            let mode = if self.is_node_local() {
+                CatalogCredentialMode::NodeLocal(NodeLocalCredentialReference::try_new(
+                    name,
+                    &self.generation,
+                )?)
+            } else {
+                CatalogCredentialMode::Static(StaticCredentialReference::try_new(
+                    name,
+                    &self.generation,
+                )?)
+            };
+            Ok(CatalogCredentialBinding::try_new(purpose, role, mode)?)
+        })
+        .collect()
+    }
+
     pub(crate) fn storage_kind(config: &RunnerConfig) -> Result<FixtureStorageKind> {
         match fixture_config_value(config, "fixture_object_store_kind")?.as_deref() {
             None | Some("minio") => Ok(FixtureStorageKind::Minio),
@@ -575,14 +612,8 @@ pub fn apply_suite_placeholder_defaults(variables: &mut HashMap<String, String>,
         }
     }
     match suite_name {
-        "iceberg"
-        | "iceberg-ddl"
-        | "iceberg-dml"
-        | "iceberg-ivm"
-        | "iceberg-mv-apply"
-        | "iceberg-mv-scheduler"
-        | "materialized-view"
-        | "mv-rewrite" => {
+        "iceberg" | "iceberg-ddl" | "iceberg-dml" | "iceberg-ivm" | "iceberg-mv-apply"
+        | "materialized-view" | "mv-rewrite" => {
             // Catalog semantics may have defaults; runtime endpoints never do.
             insert_placeholder_default(variables, "iceberg_catalog_type", "hadoop");
             insert_placeholder_default(

@@ -64,6 +64,7 @@ enum Verdict {
     Kernel(KernelFailure),
 }
 struct Query {
+    data_type: DataType,
     installed: bool,
     verdict: Verdict,
     calls: AtomicUsize,
@@ -71,6 +72,7 @@ struct Query {
 impl Query {
     fn literals() -> Self {
         Self {
+            data_type: DataType::Utf8,
             installed: true,
             verdict: Verdict::Literals,
             calls: AtomicUsize::new(0),
@@ -87,7 +89,7 @@ impl Query {
 }
 impl RuntimeFilterArtifactQuery for Query {
     fn data_type(&self) -> &DataType {
-        &DataType::Utf8
+        &self.data_type
     }
     fn controlled_scalar_query(&self) -> Option<&dyn RuntimeFilterControlledScalarQuery> {
         self.installed.then_some(self)
@@ -167,6 +169,43 @@ fn evaluate(
         expression_allocation_host(tracker.clone()),
         control,
     )
+}
+
+#[test]
+fn controlled_rows_use_the_installed_view_and_dictionary_layout() {
+    use arrow::array::{DictionaryArray, Int32Array, StringViewArray};
+    use arrow::datatypes::Int32Type;
+    let tracker = tracker();
+    let query = Query {
+        data_type: DataType::Utf8View,
+        ..Query::literals()
+    };
+    let order: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("海"),
+        None,
+        None,
+        Some("unused"),
+    ]));
+    let dictionary: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![Some(2), Some(0), None, Some(1)]),
+            Arc::new(StringArray::from(vec![None, Some("unused"), Some("海")])),
+        )
+        .unwrap(),
+    );
+    for carrier in [&order, &dictionary] {
+        let result = evaluate(&query, carrier, &tracker, &Control::running()).unwrap();
+        let RuntimeFilterRowEvaluation::Evaluated { mask, .. } = result.outcome().evaluation()
+        else {
+            panic!("the installed text artifact must evaluate both admitted carriers");
+        };
+        assert_eq!(
+            mask.iter().collect::<Vec<_>>(),
+            [Some(true), Some(true), Some(true), Some(false)]
+        );
+    }
+    assert_eq!(query.calls.load(Ordering::SeqCst), 8);
+    assert_eq!(tracker.current(), 0);
 }
 
 #[test]

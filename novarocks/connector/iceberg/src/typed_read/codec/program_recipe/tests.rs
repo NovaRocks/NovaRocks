@@ -40,6 +40,7 @@ use super::*;
 use crate::iceberg::spec::{NestedField, PartitionSpec, PrimitiveType, Schema, Type};
 use crate::provider_types::IcebergReadView;
 use crate::typed_read::read_static_facts::iceberg_final_static_facts;
+use crate::typed_read::schema_binding::IcebergMetadataColumn;
 use crate::typed_read::table_handle::tests::{
     partitioned_handle, partitioned_schema, table_handle_params,
 };
@@ -215,7 +216,21 @@ impl Fixture {
                     )
                     .unwrap()
                 } else if declared.data_type() == layout.data_type() {
-                    declared
+                    // These ordinary text fixtures keep the annotated offset
+                    // field in the source shape and publish the canonical view.
+                    if declared.data_type() == &DataType::Utf8
+                        && matches!(
+                            &self.relation,
+                            IcebergRuntimeRelation::Table(_)
+                                | IcebergRuntimeRelation::ChangeWindow(_)
+                        )
+                        && self.columns[ordinal].base_field_id()
+                            != IcebergMetadataColumn::Path.field_id()
+                    {
+                        FunctionValueType::new(DataType::Utf8View, field.is_nullable())
+                    } else {
+                        declared
+                    }
                 } else {
                     FunctionValueType::try_with_logical_type(
                         layout.data_type().clone(),
@@ -428,6 +443,26 @@ fn complete_table_preserves_reordered_repeated_columns_variables_predicates_and_
             .map(|assignment| assignment.variable())
             .collect::<Vec<_>>(),
         vec!["output_0", "output_1", "output_2"]
+    );
+    let public = frozen.public_facts();
+    assert_eq!(
+        public
+            .execution_schema()
+            .unwrap()
+            .binding(0)
+            .unwrap()
+            .data_type(),
+        &DataType::Utf8View,
+    );
+    assert_eq!(
+        public
+            .source_schema_facts()
+            .unwrap()
+            .shape()
+            .schema()
+            .field(0)
+            .data_type(),
+        &DataType::Utf8,
     );
     assert_unchanged(&frozen);
 }
@@ -1130,12 +1165,7 @@ fn fixture_public_read_schema(
 > {
     let columns: Vec<_> = columns.iter().collect();
     fixture_creation(|creation| {
-        crate::typed_read::codec::public_read_schema(
-            relation,
-            &columns,
-            crate::typed_read::runtime::IcebergReadLayout::Offsets,
-            creation,
-        )
+        crate::typed_read::codec::public_read_schema(relation, &columns, creation)
     })
     .map_err(|cause| match cause {
         novarocks_connector_contract::PureProviderCompileError::Provider(cause) => cause,
@@ -1217,7 +1247,6 @@ fn every_final_relation_kind_publishes_a_schema_its_pure_compiler_accepts() {
 #[test]
 fn published_schema_carries_ids_defaults_and_nested_domains_and_passes_the_pure_catalog() {
     use crate::iceberg::spec::{ListType, Literal, MapType, StructType};
-    use crate::typed_read::schema_binding::IcebergMetadataColumn;
 
     let schema = Schema::builder()
         .with_fields(vec![
@@ -1332,22 +1361,22 @@ fn published_schema_carries_ids_defaults_and_nested_domains_and_passes_the_pure_
 
     // The catalog projection the plan's engine types come from agrees with
     // the read author on every base column's exact nested domain.
-    let projected = crate::schema_mapping::annotate_read_schema_from_scan_model(
-        &crate::scalar_integer_domain::sql_schema(&schema, &HashMap::new()).unwrap(),
-        &crate::schema_facts::iceberg_schema_def(&schema),
-    )
+    let projected = fixture_creation(|creation| {
+        crate::schema_mapping::catalog_value::table_read_projection(
+            &Default::default(),
+            &schema,
+            &[],
+            None,
+            creation,
+        )
+    })
     .unwrap();
     for (ordinal, name) in [(0, "id"), (1, "point"), (3, "tags"), (4, "attrs")] {
-        let catalog = projected.field_with_name(name).unwrap();
+        let catalog = projected.schema().field_with_name(name).unwrap();
         assert!(
             novarocks_type_contract::arrow_data_types_exact(
                 fields[ordinal].data_type(),
-                novarocks_type_contract::ValueLayout::try_new(
-                    catalog.data_type(),
-                    novarocks_type_contract::ValueTypeStorageLifetime::pure()
-                )
-                .unwrap()
-                .data_type()
+                catalog.data_type()
             ),
             "{name}: published {:?} differs from catalog {:?}",
             fields[ordinal].data_type(),

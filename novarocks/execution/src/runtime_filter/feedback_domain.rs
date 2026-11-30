@@ -150,9 +150,19 @@ impl RuntimeFilterFeedbackDomain {
         if encoded[MAGIC.len()] != VERSION {
             return Err(RuntimeFilterFeedbackDomainError::UnsupportedVersion);
         }
+        // The install keeps the concrete key layout. Terminal text feedback
+        // uses the same canonical membership value encoding for both layouts.
+        let expected_encoding = match expected_type {
+            DataType::Utf8View => &DataType::Utf8,
+            other => other,
+        };
         let body = &encoded[HEADER_LEN..];
         let domain = match encoded[MAGIC.len() + 1] {
-            EXACT_TAG => Self::Exact(decode_value_domain(body, expected_type, max_encoded_bytes)?),
+            EXACT_TAG => Self::Exact(decode_value_domain(
+                body,
+                expected_encoding,
+                max_encoded_bytes,
+            )?),
             ALL_TAG if body.is_empty() => Self::All,
             RANGE_TAG => {
                 let (lower, remainder) = take_len_prefixed(body)?;
@@ -163,8 +173,8 @@ impl RuntimeFilterFeedbackDomain {
                 if *contains_null > 1 {
                     return Err(RuntimeFilterFeedbackDomainError::InvalidEncoding);
                 }
-                let lower = decode_value_domain(lower, expected_type, max_encoded_bytes)?;
-                let upper = decode_value_domain(upper, expected_type, max_encoded_bytes)?;
+                let lower = decode_value_domain(lower, expected_encoding, max_encoded_bytes)?;
+                let upper = decode_value_domain(upper, expected_encoding, max_encoded_bytes)?;
                 validate_range(&lower, &upper)?;
                 Self::EnclosingRange {
                     lower,
@@ -342,6 +352,75 @@ mod tests {
             RuntimeFilterFeedbackDomain::project(&domain, 128).expect("projection"),
             RuntimeFilterFeedbackDomain::All
         );
+    }
+
+    #[test]
+    fn utf8_view_feedback_uses_the_original_text_domain_bytes() {
+        use crate::runtime_filter::contribution::{
+            ValueDomainArrayEncodingOutcome, derive_value_domain_from_array,
+        };
+        use arrow::array::{ArrayRef, StringViewArray};
+        use std::sync::Arc;
+
+        let input: ArrayRef = Arc::new(StringViewArray::from(vec![
+            Some("Oslo Harbour"),
+            None,
+            Some("Brighton Marina"),
+            Some("Oslo Harbour"),
+        ]));
+        let ValueDomainArrayEncodingOutcome::ValueDomain(from_view) =
+            derive_value_domain_from_array(&DataType::Utf8View, &input, 1024).unwrap()
+        else {
+            panic!("fixture fits the original domain budget");
+        };
+        let feedback = RuntimeFilterFeedbackDomain::Exact(from_view);
+        let encoded = feedback.encode(1024).unwrap();
+        assert_eq!(
+            feedback.fingerprint(1024).unwrap(),
+            [
+                0x5e, 0xa6, 0xca, 0x62, 0xcf, 0xf6, 0x8f, 0xb2, 0xc3, 0x34, 0x79, 0xb9, 0xcc, 0xed,
+                0x54, 0xc4, 0x70, 0x2b, 0x0d, 0xf7, 0x2c, 0x14, 0x5d, 0x02, 0xfd, 0x75, 0xdc, 0x0b,
+                0xb5, 0xa1, 0x1e, 0xb0
+            ],
+        );
+        assert_eq!(
+            RuntimeFilterFeedbackDomain::decode(&encoded, &DataType::Utf8, 1024).unwrap(),
+            feedback,
+        );
+        assert_eq!(
+            RuntimeFilterFeedbackDomain::decode(&encoded, &DataType::Utf8View, 1024).unwrap(),
+            feedback,
+        );
+        assert_eq!(
+            RuntimeFilterFeedbackDomain::decode(&encoded, &DataType::BinaryView, 1024),
+            Err(RuntimeFilterFeedbackDomainError::Contribution(
+                ContributionCodecError::SchemaMismatch,
+            )),
+        );
+    }
+
+    #[test]
+    fn utf8_view_feedback_decodes_the_existing_enclosing_text_range() {
+        let values = MembershipValues::utf8((0..64).map(|i| format!("station {i:02}")));
+        let source = ValueDomainDelta::new(values, true);
+        let feedback = RuntimeFilterFeedbackDomain::project(&source, 256).unwrap();
+        let RuntimeFilterFeedbackDomain::EnclosingRange {
+            lower,
+            upper,
+            contains_null: true,
+        } = &feedback
+        else {
+            panic!("the original text range fits the fixture budget");
+        };
+        assert_eq!(lower.values(), &MembershipValues::utf8(["station 00"]));
+        assert_eq!(upper.values(), &MembershipValues::utf8(["station 63"]));
+
+        let encoded = feedback.encode(256).unwrap();
+        for expected in [DataType::Utf8, DataType::Utf8View] {
+            let decoded = RuntimeFilterFeedbackDomain::decode(&encoded, &expected, 256).unwrap();
+            assert_eq!(decoded, feedback);
+            assert_eq!(decoded.encode(256).unwrap(), encoded);
+        }
     }
 
     #[test]

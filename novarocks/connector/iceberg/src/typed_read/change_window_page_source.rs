@@ -70,7 +70,6 @@ pub struct IcebergChangeWindowPageSourceRequest<'a> {
     pub budget: ReaderSizing,
     pub reader_options: FileReaderOptions,
     pub parquet_policy: novarocks_fs::ParquetInterpretationPolicy,
-    pub(super) output_layout: super::runtime::IcebergReadLayout,
     pub scheduled_split_sequence_id: u64,
     pub dynamic_filter: Arc<IcebergDynamicFilter>,
 }
@@ -122,8 +121,7 @@ impl ChangeWindowRead {
                     split.data().partition_spec_id(),
                     matches!(split, IcebergChangeSplit::DeletedDataFileRows(_)),
                 )?,
-            }
-            .with_output_layout(request.output_layout),
+            },
             delete_mode: delete_mode_of(split, request.handle)?,
             output: {
                 let sign: ArrayRef = Arc::new(Int32Array::from(vec![i32::from(split.change_op())]));

@@ -29,33 +29,32 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mvsc_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
 
 -- query 2
 -- @skip_result_check=true
-CREATE SCHEMA mvsc_${uuid0}.ns_${uuid0};
+CREATE SCHEMA ice_rest.ns_${uuid0};
 
 -- query 3
 -- @skip_result_check=true
-CREATE TABLE mvsc_${uuid0}.ns_${uuid0}.orders (
+CREATE TABLE ice_rest.ns_${uuid0}.orders (
   region VARCHAR,
   amount BIGINT
 ) WITH (format_version = 3);
 
 -- query 4
 -- @skip_result_check=true
-INSERT INTO mvsc_${uuid0}.ns_${uuid0}.orders VALUES ROW('east', 10), ROW('east', 20), ROW('west', 7);
+INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW('east', 10), ROW('east', 20), ROW('west', 7);
 
 -- query 5
 -- @skip_result_check=true
 
 -- query 6
 -- @skip_result_check=true
-USE mvsc_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 7
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW orders_total WITH (refresh_policy = 'MANUAL') AS SELECT region, SUM(amount) AS total FROM orders GROUP BY region;
+CREATE MATERIALIZED VIEW orders_total AS SELECT region, SUM(amount) AS total FROM orders GROUP BY region;
 
 -- query 8
 -- The refresh commits and the frontend dies before recording it.
@@ -69,12 +68,12 @@ REFRESH MATERIALIZED VIEW orders_total;
 -- @retry_count=40
 -- @retry_interval_ms=250
 SELECT region, total
-FROM mvsc_${uuid0}.ns_${uuid0}.orders_total
+FROM ice_rest.ns_${uuid0}.orders_total
 ORDER BY region;
 
 -- query 10
 -- @skip_result_check=true
-USE mvsc_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 11
 -- The view is still there. Nothing dropped it to make the local failure
@@ -84,25 +83,24 @@ USE mvsc_${uuid0}.ns_${uuid0};
 -- @retry_interval_ms=250
 -- @skip_result_check=true
 -- @result_contains=orders_total
-SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'mvsc_${uuid0}' AND schema_name = 'ns_${uuid0}';
+SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 12
 -- Dropping it is a management write, and management is closed for the same
 -- reason a refresh would be: the process that committed is gone and its
 -- dispatch cannot be accounted for from here. The declaration is what opens
 -- it, which is also the shape of the cleanup an operator would have to do.
--- @mv_resume_management=orders_total,catalog=mvsc_${uuid0},database=ns_${uuid0}
+-- @mv_resume_management=orders_total,catalog=ice_rest,database=ns_${uuid0}
 -- @skip_result_check=true
 SELECT 1;
 
 -- query 13
 -- @skip_result_check=true
-USE mvsc_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW orders_total;
-DROP TABLE mvsc_${uuid0}.ns_${uuid0}.orders ;
-DROP SCHEMA mvsc_${uuid0}.ns_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.orders ;
+DROP SCHEMA ice_rest.ns_${uuid0};
 -- Dropping the attachment matters: two attachments onto one warehouse make the
 -- same physical MV discoverable under two catalog names, and its management
 -- binds to whichever attachment discovered it first -- so the next case's
 -- status query, which names its own catalog, would find nothing.
-DROP CATALOG mvsc_${uuid0};

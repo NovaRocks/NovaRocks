@@ -43,8 +43,6 @@ use novarocks_fs::{
     FsAccessResolver, FsAccessResources, ObjectStoreProviderPool, ObjectStoreProviderPoolOptions,
     TokioFileIoRuntime, TokioFileIoSpawner,
 };
-use novarocks_mv_application::maintenance::MaintenanceCoordinatorConfig;
-use novarocks_mv_application::scheduler::MvSchedulerConfig;
 use novarocks_native_adapter::FrontendTaskTransportBudget;
 use novarocks_native_adapter::backend_application::BackendServerConfig;
 use novarocks_query_application::coordination::{
@@ -576,12 +574,6 @@ fn frontend_process_memory_observation()
     }
 }
 
-type MvManagementContinuation = (
-    novarocks_mv_application::management::RemoteEffectPolicy,
-    Option<std::sync::Arc<dyn novarocks_mv_application::management::ManagementAuditSink>>,
-    Option<novarocks_frontend_application::StartupIsolationSource>,
-);
-
 /// Resolve every Frontend startup input from the application wire configuration.
 #[expect(
     clippy::too_many_arguments,
@@ -611,10 +603,6 @@ pub fn compose_frontend_role_config(
     let runtime_config = &config.runtime;
     let runtime_filter_worker_count = NonZeroUsize::new(runtime_config.actual_exec_threads())
         .ok_or_else(|| anyhow::anyhow!("frontend runtime-filter worker count must be nonzero"))?;
-    let failure_backoff_ms = config
-        .standalone_server
-        .as_ref()
-        .map(|standalone| standalone.mv_refresh_scheduler_failure_backoff_ms.max(1));
     let catalog_source = config
         .catalog_source
         .as_ref()
@@ -641,7 +629,7 @@ pub fn compose_frontend_role_config(
     );
     // The frontend freezes the one carrier its island's backends interpret,
     // under the same structural package admission as their receiver.
-    let mut execution = FrontendExecutionConfig::new(
+    let execution = FrontendExecutionConfig::new(
         runtime_filter_worker_count,
         native_compatibility_id,
         function_catalog,
@@ -698,33 +686,6 @@ pub fn compose_frontend_role_config(
         Duration::from_millis(runtime_config.frontend_workload.planning_idle_keepalive_ms),
     ))
     .with_query_blocking_executor_config(query_blocking_config);
-    let (remote_effect_policy, management_audit, startup_isolation) =
-        mv_management_continuation(config)?;
-    execution =
-        execution.with_mv_management(remote_effect_policy, management_audit, startup_isolation);
-    if let Some(standalone) = config.standalone_server.as_ref() {
-        let failure_backoff_ms = failure_backoff_ms.expect("standalone config supplies backoff");
-        execution = execution.with_mv_scheduler_config(MvSchedulerConfig::new(
-            standalone.mv_refresh_scheduler_enabled,
-            standalone.mv_refresh_scheduler_interval_ms.max(1),
-            standalone.mv_refresh_scheduler_max_concurrent.max(1),
-            failure_backoff_ms,
-            standalone
-                .mv_refresh_scheduler_max_failure_backoff_ms
-                .max(failure_backoff_ms),
-        ));
-        execution = execution.with_mv_maintenance_config(MaintenanceCoordinatorConfig::new(
-            standalone.iceberg_maintenance_enabled,
-            standalone.iceberg_maintenance_tick_interval_ms.max(1),
-            standalone.iceberg_maintenance_max_concurrent.max(1),
-            standalone
-                .iceberg_maintenance_compaction_min_data_files
-                .try_into()
-                .unwrap_or(i64::MAX),
-            standalone.iceberg_maintenance_action_cooldown_ms,
-            standalone.iceberg_maintenance_max_consecutive_failures,
-        ));
-    }
     let backend_open = ClusterBackendOpenConfig::new(
         config.cluster.role,
         native_compatibility_id,
@@ -744,13 +705,15 @@ pub fn compose_frontend_role_config(
     #[cfg(novarocks_dev_controls)]
     let test_slots = crate::provider_test_slots::ProviderTestSlots::default();
     #[cfg(novarocks_dev_controls)]
-    if let Some(prepared) = test_session {
+    let execution = if let Some(prepared) = test_session {
         let slots = test_slots.clone();
-        execution = execution.with_test_session(
+        execution.with_test_session(
             novarocks_frontend_application::test_session::FrontendTestSessionConfig::new(prepared)
                 .with_provider_bind(std::sync::Arc::new(move |scope| slots.bind_frontend(scope))),
-        );
-    }
+        )
+    } else {
+        execution
+    };
     Ok(FrontendRoleConfig {
         memory_authority: std::sync::Arc::clone(&memory_authority),
         application: FrontendApplicationOpenConfig {
@@ -1193,67 +1156,6 @@ mod tests {
     use novarocks_worker::LeaseBounds;
     use std::time::Duration;
 
-    fn startup_isolation_config(
-        evidence_file: &str,
-        launch_nonce: &str,
-    ) -> crate::app_config::NovaRocksConfig {
-        let mut config = crate::app_config::NovaRocksConfig::default();
-        config.mv_management.startup_isolation = Some(crate::app_config::StartupIsolationConfig {
-            evidence_file: evidence_file.to_string(),
-            launch_nonce: launch_nonce.to_string(),
-        });
-        config
-    }
-
-    #[test]
-    fn a_deployment_without_a_startup_statement_reads_none() {
-        let config = crate::app_config::NovaRocksConfig::default();
-
-        assert!(
-            super::startup_isolation(&config)
-                .expect("no statement is the default")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn a_relative_evidence_path_is_refused() {
-        let error = super::startup_isolation(&startup_isolation_config(
-            "mv-startup-isolation.toml",
-            "launch-1",
-        ))
-        .expect_err("the same configuration must not mean different files");
-
-        assert!(error.to_string().contains("absolute path"), "{error}");
-    }
-
-    #[test]
-    fn a_launch_nonce_that_is_not_a_token_is_refused() {
-        let error = super::startup_isolation(&startup_isolation_config(
-            "/var/lib/novarocks/mv-startup-isolation.toml",
-            "two tokens",
-        ))
-        .expect_err("a nonce is one token");
-
-        assert!(error.to_string().contains("launch_nonce"), "{error}");
-    }
-
-    #[test]
-    fn a_complete_startup_statement_source_is_accepted() {
-        let source = super::startup_isolation(&startup_isolation_config(
-            "/var/lib/novarocks/mv-startup-isolation.toml",
-            "launch-7f3c",
-        ))
-        .expect("a complete configuration")
-        .expect("a configured source");
-
-        assert_eq!(
-            source.path(),
-            std::path::Path::new("/var/lib/novarocks/mv-startup-isolation.toml")
-        );
-        assert_eq!(source.launch_nonce().as_str(), "launch-7f3c");
-    }
-
     #[test]
     fn a_configured_budget_may_tighten_the_bounds_but_not_invert_them() {
         let mut config = crate::app_config::NovaRocksConfig::default();
@@ -1431,112 +1333,6 @@ mod tests {
         config.runtime.mem_limit = "64M".to_string();
         assert!(compose_frontend_workload_runtime(&config.runtime).is_ok());
     }
-}
-
-/// Turn this deployment's MV management claims into the domain values the
-/// frontend takes.
-///
-/// Both halves refuse rather than degrade. A guarantee whose basis does not
-/// establish a remote lifetime is a configuration error, not a weaker
-/// guarantee, and an audit path that cannot be written is a configuration
-/// error, not a reason to act unrecorded.
-fn mv_management_continuation(
-    config: &NovaRocksConfig,
-) -> anyhow::Result<MvManagementContinuation> {
-    let policy = novarocks_mv_application::management::RemoteEffectPolicy::try_new(
-        remote_effect_guarantee(
-            config.mv_management.catalog_commit_guarantee.as_ref(),
-            novarocks_mv_application::management::EffectScope::CATALOG_COMMIT,
-            "catalog_commit_guarantee",
-        )?,
-        remote_effect_guarantee(
-            config.mv_management.object_deletion_guarantee.as_ref(),
-            novarocks_mv_application::management::EffectScope::OBJECT_DELETION,
-            "object_deletion_guarantee",
-        )?,
-    )
-    .map_err(|error| anyhow!("InvalidMvManagementConfig: {error}"))?;
-    let audit = match config.mv_management.audit_log.as_deref() {
-        None => None,
-        Some(path) => {
-            let path = std::path::Path::new(path);
-            let path = if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                std::path::Path::new(&config.sys_log_dir).join(path)
-            };
-            let sink = novarocks_frontend_application::FileManagementAuditSink::open(path)
-                .map_err(|error| anyhow!("InvalidMvManagementConfig: {error}"))?;
-            Some(std::sync::Arc::new(sink)
-                as std::sync::Arc<
-                    dyn novarocks_mv_application::management::ManagementAuditSink,
-                >)
-        }
-    };
-    Ok((policy, audit, startup_isolation(config)?))
-}
-
-/// Where this deployment's startup isolation statement is read from.
-///
-/// The path is required to be absolute: a statement is deployment state
-/// written by whatever stopped the previous process, and resolving it against
-/// a directory this process happens to run in would make the same
-/// configuration mean different files.
-fn startup_isolation(
-    config: &NovaRocksConfig,
-) -> anyhow::Result<Option<novarocks_frontend_application::StartupIsolationSource>> {
-    let Some(startup) = config.mv_management.startup_isolation.as_ref() else {
-        return Ok(None);
-    };
-    let path = std::path::PathBuf::from(&startup.evidence_file);
-    if !path.is_absolute() {
-        return Err(anyhow!(
-            "InvalidMvManagementConfig: [mv_management.startup_isolation].evidence_file must be \
-             an absolute path"
-        ));
-    }
-    let nonce = novarocks_mv_application::management::StartupNonce::parse(&startup.launch_nonce)
-        .map_err(|error| {
-            anyhow!(
-                "InvalidMvManagementConfig: [mv_management.startup_isolation].launch_nonce: \
-                 {error}"
-            )
-        })?;
-    Ok(Some(
-        novarocks_frontend_application::StartupIsolationSource::new(path, nonce),
-    ))
-}
-
-fn remote_effect_guarantee(
-    config: Option<&crate::app_config::RemoteEffectGuaranteeConfig>,
-    scope: novarocks_mv_application::management::EffectScope,
-    field: &str,
-) -> anyhow::Result<Option<novarocks_mv_application::management::RemoteEffectLifetimeGuarantee>> {
-    use novarocks_mv_application::management::RemoteEffectGuaranteeBasis;
-
-    let Some(config) = config else {
-        return Ok(None);
-    };
-    let basis = match config.basis.as_str() {
-        "provider-service-contract" => RemoteEffectGuaranteeBasis::ProviderServiceContract,
-        "deployment-enforced-bound" => RemoteEffectGuaranteeBasis::DeploymentEnforcedBound,
-        other => {
-            return Err(anyhow!(
-                "InvalidMvManagementConfig: [mv_management].{field}.basis `{other}` does not \
-                 establish a remote effect lifetime; only `provider-service-contract` and \
-                 `deployment-enforced-bound` do"
-            ));
-        }
-    };
-    novarocks_mv_application::management::RemoteEffectLifetimeGuarantee::try_new(
-        scope,
-        Duration::from_millis(config.lifetime_ms),
-        Duration::from_millis(config.safety_margin_ms),
-        basis,
-        &config.source,
-    )
-    .map(Some)
-    .map_err(|error| anyhow!("InvalidMvManagementConfig: [mv_management].{field}: {error}"))
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@
 # under the License.
 
 explicit_only = false
+fixture_catalogs = ["ice_rest_add_files"]
 
 [impact]
 paths = [
@@ -94,3 +95,11 @@ paths = [
 [reuse]
 scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
+
+[fixture_case_catalogs]
+connector_data_mutation_add_files = ["ice_rest"]
+connector_data_mutation_add_files_hadoop = ["ice_hadoop_add_files"]
+iceberg_read_block_output_policy = ["ice_rest_parquet_output"]
+
+[fixture_case_add_files_targets]
+connector_data_mutation_add_files = [{ catalog = "ice_rest", table = "rwm17c_main_${uuid0}" }]

@@ -369,6 +369,7 @@ impl ConversionRecipe {
     pub(super) fn evaluate<'a>(
         &self,
         input: ScalarCallInput<'_, 'a>,
+        host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
         control.checkpoint(0)?;
@@ -485,6 +486,7 @@ impl ConversionRecipe {
                         source.nullable(),
                         &mut errors,
                         &mut work,
+                        host,
                     )?,
                     Operation::TemporalWriteAssignment => {
                         let compact = compact(*argument, selection, &mut work)?;
@@ -969,7 +971,7 @@ fn utf8_largeint(
     selection: Selection<'_>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<ArrayRef, KernelFailure> {
-    let source: &arrow_array::StringArray = downcast(argument.array())?;
+    let source = super::string_measure::SelectedStrings::bind(argument.array())?;
     extent(selection.len(), 16)?;
     work.flush()?;
     let mut output = FixedSizeBinaryBuilder::with_capacity(selection.len(), 16);

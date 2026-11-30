@@ -15,13 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::management::{DeploymentOwner, ManagementDependencySet, ProcessIncarnation};
+use crate::management::ManagementDependencySet;
 use crate::persistence::identity::DocumentRevision;
 use novarocks_spi::connector::{
     ConnectorCommittedVersion, ConnectorControlRuntimeId, ConnectorTableIdentity,
     ConnectorTableObjectId,
 };
-use serde::{Deserialize, Serialize};
 
 use novarocks_query_application::persisted_query_definition::PersistedQueryDefinition;
 
@@ -86,8 +85,6 @@ pub struct MvAcceleratorSourceRevision {
     pub publication_revision: Option<DocumentRevision>,
     pub publication_output_version: Option<MvAcceleratorCommittedVersionRevision>,
     pub configuration_revision: DocumentRevision,
-    pub deployment_owner: DeploymentOwner,
-    pub process_incarnation: ProcessIncarnation,
 }
 
 impl MvAcceleratorSourceRevision {
@@ -145,8 +142,6 @@ pub fn test_source_revision(
         publication_output_version: published_snapshot_id
             .map(|snapshot_id| version(b"publication-output", Some(snapshot_id))),
         configuration_revision: DocumentRevision::from_canonical_bytes(b"configuration"),
-        deployment_owner: DeploymentOwner::parse("test-deployment").expect("test owner"),
-        process_incarnation: ProcessIncarnation::parse("test-process").expect("test incarnation"),
     }
 }
 
@@ -160,23 +155,4 @@ pub struct CreateMvDefinitionRequest {
     pub target_namespace: Option<String>,
     pub target_table: Option<String>,
     pub created_at_ms: i64,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum MvDesiredRefreshPolicy {
-    #[default]
-    Manual,
-    AsyncOnChange,
-    AsyncInterval,
-}
-
-impl MvDesiredRefreshPolicy {
-    pub fn as_sql_str(&self) -> &'static str {
-        match self {
-            Self::Manual => "DEFERRED_MANUAL",
-            Self::AsyncOnChange => "ASYNC_ON_CHANGE",
-            Self::AsyncInterval => "ASYNC_INTERVAL",
-        }
-    }
 }

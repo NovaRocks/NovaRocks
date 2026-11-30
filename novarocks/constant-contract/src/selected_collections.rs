@@ -34,7 +34,7 @@ pub struct SelectedInt32List<'a> {
     start: usize,
     len: usize,
 }
-/// One selected List<Utf8>, retaining the original constant and child backing.
+/// One selected ordinary UTF-8 list with its original constant and child backing.
 /// This carrier view does not authorize a physical String or nominal domain.
 pub struct SelectedUtf8List<'a> {
     source: &'a ConstantValue,
@@ -42,7 +42,7 @@ pub struct SelectedUtf8List<'a> {
     start: usize,
     len: usize,
 }
-/// One selected Map<Utf8, Utf8>, in its original entry order. Empty, duplicate
+/// One selected ordinary UTF-8 map in its original entry order. Empty, duplicate
 /// and NULL keys/values are preserved; no Unpivot-specific policy is imposed.
 pub struct SelectedUtf8Map<'a> {
     source: &'a ConstantValue,
@@ -50,6 +50,10 @@ pub struct SelectedUtf8Map<'a> {
     values: &'a ArrayData,
     start: usize,
     len: usize,
+}
+
+fn ordinary_utf8_carrier(data_type: &DataType) -> bool {
+    matches!(data_type, DataType::Utf8 | DataType::Utf8View)
 }
 
 fn finish<T>(
@@ -114,7 +118,7 @@ impl ConstantValue {
         finish(work, result)
     }
 
-    /// Borrow only List<Utf8> after resolving the selected root encoding.
+    /// Borrow List<Utf8> or List<Utf8View> after resolving the selected root encoding.
     /// The caller separately validates the complete semantic FVT. No source,
     /// entry or tail is recreated, and a NULL root remains None.
     pub fn utf8_list_in(
@@ -125,7 +129,7 @@ impl ConstantValue {
             return Ok(None);
         };
         let valid = matches!(row.data.data_type(), DataType::List(field)
-            if field.data_type() == &DataType::Utf8);
+            if ordinary_utf8_carrier(field.data_type()));
         work.step()?;
         if !valid {
             return Err(ConstantError::Invalid(
@@ -161,7 +165,7 @@ impl ConstantValue {
         control: &dyn PureCompileControl,
     ) -> Result<Option<SelectedUtf8Map<'_>>, ConstantError> {
         let mut work = CompileCheckpoints::try_new(control, phase)?;
-        let result = self.utf8_map_with_value_type_in(&mut work, &DataType::Null);
+        let result = self.utf8_map_with_value_carrier_in(&mut work, |ty| *ty == DataType::Null);
         finish(work, result)
     }
 
@@ -200,21 +204,22 @@ impl ConstantValue {
         &self,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Option<SelectedUtf8Map<'_>>, ConstantError> {
-        self.utf8_map_with_value_type_in(work, &DataType::Utf8)
+        self.utf8_map_with_value_carrier_in(work, ordinary_utf8_carrier)
     }
 
-    fn utf8_map_with_value_type_in(
+    fn utf8_map_with_value_carrier_in(
         &self,
         work: &mut CompileCheckpoints<'_>,
-        value_type: &DataType,
+        value_carrier: impl FnOnce(&DataType) -> bool,
     ) -> Result<Option<SelectedUtf8Map<'_>>, ConstantError> {
         let Some(row) = selected_row(self, work)? else {
             return Ok(None);
         };
         let valid = matches!(row.data.data_type(), DataType::Map(entries, _)
-            if matches!(entries.data_type(), DataType::Struct(fields)
-                if fields.len() == 2 && fields[0].data_type() == &DataType::Utf8
-                    && fields[1].data_type() == value_type));
+        if matches!(entries.data_type(), DataType::Struct(fields)
+            if fields.len() == 2
+                && ordinary_utf8_carrier(fields[0].data_type())
+                && value_carrier(fields[1].data_type())));
         work.step()?;
         if !valid {
             return Err(ConstantError::Invalid(

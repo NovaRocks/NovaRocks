@@ -21,7 +21,7 @@
 use arrow::{
     array::{
         Array, ArrayRef, BooleanArray, Decimal128Array, Float32Array, Float64Array, Int8Array,
-        Int32Array, Int64Array, StringArray,
+        Int32Array, Int64Array, StringViewArray,
     },
     datatypes::{DataType, Schema},
     record_batch::{RecordBatch, RecordBatchOptions},
@@ -386,7 +386,7 @@ fn boolean(value: Option<bool>) -> ArrayRef {
     Arc::new(BooleanArray::from(vec![value]))
 }
 fn text(value: &str) -> ArrayRef {
-    Arc::new(StringArray::from(vec![value]))
+    Arc::new(StringViewArray::from(vec![value]))
 }
 fn float(value: f64) -> ArrayRef {
     Arc::new(Float64Array::from(vec![value]))

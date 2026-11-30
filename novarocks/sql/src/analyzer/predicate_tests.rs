@@ -96,6 +96,8 @@ fn distinct_from_retains_null_safe_operands_and_exact_operator_identities() {
         ("NULL", "1"),
         ("1", "NULL"),
         ("1", "1"),
+        ("'long UTF-8 text 東京'", "'long UTF-8 text 東京'"),
+        ("NULL", "'short'"),
         ("[1,NULL]", "[1,NULL]"),
         ("ROW(1, NULL)", "ROW(1, 2)"),
     ] {

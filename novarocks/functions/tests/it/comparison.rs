@@ -568,24 +568,33 @@ fn unsupported_domains_and_bad_selected_addresses_refuse_before_null_short_circu
             Err(ComparisonPrepareError::Unsupported)
         );
     }
-    for data_type in [
-        DataType::Utf8View,
-        DataType::BinaryView,
+    let list = ty(
         DataType::List(Arc::new(arrow_schema::Field::new(
             "item",
             DataType::Utf8,
             true,
         ))),
-    ] {
+        true,
+    );
+    assert_eq!(
+        PreparedComparisonRecipe::try_new(
+            ComparisonOperator::Eq,
+            &list,
+            &list,
+            &CompileControl::default()
+        ),
+        Err(ComparisonPrepareError::Unsupported)
+    );
+    for data_type in [DataType::Utf8View, DataType::BinaryView] {
         let value = ty(data_type, true);
-        assert_eq!(
+        assert!(
             PreparedComparisonRecipe::try_new(
                 ComparisonOperator::Eq,
                 &value,
                 &value,
                 &CompileControl::default()
-            ),
-            Err(ComparisonPrepareError::Unsupported)
+            )
+            .is_ok()
         );
     }
     // Encoding is not value identity. The semantic recipe is reusable after

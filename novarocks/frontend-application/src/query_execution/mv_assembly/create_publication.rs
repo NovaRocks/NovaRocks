@@ -24,10 +24,7 @@ use crate::mv::domain::{
 use crate::query_execution::write_session::{
     ConnectorWriteSession, WriteBeginReceiving, WritePublicationCall,
 };
-use novarocks_mv_application::{
-    management::{DeploymentOwner, ProcessIncarnation},
-    persistence::create_documents::MvCreateDocuments,
-};
+use novarocks_mv_application::persistence::create_documents::MvCreateDocuments;
 use novarocks_spi::connector::document_storage::{
     ConnectorDocumentManagementAdmission, KeyedCreateIntent,
 };
@@ -64,8 +61,6 @@ pub(crate) enum CreatePublicationInput {
         staged: ConnectorStagedCreateSession,
         handle: ConnectorStagedTableHandle,
         admission: ConnectorDocumentManagementAdmission,
-        owner: DeploymentOwner,
-        incarnation: ProcessIncarnation,
         context: ConnectorRequestContext,
     },
 }
@@ -127,13 +122,12 @@ impl CreatePublicationInput {
                 staged,
                 handle,
                 admission,
-                owner,
-                incarnation,
                 context,
             } => {
                 let target = handle.document_target().ok_or_else(|| {
                     invalid("staged MV CREATE target carries no prepared document binding")
                 })?;
+                plan.validate_staged_columns(target)?;
                 let documents = build_create_documents_for_prepared_target(plan, seed, target)
                     .map_err(invalid)?;
                 use novarocks_mv_application::persistence::storage_mapping::{
@@ -155,7 +149,7 @@ impl CreatePublicationInput {
                 .map_err(|error| invalid(error.to_string()))?;
                 let keyed = novarocks_mv_application::persistence::keyed_documents::keyed_create_document_set(
                     &documents.definition, &documents.interpretation, &documents.configuration,
-                    plan.binding_document.clone(), mapping, target, owner, incarnation,
+                    plan.binding_document.clone(), mapping, target,
                 ).map_err(|error| invalid(error.to_string()))?;
                 // This provider method is pure: it binds the already staged
                 // metadata/schema and serializes its original writer handle.
@@ -165,7 +159,6 @@ impl CreatePublicationInput {
                         context: context.clone(),
                     })
                     .map_err(provider)?;
-                let fields = plan.staged_write_fields(handle)?;
                 Ok(CreatePublicationOutput::Publication {
                     begin: ConnectorWriteBeginRequest {
                         catalog_session: Default::default(),
@@ -176,7 +169,9 @@ impl CreatePublicationInput {
                         target_ref: ConnectorWriteTargetRef::main(),
                         intent: ConnectorWriteIntent::Append,
                         purpose: ConnectorWriteAdmissionPurpose::OrdinaryDml,
-                        input: ConnectorWriteInputRequest::Data { fields },
+                        // This seal has no rows or source assignment. The provider
+                        // signs its own full writer declaration from the staged table.
+                        input: ConnectorWriteInputRequest::Data { fields: Vec::new() },
                         base: None,
                         flavor: ConnectorWriteSessionFlavor::StagedCreate(binding.table().clone()),
                         context: binding.context().clone(),

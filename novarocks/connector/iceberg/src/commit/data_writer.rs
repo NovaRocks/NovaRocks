@@ -28,12 +28,11 @@ pub(crate) use staged_paths::{
 mod streaming;
 pub(crate) use streaming::StreamingStagedDataFileWriter;
 
+use super::partition_key::PartitionRows;
 use super::write_adaptation::{WriteAdaptationError, adapt_batch, adapt_temporal_batch};
 use crate as novarocks_connector_iceberg;
 use arrow::record_batch::RecordBatch;
-use novarocks_connector_iceberg::iceberg::arrow::{
-    RecordBatchPartitionSplitter, schema_to_arrow_schema,
-};
+use novarocks_connector_iceberg::iceberg::arrow::schema_to_arrow_schema;
 use novarocks_connector_iceberg::iceberg::spec::{
     DataFile, DataFileBuilder, DataFileFormat, PartitionSpecRef, SchemaRef, TableMetadata,
 };
@@ -409,11 +408,8 @@ async fn write_record_batches_with_journal(
             .collect();
     }
 
-    let splitter = RecordBatchPartitionSplitter::try_new_with_computed_values(
-        ctx.schema().clone(),
-        ctx.partition_spec().clone(),
-    )
-    .map_err(|e| format!("build iceberg partition splitter failed: {e}"))?;
+    let splitter = PartitionRows::new(ctx.schema().clone(), ctx.partition_spec().clone())
+        .map_err(|e| format!("build iceberg partition splitter failed: {e}"))?;
     let mut staged_files = Vec::new();
     for batch in batches {
         if batch.num_rows() == 0 {
@@ -1528,13 +1524,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sdk_writer_preserves_values_and_writes_target_timezone_and_nested_ids() {
+    async fn sdk_writer_preserves_view_values_with_target_timezone_nested_ids_and_metrics() {
         use crate::iceberg::spec::{
             FormatVersion, ListType, MapType, PartitionSpec, SortOrder, TableMetadataBuilder,
         };
         use arrow::array::{
-            ArrayRef, BinaryArray, Int32Array, ListArray, MapArray, StringArray, StructArray,
-            TimestampMicrosecondArray,
+            ArrayRef, BinaryViewArray, Float64Array, Int32Array, ListArray, MapArray, StringArray,
+            StringViewArray, StructArray, TimestampMicrosecondArray,
         };
         use arrow::buffer::OffsetBuffer;
         use arrow::datatypes::{DataType, Field, Fields, Schema as ArrowSchema};
@@ -1567,6 +1563,7 @@ mod tests {
                     )),
                 )
                 .into(),
+                NestedField::optional(7, "f", Type::Primitive(PrimitiveType::Double)).into(),
             ])
             .build()
             .unwrap();
@@ -1592,21 +1589,27 @@ mod tests {
             .runtime(crate::iceberg::Runtime::try_current().unwrap())
             .build()
             .unwrap();
+        let raw = [0xff, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        let list_payload: ArrayRef = Arc::new(BinaryViewArray::from(vec![Some(&raw[..]), None]));
         let list: ArrayRef = Arc::new(ListArray::new(
-            Arc::new(Field::new("item", DataType::Binary, true)),
+            Arc::new(Field::new("item", DataType::BinaryView, true)),
             OffsetBuffer::new(vec![0, 1, 2].into()),
-            Arc::new(BinaryArray::from(vec![Some(&[0xff, 0][..]), None])),
+            list_payload.clone(),
             None,
         ));
+        let map_key: ArrayRef = Arc::new(StringViewArray::from(vec![
+            "Brighton Marina",
+            "Björk Harbour",
+        ]));
         let fields: Fields = vec![
-            Arc::new(Field::new("key", DataType::Utf8, false)),
+            Arc::new(Field::new("key", DataType::Utf8View, false)),
             Arc::new(Field::new("value", DataType::Int32, true)),
         ]
         .into();
         let entries = StructArray::new(
             fields.clone(),
             vec![
-                Arc::new(StringArray::from(vec!["a", "b"])),
+                map_key.clone(),
                 Arc::new(Int32Array::from(vec![Some(1), None])),
             ],
             None,
@@ -1619,18 +1622,33 @@ mod tests {
             false,
         ));
         let ts: ArrayRef = Arc::new(TimestampMicrosecondArray::from(vec![Some(-1234567), None]));
-        let arrays = vec![ts, list, map];
+        let float: ArrayRef = Arc::new(Float64Array::from(vec![Some(f64::NAN), None]));
+        let arrays = vec![ts, list, map, float];
         let batch = RecordBatch::try_new(
             Arc::new(ArrowSchema::new(
                 arrays
                     .iter()
-                    .zip(["ts", "l", "m"])
+                    .zip(["ts", "l", "m", "f"])
                     .map(|(array, name)| Field::new(name, array.data_type().clone(), true))
                     .collect::<Vec<_>>(),
             )),
             arrays,
         )
         .unwrap();
+        let context = StagedWriteContext::from_table(&table).unwrap();
+        let supplied = context.adapt(&batch).unwrap();
+        let list = supplied
+            .column(1)
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .unwrap();
+        let map = supplied
+            .column(2)
+            .as_any()
+            .downcast_ref::<MapArray>()
+            .unwrap();
+        assert!(Arc::ptr_eq(list.values(), &list_payload));
+        assert!(Arc::ptr_eq(map.keys(), &map_key));
         let files = write_record_batches_as_data_files(&table, vec![batch])
             .await
             .unwrap();
@@ -1656,7 +1674,8 @@ mod tests {
                 "ts",
                 "l.list.element",
                 "m.key_value.key",
-                "m.key_value.value"
+                "m.key_value.value",
+                "f"
             ]
         );
         // TableMetadataBuilder assigns fresh IDs: all top-level fields precede children.
@@ -1665,7 +1684,18 @@ mod tests {
                 .iter()
                 .map(|column| column.self_type().get_basic_info().id())
                 .collect::<Vec<_>>(),
-            vec![1, 4, 5, 6]
+            vec![1, 5, 6, 7, 4]
+        );
+        assert_eq!(files[0].equality_ids(), None);
+        assert_eq!(files[0].nan_value_counts().get(&4), Some(&1));
+        assert_eq!(files[0].null_value_counts().get(&4), Some(&1));
+        assert_eq!(
+            files[0].lower_bounds().get(&6),
+            Some(&crate::iceberg::spec::Datum::string("Björk Harbour")),
+        );
+        assert_eq!(
+            files[0].upper_bounds().get(&6),
+            Some(&crate::iceberg::spec::Datum::string("Brighton Marina")),
         );
         let batches = reader
             .build()
@@ -1690,7 +1720,7 @@ mod tests {
             .as_any()
             .downcast_ref::<arrow::array::LargeBinaryArray>()
             .unwrap();
-        assert_eq!(values.value(0), &[0xff, 0]);
+        assert_eq!(values.value(0), &raw);
         assert!(values.is_null(1));
         let map = output
             .column(2)
@@ -1703,7 +1733,7 @@ mod tests {
                 .downcast_ref::<StringArray>()
                 .unwrap()
                 .value(0),
-            "a"
+            "Brighton Marina"
         );
         assert!(map.values().is_null(1));
     }

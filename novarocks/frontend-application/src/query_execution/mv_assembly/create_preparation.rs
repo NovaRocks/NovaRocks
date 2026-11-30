@@ -132,15 +132,11 @@ async fn prepare_create_inner(
         .refresh_input
         .create_persistence_facts()
         .map_err(novarocks_sql::compiler::SqlCompileError::from)?;
-    let (projections, dependencies) = io
-        .refresh_graph(input.ports.readiness().clone())
-        .await?
-        .into_parts();
     let observed = crate::mv::domain::persistence::source_bindings::observe_mv_binding(
         input.ports.storage_observation(),
         &persistence,
         &captured.bindings,
-        &projections,
+        false,
         input.context.clone(),
     )?;
     analysis.resolved_refs = observed
@@ -173,23 +169,6 @@ async fn prepare_create_inner(
             dependency.upstream.storage_engine = MvDependencyStorageEngine::Iceberg;
         }
     }
-    let dependency_target = novarocks_mv_application::dependency::iceberg_mv_dependency_ref(
-        &shape.target.catalog,
-        &shape.target.namespace,
-        &shape.target.table,
-    );
-    crate::mv::domain::dependency_resolver::validate_no_create_cycle_from_facts(
-        &dependency_target,
-        &shape.resolved_dependencies.dependencies,
-        projections,
-        dependencies,
-    )
-    .map_err(|message| {
-        PreparationError::user(format!(
-            "cannot create materialized view {}.{}.{}: {message}",
-            shape.target.catalog, shape.target.namespace, shape.target.table
-        ))
-    })?;
     let property = prepare_mv_create_properties(&shape, &control)?;
     finish_mv_create_preparation(
         shape,

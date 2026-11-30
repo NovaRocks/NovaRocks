@@ -19,8 +19,8 @@
 -- Decimal precision widen happy path + scale-change reject.
 
 -- query 1
-CREATE SCHEMA iceberg_ddl_cat_${suite_uuid0}.schema_decimal_${uuid0};
-USE iceberg_ddl_cat_${suite_uuid0}.schema_decimal_${uuid0};
+CREATE SCHEMA ice_hadoop.schema_decimal_${uuid0};
+USE ice_hadoop.schema_decimal_${uuid0};
 DROP TABLE IF EXISTS sales;
 CREATE TABLE sales (
   id INT,
@@ -48,4 +48,4 @@ ALTER TABLE sales ALTER COLUMN price SET DATA TYPE DECIMAL(15, 2);
 
 -- query 7
 DROP TABLE sales;
-DROP SCHEMA iceberg_ddl_cat_${suite_uuid0}.schema_decimal_${uuid0};
+DROP SCHEMA ice_hadoop.schema_decimal_${uuid0};

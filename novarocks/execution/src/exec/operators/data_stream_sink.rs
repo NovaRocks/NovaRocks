@@ -191,7 +191,8 @@ fn check_partition_row_extent(rows: usize) -> ExecutionResult<()> {
 use crate::exec::chunk::Chunk;
 use crate::exec::fragment::sink::{DataStreamPartitionType, DataStreamSinkFactoryInput};
 use crate::exec::operators::compiled_expression::{
-    RuntimeKernelControl, evaluate_all, evaluate_selected, instances as compiled_instances,
+    RuntimeKernelControl, evaluate_all, evaluate_projected_chunk_all,
+    evaluate_projected_chunk_rows, evaluate_selected, instances as compiled_instances,
     root_value_type,
 };
 use crate::runtime::endpoint::TaskDestination;
@@ -206,7 +207,7 @@ use crate::runtime::task::io::{
 use crate::task_execution::domain::ExchangeEdgeId;
 use arrow::array::{Array, ArrayRef, BooleanArray};
 use arrow::datatypes::DataType;
-use novarocks_expression::CompiledExpressionInstance;
+use novarocks_expression::{CompiledExpressionInstance, InputColumnProjection};
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
 use novarocks_types::SlotId;
 use novarocks_types::{UniqueId, format_uuid};
@@ -277,7 +278,8 @@ fn is_low_cardinality_exchange_dictionary(data_type: &DataType) -> bool {
         data_type,
         DataType::Dictionary(key_type, value_type)
             if key_type.as_ref() == &DataType::Int32
-                && matches!(value_type.as_ref(), DataType::Utf8 | DataType::LargeUtf8)
+                && novarocks_type_contract::dictionary_value_layout(value_type.as_ref()).as_ref()
+                    == Some(value_type.as_ref())
     )
 }
 
@@ -290,11 +292,10 @@ mod data_stream_sink_hash_partition {
     use crate::exec::hash_table::hash::{canonical_f32_bits, canonical_f64_bits};
     use crate::runtime::task::{ExecutionFailure, ExecutionResult};
     use arrow::array::{
-        Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, Decimal256Array,
+        Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Decimal256Array,
         DictionaryArray, FixedSizeBinaryArray, Float32Array, Float64Array, Int16Array, Int32Array,
-        Int64Array, LargeBinaryArray, LargeStringArray, ListArray, StringArray,
-        TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
-        TimestampSecondArray,
+        Int64Array, ListArray, TimestampMicrosecondArray, TimestampMillisecondArray,
+        TimestampNanosecondArray, TimestampSecondArray,
     };
     use arrow::compute::cast;
     use arrow::compute::take;
@@ -305,6 +306,7 @@ mod data_stream_sink_hash_partition {
         canonical_group_key_crc32_hash, canonical_group_key_fnv_hash,
     };
     use novarocks_types::largeint;
+    use novarocks_value_arrays::{ByteLayout, access::ByteSource};
 
     // FNV hash constants (from StarRocks BE)
     const FNV_SEED: u64 = 0xcbf29ce484222325;
@@ -338,7 +340,24 @@ mod data_stream_sink_hash_partition {
         crc32_update(0xffff_ffff, value) ^ 0xffff_ffff
     }
 
-    fn fnv_hash_list_utf8_row(list: &ListArray, values: &StringArray, row: usize) -> u64 {
+    fn text_list_source(array: &ArrayRef) -> ExecutionResult<(&ListArray, ByteSource<'_>)> {
+        let list = array
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .ok_or_else(|| stream_contract("failed to downcast to ListArray"))?;
+        let values = list.values();
+        let layout = ByteLayout::from_data_type(values.data_type())
+            .ok_or_else(|| stream_contract("hash_partition: invalid list text layout"))?;
+        let source =
+            ByteSource::parse(values, layout, None).map_err(ExecutionFailure::from_domain)?;
+        Ok((list, source))
+    }
+
+    fn fnv_hash_list_utf8_row(
+        list: &ListArray,
+        values: &ByteSource<'_>,
+        row: usize,
+    ) -> ExecutionResult<u64> {
         let offsets = list.value_offsets();
         let start = offsets[row] as usize;
         let end = offsets[row + 1] as usize;
@@ -347,14 +366,12 @@ mod data_stream_sink_hash_partition {
         hash ^= fnv_hash_value(&count_bytes);
         hash = hash.wrapping_mul(FNV_PRIME);
         for idx in start..end {
-            if values.is_null(idx) {
-                hash = hash.wrapping_mul(FNV_PRIME);
-            } else {
-                hash ^= fnv_hash_value(values.value(idx).as_bytes());
-                hash = hash.wrapping_mul(FNV_PRIME);
+            if let Some(value) = values.value(idx).map_err(ExecutionFailure::from_domain)? {
+                hash ^= fnv_hash_value(value);
             }
+            hash = hash.wrapping_mul(FNV_PRIME);
         }
-        hash
+        Ok(hash)
     }
 
     fn fnv_hash_list_int32_row(list: &ListArray, values: &Int32Array, row: usize) -> u64 {
@@ -439,6 +456,16 @@ mod data_stream_sink_hash_partition {
     fn compute_fnv_hash_array(array: &ArrayRef) -> ExecutionResult<Vec<u64>> {
         let len = array.len();
         let mut hash_values = vec![FNV_SEED; len];
+
+        if let Some(layout) = ByteLayout::from_data_type(array.data_type()) {
+            let source =
+                ByteSource::parse(array, layout, None).map_err(ExecutionFailure::from_domain)?;
+            for (row, hash) in hash_values.iter_mut().enumerate() {
+                let value = source.value(row).map_err(ExecutionFailure::from_domain)?;
+                *hash = (FNV_SEED ^ value.map_or(0, fnv_hash_value)).wrapping_mul(FNV_PRIME);
+            }
+            return Ok(hash_values);
+        }
 
         match array.data_type() {
             DataType::Boolean => {
@@ -532,64 +559,6 @@ mod data_stream_sink_hash_partition {
                         let val = arr.value(i);
                         let bytes = canonical_f32_bits(val).to_le_bytes();
                         *hash_value ^= fnv_hash_value(&bytes);
-                        *hash_value = hash_value.wrapping_mul(FNV_PRIME);
-                    }
-                }
-            }
-            DataType::Utf8 => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<StringArray>()
-                    .ok_or_else(|| stream_contract("failed to downcast to StringArray"))?;
-                for (i, hash_value) in hash_values.iter_mut().enumerate().take(len) {
-                    if arr.is_null(i) {
-                        *hash_value = hash_value.wrapping_mul(FNV_PRIME);
-                    } else {
-                        let val = arr.value(i);
-                        *hash_value ^= fnv_hash_value(val.as_bytes());
-                        *hash_value = hash_value.wrapping_mul(FNV_PRIME);
-                    }
-                }
-            }
-            DataType::LargeUtf8 => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<LargeStringArray>()
-                    .ok_or_else(|| stream_contract("failed to downcast to LargeStringArray"))?;
-                for (i, hash_value) in hash_values.iter_mut().enumerate().take(len) {
-                    if arr.is_null(i) {
-                        *hash_value = hash_value.wrapping_mul(FNV_PRIME);
-                    } else {
-                        let val = arr.value(i);
-                        *hash_value ^= fnv_hash_value(val.as_bytes());
-                        *hash_value = hash_value.wrapping_mul(FNV_PRIME);
-                    }
-                }
-            }
-            DataType::Binary => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<BinaryArray>()
-                    .ok_or_else(|| stream_contract("failed to downcast to BinaryArray"))?;
-                for (i, hash_value) in hash_values.iter_mut().enumerate().take(len) {
-                    if arr.is_null(i) {
-                        *hash_value = hash_value.wrapping_mul(FNV_PRIME);
-                    } else {
-                        *hash_value ^= fnv_hash_value(arr.value(i));
-                        *hash_value = hash_value.wrapping_mul(FNV_PRIME);
-                    }
-                }
-            }
-            DataType::LargeBinary => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<LargeBinaryArray>()
-                    .ok_or_else(|| stream_contract("failed to downcast to LargeBinaryArray"))?;
-                for (i, hash_value) in hash_values.iter_mut().enumerate().take(len) {
-                    if arr.is_null(i) {
-                        *hash_value = hash_value.wrapping_mul(FNV_PRIME);
-                    } else {
-                        *hash_value ^= fnv_hash_value(arr.value(i));
                         *hash_value = hash_value.wrapping_mul(FNV_PRIME);
                     }
                 }
@@ -725,23 +694,15 @@ mod data_stream_sink_hash_partition {
                     }
                 }
             }
-            DataType::List(field) if matches!(field.data_type(), DataType::Utf8) => {
-                let list = array
-                    .as_any()
-                    .downcast_ref::<ListArray>()
-                    .ok_or_else(|| stream_contract("failed to downcast to ListArray"))?;
-                let values = list
-                    .values()
-                    .as_any()
-                    .downcast_ref::<StringArray>()
-                    .ok_or_else(|| {
-                        stream_contract("failed to downcast list values to StringArray")
-                    })?;
+            DataType::List(field)
+                if matches!(field.data_type(), DataType::Utf8 | DataType::Utf8View) =>
+            {
+                let (list, values) = text_list_source(array)?;
                 for (i, hash_value) in hash_values.iter_mut().enumerate().take(len) {
                     if list.is_null(i) {
                         *hash_value = hash_value.wrapping_mul(FNV_PRIME);
                     } else {
-                        let row_hash = fnv_hash_list_utf8_row(list, values, i);
+                        let row_hash = fnv_hash_list_utf8_row(list, &values, i)?;
                         *hash_value ^= row_hash;
                         *hash_value = hash_value.wrapping_mul(FNV_PRIME);
                     }
@@ -800,6 +761,17 @@ mod data_stream_sink_hash_partition {
     fn compute_crc32_hash_array(array: &ArrayRef) -> ExecutionResult<Vec<u32>> {
         let len = array.len();
         let mut hash_values = vec![0u32; len];
+
+        if let Some(layout) = ByteLayout::from_data_type(array.data_type()) {
+            let source =
+                ByteSource::parse(array, layout, None).map_err(ExecutionFailure::from_domain)?;
+            for (row, hash) in hash_values.iter_mut().enumerate() {
+                if let Some(value) = source.value(row).map_err(ExecutionFailure::from_domain)? {
+                    *hash = crc32_hash_value(value);
+                }
+            }
+            return Ok(hash_values);
+        }
 
         match array.data_type() {
             DataType::Boolean => {
@@ -876,52 +848,6 @@ mod data_stream_sink_hash_partition {
                         let val = arr.value(i);
                         let bytes = canonical_f32_bits(val).to_le_bytes();
                         *hash_value = crc32_hash_value(&bytes);
-                    }
-                }
-            }
-            DataType::Utf8 => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<StringArray>()
-                    .ok_or_else(|| stream_contract("failed to downcast to StringArray"))?;
-                for (i, hash_value) in hash_values.iter_mut().enumerate().take(len) {
-                    if !arr.is_null(i) {
-                        let val = arr.value(i);
-                        *hash_value = crc32_hash_value(val.as_bytes());
-                    }
-                }
-            }
-            DataType::LargeUtf8 => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<LargeStringArray>()
-                    .ok_or_else(|| stream_contract("failed to downcast to LargeStringArray"))?;
-                for (i, hash_value) in hash_values.iter_mut().enumerate().take(len) {
-                    if !arr.is_null(i) {
-                        let val = arr.value(i);
-                        *hash_value = crc32_hash_value(val.as_bytes());
-                    }
-                }
-            }
-            DataType::Binary => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<BinaryArray>()
-                    .ok_or_else(|| stream_contract("failed to downcast to BinaryArray"))?;
-                for (i, hash_value) in hash_values.iter_mut().enumerate().take(len) {
-                    if !arr.is_null(i) {
-                        *hash_value = crc32_hash_value(arr.value(i));
-                    }
-                }
-            }
-            DataType::LargeBinary => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<LargeBinaryArray>()
-                    .ok_or_else(|| stream_contract("failed to downcast to LargeBinaryArray"))?;
-                for (i, hash_value) in hash_values.iter_mut().enumerate().take(len) {
-                    if !arr.is_null(i) {
-                        *hash_value = crc32_hash_value(arr.value(i));
                     }
                 }
             }
@@ -1041,18 +967,10 @@ mod data_stream_sink_hash_partition {
                     }
                 }
             }
-            DataType::List(field) if matches!(field.data_type(), DataType::Utf8) => {
-                let list = array
-                    .as_any()
-                    .downcast_ref::<ListArray>()
-                    .ok_or_else(|| stream_contract("failed to downcast to ListArray"))?;
-                let values = list
-                    .values()
-                    .as_any()
-                    .downcast_ref::<StringArray>()
-                    .ok_or_else(|| {
-                        stream_contract("failed to downcast list values to StringArray")
-                    })?;
+            DataType::List(field)
+                if matches!(field.data_type(), DataType::Utf8 | DataType::Utf8View) =>
+            {
+                let (list, values) = text_list_source(array)?;
                 for (i, hash_value) in hash_values.iter_mut().enumerate().take(len) {
                     if list.is_null(i) {
                         continue;
@@ -1065,11 +983,13 @@ mod data_stream_sink_hash_partition {
                         &(end.saturating_sub(start) as u64).to_le_bytes(),
                     );
                     for idx in start..end {
-                        if values.is_null(idx) {
-                            crc = crc32_update(crc, &[0]);
-                        } else {
+                        if let Some(value) =
+                            values.value(idx).map_err(ExecutionFailure::from_domain)?
+                        {
                             crc = crc32_update(crc, &[1]);
-                            crc = crc32_update(crc, values.value(idx).as_bytes());
+                            crc = crc32_update(crc, value);
+                        } else {
+                            crc = crc32_update(crc, &[0]);
                         }
                     }
                     *hash_value = crc ^ 0xffff_ffff;
@@ -1406,6 +1326,130 @@ mod data_stream_sink_hash_partition {
 
         Ok(partition_chunks)
     }
+
+    #[test]
+    fn byte_partition_hashes_preserve_native_fnv_and_bucket_crc32_across_views() {
+        use crate::exec::hash_table::partition_keys::{
+            native_exchange_v2_hashes_observed, native_tuple_hashes_observed,
+        };
+        use arrow::{
+            array::{BinaryArray, BinaryViewArray, StringArray, StringViewArray},
+            buffer::{NullBuffer, OffsetBuffer},
+            datatypes::Field,
+        };
+        use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+        use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
+
+        let text = vec![
+            Some("alpha"),
+            Some(""),
+            None,
+            Some("a non-inline UTF8 value λ"),
+            Some("alpha"),
+        ];
+        let binary: Vec<Option<&[u8]>> = vec![
+            Some(b"\0\xff"),
+            Some(b""),
+            None,
+            Some(b"\0a long binary value\xff"),
+            Some(b"\0\xff"),
+        ];
+        let offsets_text: ArrayRef = Arc::new(StringArray::from(text.clone()));
+        let view_text: ArrayRef = Arc::new(StringViewArray::from(text));
+        let offsets_binary: ArrayRef = Arc::new(BinaryArray::from(binary.clone()));
+        let view_binary: ArrayRef = Arc::new(BinaryViewArray::from(binary));
+        let list = |values: ArrayRef| -> ArrayRef {
+            Arc::new(ListArray::new(
+                Arc::new(Field::new("item", values.data_type().clone(), true)),
+                OffsetBuffer::new(vec![0_i32, 1, 1, 2, 5].into()),
+                values,
+                Some(NullBuffer::from(vec![true, true, false, true])),
+            ))
+        };
+
+        // Derived from the old byte sequence: raw bytes for a leaf, little-endian
+        // element count and the original NULL/element encoding for a list.
+        let cases = [
+            (
+                offsets_text.clone(),
+                view_text.clone(),
+                &[
+                    0x9b9a_0a70_12c2_30ca,
+                    0,
+                    0xaf63_bd4c_8601_b7df,
+                    0xfed9_7544_b571_0c85,
+                    0x9b9a_0a70_12c2_30ca,
+                ][..],
+                &[0xd0e0_396a, 0, 0, 0x72fc_90ac, 0xd0e0_396a][..],
+            ),
+            (
+                offsets_binary,
+                view_binary,
+                &[
+                    0x6cf3_360b_e3e6_0d3f,
+                    0,
+                    0xaf63_bd4c_8601_b7df,
+                    0x6845_e93c_928a_f8e4,
+                    0x6cf3_360b_e3e6_0d3f,
+                ][..],
+                &[0x6cdb_fd72, 0, 0, 0x4461_758e, 0x6cdb_fd72][..],
+            ),
+            (
+                list(offsets_text),
+                list(view_text),
+                &[
+                    0x05a6_bd19_0491_d4b7,
+                    0xbae5_6b09_101e_acff,
+                    0xaf63_bd4c_8601_b7df,
+                    0x43df_311d_4886_158f,
+                ][..],
+                &[0x912a_8563, 0x6522_df69, 0, 0xbbed_3903][..],
+            ),
+        ];
+        let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
+        let schema = crate::exec::chunk::ChunkSchema::try_new_typed(
+            Vec::new(),
+            ValueTypeStorageLifetime::pure(),
+        )
+        .unwrap();
+        let owner = factory.begin_typed_construction(&schema).unwrap();
+        for (offsets, view, fnv, crc) in cases {
+            for array in [offsets, view] {
+                assert_eq!(compute_fnv_hash_array(&array).unwrap(), fnv);
+                assert_eq!(compute_crc32_hash_array(&array).unwrap(), crc);
+
+                // Native V1, V2 and Hierarchical V1 use the original extra
+                // tuple fold over those same FNV components.
+                let expected = fnv
+                    .iter()
+                    .map(|&part| Some((FNV_SEED ^ part).wrapping_mul(FNV_PRIME)))
+                    .collect::<Vec<_>>();
+                let types = [FunctionValueType::new(array.data_type().clone(), true)];
+                let selected = ReachableRows::all(array.len());
+                let arrays = [array];
+                let original = native_tuple_hashes_observed(
+                    &arrays,
+                    &types,
+                    &selected,
+                    &mut ValueConversionContext::default(),
+                    owner.as_ref(),
+                    &|| Ok(()),
+                )
+                .unwrap();
+                let exchange = native_exchange_v2_hashes_observed(
+                    &arrays,
+                    &types,
+                    &selected,
+                    &mut ValueConversionContext::default(),
+                    owner.as_ref(),
+                    &|| Ok(()),
+                )
+                .unwrap();
+                assert_eq!(original.as_slice(), expected);
+                assert_eq!(exchange.as_slice(), expected);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1494,6 +1538,7 @@ impl CompiledPartitionKeys {
 /// evaluated again while keys and routes consume the selected row mapping.
 struct CompiledPartitionState {
     keys: CompiledPartitionKeys,
+    input_schema: Option<crate::exec::chunk::ChunkSchemaRef>,
     instances: Option<Vec<CompiledExpressionInstance>>,
     applicability_instances: Option<Vec<CompiledExpressionInstance>>,
 }
@@ -1520,6 +1565,106 @@ fn request_partition_vector<T>(
         )
     })?)?;
     Ok(())
+}
+
+/// Borrow only the input channels demanded by a partition root when the
+/// payload carries an encoded descendant. The wire writer still receives the
+/// original Chunk, including dictionaries outside the key projection.
+struct PartitionExpressionInput<'a> {
+    source: &'a Chunk,
+    factory: &'a dyn crate::exec::pipeline::operator::InputConstructionFactory,
+    owner: &'a dyn crate::exec::pipeline::operator::InputConstructionOwner,
+    control: &'a RuntimeKernelControl,
+    projection_schema: Option<&'a crate::exec::chunk::ChunkSchemaRef>,
+}
+
+impl PartitionExpressionInput<'_> {
+    fn evaluate(
+        &self,
+        instance: &mut CompiledExpressionInstance,
+        site: ProgramRootRef,
+        rows: Option<&[usize]>,
+        conversions: &mut novarocks_value_arrays::decode::ValueConversionContext,
+    ) -> ExecutionResult<ArrayRef> {
+        let Some(declared) = self.projection_schema else {
+            return match rows {
+                Some(rows) => evaluate_selected(
+                    instance,
+                    site,
+                    self.source.record_batch(),
+                    rows,
+                    self.control,
+                ),
+                None => evaluate_all(instance, site, self.source.record_batch(), self.control),
+            };
+        };
+
+        let count = instance.required_input_columns().count();
+        request_partition_vector::<usize>(self.owner, count)?;
+        let mut ordinals = Vec::with_capacity(count);
+        for ordinal in instance.required_input_columns() {
+            self.factory.observe_input_work(1)?;
+            ordinals.push(ordinal);
+        }
+        ordinals.sort_unstable();
+        ordinals.dedup();
+        let compact = if ordinals.is_empty() {
+            let schema = empty_projection_schema(declared, self.factory)?;
+            project_empty_chunk(self.source.len(), &schema, self.factory)?
+        } else {
+            request_partition_vector::<SlotId>(self.owner, ordinals.len())?;
+            let mut slots = Vec::with_capacity(ordinals.len());
+            for &ordinal in &ordinals {
+                self.factory.observe_input_work(1)?;
+                slots.push(*declared.slot_ids().get(ordinal).ok_or_else(|| {
+                    stream_contract("compiled partition key references an absent input channel")
+                })?);
+            }
+            project_chunk_by_slot_ids_with_creation(self.source, &slots, self.factory)?
+        };
+        let compact = crate::exec::pipeline::operator::hydrate_for_downstream_with_factory(
+            &compact,
+            &PartitionExpressionEncoding,
+            Some(self.factory),
+            conversions,
+        )?;
+        self.owner.request(
+            novarocks_type_contract::owned_resources::layout::arc_layout(
+                std::alloc::Layout::new::<InputColumnProjection>(),
+            )
+            .map_err(crate::exec::pipeline::operator::ConstructionFailure::from)?,
+        )?;
+        let projection = Arc::new(InputColumnProjection::from_owned(
+            ordinals,
+            self.owner.storage_lifetime(),
+        ));
+        match rows {
+            Some(rows) => evaluate_projected_chunk_rows(
+                instance,
+                site,
+                &compact,
+                declared,
+                &projection,
+                rows,
+                self.control,
+            ),
+            None => evaluate_projected_chunk_all(
+                instance,
+                site,
+                &compact,
+                declared,
+                &projection,
+                self.control,
+            ),
+        }
+    }
+}
+
+struct PartitionExpressionEncoding;
+impl InputEncodingPolicy for PartitionExpressionEncoding {
+    fn retains_encoded_column(&self, _slot_id: SlotId, carrier: &DataType) -> bool {
+        is_low_cardinality_exchange_dictionary(carrier)
+    }
 }
 
 /// The SQL action decision has already become one Boolean value per row.
@@ -1907,6 +2052,7 @@ impl OperatorFactory for DataStreamSinkFactory {
             compiled_partition: self.compiled_partition.clone().map(|keys| {
                 CompiledPartitionState {
                     keys,
+                    input_schema: None,
                     instances: None,
                     applicability_instances: None,
                 }
@@ -2125,6 +2271,9 @@ impl OperatorLifecycle for DataStreamSinkOperator {
             .as_ref()
             .ok_or_else(|| stream_contract("exchange sender has no frozen output declaration"))?;
         let schema = factory.create_compiled_chunk_schema(output)?;
+        if let Some(partition) = &mut self.compiled_partition {
+            partition.input_schema = Some(Arc::clone(&schema));
+        }
         if self.multicast_branch
             && self.input.output_columns.is_empty()
             && !schema.slots().is_empty()
@@ -2572,7 +2721,7 @@ impl DataStreamSinkOperator {
     /// original payload position without reading a target key.
     fn compiled_partition_keys(
         &mut self,
-        ctx: &DriverStep<'_>,
+        ctx: &mut DriverStep<'_>,
         chunk: &Chunk,
     ) -> ExecutionResult<Option<CompiledPartitionBatch>> {
         let Some(state) = self.compiled_partition.as_mut() else {
@@ -2583,11 +2732,31 @@ impl DataStreamSinkOperator {
             .compiled_control
             .as_ref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
-        let owner = self
+        let factory = self
             .construction_factory
             .as_deref()
-            .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?
-            .begin_input_construction(chunk)?;
+            .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
+        let owner = factory.begin_input_construction(chunk)?;
+        let has_nested_dictionary = chunk.chunk_schema().is_typed()
+            && crate::exec::chunk::dictionary_hydration_required_observed::<ExecutionFailure, _, _>(
+                chunk,
+                |_, _, path, _| path.is_empty(),
+                |_, path, _| Ok(factory.observe_input_work(1 + path.len())?),
+            )?;
+        let projection_schema = if has_nested_dictionary {
+            Some(state.input_schema.as_ref().ok_or_else(|| {
+                stream_contract("compiled partition key input declaration is absent")
+            })?)
+        } else {
+            None
+        };
+        let input = PartitionExpressionInput {
+            source: chunk,
+            factory,
+            owner: owner.as_ref(),
+            control,
+            projection_schema,
+        };
         let selected_rows = if let Some(applies) = state.keys.applies {
             compiled_instances(
                 &mut state.applicability_instances,
@@ -2602,7 +2771,7 @@ impl DataStreamSinkOperator {
                 .ok_or_else(|| {
                     stream_contract("conditional exchange applicability instance is absent")
                 })?;
-            let array = evaluate_all(instance, applies, chunk.record_batch(), control)?;
+            let array = input.evaluate(instance, applies, None, ctx.value_conversions())?;
             let mask = array
                 .as_any()
                 .downcast_ref::<BooleanArray>()
@@ -2639,12 +2808,12 @@ impl DataStreamSinkOperator {
                 .ok_or_else(|| stream_contract("compiled partition key instances are absent"))?;
             for (instance, site) in instances.iter_mut().zip(&state.keys.sites) {
                 let ty = root_value_type(&state.keys.program, *site)?;
-                let array = match &selected_rows {
-                    Some(rows) => {
-                        evaluate_selected(instance, *site, chunk.record_batch(), rows, control)?
-                    }
-                    None => evaluate_all(instance, *site, chunk.record_batch(), control)?,
-                };
+                let array = input.evaluate(
+                    instance,
+                    *site,
+                    selected_rows.as_deref(),
+                    ctx.value_conversions(),
+                )?;
                 // Preserve the ordinary path's exact historical refusal.
                 // New routes use the signed logical type rather than guessing
                 // VARIANT from a plain binary carrier.
@@ -3392,7 +3561,9 @@ impl InputEncodingPolicy for DataStreamSinkOperator {
             // Transform hydration must not inspect excluded dictionary rows.
             return true;
         }
-        value.path.is_empty() && self.retains_encoded_column(value.slot, value.carrier)
+        // The online writer flattens each admitted nested occurrence only
+        // after partitioning and selecting the actual outgoing row window.
+        self.retains_encoded_column(value.slot, value.carrier)
     }
     fn retains_encoded_column(&self, _slot_id: SlotId, data_type: &DataType) -> bool {
         is_low_cardinality_exchange_dictionary(data_type)

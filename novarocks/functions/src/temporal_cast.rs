@@ -54,7 +54,7 @@ impl Type {
         }
         Some(match ty.data_type() {
             DataType::Date32 => Self::Date,
-            DataType::Utf8 => Self::Text,
+            DataType::Utf8 | DataType::Utf8View => Self::Text,
             DataType::Int32 => Self::Integer,
             DataType::Int64 => Self::Bigint,
             DataType::Timestamp(TimeUnit::Microsecond, None) => Self::LegacyTimestamp,

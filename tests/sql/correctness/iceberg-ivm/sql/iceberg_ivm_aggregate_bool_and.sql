@@ -25,20 +25,19 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG ice_ivm_bool_and_db_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA ice_ivm_bool_and_db_${uuid0}.ns_${uuid0};
-CREATE TABLE ice_ivm_bool_and_db_${uuid0}.ns_${uuid0}.events (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.events (
   id BIGINT,
   region VARCHAR,
   flag BOOLEAN
 ) WITH (format_version = 3);
-USE ice_ivm_bool_and_db_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
 -- 7 rows: 'east' has three true + one false + one NULL; 'west' has only
 -- true. This exercises the (false>0 → false) and (only true → true) branches.
-INSERT INTO ice_ivm_bool_and_db_${uuid0}.ns_${uuid0}.events VALUES
+INSERT INTO ice_rest.ns_${uuid0}.events VALUES
   ROW(1, 'east', true),
   ROW(2, 'east', true),
   ROW(3, 'east', true),
@@ -49,7 +48,7 @@ INSERT INTO ice_ivm_bool_and_db_${uuid0}.ns_${uuid0}.events VALUES
 CREATE MATERIALIZED VIEW bool_and_mv_${uuid0} AS SELECT region,
        BOOL_AND(flag) AS all_true,
        COUNT(*) AS c
-FROM ice_ivm_bool_and_db_${uuid0}.ns_${uuid0}.events
+FROM ice_rest.ns_${uuid0}.events
 GROUP BY region;
 REFRESH MATERIALIZED VIEW bool_and_mv_${uuid0};
 
@@ -65,7 +64,7 @@ ORDER BY region;
 SELECT region,
        BOOL_AND(flag) AS all_true,
        COUNT(*) AS c
-FROM ice_ivm_bool_and_db_${uuid0}.ns_${uuid0}.events
+FROM ice_rest.ns_${uuid0}.events
 GROUP BY region
 ORDER BY region;
 
@@ -74,7 +73,7 @@ ORDER BY region;
 -- DELETE id=4 (the only false row in 'east'). REFRESH. Boundary DELETE
 -- forces re-derivation: with no false entries remaining, BOOL_AND must
 -- flip to true.
-DELETE FROM ice_ivm_bool_and_db_${uuid0}.ns_${uuid0}.events WHERE id = 4;
+DELETE FROM ice_rest.ns_${uuid0}.events WHERE id = 4;
 REFRESH MATERIALIZED VIEW bool_and_mv_${uuid0};
 
 -- query 6
@@ -88,14 +87,14 @@ ORDER BY region;
 SELECT region,
        BOOL_AND(flag) AS all_true,
        COUNT(*) AS c
-FROM ice_ivm_bool_and_db_${uuid0}.ns_${uuid0}.events
+FROM ice_rest.ns_${uuid0}.events
 GROUP BY region
 ORDER BY region;
 
 -- query 8
 -- @skip_result_check=true
 -- DELETE the NULL row (id=5). BOOL_AND unchanged; COUNT drops by 1.
-DELETE FROM ice_ivm_bool_and_db_${uuid0}.ns_${uuid0}.events WHERE id = 5;
+DELETE FROM ice_rest.ns_${uuid0}.events WHERE id = 5;
 REFRESH MATERIALIZED VIEW bool_and_mv_${uuid0};
 
 -- query 9
@@ -107,7 +106,7 @@ ORDER BY region;
 -- query 10
 -- @skip_result_check=true
 -- Re-INSERT another false row into 'east'. BOOL_AND flips back to false.
-INSERT INTO ice_ivm_bool_and_db_${uuid0}.ns_${uuid0}.events VALUES
+INSERT INTO ice_rest.ns_${uuid0}.events VALUES
   ROW(8, 'east', false);
 REFRESH MATERIALIZED VIEW bool_and_mv_${uuid0};
 
@@ -121,7 +120,7 @@ ORDER BY region;
 SELECT region,
        BOOL_AND(flag) AS all_true,
        COUNT(*) AS c
-FROM ice_ivm_bool_and_db_${uuid0}.ns_${uuid0}.events
+FROM ice_rest.ns_${uuid0}.events
 GROUP BY region
 ORDER BY region;
 
@@ -129,6 +128,5 @@ ORDER BY region;
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW bool_and_mv_${uuid0};
-DROP TABLE ice_ivm_bool_and_db_${uuid0}.ns_${uuid0}.events ;
-DROP SCHEMA ice_ivm_bool_and_db_${uuid0}.ns_${uuid0};
-DROP CATALOG ice_ivm_bool_and_db_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.events ;
+DROP SCHEMA ice_rest.ns_${uuid0};

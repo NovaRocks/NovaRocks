@@ -16,23 +16,14 @@
 // under the License.
 
 pub(crate) mod activity;
-pub(crate) mod background;
-pub(crate) mod background_engine;
 pub mod command;
 pub mod domain;
-pub(crate) mod maintenance_worker;
-pub mod management_audit;
 // Installed by the composition root so the frontend owns startup ordering.
 mod refresh;
 pub(crate) use refresh::bind_publication_documents;
-pub mod scheduler;
 mod service;
-#[allow(dead_code)]
-pub mod startup_isolation_file;
-pub(crate) mod startup_restore;
 
 pub use service::FrontendMvProductAdapter;
-pub(crate) use service::MvRefreshRuntimeSettings;
 
 #[cfg(novarocks_dev_controls)]
 pub mod test_controls;

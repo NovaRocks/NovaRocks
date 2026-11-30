@@ -17,7 +17,7 @@
 
 use std::{fmt, num::NonZeroU16, sync::Arc};
 
-use arrow_array::{Array, BooleanArray, StringArray, builder::BooleanBuilder};
+use arrow_array::{Array, BooleanArray, builder::BooleanBuilder};
 use arrow_schema::DataType;
 use novarocks_failure_contract::{
     BoundedDetail, FailureClass, FailureFact, FailureProjection, FailureReason, domain,
@@ -81,11 +81,7 @@ pub(super) fn evaluate<'a>(
             if false_message.is_none() {
                 let mut selected_message = FALSE_MESSAGE;
                 if let [argument] = message {
-                    let messages = argument
-                        .array()
-                        .as_any()
-                        .downcast_ref::<StringArray>()
-                        .ok_or_else(|| internal("assert_true message is not Utf8"))?;
+                    let messages = super::string_measure::SelectedStrings::bind(argument.array())?;
                     for (ordinal, batch_row) in selection.iter().enumerate() {
                         work.step()?;
                         let row = argument.value_row(ordinal, batch_row);

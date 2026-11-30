@@ -35,6 +35,50 @@ fn physical(array: &dyn Array) -> FunctionValueType {
     FunctionValueType::new(array.data_type().clone(), true)
 }
 
+#[test]
+fn approx_distinct_hash_preserves_offset_recipes_for_view_text_and_binary() {
+    let long_text = "Long multibyte value 雪".repeat(32);
+    let text = [Some(""), Some("short"), None, Some(long_text.as_str())];
+    let long_binary = [0xff, 0x00, 0xa5, 0x80].repeat(96);
+    let binary = [
+        Some(&[][..]),
+        Some(&[0xfe][..]),
+        None,
+        Some(long_binary.as_slice()),
+    ];
+    for (offset, view, bytes, tag) in [
+        (
+            Arc::new(StringArray::from(text.to_vec())) as ArrayRef,
+            Arc::new(StringViewArray::from(text.to_vec())) as ArrayRef,
+            text.map(|item| item.map(str::as_bytes)),
+            11,
+        ),
+        (
+            Arc::new(BinaryArray::from(binary.to_vec())) as ArrayRef,
+            Arc::new(BinaryViewArray::from(binary.to_vec())) as ArrayRef,
+            binary,
+            13,
+        ),
+    ] {
+        let offset_type = physical(offset.as_ref());
+        let view_type = physical(view.as_ref());
+        let offset_profile = HashProfile::prepare(&offset_type).unwrap();
+        let view_profile = HashProfile::prepare(&view_type).unwrap();
+        assert_eq!(offset_profile.transport_profile(), &[0, tag]);
+        assert_eq!(offset_profile, view_profile);
+        for (row, value) in bytes.into_iter().enumerate() {
+            let expected = value.map(|bytes| xxh64(bytes, 0));
+            assert_eq!(hash_at(&offset_type, offset.as_ref(), row), expected);
+            assert_eq!(hash_at(&view_type, view.as_ref(), row), expected);
+        }
+    }
+
+    let bitmap =
+        FunctionValueType::try_with_logical_type(DataType::Binary, true, ValueLogicalType::Bitmap)
+            .unwrap();
+    assert!(HashProfile::prepare(&bitmap).is_none());
+}
+
 fn map_rows() -> MapArray {
     let fields: Fields = vec![
         Field::new("key", DataType::Int32, false),

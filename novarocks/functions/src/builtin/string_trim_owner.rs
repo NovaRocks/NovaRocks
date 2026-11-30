@@ -268,14 +268,23 @@ impl PreparedScalarKernel for PreparedStringTrim {
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        self.create_instance_with_allocator(None)
+    }
+
+    fn create_instance_with_allocator(
+        &self,
+        allocator: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
         Ok(Box::new(StringTrimInstance {
             operation: self.operation,
+            allocator,
         }))
     }
 }
 
 struct StringTrimInstance {
     operation: StringTrimOp,
+    allocator: Option<Arc<dyn crate::AggregateStateAllocator>>,
 }
 impl ScalarKernelInstance for StringTrimInstance {
     fn evaluate<'a>(
@@ -283,7 +292,12 @@ impl ScalarKernelInstance for StringTrimInstance {
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        super::string_trim::evaluate_string_trim(self.operation, input, control)
+        super::string_trim::evaluate_string_trim(
+            self.operation,
+            input,
+            control,
+            self.allocator.as_ref(),
+        )
     }
 
     fn retained_bytes(&self) -> usize {

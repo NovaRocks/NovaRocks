@@ -531,3 +531,150 @@ fn date_projection_reuses_the_exact_date_conversion() {
             .is_null(0)
     );
 }
+
+#[test]
+fn selected_calendar_patterns_and_zone_names_keep_their_original_view_types() {
+    use arrow::array::StringViewArray;
+    use novarocks_type_contract::FunctionValueType;
+
+    let functions = fixture();
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    let columns = [("v", 0), ("p", 1)].map(|(name, value)| TextColumn {
+        name: name.into(),
+        value: ValueId::new(value),
+        value_type: FunctionValueType::new(DataType::Utf8View, true),
+    });
+    let rows = batch(
+        &columns,
+        vec![
+            Arc::new(StringViewArray::from(vec![
+                Some("1970-01-02"),
+                Some("invalid date"),
+                None,
+            ])),
+            Arc::new(StringViewArray::from(vec![
+                Some("%Y-%m-%d"),
+                Some("%Y-%m-%d"),
+                None,
+            ])),
+        ],
+    );
+    let parse = compile("date_parse(v, p)", &columns, &context);
+    let parsed = evaluate(&parse, &rows);
+    assert_eq!(parsed.batch.errors.len(), 1);
+    assert_eq!(parsed.batch.errors[0].selected_ordinal(), 1);
+    let values = parsed
+        .batch
+        .values
+        .as_any()
+        .downcast_ref::<arrow::array::TimestampMicrosecondArray>()
+        .unwrap();
+    assert_eq!(
+        values.iter().collect::<Vec<_>>(),
+        [Some(86_400_000_000), None, None]
+    );
+
+    let format = compile(
+        "date_format(TIMESTAMP '1970-01-02 00:00:00', p)",
+        &columns,
+        &context,
+    );
+    let rendered = evaluate(&format, &rows);
+    assert!(rendered.batch.errors.is_empty());
+    assert_eq!(rendered.batch.result_type.data_type(), &DataType::Utf8View);
+    let values = rendered
+        .batch
+        .values
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(
+        values.iter().collect::<Vec<_>>(),
+        [Some("1970-01-02"), Some("1970-01-02"), None]
+    );
+
+    let timestamp = temporal_function_value_type(
+        TemporalType::Timestamp(TemporalPrecision::MICROSECONDS),
+        false,
+    )
+    .unwrap();
+    let (syntax, _, result) =
+        novarocks_expression::typing::at_zone_syntax(&timestamp, Some(&columns[0].value_type))
+            .unwrap();
+    assert_eq!(
+        syntax,
+        novarocks_expression::typing::TemporalSyntax::AtTimestampName
+    );
+    assert_eq!(
+        result.value_type().temporal(),
+        Some(TemporalType::TimestampWithTimeZone(
+            TemporalPrecision::MICROSECONDS
+        ))
+    );
+    let zone = compile(
+        "with_timezone(TIMESTAMP '1970-01-02 00:00:00', v)",
+        &columns,
+        &context,
+    );
+    let zones = batch(
+        &columns,
+        vec![
+            Arc::new(StringViewArray::from(vec![
+                Some("UTC"),
+                Some("Unknown zone"),
+                None,
+            ])),
+            Arc::new(StringViewArray::from(vec![None::<&str>; 3])),
+        ],
+    );
+    let zoned = evaluate(&zone, &zones);
+    assert_eq!(zoned.batch.errors.len(), 1);
+    assert_eq!(zoned.batch.errors[0].selected_ordinal(), 1);
+    assert!(matches!(
+        zoned.batch.result_type.value_type().temporal(),
+        Some(TemporalType::TimestampWithTimeZone(_))
+    ));
+    assert!(zoned.batch.values.is_valid(0));
+    assert!(zoned.batch.values.is_null(2));
+}
+
+#[test]
+fn date_format_defaults_an_untyped_null_pattern_to_view_and_keeps_explicit_offsets() {
+    let functions = fixture();
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    let empty = constant(
+        "date_format(TIMESTAMP '1970-01-02 00:00:00', NULL)",
+        &context,
+    );
+    assert_eq!(empty.batch.result_type.data_type(), &DataType::Utf8View);
+    assert_eq!(empty.batch.values.data_type(), &DataType::Utf8View);
+    assert!(empty.batch.values.is_null(0));
+
+    let columns = [column("p", 0, DataType::Utf8, true)];
+    let input = batch(
+        &columns,
+        vec![Arc::new(StringArray::from(vec![Some("%Y-%m-%d"), None]))],
+    );
+    let original = evaluate(
+        &compile(
+            "date_format(TIMESTAMP '1970-01-02 00:00:00', p)",
+            &columns,
+            &context,
+        ),
+        &input,
+    );
+    assert!(original.batch.errors.is_empty());
+    assert_eq!(original.batch.result_type.data_type(), &DataType::Utf8);
+    let values = original
+        .batch
+        .values
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert_eq!(
+        values.iter().collect::<Vec<_>>(),
+        [Some("1970-01-02"), None]
+    );
+}

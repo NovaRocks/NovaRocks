@@ -20,12 +20,15 @@
 //! dynamic scratch. The search remains opaque between original control checks;
 //! this author does not promise a checkpoint within that standard-library call.
 
+use super::string_measure::SelectedStrings;
 use crate::{
     FunctionArgumentType, KernelEvaluationControl, KernelFailure, ScalarCallInput, SelectedValues,
     kernel_control::{internal, invalid},
     kernel_input::EvaluationCheckpoints,
 };
-use arrow_array::{Array, ArrayRef, Int32Array, Int64Array, StringArray};
+#[cfg(test)]
+use arrow_array::StringArray;
+use arrow_array::{Array, ArrayRef, Int32Array, Int64Array};
 use arrow_buffer::{BooleanBufferBuilder, NullBuffer};
 use arrow_schema::DataType;
 use novarocks_type_contract::ValueLogicalType;
@@ -218,14 +221,12 @@ pub(super) fn evaluate_string_locate<'a>(
             let FunctionArgumentType::Value(ty) = ty else {
                 return Err(invalid("locate/instr requires checked values"));
             };
-            if ty.logical_type() != ValueLogicalType::Physical
-                || *ty.data_type()
-                    != if index < 2 {
-                        DataType::Utf8
-                    } else {
-                        DataType::Int64
-                    }
-            {
+            let supported = if index < 2 {
+                matches!(ty.data_type(), DataType::Utf8 | DataType::Utf8View)
+            } else {
+                ty.data_type() == &DataType::Int64
+            };
+            if ty.logical_type() != ValueLogicalType::Physical || !supported {
                 return Err(invalid(
                     "locate/instr differs from its installed argument profile",
                 ));
@@ -251,16 +252,8 @@ pub(super) fn evaluate_string_locate<'a>(
             StringLocateOp::Locate => (1, 0),
             StringLocateOp::Instr | StringLocateOp::Strpos => (0, 1),
         };
-        let haystacks = args[haystack_index]
-            .array()
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .ok_or_else(|| internal("locate/instr haystack carrier is not Utf8"))?;
-        let needles = args[needle_index]
-            .array()
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .ok_or_else(|| internal("locate/instr needle carrier is not Utf8"))?;
+        let haystacks = SelectedStrings::bind(args[haystack_index].array())?;
+        let needles = SelectedStrings::bind(args[needle_index].array())?;
         let starts = if args.len() == 3 {
             Some(
                 args[2]

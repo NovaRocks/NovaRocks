@@ -17,9 +17,13 @@
 //! Explicit publication properties exercised through native SQL and a real Java catalog.
 //! The fixture observes exact service phases; the scenario owns every actor to actual exit.
 
+use super::mv_uea7::{
+    install_static_catalogs, preconfigured_rest_catalog, require_preconfigured_catalog,
+};
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
+use novarocks_cluster_harness::preconfigured_catalog::PreconfiguredCatalog;
 use novarocks_cluster_harness::publication::PublicationFixture;
 use novarocks_cluster_harness::publication_service::{CommitOutcome, Hold, HoldStage};
 use novarocks_cluster_harness::{
@@ -45,6 +49,30 @@ enum Property {
     StreamDeadline,
     ExpiryConcurrency,
     ManifestReprepare,
+}
+
+impl Property {
+    fn catalogs(self) -> &'static [(&'static str, u64)] {
+        match self {
+            Self::LateCommit => &[
+                ("publication_setup", 30_000),
+                (CATALOG, EVIDENCE_MS),
+                ("publication_response", 30_000),
+            ],
+            Self::StreamDeadline => &[("publication_setup", 30_000), (CATALOG, EVIDENCE_MS)],
+            Self::ExpiryConcurrency => &[
+                ("publication_setup", 30_000),
+                (CATALOG, 30_000),
+                ("publication_branch_writer", 30_000),
+                ("publication_unknown", EVIDENCE_MS),
+            ],
+            Self::ManifestReprepare => &[
+                ("publication_setup", 30_000),
+                (CATALOG, 30_000),
+                ("publication_competitor", 30_000),
+            ],
+        }
+    }
 }
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
@@ -100,62 +128,41 @@ impl Scenario for PublicationScenario {
             "publication fixture was prepared more than once"
         );
         let fixture = PublicationFixture::start(root)?;
-        let identity = fixture.rest().static_s3_identity();
-        let mut environment = CrossProcessChildEnvironment::default();
-        for role in [&mut environment.fe, &mut environment.be] {
-            role.insert(
-                "NOVA_PUBLICATION_ACCESS_KEY".into(),
-                identity.access_key_id.clone(),
-            );
-            role.insert(
-                "NOVA_PUBLICATION_SECRET_KEY".into(),
-                identity.secret_access_key.clone(),
-            );
-        }
+        let mut launch = publication_role_config(&fixture);
         if matches!(self.property, Property::ExpiryConcurrency) {
             // Retain this FE's original file diagnostics with its scenario.
             let diagnostics = root.join("provider-diagnostics");
             fs::create_dir_all(&diagnostics)?;
-            environment.fe.insert(
+            launch.child_environment.fe.insert(
                 "NOVAROCKS_LOG_DIR".into(),
                 diagnostics.to_string_lossy().into_owned(),
             );
-            environment.fe.insert(
+            launch.child_environment.fe.insert(
                 "NOVAROCKS_LOG_BASENAME".into(),
                 "publication-maintenance".into(),
             );
         }
-        let credential = r#"
-[[connector.credentials]]
-purpose = "object-store-metadata"
-name = "publication-fixture"
-generation = "v1"
-kind = "s3"
-access_key_id = "${ENV:NOVA_PUBLICATION_ACCESS_KEY}"
-access_key_secret = "${ENV:NOVA_PUBLICATION_SECRET_KEY}"
-"#
-        .to_owned();
-        // These races require two SQL actors to enter independently while one
-        // synchronous publication is held. One fixed query worker serializes
-        // them before either the catalog lock or the external CAS is tested.
-        let frontend_overlay = if matches!(
+        // Let both SQL actors enter while the publication is held.
+        if matches!(
             self.property,
             Property::ExpiryConcurrency | Property::ManifestReprepare
         ) {
-            format!("{credential}\n[runtime]\nquery_blocking_worker_threads = 2\n")
-        } else {
-            credential.clone()
-        };
+            launch
+                .config_overlay
+                .fe
+                .as_mut()
+                .expect("fixture FE credentials are supplied")
+                .push_str("\n[runtime]\nquery_blocking_worker_threads = 2\n");
+        }
+        let catalogs = self
+            .property
+            .catalogs()
+            .iter()
+            .map(|&(catalog, budget)| publication_catalog_binding(&fixture, catalog, budget))
+            .collect::<Result<Vec<_>>>()?;
+        install_static_catalogs(root, &mut launch, &catalogs)?;
         *slot = Some(fixture);
-        Ok(ScenarioLaunchConfig {
-            child_environment: environment,
-            config_overlay: CrossProcessConfigOverlay {
-                fe: Some(frontend_overlay),
-                be: Some(credential.replace("object-store-metadata", "object-store-data")),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
+        Ok(launch)
     }
     fn test_session_plan(
         &self,
@@ -208,30 +215,17 @@ access_key_secret = "${ENV:NOVA_PUBLICATION_SECRET_KEY}"
         let fixture = fixture
             .as_ref()
             .context("publication fixture not prepared")?;
-        let budget = if matches!(
-            self.property,
-            Property::LateCommit | Property::StreamDeadline
-        ) {
-            EVIDENCE_MS
-        } else {
-            30_000
-        };
         let deadline = context.deadline();
         let mut conn = new_session(context)?;
-        // Fixture preparation has a separate generous budget. Only the
-        // selected publication consumes the deliberately short policy.
-        execute_sql(
-            &mut conn,
-            catalog_sql(fixture, "publication_setup", 30_000),
-            deadline,
-        )?;
+        for &(catalog, _) in self.property.catalogs() {
+            require_preconfigured_catalog(&mut conn, catalog, deadline)?;
+        }
         execute_sql(&mut conn, "CREATE SCHEMA publication_setup.ns", deadline)?;
         execute_sql(
             &mut conn,
             "CREATE TABLE publication_setup.ns.orders (k INT) WITH (format_version = 2, extra_properties = MAP(ARRAY['history.expire.min-snapshots-to-keep'], ARRAY['1']))",
             deadline,
         )?;
-        execute_sql(&mut conn, catalog_sql(fixture, CATALOG, budget), deadline)?;
         match self.property {
             Property::LateCommit => late_commit(context, fixture),
             Property::StreamDeadline => stream_deadline(context, fixture),
@@ -303,21 +297,56 @@ fn require_catalog_activity(context: &ScenarioContext) -> Result<()> {
     Ok(())
 }
 
-fn catalog_sql(fixture: &PublicationFixture, catalog: &str, budget: u64) -> String {
+pub(super) fn publication_role_config(fixture: &PublicationFixture) -> ScenarioLaunchConfig {
+    let identity = fixture.rest().static_s3_identity();
+    let mut child_environment = CrossProcessChildEnvironment::default();
+    for role in [&mut child_environment.fe, &mut child_environment.be] {
+        role.insert(
+            "NOVA_PUBLICATION_ACCESS_KEY".into(),
+            identity.access_key_id.clone(),
+        );
+        role.insert(
+            "NOVA_PUBLICATION_SECRET_KEY".into(),
+            identity.secret_access_key.clone(),
+        );
+    }
+    let credential = r#"
+[[connector.credentials]]
+purpose = "object-store-metadata"
+name = "publication-fixture"
+generation = "v1"
+kind = "s3"
+access_key_id = "${ENV:NOVA_PUBLICATION_ACCESS_KEY}"
+access_key_secret = "${ENV:NOVA_PUBLICATION_SECRET_KEY}"
+"#;
+    ScenarioLaunchConfig {
+        child_environment,
+        config_overlay: CrossProcessConfigOverlay {
+            fe: Some(credential.to_owned()),
+            be: Some(credential.replace("object-store-metadata", "object-store-data")),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+pub(super) fn publication_catalog_binding(
+    fixture: &PublicationFixture,
+    catalog: &str,
+    budget: u64,
+) -> Result<PreconfiguredCatalog> {
     let endpoints = fixture.rest().endpoints();
-    let sql_text = |value: &str| value.replace('\'', "''");
-    format!(
-        r#"CREATE CATALOG {catalog} USING iceberg WITH (
-        "iceberg.catalog.type" = 'rest', "uri" = '{}', "warehouse" = '{}',
-        "novarocks.publication.evidence-timeout-ms" = '{budget}',
-        "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = 'static',
-        "credential.object-store-metadata.name" = 'publication-fixture', "credential.object-store-metadata.generation" = 'v1',
-        "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = 'static',
-        "credential.object-store-data.name" = 'publication-fixture', "credential.object-store-data.generation" = 'v1',
-        "aws.s3.endpoint" = '{}', "aws.s3.region" = 'us-east-1', "aws.s3.enable_path_style_access" = 'true')"#,
-        sql_text(fixture.uri()),
-        sql_text(&endpoints.rest_warehouse),
-        sql_text(&endpoints.minio_endpoint)
+    preconfigured_rest_catalog(
+        catalog,
+        fixture.uri(),
+        &endpoints.rest_warehouse,
+        &endpoints.minio_endpoint,
+        ("publication-fixture", "v1"),
+        [(
+            "novarocks.publication.evidence-timeout-ms".into(),
+            budget.to_string(),
+        )]
+        .into(),
     )
 }
 fn new_session(context: &ScenarioContext) -> Result<SqlSession> {
@@ -819,10 +848,6 @@ fn late_commit(context: &mut ScenarioContext, fixture: &PublicationFixture) -> R
         &json!({"before":before,"after":after,"statement":"Unknown","original":"Succeeded","commit_method_actual_exit":true,"sql_actor_actual_exit":true,"evidence_budget_ms":EVIDENCE_MS}),
     )?;
     context.action("observed server requirements hold, SQL Unknown on old metadata, one dispatch, late success, and actual exit");
-    sql(
-        context,
-        &catalog_sql(fixture, "publication_response", 30_000),
-    )?;
     post_commit_reload(context, fixture)
 }
 fn post_commit_reload(context: &mut ScenarioContext, fixture: &PublicationFixture) -> Result<()> {
@@ -1084,10 +1109,6 @@ fn maintenance_race(
         } else {
             // A distinct logical catalog is deliberately an external writer relative
             // to this catalog's local expiry/ref coordination domain.
-            sql(
-                context,
-                &catalog_sql(fixture, "publication_competitor", 30_000),
-            )?;
             sql(
                 context,
                 "INSERT INTO publication_competitor.ns.orders VALUES ROW(99)",
@@ -1525,10 +1546,6 @@ fn expiry_properties(
                     )?;
                     // This alias is a distinct logical catalog: an external writer
                     // relative to the expiry catalog's local coordination domain.
-                    sql(
-                        context,
-                        &catalog_sql(fixture, "publication_branch_writer", 30_000),
-                    )?;
                     let append_before =
                         control.mutation_counts("ns", &table).table_commit_forwarded;
                     sql(
@@ -1853,10 +1870,6 @@ fn local_expiry_serialization(
     let candidate = oldest(&before)?;
     let list = snapshot_list(&before, candidate)?;
     let source = register_source(fixture, table)?;
-    sql(
-        context,
-        &catalog_sql(fixture, "publication_unknown", EVIDENCE_MS),
-    )?;
     let unknown_count = control.mutation_counts("ns", table).table_commit_forwarded;
     let service_table = format!("ns.{table}");
     let session = expiry_session(context, "publication_unknown")?;

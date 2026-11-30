@@ -39,11 +39,11 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_card_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_rest_card_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_card_db_${uuid0}.t_card_${uuid0} (
+CREATE TABLE ice_rest.iceberg_rest_card_db_${uuid0}.t_card_${uuid0} (
   k1 INT,
   v INT
 );
@@ -51,20 +51,20 @@ CREATE TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_card_db_${uuid0}.t_card_${
 -- query 3
 -- @skip_result_check=true
 -- Populate 1000 rows with k1 = v = 1..1000.
-INSERT INTO iceberg_rest_${suite_uuid0}.iceberg_rest_card_db_${uuid0}.t_card_${uuid0}
+INSERT INTO ice_rest.iceberg_rest_card_db_${uuid0}.t_card_${uuid0}
 SELECT CAST(generate_series AS INT) AS k1, CAST(generate_series AS INT) AS v
   FROM TABLE(sequence(1, 1000)) AS generate_series(generate_series);
 
 -- query 4
 -- Sanity: the table holds exactly 1000 rows spanning [1, 1000].
 SELECT COUNT(*) AS n, MIN(k1) AS lo, MAX(k1) AS hi
-  FROM iceberg_rest_${suite_uuid0}.iceberg_rest_card_db_${uuid0}.t_card_${uuid0};
+  FROM ice_rest.iceberg_rest_card_db_${uuid0}.t_card_${uuid0};
 
 -- query 5
 -- Full-table scan estimate is the real row count.
 -- @skip_result_check=true
 -- @explain_contains=stats={rows=1000}
-SELECT k1 FROM iceberg_rest_${suite_uuid0}.iceberg_rest_card_db_${uuid0}.t_card_${uuid0};
+SELECT k1 FROM ice_rest.iceberg_rest_card_db_${uuid0}.t_card_${uuid0};
 
 -- query 6
 -- Range predicate drives the estimate to the real range selectivity (99 of
@@ -72,13 +72,13 @@ SELECT k1 FROM iceberg_rest_${suite_uuid0}.iceberg_rest_card_db_${uuid0}.t_card_
 -- cost model rather than the 0.5 fallback.
 -- @skip_result_check=true
 -- @explain_contains=stats={rows=99}
-SELECT k1 FROM iceberg_rest_${suite_uuid0}.iceberg_rest_card_db_${uuid0}.t_card_${uuid0}
+SELECT k1 FROM ice_rest.iceberg_rest_card_db_${uuid0}.t_card_${uuid0}
   WHERE k1 < 100;
 
 -- query 7
 -- @skip_result_check=true
-DROP TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_card_db_${uuid0}.t_card_${uuid0};
+DROP TABLE ice_rest.iceberg_rest_card_db_${uuid0}.t_card_${uuid0};
 
 -- query 8
 -- @skip_result_check=true
-DROP SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_card_db_${uuid0};
+DROP SCHEMA ice_rest.iceberg_rest_card_db_${uuid0};

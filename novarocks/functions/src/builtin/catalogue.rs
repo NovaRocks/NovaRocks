@@ -517,18 +517,22 @@ impl BuiltinAggregateResolver {
             return Err(FunctionBindingError::NoMatchingOverload);
         }
         if name == "listagg" {
+            let text = match arguments.data_type(0) {
+                Some(ty @ (DataType::Utf8 | DataType::Utf8View)) => ty,
+                _ => return Err(FunctionBindingError::NoMatchingOverload),
+            };
             for (arg, expected) in request.arguments.iter().zip([
-                DataType::Utf8,
-                DataType::Utf8,
-                DataType::Boolean,
-                DataType::Utf8,
-                DataType::Boolean,
+                text,
+                text,
+                &DataType::Boolean,
+                text,
+                &DataType::Boolean,
             ]) {
                 work.step()?;
                 let FunctionArgument::Value { value_type, .. } = arg else {
                     return Err(FunctionBindingError::NoMatchingOverload);
                 };
-                if value_type.data_type() != &expected
+                if value_type.data_type() != expected
                     || value_type.logical_type() != ValueLogicalType::Physical
                 {
                     return Err(FunctionBindingError::NoMatchingOverload);
@@ -1259,6 +1263,7 @@ fn builtin_fixed_result_domain(function_id: &FunctionId) -> Option<ValueLogicalT
 
 struct FixedScalarResultDecision<'a> {
     source: Option<&'a FunctionValueType>,
+    exact_physical: Option<DataType>,
     domain: Option<ValueLogicalType>,
     nullable: bool,
 }
@@ -1285,6 +1290,9 @@ impl FixedScalarResultDecision<'_> {
         mut result: FunctionValueType,
         creation: &mut super::scalar_construction::ScalarConstruction<'_, E>,
     ) -> Result<FunctionValueType, super::scalar_construction::Failure<E>> {
+        if let Some(carrier) = &self.exact_physical {
+            return creation.value(carrier.clone(), self.nullable, ValueLogicalType::Physical);
+        }
         if let Some(domain) = self.domain {
             result = creation.value(result.data_type().clone(), true, domain)?;
         }
@@ -1302,6 +1310,10 @@ impl FixedScalarResultDecision<'_> {
         work.step()?;
         if actual.nullable() != self.nullable {
             return Ok(false);
+        }
+        if let Some(carrier) = &self.exact_physical {
+            return Ok(actual.data_type() == carrier
+                && actual.logical_type() == ValueLogicalType::Physical);
         }
         if let Some(source) = self.source {
             return source
@@ -1513,7 +1525,10 @@ impl BuiltinScalarResolver {
             let admitted = document.data_type() == &DataType::Null
                 || match document.logical_type() {
                     ValueLogicalType::Physical => {
-                        matches!(document.data_type(), DataType::Utf8 | DataType::LargeUtf8)
+                        matches!(
+                            document.data_type(),
+                            DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8
+                        )
                     }
                     ValueLogicalType::Json | ValueLogicalType::Variant => true,
                     _ => false,
@@ -1596,8 +1611,12 @@ impl BuiltinScalarResolver {
         } else {
             None
         };
+        // The hidden JSON equality key has a private Binary result contract.
+        let exact_physical = (self.function_id.as_str() == crate::json_canonical::FUNCTION_ID)
+            .then_some(DataType::Binary);
         Ok(FixedScalarResultDecision {
             source,
+            exact_physical,
             domain: builtin_fixed_result_domain(&self.function_id),
             nullable: scalar_result_nullable(&self.canonical_name, request, work)?,
         })
@@ -2836,14 +2855,17 @@ fn bind_dynamic_scalar_result_with_creation<H>(
         }
         "variant_get" | "try_variant_get" => {
             // The original runner has two input modes: nominal Variant bytes,
-            // or Utf8 JSON text parsed and validated by json_to_variant. Text
+            // or JSON text parsed and validated by json_to_variant. Text
             // keeps its actual Physical/Json domain; it never signs Variant.
             let document = value(0)?;
             let admitted = match document.logical_type() {
                 ValueLogicalType::Variant => document.data_type() == &DataType::LargeBinary,
                 ValueLogicalType::Json => document.data_type() == &DataType::LargeBinary,
                 ValueLogicalType::Physical => {
-                    matches!(document.data_type(), DataType::Utf8 | DataType::Null)
+                    matches!(
+                        document.data_type(),
+                        DataType::Utf8 | DataType::Utf8View | DataType::Null
+                    )
                 }
                 _ => false,
             };

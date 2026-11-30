@@ -145,3 +145,117 @@ where
     plan.execute_observed(context, growth, work, &mut observer)
         .map_err(value_failure)
 }
+
+/// Hydrate only the physical rows already selected at the original expression
+/// Slot. The caller supplied the actual allocator and has already kept its
+/// source owner. The normalization body and Arrow stock model are shared with
+/// the other existing hydration entrances.
+pub fn normalize_selected_expression_container(
+    selected: &ArrayRef,
+    target: &crate::FunctionValueType,
+    allocator: Option<&std::sync::Arc<dyn crate::AggregateStateAllocator>>,
+    control: &dyn crate::KernelEvaluationControl,
+) -> Result<ArrayRef, crate::KernelFailure> {
+    use crate::{
+        EvaluationCheckpoints, KernelFailure, SourceBackingOwner,
+        opaque_memory::OpaqueRetainedCharge, retain_source_backing,
+    };
+    use std::{cell::RefCell, sync::Arc};
+    let observe_work = |work: &mut EvaluationCheckpoints<'_>, units| {
+        if units == 0 {
+            return work.flush();
+        }
+        for _ in 0..units {
+            work.step()?;
+        }
+        Ok(())
+    };
+    let charge = allocator
+        .cloned()
+        .map(OpaqueRetainedCharge::try_new)
+        .transpose()?;
+    let charge = RefCell::new(charge);
+    let work = RefCell::new(EvaluationCheckpoints::new(control));
+    let reserve = |bytes: usize| -> Result<(), KernelFailure> {
+        work.borrow_mut().flush()?;
+        if let Some(admitted) = &mut *charge.borrow_mut()
+            && bytes != 0
+        {
+            let total = admitted
+                .bytes()
+                .checked_add(bytes)
+                .ok_or(KernelFailure::ResourceExhausted)?;
+            let mut reservation = admitted.reserve_operation(bytes)?;
+            admitted.reconcile_under_reservation(total, &mut reservation)?;
+        }
+        Ok(())
+    };
+    let mut growth = |layout: std::alloc::Layout| reserve(layout.size());
+    let mut step = |units| observe_work(&mut work.borrow_mut(), units);
+    let mut observe = |event: HydrateEvent<'_>| {
+        observe_value_hydration(event, &mut |step| {
+            super::observe_array_normalization_construction(
+                step,
+                &mut |layout| reserve(layout.size()),
+                &mut |bound| {
+                    observe_work(&mut work.borrow_mut(), bound.work_upper)?;
+                    reserve(bound.bytes_upper)
+                },
+                &mut |units| observe_work(&mut work.borrow_mut(), units),
+            )
+        })
+    };
+    let mut conversions = ValueConversionContext::default();
+    let plan = HydratePlan::plan_with_options_observed(
+        selected,
+        target.typed_binding(),
+        HydrateOptions {
+            projection:
+                novarocks_value_arrays::hydrate::HydrateProjection::PermissivePhysicalNullability {
+                    project_byte_layouts: false,
+                },
+            ..HydrateOptions::default()
+        },
+        &mut conversions,
+        &mut |_, _| false,
+        &mut growth,
+        &mut step,
+        &mut observe,
+    )
+    .map_err(value_failure::<KernelFailure>)?;
+    plan.require_complete()
+        .map_err(KernelFailure::from_domain)?;
+    let execution_scratch =
+        plan.requirements()
+            .execution_scratch
+            .iter()
+            .try_fold(0usize, |total, layout| {
+                total
+                    .checked_add(layout.size())
+                    .ok_or(KernelFailure::ResourceExhausted)
+            })?;
+    let result = plan
+        .execute_observed(&mut conversions, &mut growth, &mut step, &mut observe)
+        .map_err(value_failure::<KernelFailure>)?;
+    drop(plan);
+    drop(conversions);
+    work.into_inner().finish()?;
+    if let (Some(host), Some(mut charge)) = (allocator, charge.into_inner()) {
+        // The plan's explicit execution scratch has retired. Keep the
+        // remaining admitted structure and payload upper bound with aliases.
+        let retained = charge
+            .bytes()
+            .checked_sub(execution_scratch)
+            .ok_or_else(|| {
+                crate::kernel_control::internal("container projection scratch exceeded its charge")
+            })?;
+        {
+            let mut no_growth = charge.reserve_operation(0)?;
+            charge.reconcile_under_reservation(retained, &mut no_growth)?;
+        }
+        let owner = SourceBackingOwner::try_from_owned(charge, Arc::clone(host), control)?;
+        retain_source_backing(result, &owner, control)
+    } else {
+        Ok(result)
+    }
+}

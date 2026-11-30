@@ -63,8 +63,8 @@ use novarocks_query_application::preparation::{
 };
 use novarocks_spi::connector::{
     CatalogProperties, ConnectorControlPlanningPin, ConnectorControlReadBinding, ConnectorError,
-    ConnectorPlanningContext, ConnectorReadAttemptAccess, ConnectorReadWireEncoder,
-    ConnectorRequestContext,
+    ConnectorPlanningContext, ConnectorReadAttemptAccess, ConnectorReadSelector,
+    ConnectorReadWireEncoder, ConnectorRequestContext,
     read_stack::{
         ConnectorExpression, ConnectorReadColumnBinding, ConnectorReadColumnHandle,
         ConnectorReadConstraint, ConnectorReadDistribution, ConnectorReadMetadata,
@@ -717,6 +717,45 @@ fn prepare_read_opening(
         let binding = bindings.binding(need.binding())?;
         use crate::catalog_application::query_bindings::QueryTableBindingAdmission;
         match &binding.admission {
+            QueryTableBindingAdmission::MvRewriteSnapshot(planning, revision) => {
+                let ProviderReadRelationNeed::FrozenInputSet {
+                    version: ProviderReadVersionNeed::Snapshot(snapshot),
+                    ..
+                } = relation
+                else {
+                    return Err("MV rewrite read requires its exact publication snapshot"
+                        .to_owned()
+                        .into());
+                };
+                let original = binding.source_metadata.as_ref().ok_or_else(|| {
+                    "MV rewrite read lost its original Provider observation".to_owned()
+                })?;
+                let materialization = bindings.frozen_read_input(need.binding(), input)?;
+                use novarocks_spi::connector::ConnectorCanonicalReadPoint;
+                if !Arc::ptr_eq(materialization.planning_pin.binding(), planning.binding())
+                    || materialization.table != original.table
+                    || materialization.selector != ConnectorReadSelector::SnapshotId(*snapshot)
+                    || revision.canonical_read_point()
+                        != Some(ConnectorCanonicalReadPoint::Snapshot(Some(*snapshot)))
+                {
+                    return Err("MV rewrite read differs from its publication output"
+                        .to_owned()
+                        .into());
+                }
+                original_name = Some(SchemaTableName::try_new(
+                    &original.identity.namespace,
+                    &original.identity.table,
+                )?);
+                original_table = Some(
+                    novarocks_spi::connector::read_stack::ConnectorReadOriginalTableObservation {
+                        table: original.table.clone(),
+                        source: original.source_read_facts().cloned().ok_or_else(|| {
+                            "MV rewrite read has no original Provider provenance".to_owned()
+                        })?,
+                    },
+                );
+                AdmittedRead::Relation(materialization)
+            }
             QueryTableBindingAdmission::OriginalTableObservation(_, reference) => {
                 if !matches!(relation, ProviderReadRelationNeed::Data { .. })
                     || input != QueryFrozenReadInput::Current

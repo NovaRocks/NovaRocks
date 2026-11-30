@@ -131,13 +131,26 @@ fn json_object_native_sql_metadata_and_error_preservation() {
                 assert_eq!(function.result_type, expr.ty);
                 let arguments = &function.argument_types;
                 let (keys, values) = arguments.split_at(arguments.len() / 2);
-                assert!(!keys.is_empty());
                 assert_eq!(keys.len(), values.len());
-                for key in keys {
+                assert_eq!(
+                    keys.len(),
+                    match query {
+                        4 => 7,
+                        7 => 2,
+                        _ => 1,
+                    }
+                );
+                for (ordinal, key) in keys.iter().enumerate() {
                     let FunctionArgumentType::Value(key) = key else {
                         panic!("expected character key value");
                     };
-                    assert_eq!(key.data_type(), &DataType::Utf8);
+                    // The explicit column fixture uses offsets; later keys are SQL literals.
+                    let expected = if ordinal == 0 {
+                        DataType::Utf8
+                    } else {
+                        DataType::Utf8View
+                    };
+                    assert_eq!(key.data_type(), &expected);
                 }
                 for value in values {
                     let FunctionArgumentType::Value(value) = value else {
@@ -224,7 +237,7 @@ fn json_object_native_sql_metadata_and_error_preservation() {
             }
             5 => {
                 assert_eq!(field.domain, ResultValueDomain::Plain);
-                assert_eq!(field.ty.data_type(), &DataType::Utf8);
+                assert_eq!(field.ty.data_type(), &DataType::Utf8View);
             }
             _ => {}
         }

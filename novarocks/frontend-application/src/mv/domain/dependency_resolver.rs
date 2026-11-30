@@ -16,7 +16,6 @@
 // under the License.
 
 use crate::mv::domain::analysis::ResolvedTableRef;
-use crate::mv::domain::dependency::graph::validate_no_cycle_for_edges;
 use crate::mv::domain::dependency::scope::{
     validate_no_external_dependents_for_scope, validate_no_iceberg_mv_targets_in_scope,
 };
@@ -131,61 +130,6 @@ pub(crate) fn ensure_no_external_iceberg_dependents_with_readiness(
     }
 
     validate_no_external_dependents_for_scope(scope_catalog, scope_namespace, &edges)
-}
-
-/// Read-only preflight for already classified edges. The product must repeat
-/// cycle admission after binding CREATE's unclassified locator occurrences to
-/// exact D objects; this name-only input cannot prove those new edges.
-pub(crate) fn validate_no_create_cycle_from_facts(
-    new_target: &MvDependencyObjectRef,
-    new_dependencies: &[CreateMvDependencyRequest],
-    projections: Vec<
-        novarocks_mv_application::state_store_repository::keyed::LoadedKeyedMvProjection,
-    >,
-    observed_dependencies: Vec<Vec<StoredMvDependency>>,
-) -> Result<(), String> {
-    assert_eq!(
-        projections.len(),
-        observed_dependencies.len(),
-        "one dependency set per original projection"
-    );
-    let inventory = projections
-        .iter()
-        .map(|loaded| &loaded.projection)
-        .collect::<Vec<_>>();
-    let edges = projections
-        .iter()
-        .zip(observed_dependencies)
-        .map(|(loaded, dependencies)| create_cycle_edge(loaded, dependencies, &inventory))
-        .collect::<Result<Vec<_>, _>>()?;
-    finish_create_cycle(new_target, new_dependencies, &edges)
-}
-fn create_cycle_edge(
-    loaded: &novarocks_mv_application::state_store_repository::keyed::LoadedKeyedMvProjection,
-    dependencies: Vec<StoredMvDependency>,
-    inventory: &[&StoredKeyedMvProjection],
-) -> Result<(MvDependencyObjectRef, Vec<MvDependencyObjectRef>), String> {
-    let dependencies = classify_ready_dependency_occurrences(dependencies, inventory)?
-        .into_iter()
-        .filter(|dep| dep.upstream.object_type == MvDependencyObjectType::MaterializedView)
-        .map(|dep| dep.upstream)
-        .collect::<Vec<_>>();
-    Ok((
-        stored_keyed_definition_dependency_ref(&loaded.projection),
-        dependencies,
-    ))
-}
-fn finish_create_cycle(
-    new_target: &MvDependencyObjectRef,
-    new_dependencies: &[CreateMvDependencyRequest],
-    edges: &[(MvDependencyObjectRef, Vec<MvDependencyObjectRef>)],
-) -> Result<(), String> {
-    let new_upstreams = new_dependencies
-        .iter()
-        .filter(|dep| dep.upstream.object_type == MvDependencyObjectType::MaterializedView)
-        .map(|dep| dep.upstream.clone())
-        .collect::<Vec<_>>();
-    validate_no_cycle_for_edges(new_target, &new_upstreams, edges)
 }
 
 /// Classify each exact source occurrence against the caller's one ready

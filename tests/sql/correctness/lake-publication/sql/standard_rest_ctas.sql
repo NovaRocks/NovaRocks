@@ -22,13 +22,13 @@
 
 -- query 1
 -- @skip_result_check=true
-DROP SCHEMA IF EXISTS lake_publication_${suite_uuid0}.ns_${uuid0} CASCADE;
-CREATE SCHEMA lake_publication_${suite_uuid0}.ns_${uuid0};
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.source_rows (
+DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0} CASCADE;
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.source_rows (
   id INT,
   value VARCHAR(16)
 ) WITH (format_version = 3);
-INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.source_rows VALUES
+INSERT INTO ice_rest.ns_${uuid0}.source_rows VALUES
   ROW(1, 'alpha'), ROW(2, 'beta'), ROW(3, 'gamma');
 
 -- query 2
@@ -40,7 +40,7 @@ INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.source_rows VALUES
 -- @publication_catalog_fault=stage-create,before-dispatch
 -- @expect_sql_code=query.execution.dependency
 -- @expect_error=disposition=KnownUncommitted
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.before_dispatch AS SELECT id, value FROM lake_publication_${suite_uuid0}.ns_${uuid0}.source_rows;
+CREATE TABLE ice_rest.ns_${uuid0}.before_dispatch AS SELECT id, value FROM ice_rest.ns_${uuid0}.source_rows;
 
 -- query 3
 -- The proxy rejects the stage with HTTP 403 without forwarding it. A 403 is a
@@ -49,7 +49,7 @@ CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.before_dispatch AS SELE
 -- @publication_catalog_fault=stage-create,before-dispatch-forbidden
 -- @expect_sql_code=query.execution.dependency
 -- @expect_error=disposition=KnownUncommitted
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.before_dispatch_forbidden AS SELECT id, value FROM lake_publication_${suite_uuid0}.ns_${uuid0}.source_rows;
+CREATE TABLE ice_rest.ns_${uuid0}.before_dispatch_forbidden AS SELECT id, value FROM ice_rest.ns_${uuid0}.source_rows;
 
 -- query 4
 -- The single standard NotExist table commit succeeded at the Catalog but its
@@ -59,7 +59,7 @@ CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.before_dispatch_forbidd
 -- @publication_catalog_fault=table-commit,after-commit-before-response
 -- @skip_result_check=true
 -- @restart_fe_after_step=true
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.response_lost AS SELECT id, value FROM lake_publication_${suite_uuid0}.ns_${uuid0}.source_rows;
+CREATE TABLE ice_rest.ns_${uuid0}.response_lost AS SELECT id, value FROM ice_rest.ns_${uuid0}.source_rows;
 
 -- query 5
 -- The table commit has succeeded in the real Catalog, but the proxy keeps its
@@ -68,36 +68,36 @@ CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.response_lost AS SELECT
 -- recovery/replay owner.
 -- @publication_catalog_fault=table-commit,after-commit-hold-for-frontend-kill
 -- @skip_result_check=true
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.inflight_fe_kill AS SELECT id, value FROM lake_publication_${suite_uuid0}.ns_${uuid0}.source_rows;
+CREATE TABLE ice_rest.ns_${uuid0}.inflight_fe_kill AS SELECT id, value FROM ice_rest.ns_${uuid0}.source_rows;
 
 -- query 6
 -- The external-state observation is the authority, not the prior error text.
 -- @retry_count=30
 -- @retry_interval_ms=1000
-SELECT id, value FROM lake_publication_${suite_uuid0}.ns_${uuid0}.inflight_fe_kill ORDER BY id;
+SELECT id, value FROM ice_rest.ns_${uuid0}.inflight_fe_kill ORDER BY id;
 
 -- query 7
 -- Success followed by an FE restart exercises the finalization boundary. The
 -- restart must not resume a completed CTAS as a second Catalog mutation.
 -- @skip_result_check=true
 -- @restart_fe_after_step=true
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.restart_after_success WITH (format_version = 3, extra_properties = MAP(ARRAY['write.row-lineage'], ARRAY['false'])) AS SELECT id, value FROM lake_publication_${suite_uuid0}.ns_${uuid0}.source_rows;
+CREATE TABLE ice_rest.ns_${uuid0}.restart_after_success WITH (format_version = 3, extra_properties = MAP(ARRAY['write.row-lineage'], ARRAY['false'])) AS SELECT id, value FROM ice_rest.ns_${uuid0}.source_rows;
 
 -- query 8
 SELECT COUNT(*) AS n, COUNT(_row_id) AS assigned_ids,
        COUNT(_last_updated_sequence_number) AS assigned_sequences
-  FROM lake_publication_${suite_uuid0}.ns_${uuid0}.restart_after_success;
+  FROM ice_rest.ns_${uuid0}.restart_after_success;
 
 -- query 9
 -- Seed a current-snapshot parent sketch. The held append below freezes this
 -- snapshot and its ordinary aggregate result before the cross-engine DELETE
 -- advances the table.
 -- @skip_result_check=true
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.concurrent_append_mutation (
+CREATE TABLE ice_rest.ns_${uuid0}.concurrent_append_mutation (
   id BIGINT,
   k BIGINT
 ) WITH (format_version = 3, statistics_collect_on_write = true);
-INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.concurrent_append_mutation VALUES
+INSERT INTO ice_rest.ns_${uuid0}.concurrent_append_mutation VALUES
   ROW(1, 10), ROW(2, 20);
 
 -- query 10
@@ -108,14 +108,14 @@ INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.concurrent_append_mutati
 -- @publication_catalog_fault=table-commit,before-dispatch-hold-for-concurrent-shell
 -- @publication_catalog_concurrent_shell=tmp_sql=$(mktemp "${TMPDIR:-/tmp}/novarocks-concurrent-mutation-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "DELETE FROM ice_rest.ns_${uuid0}.concurrent_append_mutation WHERE id = 1;" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 -- @skip_result_check=true
-INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.concurrent_append_mutation VALUES
+INSERT INTO ice_rest.ns_${uuid0}.concurrent_append_mutation VALUES
   (3, 30);
 
 -- query 11
 -- Both external mutations are visible exactly once. In particular, a fresh
 -- attempt must not replay the data file or resurrect the deleted row.
 SELECT id, k
-FROM lake_publication_${suite_uuid0}.ns_${uuid0}.concurrent_append_mutation
+FROM ice_rest.ns_${uuid0}.concurrent_append_mutation
 ORDER BY id;
 
 -- query 12
@@ -193,16 +193,16 @@ printf '%s\n' "$spark_out"
 printf '%s\n' "$spark_out" | tr '\r' '\n' | grep -Fx 'CTAS_FORMAT_LINEAGE_PROPERTIES_OK'
 
 -- query 14
-SELECT COUNT(*) AS snapshots FROM lake_publication_${suite_uuid0}.ns_${uuid0}."concurrent_append_mutation$snapshots";
+SELECT COUNT(*) AS snapshots FROM ice_rest.ns_${uuid0}."concurrent_append_mutation$snapshots";
 
 -- query 15
-INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.concurrent_append_mutation
-SELECT id, k FROM lake_publication_${suite_uuid0}.ns_${uuid0}.concurrent_append_mutation WHERE FALSE;
+INSERT INTO ice_rest.ns_${uuid0}.concurrent_append_mutation
+SELECT id, k FROM ice_rest.ns_${uuid0}.concurrent_append_mutation WHERE FALSE;
 
 -- query 16
-SELECT COUNT(*) AS snapshots FROM lake_publication_${suite_uuid0}.ns_${uuid0}."concurrent_append_mutation$snapshots";
+SELECT COUNT(*) AS snapshots FROM ice_rest.ns_${uuid0}."concurrent_append_mutation$snapshots";
 
 -- query 17
 -- @cleanup=true
 -- @skip_result_check=true
-DROP SCHEMA lake_publication_${suite_uuid0}.ns_${uuid0} CASCADE;
+DROP SCHEMA ice_rest.ns_${uuid0} CASCADE;

@@ -79,13 +79,13 @@ impl CompiledRuntimeFilterConsumers {
                         contract.binding_id().get()
                     )));
                 };
-                if key.data_type() != schema.data_type() {
+                if key.data_type() != schema.key_data_type() {
                     return Err(super::contract_failure(format!(
                         "compiled {owner} runtime-filter binding_id={} key root at local node {} has type {:?}, not its membership type {:?}",
                         contract.binding_id().get(),
                         node.index(),
                         key.data_type(),
-                        schema.data_type()
+                        schema.key_data_type()
                     )));
                 }
                 Ok(())

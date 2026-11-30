@@ -805,3 +805,150 @@ fn compiled_partition_topn_preserves_refusal_and_releases_retained_input_on_exit
         );
     }
 }
+
+#[test]
+fn compiled_topn_prunes_real_view_runs_and_compacts_the_final_offset() {
+    use arrow::array::{Array, ArrayRef, StringViewArray, StringViewBuilder};
+    use arrow::buffer::Buffer;
+    use arrow::datatypes::DataType;
+    use novarocks_type_contract::FunctionValueType;
+
+    let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
+    let mut builder =
+        crate::exec::operators::family_fixture::constant_sources::FragmentBuilder::new(
+            FragmentId::new(83),
+            &fixture_sources,
+        );
+    let source = NodeId::new(0);
+    let sort = NodeId::new(1);
+    let mut types = vec![int64(false)];
+    types.extend(std::iter::repeat_n(
+        FunctionValueType::new(DataType::Utf8View, true),
+        4,
+    ));
+    let mut fixture_row = vec![cell(Some(0))];
+    fixture_row
+        .extend((0..4).map(|_| crate::exec::operators::family_fixture::constant_sources::null()));
+    let columns = values(&mut builder, source, &types, &[fixture_row]);
+    let expr = builder
+        .unit(sort)
+        .unwrap()
+        .add(None, int64(false), ExprKind::input(columns[0]))
+        .unwrap();
+    let key = builder
+        .unit(sort)
+        .unwrap()
+        .root(expr, EvaluationDemand::Value, RootScope::Port(0))
+        .unwrap();
+    builder
+        .add_top_n(
+            sort,
+            source,
+            Box::new([sort_expr(key, A_ASC_NULLS_LAST)]),
+            1,
+            1,
+            TopNPhase::Single,
+        )
+        .unwrap();
+    let program = compile(package(builder, sort, ConstantPools::empty(), 1), 1);
+    let declaration = program.graph().nodes()[0].output_layout();
+    let schema = ChunkSchema::from_compiled_layout(declaration).unwrap();
+
+    for cycles in [1i64, 8, 32] {
+        let tracker =
+            crate::runtime::mem_tracker::MemTracker::new_root("TopN selected view custody");
+        tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+        let state = RuntimeState::default();
+        let factory = CompiledSortProcessorFactory::try_new(
+            Arc::clone(&program),
+            ProgramNodeId::new(1),
+            state.error_state(),
+        )
+        .unwrap()
+        .with_prune_rows(2);
+        let mut operator = factory.create(1, 0);
+        operator.set_mem_tracker(tracker.clone());
+        operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
+            tracker.clone(),
+            state.error_state(),
+        ));
+        operator.prepare().unwrap();
+        operator.bind_runtime_state(&state).unwrap();
+        let mut driver = TestDriver::new(operator.as_mut(), &state);
+        let mut admitted = Vec::new();
+        let mut external = None;
+        for cycle in 0..cycles {
+            let mut bytes = vec![b'x'; 65_536];
+            bytes[2048..3072].fill(b'a' + (cycle % 26) as u8);
+            bytes[3072..4096].fill(b'A' + (cycle % 26) as u8);
+            let owner = Arc::new(bytes);
+            let weak = Arc::downgrade(&owner);
+            if cycle == 0 {
+                external = Some(owner.clone());
+            }
+            let pointer = std::ptr::NonNull::new(owner.as_ptr().cast_mut()).unwrap();
+            // SAFETY: the immutable source owner keeps its pointer and extent
+            // alive for the entire Arrow Buffer lifetime.
+            let region = unsafe { Buffer::from_custom_allocation(pointer, owner.len(), owner) };
+            let mut builder = StringViewBuilder::new();
+            let region = builder.append_block(region);
+            for offset in [2048, 3072, 8192] {
+                builder.try_append_view(region, offset, 1024).unwrap();
+            }
+            let view = Arc::new(builder.finish()) as ArrayRef;
+            let rows = vec![-cycle * 4, -cycle * 4 + 1, cycle * 4 + 32];
+            let mut columns = vec![Arc::new(Int64Array::from(rows)) as ArrayRef];
+            columns.extend(std::iter::repeat_n(view, 4));
+            let batch = RecordBatch::try_new(declaration.schema().clone(), columns).unwrap();
+            let chunk = Chunk::try_new_with_chunk_schema(batch, Arc::clone(&schema)).unwrap();
+            driver.input_without_output(chunk).unwrap();
+            if cycle == 0 {
+                assert!(weak.upgrade().is_some());
+                drop(external.take());
+            }
+            assert!(
+                weak.upgrade().is_none(),
+                "cycle {cycle} kept a retired source"
+            );
+            admitted.push(tracker.current());
+        }
+        assert!(
+            admitted.iter().all(|used| *used <= admitted[0] * 2),
+            "{admitted:?}"
+        );
+        driver.signal_eos().unwrap();
+        let output = driver.advance_to_boundary().unwrap().output.unwrap();
+        assert_eq!(output.len(), 1);
+        let ids = output.columns()[0]
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert_eq!(ids.value(0), -(cycles - 1) * 4 + 1);
+        let label = ((b'A' + ((cycles - 1) % 26) as u8) as char)
+            .to_string()
+            .repeat(1024);
+        let views = output.columns()[1..]
+            .iter()
+            .map(|array| array.as_any().downcast_ref::<StringViewArray>().unwrap())
+            .collect::<Vec<_>>();
+        let first = &views[0].data_buffers()[0];
+        assert_eq!(first.len(), 1024);
+        for view in views {
+            assert_eq!(view.value(0), label);
+            assert_eq!(view.data_buffers().len(), 1);
+            assert_eq!(view.data_buffers()[0].data_ptr(), first.data_ptr());
+        }
+        let last_body = first.clone();
+        drop(output);
+        drop(driver);
+        operator.close().unwrap();
+        drop(operator);
+        assert!(
+            tracker.current() > 0,
+            "the last body alias owns its actual stock"
+        );
+        assert_eq!(last_body.as_slice(), label.as_bytes());
+        drop(last_body);
+        assert_eq!(tracker.current(), 0);
+    }
+}

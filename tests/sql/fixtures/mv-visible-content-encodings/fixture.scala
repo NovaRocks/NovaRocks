@@ -36,6 +36,21 @@ object MvRefreshCostFixture {
   def requireColdVolume(file: DataFile): Unit =
     require(file.fileSizeInBytes() >= 1024 * 1024,
       "Untouched Parquet fixture file does not carry its expected physical scan volume")
+
+  def advanceSource(namespace: String, name: String): Unit = {
+    import DeleteApplicabilityFixture.{emit, obj}
+    val t = org.apache.iceberg.spark.Spark3Util.loadIcebergTable(
+      org.apache.spark.sql.SparkSession.active, "ice_rest." + namespace + "." + name)
+    val before = t.currentSnapshot().snapshotId()
+    t.rewriteManifests().rewriteIf(_ => true).commit()
+    t.refresh()
+    val after = t.currentSnapshot()
+    require(after.snapshotId() != before && after.operation() == "replace",
+      "Full refresh setup requires a new manifest-only source snapshot")
+    emit(obj("record" -> "mv_source_endpoint_advanced", "table" -> name,
+      "before" -> before, "after" -> after.snapshotId()))
+    println("MV_SOURCE_ENDPOINT_ADVANCED")
+  }
 }
 
 // Parquet page encodings are observed here. Arrow DictionaryArray carriers are

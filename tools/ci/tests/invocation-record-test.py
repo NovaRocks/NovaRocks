@@ -73,6 +73,43 @@ class Records(unittest.TestCase):
         for status in ['not_launched','external','ok']:
             self.assertEqual(self.sql([{'kind':'selection'},fixture,{'kind':'server','cleanup':{'status':status}}])['summary'],'ok')
 
+    def test_external_sql_cleanup_requires_exact_pid_wait_and_owned_scratch_receipt(self):
+        fixture = self.root / 'external'
+        fixture.mkdir()
+        records = self.root / 'results.jsonl'
+        records.write_text(''.join(json.dumps(value)+'\n' for value in [
+            {'kind':'selection'}, {'kind':'fixture','shutdown':{'status':'ok'}},
+            {'kind':'server','cleanup':{'status':'external'}},
+        ]))
+        materials = {'sql_results':str(records), 'external_fixture':str(fixture)}
+        def summary():
+            return record.cleanup_facts('sql-suite', materials)['summary']
+
+        prepared = self.write('external/prepared.json', {'run_context': {'identity': {'run_id':'run-a'}}})
+        self.write('external/proof.json', {'prepared':prepared,'pid':37,'port':9475})
+        stopped = fixture/'server-exit.log'
+        self.assertEqual(summary(),'unknown')
+        stopped.write_text('pid=38\nport=9475\nwait_exit=0\n')
+        self.assertEqual(summary(),'unknown')
+        stopped.write_text('pid=37\nport=9475\nwait_exit=7\n')
+        self.assertEqual(summary(),'violation')
+        stopped.write_text('pid=37\nport=9475\nwait_exit=0\n')
+        self.assertEqual(summary(),'unknown')
+        cleanup = {'complete':True,'errors':[],'catalog_barrier':{'run-b':{'complete':True}}}
+        self.write('external/cleanup.log',cleanup)
+        self.assertEqual(summary(),'unknown')
+        cleanup['catalog_barrier']['run-a']={'complete':True}
+        self.write('external/cleanup.log',cleanup)
+        self.assertEqual(summary(),'ok')
+        cleanup['complete']=False
+        self.write('external/cleanup.log',cleanup)
+        self.assertEqual(summary(),'violation')
+
+    def test_external_sql_environment_records_the_inherited_context_and_unsets_storage(self):
+        argv=['env','-u','NOVA_FIXTURE_RUN_STORAGE','NOVA_FIXTURE_RUN_CONTEXT=actual','runner']
+        self.assertEqual(record.effective_environment(argv,{'NOVA_FIXTURE_RUN_STORAGE':'outer'}),
+                         {'NOVA_FIXTURE_RUN_CONTEXT':'actual'})
+
     def test_sql_selection_uses_native_cases_and_actual_environment(self):
         runner=self.root/'runner'
         declaration={'schema':1,'suites':[{'name':'fixture','cases':[{'case':'a'},{'case':'b'}],

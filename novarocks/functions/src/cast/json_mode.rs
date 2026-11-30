@@ -18,7 +18,7 @@
 use super::trino::{self, ConversionFailure, Numeric};
 use super::*;
 use crate::aggregate_host_allocator::HostAggregateAllocator;
-use crate::builtin::json_sql_selected::{RowFailure, RowWork, assemble_bytes};
+use crate::builtin::json_sql_selected::{RowFailure, RowWork, assemble_bytes, assemble_view};
 use crate::json_value::{self, JsonError, JsonWork, Kind, Node, Scalar};
 use crate::{AggregateStateAllocator, SelectedValues, Selection};
 use arrow_array::LargeBinaryArray;
@@ -149,12 +149,17 @@ pub(super) fn evaluate_variable<'a>(
             invalid("JSON CAST requires its original expression allocation scope")
         })?;
         work.flush()?;
-        let allocator = HostAggregateAllocator::try_new(Arc::clone(host))?;
         let ty = recipe.result_type().data_type();
         let suppress = recipe.cast_mode() == Some(TrinoCastMode::Try);
         let evaluate = |ordinal, logical_row, work: &mut RowWork<'_, '_>| {
             variable_row(recipe, operation, argument, ordinal, logical_row, work)
         };
+        if matches!(operation, Operation::From(Target::Varchar(_))) && ty == &DataType::Utf8View {
+            return assemble_view(
+                ty, selection, inherited, suppress, host, &mut work, evaluate,
+            );
+        }
+        let allocator = HostAggregateAllocator::try_new(Arc::clone(host))?;
         match operation {
             Operation::To => assemble_bytes::<i64>(
                 ty, selection, inherited, suppress, &allocator, host, &mut work, evaluate,

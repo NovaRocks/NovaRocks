@@ -2757,7 +2757,7 @@ pub struct PureEngineFunctionCatalog {
 impl EngineFunctionCatalogBuilder {
     /// Publish the production dispatcher only after the independently bound
     /// checked entries agree with every expected declaration.
-    // Design: ADR-0282 (docs/adr/ADR-0282-checked-function-installations-own-execution-admission.md)
+    // Design: ADR-0285 (docs/adr/ADR-0285-checked-function-installations-own-execution-admission.md)
     pub fn seal_checked_pure(
         mut self,
         entries: impl IntoIterator<Item = CheckedPureInstallation>,

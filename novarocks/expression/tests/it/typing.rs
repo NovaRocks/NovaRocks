@@ -349,3 +349,44 @@ fn string_calls_use_exact_catalogue_selection_and_retired_aliases_stay_unknown()
         ));
     }
 }
+
+#[test]
+fn literal_typing_authors_exact_ordinary_execution_views() {
+    use novarocks_type_contract::{CharacterKind, CharacterType, ValueKind};
+
+    let catalogue = installed_builtin_owner_catalogue();
+    let context = context(catalogue.metadata());
+    let mut work = CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate).unwrap();
+    let text = "Brighton Marina🧭";
+    let NodeTyping::Literal(LiteralEmission::Direct(string)) = type_node(
+        &context,
+        NodeShape::OrdinaryExecutionLiteral(LiteralSyntax::String(text)),
+        &[],
+        &mut work,
+    )
+    .unwrap() else {
+        panic!("expected an ordinary string literal");
+    };
+    assert_eq!(string.value_type.data_type(), &DataType::Utf8View);
+    assert_eq!(
+        string.value_type.value_type().kind(),
+        &ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Varchar, 16).unwrap())
+    );
+    assert_eq!(string.constant.try_utf8().unwrap(), Some(text));
+
+    let bytes = b"ordinary\x00binary\xff";
+    let NodeTyping::Literal(LiteralEmission::Direct(binary)) = type_node(
+        &context,
+        NodeShape::OrdinaryExecutionLiteral(LiteralSyntax::Binary(bytes)),
+        &[],
+        &mut work,
+    )
+    .unwrap() else {
+        panic!("expected an ordinary binary literal");
+    };
+    assert_eq!(binary.value_type.data_type(), &DataType::BinaryView);
+    assert_eq!(
+        binary.constant.try_binary().unwrap(),
+        Some(bytes.as_slice())
+    );
+}

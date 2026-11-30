@@ -166,7 +166,7 @@ pub(crate) async fn keyed_product() -> (
     Arc<novarocks_mv_application::state_store_repository::StateStoreMvRepository>,
 ) {
     let repository = keyed_repository().await;
-    let product=novarocks_mv_application::service::MvKeyedProductService::new_with_keyed_management_continuation(Default::default(),repository.clone(),Default::default(),management_entrance(),Default::default());
+    let product=novarocks_mv_application::service::MvKeyedProductService::new_with_keyed_management_continuation(repository.clone(),Default::default(),management_entrance(),Default::default());
     (product, repository)
 }
 

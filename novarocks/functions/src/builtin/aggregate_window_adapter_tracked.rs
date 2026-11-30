@@ -713,7 +713,9 @@ impl TrackedWindowPartition {
                             |_, _| Ok(()),
                         )?;
                     }
-                    extents[0] = last_checked.unwrap_or(0);
+                    if let Some(extent) = extents.first_mut() {
+                        *extent = last_checked.unwrap_or(0);
+                    }
                     self.checked.push(last_checked);
                 }
                 TrackedWindowOwner::Utf8Extrema(kernel) => {
@@ -729,12 +731,14 @@ impl TrackedWindowPartition {
                             work,
                         )?;
                     }
-                    let values = source
-                        .array
-                        .as_any()
-                        .downcast_ref::<StringArray>()
-                        .ok_or_else(|| internal("VARCHAR window extrema input is not Utf8"))?;
-                    extents[0] = winner.map_or(0, |row| values.value(row).len());
+                    if let Some(extent) = extents.first_mut() {
+                        let values = source
+                            .array
+                            .as_any()
+                            .downcast_ref::<StringArray>()
+                            .ok_or_else(|| internal("VARCHAR window offset input is not Utf8"))?;
+                        *extent = winner.map_or(0, |row| values.value(row).len());
+                    }
                     last_checked = winner;
                     self.checked.push(winner);
                 }
@@ -798,6 +802,9 @@ impl TrackedWindowPartition {
         selection: Selection<'_>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<ArrayRef, KernelFailure> {
+        if self.prepared.contract.result_type().data_type() == &DataType::Utf8View {
+            return self.emit_listagg_view(selection, work);
+        }
         let mut total = 0usize;
         for row in selection.iter() {
             work.step()?;
@@ -869,6 +876,69 @@ impl TrackedWindowPartition {
             },
         )?
         .values)
+    }
+
+    fn emit_listagg_view(
+        &mut self,
+        selection: Selection<'_>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        use crate::selected_copy::ByteViewOutputCharge;
+        use novarocks_value_arrays::{
+            ByteLayout, ValueFailure,
+            build::{ValueBuilder, WriteFailure},
+        };
+        let failure = |error| match error {
+            WriteFailure::Full => KernelFailure::ResourceExhausted,
+            WriteFailure::Failure(ValueFailure::Caller(cause)) => cause,
+            WriteFailure::Failure(ValueFailure::Value(cause)) => KernelFailure::from_domain(cause),
+        };
+        let charge = ByteViewOutputCharge::new(Some(&self.host))?;
+        let mut grow = |layout| charge.grow(layout);
+        let mut rows = FrameRows::new(
+            &self.prepared,
+            &self.logical,
+            &self.order,
+            &self.allocator,
+            &mut self.emission,
+            work,
+        )?;
+        let mut output = ValueBuilder::new(ByteLayout::Utf8View);
+        let observe = |work: &mut ScalarWork<'_, '_>, units| {
+            if units == 0 {
+                work.flush()?;
+            }
+            for _ in 0..units {
+                work.step()?;
+            }
+            Ok(())
+        };
+        for row in selection.iter() {
+            rows.fill(self.frames[row], work)?;
+            let mut target = output.begin_row();
+            let result = listagg_emission::emit_window(
+                listagg_rows(&self.logical, &rows.state.rows),
+                &self.allocator,
+                &mut ScalarWork::new(Some(work)),
+                |piece, work| {
+                    target
+                        .write_str(piece, &mut grow, &mut |units| observe(work, units))
+                        .map_err(failure)
+                },
+            )?;
+            if result != self.checked[row] {
+                return Err(internal("LISTAGG changed its checked window value layout"));
+            }
+            let mut work = ScalarWork::new(Some(work));
+            let mut check = |units| observe(&mut work, units);
+            if result.is_some() {
+                target.commit(&mut grow, &mut check)
+            } else {
+                target.commit_null(&mut grow, &mut check)
+            }
+            .map_err(failure)?;
+        }
+        charge.finish(output, work)
     }
 
     fn emit_extrema(

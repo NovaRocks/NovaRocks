@@ -263,18 +263,36 @@ impl PreparedScalarKernel for PreparedStringParseUrl {
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        Ok(Box::new(StringParseUrlInstance(self.operation)))
+        self.create_instance_with_allocator(None)
+    }
+
+    fn create_instance_with_allocator(
+        &self,
+        host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        Ok(Box::new(StringParseUrlInstance {
+            operation: self.operation,
+            host,
+        }))
     }
 }
 
-struct StringParseUrlInstance(TrinoUrlPart);
+struct StringParseUrlInstance {
+    operation: TrinoUrlPart,
+    host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+}
 impl ScalarKernelInstance for StringParseUrlInstance {
     fn evaluate<'a>(
         &mut self,
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        super::string_parse_url::evaluate_trino_url(self.0, input, control)
+        super::string_parse_url::evaluate_trino_url(
+            self.operation,
+            input,
+            self.host.as_ref(),
+            control,
+        )
     }
 
     fn retained_bytes(&self) -> usize {

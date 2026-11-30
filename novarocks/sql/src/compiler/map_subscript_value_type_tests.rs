@@ -52,7 +52,7 @@ fn public_sql_map_subscript_widens_integer_probe_and_preserves_value_declaration
         ),
         (
             "SELECT m[k] FROM (SELECT map_agg(BIGINT '11111', 'selected') AS m, 11111 AS k) q",
-            DataType::Utf8,
+            DataType::Utf8View,
             NativeRenderType::BoundedCharacter(
                 CharacterType::new(CharacterKind::Varchar, 8).unwrap(),
             ),

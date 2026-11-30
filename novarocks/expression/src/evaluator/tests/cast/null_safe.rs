@@ -19,7 +19,7 @@ use super::*;
 use crate::EvaluationInput;
 use crate::testkit::PassThroughCallHost;
 use arrow::array::{
-    Date32Array, Float32Array, NullArray, StringArray, TimestampMicrosecondArray,
+    Date32Array, Float32Array, NullArray, StringArray, StringViewArray, TimestampMicrosecondArray,
     TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray,
 };
 use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope};
@@ -82,6 +82,12 @@ fn flat_arrays() -> Vec<(ArrayRef, ArrayRef)> {
             Some("a"),
         ])),
     ));
+    primitive!(
+        StringViewArray,
+        "same external UTF-8 value 東京",
+        "different external UTF-8 value α",
+        "different external UTF-8 value β"
+    );
     primitive!(Date32Array, 1, 2, 3);
     primitive!(TimestampSecondArray, 1, 2, 3);
     primitive!(TimestampMillisecondArray, 1, 2, 3);
@@ -104,9 +110,9 @@ fn flat_arrays() -> Vec<(ArrayRef, ArrayRef)> {
 }
 
 #[test]
-fn all_fifteen_frozen_nullsafe_profiles_keep_nonnullable_boolean_sparse_rows_and_empty_selection() {
+fn all_sixteen_frozen_nullsafe_profiles_keep_nonnullable_boolean_sparse_rows_and_empty_selection() {
     let arrays = flat_arrays();
-    assert_eq!(arrays.len(), 15);
+    assert_eq!(arrays.len(), 16);
     for (left, right) in arrays {
         let ty = FunctionValueType::new(left.data_type().clone(), true);
         let program = nullsafe_program(ty.clone(), NullSafeRight::Column);

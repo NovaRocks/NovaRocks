@@ -28,9 +28,9 @@ receipt_dir="$(mktemp -d "$receipt_parent/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-variant/run.sh" --mode unshredded --namespace ${case_db} --table java_variant_timestamp_${uuid0} --output "$receipt_dir"
 
 -- query 2
-SELECT id,v FROM iceberg_compat_${suite_uuid0}.${case_db}.java_variant_timestamp_${uuid0}
+SELECT id,v FROM ice_rest_add_files.${case_db}.java_variant_timestamp_${uuid0}
 WHERE id IN (17,18,22,23) ORDER BY id;
 
 -- query 3
 -- @skip_result_check=true
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.java_variant_timestamp_${uuid0} ;
+DROP TABLE ice_rest_add_files.${case_db}.java_variant_timestamp_${uuid0} ;

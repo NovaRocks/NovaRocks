@@ -25,7 +25,7 @@ use super::{
 use crate::common::LiteralValue;
 use arrow::alloc::ALIGNMENT;
 use arrow::{
-    array::ArrayData,
+    array::{ArrayData, make_view},
     buffer::{Buffer, MutableBuffer},
     datatypes::{DataType, Field, TimeUnit, ToByteSlice},
 };
@@ -39,6 +39,7 @@ use novarocks_type_contract::{
 };
 use std::alloc::Layout;
 use std::convert::Infallible;
+use std::mem::size_of;
 use std::sync::Arc;
 
 pub(crate) fn syntax_run_carrier(ty: &DataType) -> bool {
@@ -69,6 +70,8 @@ pub(crate) fn syntax_run_carrier(ty: &DataType) -> bool {
             | DataType::LargeUtf8
             | DataType::Binary
             | DataType::LargeBinary
+            | DataType::Utf8View
+            | DataType::BinaryView
     )
 }
 
@@ -89,6 +92,26 @@ fn offset_width(ty: &DataType) -> Option<usize> {
         _ => None,
     }
 }
+fn byte_view(ty: &DataType) -> bool {
+    matches!(ty, DataType::Utf8View | DataType::BinaryView)
+}
+
+fn variable_bytes<'a>(ty: &DataType, value: &'a LiteralValue) -> Result<&'a [u8], ConstantError> {
+    match (ty, value) {
+        (_, LiteralValue::Null) => Ok(&[]),
+        (
+            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View,
+            LiteralValue::String(value),
+        ) => Ok(value.as_bytes()),
+        (
+            DataType::Binary | DataType::LargeBinary | DataType::BinaryView,
+            LiteralValue::Binary(value),
+        ) => Ok(value),
+        _ => Err(ConstantError::Invalid(
+            "SQL variable literal differs from its declared carrier",
+        )),
+    }
+}
 fn width(ty: &DataType) -> Result<usize, ConstantError> {
     match ty {
         DataType::FixedSizeBinary(n) => usize::try_from(*n)
@@ -102,6 +125,7 @@ fn width(ty: &DataType) -> Result<usize, ConstantError> {
 struct Geometry {
     validity: usize,
     offsets: usize,
+    descriptors: usize,
     values: usize,
 }
 
@@ -111,6 +135,7 @@ pub(crate) struct SyntaxLiteralPrefix<'ty> {
     ty: &'ty FunctionValueType,
     rows: usize,
     payload: usize,
+    view_validation: usize,
     geometry: Geometry,
 }
 
@@ -120,6 +145,7 @@ impl<'ty> SyntaxLiteralPrefix<'ty> {
             ty,
             rows: 0,
             payload: 0,
+            view_validation: 0,
             geometry: Geometry::default(),
         }
     }
@@ -135,29 +161,24 @@ impl<'ty> SyntaxLiteralPrefix<'ty> {
             ));
         }
         let ty = self.ty.data_type();
-        let bytes = match (ty, literal) {
-            (_, LiteralValue::Null) => 0,
-            (DataType::Utf8 | DataType::LargeUtf8, LiteralValue::String(value)) => value.len(),
-            (DataType::Binary | DataType::LargeBinary, LiteralValue::Binary(value)) => value.len(),
-            (
-                DataType::Utf8 | DataType::LargeUtf8 | DataType::Binary | DataType::LargeBinary,
-                _,
-            ) => {
-                return Err(ConstantError::Invalid(
-                    "SQL variable literal differs from its declared carrier",
-                ));
-            }
-            _ => 0,
+        let view = byte_view(ty);
+        let bytes = if view || offset_width(ty).is_some() {
+            variable_bytes(ty, literal)?.len()
+        } else {
+            0
         };
+        let backing = if view && bytes <= 12 { 0 } else { bytes };
         let next: Result<_, ConstantError> = (|| {
             let rows = add(self.rows, 1)?;
-            let payload = add(self.payload, bytes)?;
-            Ok((rows, payload, self.measure(rows, payload)?))
+            let payload = add(self.payload, backing)?;
+            let view_validation = add(self.view_validation, if view { bytes } else { 0 })?;
+            Ok((rows, payload, view_validation, self.measure(rows, payload)?))
         })();
         match next {
-            Ok((rows, payload, geometry)) => {
+            Ok((rows, payload, view_validation, geometry)) => {
                 self.rows = rows;
                 self.payload = payload;
+                self.view_validation = view_validation;
                 self.geometry = geometry;
                 Ok(true)
             }
@@ -201,13 +222,27 @@ impl<'ty> SyntaxLiteralPrefix<'ty> {
             }
             None => 0,
         };
+        let descriptors = if byte_view(ty) {
+            // This author uses one external data buffer per literal pool.
+            // The original prefix boundary starts a new pool when another
+            // value cannot share the current buffer's offset domain.
+            if payload > i32::MAX as usize {
+                return Err(ConstantError::offset_extent(
+                    payload as u64,
+                    i32::MAX as u64,
+                ));
+            }
+            mul(rows, size_of::<u128>())?
+        } else {
+            0
+        };
         let values = match ty {
             DataType::Null => 0,
             DataType::Boolean => rows.div_ceil(8),
-            _ if offsets != 0 => payload,
+            _ if offsets != 0 || descriptors != 0 => payload,
             _ => mul(rows, width(ty)?)?,
         };
-        for size in [validity, offsets, values] {
+        for size in [validity, offsets, descriptors, values] {
             Layout::from_size_align(size, ALIGNMENT).map_err(|_| {
                 ConstantError::offset_extent(
                     size as u64,
@@ -218,6 +253,7 @@ impl<'ty> SyntaxLiteralPrefix<'ty> {
         Ok(Geometry {
             validity,
             offsets,
+            descriptors,
             values,
         })
     }
@@ -228,10 +264,17 @@ impl<'ty> SyntaxLiteralPrefix<'ty> {
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), ConstantError> {
         let geometry = &self.geometry;
-        let backing = add(add(geometry.validity, geometry.offsets)?, geometry.values)?;
+        let backing = add(
+            add(geometry.validity, geometry.offsets)?,
+            add(geometry.descriptors, geometry.values)?,
+        )?;
         let buffers = usize::from(geometry.validity != 0)
             + usize::from(geometry.offsets != 0)
-            + usize::from(*self.ty.data_type() != DataType::Null);
+            + usize::from(geometry.descriptors != 0)
+            + usize::from(
+                *self.ty.data_type() != DataType::Null
+                    && (geometry.descriptors == 0 || geometry.values != 0),
+            );
         preflight_flat_pool_resources_input_derived_observed(
             field,
             self.ty,
@@ -240,7 +283,7 @@ impl<'ty> SyntaxLiteralPrefix<'ty> {
                 buffer_count_upper_bound: buffers as u64,
                 buffer_visits_bytes_upper_bound: backing as u64,
                 retained_buffer_capacity_bytes_upper_bound: backing as u64,
-                view_validation_bytes_upper_bound: 0,
+                view_validation_bytes_upper_bound: self.view_validation as u64,
             },
             &mut |_| Ok::<_, Infallible>(()),
             work,
@@ -390,6 +433,11 @@ impl SyntaxLiteralPrefix<'_> {
             self.preflight(&field, &mut work)?;
             let mut validity = zeroed(geometry.validity, &mut work)?;
             let mut offsets = zeroed(geometry.offsets, &mut work)?;
+            let mut descriptors = if geometry.descriptors == 0 {
+                MutableBuffer::new(0)
+            } else {
+                zeroed(geometry.descriptors, &mut work)?
+            };
             let mut data = zeroed(geometry.values, &mut work)?;
             let mut at = 0;
             for (row, value) in values.enumerate() {
@@ -399,27 +447,22 @@ impl SyntaxLiteralPrefix<'_> {
                     validity[row / 8] |= 1 << (row % 8);
                 }
                 if !null {
-                    if offset_width(ty.data_type()).is_some() {
-                        let payload: &[u8] = match (value, ty.data_type()) {
-                            (LiteralValue::String(value), DataType::Utf8 | DataType::LargeUtf8) => {
-                                value.as_bytes()
-                            }
-                            (
-                                LiteralValue::Binary(value),
-                                DataType::Binary | DataType::LargeBinary,
-                            ) => value,
-                            _ => {
-                                return Err(ConstantError::Invalid(
-                                    "SQL variable literal differs from its declared carrier",
-                                ));
-                            }
-                        };
-                        let end = add(at, payload.len())?;
-                        let range = data.get_mut(at..end).ok_or(ConstantError::Invalid(
-                            "SQL literal differs from the checked prefix extent",
-                        ))?;
-                        copy(range, payload, &mut work)?;
-                        at = end;
+                    if offset_width(ty.data_type()).is_some() || byte_view(ty.data_type()) {
+                        let payload = variable_bytes(ty.data_type(), value)?;
+                        if byte_view(ty.data_type()) {
+                            let width = size_of::<u128>();
+                            let descriptor = make_view(payload, 0, at as u32);
+                            descriptors[row * width..(row + 1) * width]
+                                .copy_from_slice(&descriptor.to_ne_bytes());
+                        }
+                        if !byte_view(ty.data_type()) || payload.len() > 12 {
+                            let end = add(at, payload.len())?;
+                            let range = data.get_mut(at..end).ok_or(ConstantError::Invalid(
+                                "SQL literal differs from the checked prefix extent",
+                            ))?;
+                            copy(range, payload, &mut work)?;
+                            at = end;
+                        }
                     } else if *ty.data_type() == DataType::Boolean {
                         let LiteralValue::Bool(value) = value else {
                             return Err(ConstantError::Invalid(
@@ -453,7 +496,7 @@ impl SyntaxLiteralPrefix<'_> {
                     }
                 }
             }
-            if geometry.offsets != 0 && at != geometry.values {
+            if (geometry.offsets != 0 || geometry.descriptors != 0) && at != geometry.values {
                 return Err(ConstantError::Invalid(
                     "SQL literal differs from the checked prefix extent",
                 ));
@@ -466,7 +509,12 @@ impl SyntaxLiteralPrefix<'_> {
             if geometry.offsets != 0 {
                 builder = builder.add_buffer(Buffer::from(offsets));
             }
-            if *ty.data_type() != DataType::Null {
+            if geometry.descriptors != 0 {
+                builder = builder.add_buffer(Buffer::from(descriptors));
+            }
+            if *ty.data_type() != DataType::Null
+                && (geometry.descriptors == 0 || geometry.values != 0)
+            {
                 builder = builder.add_buffer(Buffer::from(data));
             }
             let data = builder.build().map_err(ConstantError::arrow_validation)?;

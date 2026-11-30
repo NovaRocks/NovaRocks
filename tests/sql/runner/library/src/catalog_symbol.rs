@@ -28,6 +28,7 @@ const CATALOG_COLUMNS: &[&str] = &[
     "table_cat",
     "storage_catalog",
 ];
+#[cfg(test)]
 const CAPACITY: usize = 36 * 36 * 36 * 36;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct CatalogSymbols(BTreeMap<String, String>);
@@ -145,6 +146,7 @@ fn ranges(sql: &str) -> Result<Vec<std::ops::Range<usize>>> {
 }
 
 impl CatalogSymbols {
+    #[cfg(test)]
     pub fn seal(run: &str, sources: &[String]) -> Result<Self> {
         let identity = run
             .strip_prefix("nr_scratch_")
@@ -207,6 +209,7 @@ impl CatalogSymbols {
         }
         Ok(symbols)
     }
+    #[cfg(test)]
     fn validate_controls(&self, source: &str) -> Result<()> {
         if !self
             .0
@@ -236,6 +239,7 @@ impl CatalogSymbols {
             .transpose()
             .map(Option::unwrap_or_default)
     }
+    #[cfg(test)]
     pub fn extend_variables(&self, variables: &mut HashMap<String, String>) -> Result<()> {
         variables.insert(VARIABLE.into(), serde_json::to_string(self)?);
         Ok(())
@@ -1599,7 +1603,7 @@ SET SESSION external.owned = 'owned';"#
     fn hms_deferred_numeric_version_cannot_borrow_an_undeclared_catalog() {
         use novarocks_cluster_harness::fixture_run::{FixturePolicy, RunBudget, ScratchIdentity};
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-        let suites = crate::config::build_suite_configs(&repo).unwrap();
+        let mut suites = crate::config::build_suite_configs(&repo).unwrap();
         let suite = &suites[crate::hms_case_input::SUITE];
         let source = std::fs::read_to_string(
             suite
@@ -1607,16 +1611,17 @@ SET SESSION external.owned = 'owned';"#
                 .join(format!("{}.sql", crate::hms_case_input::CASE)),
         )
         .unwrap();
-        let bad = source.replacen(
-            "CREATE CATALOG ice_hms_${uuid0}",
-            "CREATE CATALOG different_${uuid0}",
-            1,
-        );
+        suites
+            .get_mut(crate::hms_case_input::SUITE)
+            .unwrap()
+            .manifest
+            .fixture_catalogs
+            .clear();
         let directory = tempfile::tempdir().unwrap();
         let path = directory
             .path()
             .join(format!("{}.sql", crate::hms_case_input::CASE));
-        std::fs::write(&path, bad).unwrap();
+        std::fs::write(&path, source).unwrap();
         let sources = BTreeMap::from([(crate::hms_case_input::SUITE.to_string(), vec![path])]);
         let units = BTreeSet::from([(
             crate::hms_case_input::SUITE.to_string(),
@@ -1636,7 +1641,9 @@ SET SESSION external.owned = 'owned';"#
             .seal_catalogs(&crate::types::RunnerConfig::default(), &sources, &suites)
             .unwrap_err();
         assert!(
-            error.to_string().contains("actual q2 declaration"),
+            error
+                .to_string()
+                .contains("requires its selected preconfigured catalog"),
             "{error:#}"
         );
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
@@ -1703,8 +1710,8 @@ SET SESSION external.owned = 'owned';"#
         assert_eq!(vars["uuid0"].len(), 63);
         assert_eq!(vars["case_db"].len(), 63);
         assert!(names.catalogs.0.values().all(|name| name.len() == 54));
-        // The closed definition remains in the full corpus. Its q2 declaration
-        // owns the deferred q12 use; no provisional snapshot is needed to seal.
+        // The preconfigured identity is admitted independently from the
+        // numeric VERSION slot, whose value still comes from the original receipt.
         let hms_source = &sources[crate::hms_case_input::SUITE][0];
         let template = std::fs::read_to_string(hms_source).unwrap();
         let mut hms_vars = crate::extension_manifest::literal_placeholder_variables(&template);
@@ -1718,8 +1725,8 @@ SET SESSION external.owned = 'owned';"#
         let case_vars =
             crate::config::case_placeholder_variables(&hms_vars, crate::hms_case_input::CASE)
                 .unwrap();
-        let old_catalog = format!("ice_hms_{}", case_vars["uuid0"]);
-        let sealed_catalog = names.catalogs.lookup(&old_catalog).unwrap();
+        let sealed_catalog = crate::hms_case_input::CATALOG;
+        assert!(names.catalogs.lookup(sealed_catalog).is_none());
         let meta = regex::Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$").unwrap();
         let marker = regex::Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").unwrap();
         let definition =
@@ -1752,12 +1759,8 @@ SET SESSION external.owned = 'owned';"#
         let bound = crate::parser::load_sql_case_from_file(hms_source, &meta, &marker, &hms_vars)
             .unwrap()
             .unwrap();
-        assert_eq!(bound.steps.len(), 59);
-        assert!(
-            bound.steps[1]
-                .sql
-                .contains(&format!("CREATE CATALOG {sealed_catalog}"))
-        );
+        assert_eq!(bound.steps.len(), 58);
+        assert_eq!(bound.steps[1].sql, "SHOW CATALOGS LIKE 'ice_hms';");
         assert!(
             bound.steps[11]
                 .sql
@@ -1805,8 +1808,6 @@ SET SESSION external.owned = 'owned';"#
         assert!(bound.steps[56].meta.expect_error.is_none());
         assert_eq!(bound.steps[57].query_number, 58);
         assert!(bound.steps[57].meta.cleanup);
-        assert_eq!(bound.steps[58].query_number, 59);
-        assert!(bound.steps[58].meta.cleanup);
         let expected_uri = format!("{syntax_warehouse}/iru7/{}/v1/data", namespaces[&base]);
         assert!(
             bound.steps[39]

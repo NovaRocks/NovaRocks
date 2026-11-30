@@ -780,10 +780,14 @@ fn default_to_expr(
         ) if precision == target_precision && scale == target_scale => literal(
             ast::LiteralKind::Decimal(format_decimal(*unscaled, *scale)?),
         ),
-        (ColumnDefault::String(value), DataType::Utf8 | DataType::LargeUtf8) => {
-            string(value.clone())
-        }
-        (ColumnDefault::Binary(value), DataType::Binary | DataType::LargeBinary) => binary(value),
+        (
+            ColumnDefault::String(value),
+            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View,
+        ) => string(value.clone()),
+        (
+            ColumnDefault::Binary(value),
+            DataType::Binary | DataType::LargeBinary | DataType::BinaryView,
+        ) => binary(value),
         (ColumnDefault::Date { days_since_epoch }, DataType::Date32) => {
             typed_string("DATE", format_date(*days_since_epoch)?)
         }
@@ -1282,6 +1286,49 @@ mod typed_write_source_tests {
             })
         ));
     }
+    #[test]
+    fn omitted_byte_defaults_preserve_literal_bytes_on_view_columns() {
+        use ast::SyntaxEq;
+
+        let text = "𐐷é a long default";
+        let bytes = [0, 0xff, 0x5c, 0x27];
+        for (carrier, default, expected) in [
+            (
+                DataType::Utf8,
+                ColumnDefault::String(text.into()),
+                string(text.into()),
+            ),
+            (
+                DataType::Utf8View,
+                ColumnDefault::String(text.into()),
+                string(text.into()),
+            ),
+            (
+                DataType::Binary,
+                ColumnDefault::Binary(bytes.to_vec()),
+                binary(&bytes),
+            ),
+            (
+                DataType::BinaryView,
+                ColumnDefault::Binary(bytes.to_vec()),
+                binary(&bytes),
+            ),
+        ] {
+            let mut column = column("payload", carrier.clone());
+            column.write_default = Some(default);
+            let actual = omitted_insert_expr(&column).unwrap();
+            assert!(actual.syntax_eq(&expected), "{carrier}");
+        }
+        assert!(
+            default_to_expr(
+                &ColumnDefault::Binary(bytes.to_vec()),
+                &DataType::FixedSizeBinary(4),
+                None
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn write_source_general_distinct_union_limit_keeps_its_complete_semantics() {
         use ast::SyntaxEq;

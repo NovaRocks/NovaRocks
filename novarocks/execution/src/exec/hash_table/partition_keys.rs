@@ -322,7 +322,7 @@ fn append_native_column<const UNORDERED_MAP: bool>(
             *accumulator = combine(*accumulator, component);
         }
     } else if matches!(array.data_type(), DataType::List(field)
-            if matches!(field.data_type(), DataType::Utf8 | DataType::Int32))
+            if matches!(field.data_type(), DataType::Utf8 | DataType::Utf8View | DataType::Int32))
     {
         if !ty.nullable() {
             selected
@@ -608,14 +608,19 @@ fn hash_native_list(
         .ok_or_else(|| invariant(ValueViolation::Carrier))?;
     let children = list.values();
     let storage = owner.storage_lifetime();
-    let decoded = if children.data_type() == &DataType::Utf8 {
+    let text_layout = match children.data_type() {
+        DataType::Utf8 => Some(ByteLayout::Utf8),
+        DataType::Utf8View => Some(ByteLayout::Utf8View),
+        _ => None,
+    };
+    let decoded = if let Some(layout) = text_layout {
         let reachable = ReachableRows::List32 {
             parent: selected,
             offsets: list.value_offsets(),
             validity: list.nulls(),
             child_len: children.len(),
         };
-        let source = ByteSource::parse(children, ByteLayout::Utf8, None)
+        let source = ByteSource::parse(children, layout, None)
             .map_err(ExecutionFailure::from_domain)?
             .with_storage(&storage);
         Some(

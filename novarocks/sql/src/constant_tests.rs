@@ -714,6 +714,24 @@ fn first_syntax_runs_preserve_scalar_rows_types_nulls_and_original_field() {
     .unwrap();
     let cases = vec![
         (
+            ty(DataType::Utf8View, true),
+            vec![
+                LiteralValue::String("Brighton Marina".into()),
+                LiteralValue::Null,
+                LiteralValue::String("東京".into()),
+                LiteralValue::String("Björk Harbour".into()),
+            ],
+        ),
+        (
+            ty(DataType::BinaryView, true),
+            vec![
+                LiteralValue::Binary((0..14).collect()),
+                LiteralValue::Null,
+                LiteralValue::Binary(vec![]),
+                LiteralValue::Binary((32..48).collect()),
+            ],
+        ),
+        (
             ty(DataType::Int8, true),
             vec![
                 LiteralValue::Int(-128),

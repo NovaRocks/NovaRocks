@@ -265,10 +265,14 @@ fn operational_lambda_source_loans_original_parameters_and_actual_body_scope() {
             unreachable!()
         };
         assert_eq!(parameter_types.len(), 1);
-        assert_eq!(parameter_types[0].data_type().clone(), DataType::Utf8);
+        assert_eq!(parameter_types[0].data_type().clone(), DataType::Utf8View);
         assert_eq!(
             result_type,
-            &nullable_bounded_character(novarocks_type_contract::CharacterKind::Varchar, 2)
+            &nullable_bounded_character(
+                novarocks_type_contract::CharacterKind::Varchar,
+                2,
+                DataType::Utf8View
+            )
         );
         let lambda = receipt
             .definitions()

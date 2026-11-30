@@ -23,36 +23,36 @@
 -- collected distinct counts rather than from that default.
 
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_cat_${suite_uuid0}.ndv_db_${uuid0};
+CREATE SCHEMA ice_hadoop.ndv_db_${uuid0};
 
 -- @skip_result_check=true
-CREATE TABLE iceberg_cat_${suite_uuid0}.ndv_db_${uuid0}.l_${uuid0} (k INT, payload INT);
+CREATE TABLE ice_hadoop.ndv_db_${uuid0}.l_${uuid0} (k INT, payload INT);
 
 -- @skip_result_check=true
-CREATE TABLE iceberg_cat_${suite_uuid0}.ndv_db_${uuid0}.r_${uuid0} (k INT, flag INT);
+CREATE TABLE ice_hadoop.ndv_db_${uuid0}.r_${uuid0} (k INT, flag INT);
 
 -- l: k in [0,99] over 1000 rows -> approx_distinct(k)=100 ; r: k in [0,79] over 800 -> approx_distinct(k)=80
 -- @skip_result_check=true
-INSERT INTO iceberg_cat_${suite_uuid0}.ndv_db_${uuid0}.l_${uuid0}
+INSERT INTO ice_hadoop.ndv_db_${uuid0}.l_${uuid0}
   SELECT generate_series % 100, generate_series FROM TABLE(sequence(1, 1000)) AS generate_series(generate_series);
 
 -- @skip_result_check=true
-INSERT INTO iceberg_cat_${suite_uuid0}.ndv_db_${uuid0}.r_${uuid0}
+INSERT INTO ice_hadoop.ndv_db_${uuid0}.r_${uuid0}
   SELECT generate_series % 80, generate_series % 2 FROM TABLE(sequence(1, 800)) AS generate_series(generate_series);
 
 -- @skip_result_check=true
-ANALYZE iceberg_cat_${suite_uuid0}.ndv_db_${uuid0}.l_${uuid0};
+ANALYZE ice_hadoop.ndv_db_${uuid0}.l_${uuid0};
 
 -- @skip_result_check=true
-ANALYZE iceberg_cat_${suite_uuid0}.ndv_db_${uuid0}.r_${uuid0};
+ANALYZE ice_hadoop.ndv_db_${uuid0}.r_${uuid0};
 
 -- ANALYZE publishes the measured approximate NDV as an Estimated statistic,
 -- so the join uses |l|*|r|/max(ndv_l, ndv_r) = 6480.
 -- @explain_contains=HASH JOIN
 -- @explain_contains=stats={rows=6480}
 EXPLAIN WITH SESSION explain_detail = 'VERBOSE'  SELECT l.k
-FROM iceberg_cat_${suite_uuid0}.ndv_db_${uuid0}.l_${uuid0} l
-JOIN iceberg_cat_${suite_uuid0}.ndv_db_${uuid0}.r_${uuid0} r ON l.k = r.k;
+FROM ice_hadoop.ndv_db_${uuid0}.l_${uuid0} l
+JOIN ice_hadoop.ndv_db_${uuid0}.r_${uuid0} r ON l.k = r.k;
 
 -- @skip_result_check=true
-DROP SCHEMA iceberg_cat_${suite_uuid0}.ndv_db_${uuid0};
+DROP SCHEMA ice_hadoop.ndv_db_${uuid0};

@@ -39,11 +39,13 @@ use super::frozen_write::parse_partition_transform;
 use super::write_adaptation::{adapt_temporal_batch, validate_temporal_batch_schema};
 use super::write_stack::codec::{decode_write_layout, encode_write_layout};
 use super::write_stack::domain::IcebergDataBranchRecipe;
-use crate::iceberg::arrow::{
-    PartitionValueCalculator, arrow_struct_to_literal, schema_to_arrow_schema,
-};
+use crate::iceberg::arrow::{arrow_struct_to_literal, schema_to_arrow_schema};
 use crate::iceberg::spec::{Literal, PartitionSpec, Schema, Transform};
 use crate::temporal::TemporalReadProjection;
+
+mod views;
+pub(super) use views::PartitionRows;
+use views::PartitionValues;
 
 pub(crate) fn partition_layout(
     binding: &ConnectorWriteBinding,
@@ -227,7 +229,7 @@ impl ConnectorWriteLayoutExecution for IcebergWriteLayoutExecution {
 }
 
 struct IcebergPartitionKeyEvaluator {
-    calculator: PartitionValueCalculator,
+    projection: PartitionValues,
     input: ArrowSchemaRef,
     target: ArrowSchemaRef,
     transformed_inputs: Box<[bool]>,
@@ -256,17 +258,12 @@ impl IcebergPartitionKeyEvaluator {
                 "Iceberg partition layout input width differs from its recipe".to_owned(),
             ));
         }
-        let actual_sources = spec
-            .fields()
-            .iter()
-            .filter(|field| field.transform != Transform::Void)
-            .map(|field| field.source_id)
-            .collect::<BTreeSet<_>>();
+        let projection = PartitionValues::new(spec, schema)?;
         let transformed_inputs = schema
             .as_struct()
             .fields()
             .iter()
-            .map(|field| actual_sources.contains(&field.id))
+            .map(|field| projection.uses_source(field.id))
             .collect::<Box<_>>();
         // Slot names are engine-local. The recipe binds their occurrences
         // positionally. Void-only sources can be typed NULL without reading
@@ -300,10 +297,8 @@ impl IcebergPartitionKeyEvaluator {
             })
             .collect();
         validate_temporal_batch_schema(&input, &target, &temporal_storage).map_err(invalid)?;
-        let calculator = PartitionValueCalculator::try_new(spec, schema)
-            .map_err(|error| invalid(error.to_string()))?;
         Ok(Self {
-            calculator,
+            projection,
             input,
             target,
             transformed_inputs,
@@ -341,30 +336,27 @@ impl ConnectorPartitionKeyEvaluator for IcebergPartitionKeyEvaluator {
         })?;
         let adapted = adapt_temporal_batch(&input, &self.target, &self.temporal_storage)
             .map_err(super::write_adaptation::WriteAdaptationError::into_connector_error)?;
-        let partition_values = self
-            .calculator
-            .calculate(&adapted)
-            .map_err(sdk_layout_error)?;
-        let tuples = arrow_struct_to_literal(&partition_values, self.calculator.partition_type())
-            .map_err(sdk_layout_error)?;
-        let keys = tuples
-            .into_iter()
-            .map(|value| {
-                match value {
-                    Some(Literal::Struct(tuple)) => {
-                        // Hash exactly the tuple type the SDK splitter uses for
-                        // equality, including nulls and float canonicalization.
-                        let mut hash = DefaultHasher::new();
-                        tuple.hash(&mut hash);
-                        Ok(hash.finish() as i64)
-                    }
-                    _ => Err(ConnectorError::new(
-                        ConnectorErrorKind::Internal,
-                        "Iceberg partition calculator returned a non-struct row",
-                    )),
+        let mut keys = Vec::with_capacity(input.num_rows());
+        self.projection
+            .visit(&adapted, &mut |_, partition_values| {
+                for value in
+                    arrow_struct_to_literal(&partition_values, self.projection.literal_type())
+                        .map_err(sdk_layout_error)?
+                {
+                    let Some(Literal::Struct(tuple)) = value else {
+                        return Err(ConnectorError::new(
+                            ConnectorErrorKind::Internal,
+                            "Iceberg partition calculator returned a non-struct row",
+                        ));
+                    };
+                    // Hash the SDK tuple used by the file splitter, including
+                    // NULL fields and the SDK's floating-point normalization.
+                    let mut hash = DefaultHasher::new();
+                    tuple.hash(&mut hash);
+                    keys.push(hash.finish() as i64);
                 }
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+                Ok(())
+            })?;
         Ok(Int64Array::from(keys))
     }
 }

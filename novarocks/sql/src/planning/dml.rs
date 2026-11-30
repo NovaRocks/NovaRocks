@@ -1048,13 +1048,15 @@ pub struct DmlSourceColumn {
 }
 
 impl DmlSourceColumn {
-    pub fn has_temporal_type(&self) -> bool {
-        fn has_temporal(value: &novarocks_type_contract::ValueTypeRef) -> bool {
+    /// Bind byte and temporal values to the provider's complete writer declaration.
+    pub fn uses_provider_write_projection(&self) -> bool {
+        fn needs_projection(value: &novarocks_type_contract::ValueTypeRef) -> bool {
             value.temporal().is_some()
+                || value.kind().ordinary_byte_execution_layout().is_some()
                 || (0..value.child_count())
-                    .any(|index| value.child_type_at(index).is_some_and(has_temporal))
+                    .any(|index| value.child_type_at(index).is_some_and(needs_projection))
         }
-        has_temporal(self.value_type.value_type())
+        needs_projection(self.value_type.value_type())
     }
 
     /// Persistence uses the complete SQL declaration, including every child domain.

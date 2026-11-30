@@ -22,7 +22,7 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA IF NOT EXISTS iceberg_compat_${suite_uuid0}.${case_db};
+CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
 
 -- query 2
 -- @result_contains=UEA4G_FIXTURE_OK
@@ -34,8 +34,8 @@ receipt_dir="$repo/logs/rwm14/historical-${uuid0}"
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.rwm14_${uuid0}_manifest_old_bucket VALUES ROW(3, 'new');
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.rwm14_${uuid0}_manifest_promoted_identity VALUES ROW(13, 3000000002, CAST(3.75 AS DOUBLE));
+INSERT INTO ice_rest_add_files.${case_db}.rwm14_${uuid0}_manifest_old_bucket VALUES ROW(3, 'new');
+INSERT INTO ice_rest_add_files.${case_db}.rwm14_${uuid0}_manifest_promoted_identity VALUES ROW(13, 3000000002, CAST(3.75 AS DOUBLE));
 
 -- query 4
 -- @result_contains=UEA4G_FIXTURE_OK
@@ -46,15 +46,15 @@ receipt_dir="$(mktemp -d "$repo/logs/rwm14/historical-check-${uuid0}-XXXXXX")"
 "$repo/tests/sql/fixtures/iceberg-delete-applicability/run.sh" --mode lineage --lineage-phase historical-check --lineage-seed-receipt "$repo/logs/rwm14/historical-${uuid0}/receipt.json" --namespace ${case_db} --prefix rwm14_${uuid0} --output "$receipt_dir"
 
 -- query 5
-SELECT id, value FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm14_${uuid0}_manifest_old_bucket ORDER BY id;
+SELECT id, value FROM ice_rest_add_files.${case_db}.rwm14_${uuid0}_manifest_old_bucket ORDER BY id;
 
 -- query 6
 SELECT id, p, CAST(q * 100 AS BIGINT) AS q_times_100
-FROM iceberg_compat_${suite_uuid0}.${case_db}.rwm14_${uuid0}_manifest_promoted_identity ORDER BY id;
+FROM ice_rest_add_files.${case_db}.rwm14_${uuid0}_manifest_promoted_identity ORDER BY id;
 
 -- Reclaim directly after successful verification. Early failures leave the
 -- owned scratch namespace to the runner's actual-exit cleanup.
 -- query 7
 -- @skip_result_check=true
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.rwm14_${uuid0}_manifest_old_bucket ;
-DROP TABLE IF EXISTS iceberg_compat_${suite_uuid0}.${case_db}.rwm14_${uuid0}_manifest_promoted_identity ;
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.rwm14_${uuid0}_manifest_old_bucket ;
+DROP TABLE IF EXISTS ice_rest_add_files.${case_db}.rwm14_${uuid0}_manifest_promoted_identity ;

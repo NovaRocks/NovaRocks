@@ -1399,13 +1399,9 @@ impl ConnectorTableMetadata {
                 let original_field = &original.schema().fields()[ordinal];
                 creation.work(original_field.name().len() + source.name().len() + 1)?;
                 let storage = original.bindings()[ordinal].typed_binding().borrowed();
-                let proof = novarocks_type_contract::CheckedWriteInputProjection::try_new_observed(
-                    storage,
-                    read,
-                    Some(storage),
-                    || creation.work(1),
-                )?;
-                if original_field.name() != source.name() || proof.is_none() {
+                let matches_read =
+                    storage.matches_catalog_read_projection_observed(read, || creation.work(1))?;
+                if original_field.name() != source.name() || !matches_read {
                     return Err(ConnectorError::new(
                         super::ConnectorErrorKind::InvalidRequest,
                         "catalog execution declaration differs from its checked fixed byte projection",
@@ -1444,7 +1440,7 @@ impl ConnectorTableMetadata {
                     input_value
                         .typed_binding()
                         .borrowed()
-                        .exactly_equals_observed(read, || creation.work(1))?
+                        .same_declaration_across_byte_layouts_observed(read, || creation.work(1))?
                 } else {
                     true
                 };
@@ -2539,6 +2535,94 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn catalog_metadata_keeps_nested_fixed_read_view_and_offsets_writer() {
+        use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+
+        let fixed = DataType::FixedSizeBinary(4);
+        let struct_type = |payload, text, nullable| {
+            DataType::Struct(
+                vec![
+                    Field::new("fixed", payload, nullable),
+                    Field::new("label", text, true),
+                ]
+                .into(),
+            )
+        };
+        let format = Arc::new(Schema::new(vec![Field::new(
+            "payload",
+            struct_type(fixed.clone(), DataType::Utf8, false),
+            true,
+        )]));
+        let storage = ValueTypeStorageLifetime::pure();
+        let execution = |data_type: DataType| {
+            novarocks_connector_contract::ConnectorReadExecutionSchema::try_new(
+                Arc::new(Schema::new(vec![Field::new(
+                    "payload",
+                    data_type.clone(),
+                    true,
+                )])),
+                vec![FunctionValueType::new(data_type, true)].into_boxed_slice(),
+                storage.clone(),
+            )
+            .unwrap()
+        };
+        let original = execution(format.field(0).data_type().clone());
+        let write_type = struct_type(DataType::Binary, DataType::Utf8View, false);
+        let write = super::super::ConnectorWriteFieldRequest::try_new_typed(
+            Field::new("payload", write_type.clone(), true),
+            FunctionValueType::new(write_type, true),
+        )
+        .unwrap()
+        .with_storage_type(original.binding(0).unwrap().clone())
+        .unwrap();
+        let planning_facts = ConnectorTablePlanningFacts::try_new(
+            &format,
+            vec![ordinary_fact(0).with_write_input(Some(write.clone()))],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            &context(8_192),
+        )
+        .unwrap();
+
+        for (nullable, accepted) in [(false, true), (true, false)] {
+            let mut header = typed_catalog_header();
+            header.planning_facts = planning_facts.clone();
+            let mut request = |_| Ok(());
+            let mut work = |_| Ok(());
+            let mut creation = crate::connector::read_stack::ConnectorReadSchemaCreation::new(
+                storage.clone(),
+                &mut request,
+                &mut work,
+            );
+            let read = execution(struct_type(
+                DataType::BinaryView,
+                DataType::Utf8View,
+                nullable,
+            ));
+            let result = ConnectorTableMetadata::try_new_with_read_projection(
+                header,
+                format.clone(),
+                read.clone(),
+                Some(&original),
+                &mut creation,
+                |_, _, _, _| Ok(false),
+            );
+            if accepted {
+                let actual = result.unwrap();
+                assert_eq!(actual.execution_schema(), &read);
+                assert_eq!(actual.format_schema(), format.as_ref());
+                assert_eq!(
+                    actual.planning_facts.column_facts()[0].write_input(),
+                    Some(&write)
+                );
+            } else {
+                assert!(result.is_err(), "accepted changed nested requiredness");
+            }
+        }
+    }
+
     #[test]
     fn catalog_metadata_preserves_each_original_control_cause_before_source_work() {
         use novarocks_type_contract::{CompileControlError, ValueTypeStorageLifetime};

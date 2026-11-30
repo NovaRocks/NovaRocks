@@ -89,8 +89,8 @@ fn kind(value: &ValueTypeRef, layout: &D) -> Result<Kind, String> {
         (ValueKind::Nominal(V::Bitmap), D::Binary) => Kind::Leaf(S::Opaque(O::Bitmap)),
         (ValueKind::Nominal(V::Object), D::Binary) => Kind::Leaf(S::Opaque(O::Object)),
         (ValueKind::Nominal(V::Percentile), D::Binary) => Kind::Leaf(S::Opaque(O::Percentile)),
-        (ValueKind::String, D::Utf8) => Kind::Leaf(S::String),
-        (ValueKind::Binary, D::Binary) => Kind::Leaf(S::Binary),
+        (ValueKind::String, D::Utf8 | D::Utf8View) => Kind::Leaf(S::String),
+        (ValueKind::Binary, D::Binary | D::BinaryView) => Kind::Leaf(S::Binary),
         (ValueKind::Scalar(source), actual) if source == actual => match actual {
             D::Null => Kind::Leaf(S::Null),
             D::Boolean => Kind::Leaf(S::Boolean),
@@ -512,6 +512,21 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_views_install_scalar_capabilities_with_the_frozen_layout() {
+        for (layout, expected) in [(D::Utf8View, S::String), (D::BinaryView, S::Binary)] {
+            let source = physical(layout, true);
+            let field = scalar_field(&source).unwrap();
+            assert_eq!(field.value_type, expected);
+            assert!(
+                novarocks_type_contract::result_scalar_type::scalar_field_matches_binding(
+                    &field,
+                    source.typed_binding(),
+                )
+            );
+        }
+    }
+
+    #[test]
     fn unsupported_value_layouts_do_not_install_scalar_capabilities() {
         for layout in [
             D::UInt8,
@@ -519,8 +534,6 @@ mod tests {
             D::UInt32,
             D::UInt64,
             D::LargeUtf8,
-            D::Utf8View,
-            D::BinaryView,
             D::FixedSizeBinary(8),
             D::LargeList(Arc::new(Field::new("item", D::Int32, true))),
             D::FixedSizeList(Arc::new(Field::new("item", D::Int32, true)), 2),

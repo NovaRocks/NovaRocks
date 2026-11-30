@@ -115,6 +115,342 @@ pub(super) fn online_unit(chunks: &[Chunk], _: bool) -> Result<Vec<u8>, super::E
 }
 
 #[test]
+fn online_view_units_clip_and_remap_top_level_dictionary_and_flatten_without_reuse() {
+    use arrow::array::{LargeStringArray, StringViewArray};
+
+    let unused = "unreferenced".repeat(32 * 1024);
+    let values = Arc::new(StringArray::from(vec![
+        Some(unused.as_str()),
+        Some("Björk Harbour"),
+        Some("Brighton Marina"),
+        None,
+    ]));
+    let input: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![Some(2), Some(1), Some(2), None, Some(3)]),
+            values.clone(),
+        )
+        .unwrap(),
+    );
+    let (recipe_source, chunk) = window_fixture(DataType::Utf8View, input);
+    let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
+    let sender = super::online_unit::prepare_recipe(&recipe_source, &[], factory.as_ref()).unwrap();
+    let receiver =
+        super::online_unit::prepare_recipe(&recipe_source, &[], factory.as_ref()).unwrap();
+    let control = crate::exec::operators::compiled_expression::RuntimeKernelControl::new(Arc::new(
+        RuntimeErrorState::default(),
+    ));
+    let dict_unit =
+        super::online_unit::encode(&sender, &chunk, factory.as_ref(), &control).unwrap();
+    assert_eq!(&dict_unit[..4], b"NRU1");
+    assert_eq!(dict_unit[36], 1);
+    assert!(dict_unit.len() < unused.len());
+
+    let input: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![Some(1), None, Some(2)]),
+            values,
+        )
+        .unwrap(),
+    );
+    let (_, chunk) = window_fixture(DataType::Utf8View, input);
+    let flat_unit =
+        super::online_unit::encode(&sender, &chunk, factory.as_ref(), &control).unwrap();
+    assert_eq!(flat_unit[36], 0);
+    let decoded =
+        super::online_unit::decode(&receiver, &flat_unit, &recipe_source, factory.as_ref())
+            .unwrap();
+    let flat = decoded[0].columns()[0]
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(
+        flat.iter().collect::<Vec<_>>(),
+        [Some("Björk Harbour"), None, Some("Brighton Marina")]
+    );
+
+    let decoded =
+        super::online_unit::decode(&receiver, &dict_unit, &recipe_source, factory.as_ref())
+            .unwrap();
+    let dictionary = decoded[0].columns()[0]
+        .as_any()
+        .downcast_ref::<DictionaryArray<Int32Type>>()
+        .unwrap();
+    assert_eq!(
+        dictionary.keys().iter().collect::<Vec<_>>(),
+        [Some(0), Some(1), Some(0), None, Some(2)]
+    );
+    let values = dictionary
+        .values()
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert_eq!(
+        values.iter().collect::<Vec<_>>(),
+        [Some("Brighton Marina"), Some("Björk Harbour"), None]
+    );
+
+    let large_values = Arc::new(LargeStringArray::from(vec![
+        unused,
+        "explicit large".to_owned(),
+    ]));
+    let input: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(Int32Array::from(vec![Some(1), None]), large_values)
+            .unwrap(),
+    );
+    let (large_schema, chunk) = window_fixture(DataType::LargeUtf8, input);
+    let recipe = super::online_unit::prepare_recipe(&large_schema, &[], factory.as_ref()).unwrap();
+    let unit = super::online_unit::encode(&recipe, &chunk, factory.as_ref(), &control).unwrap();
+    assert_eq!(unit[36], 0);
+    let decoded =
+        super::online_unit::decode(&recipe, &unit, &large_schema, factory.as_ref()).unwrap();
+    let large = decoded[0].columns()[0]
+        .as_any()
+        .downcast_ref::<LargeStringArray>()
+        .unwrap();
+    assert_eq!(
+        large.iter().collect::<Vec<_>>(),
+        [Some("explicit large"), None]
+    );
+}
+
+#[test]
+fn online_window_flattens_only_reachable_nested_dictionary_values() {
+    use arrow::array::{ListArray, StringViewArray};
+    use arrow::buffer::NullBuffer;
+
+    let unused = "inaccessible".repeat(32 * 1024);
+    let dictionary: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![
+                Some(0),
+                Some(2),
+                Some(2),
+                None,
+                Some(0),
+                Some(0),
+                Some(0),
+                Some(1),
+                Some(1),
+                Some(3),
+                Some(2),
+                Some(0),
+            ]),
+            Arc::new(StringArray::from(vec![
+                Some(unused.as_str()),
+                Some("Björk Harbour"),
+                Some("Brighton Marina"),
+                None,
+            ])),
+        )
+        .unwrap(),
+    );
+    let actual_list: ArrayRef = Arc::new(ListArray::new(
+        Arc::new(Field::new_list_field(dictionary.data_type().clone(), true)),
+        OffsetBuffer::new(vec![0_i32, 1, 4, 6, 8, 11, 12].into()),
+        dictionary,
+        Some(NullBuffer::from(vec![true, true, true, false, true, true])),
+    ));
+    let structure = StructArray::new(
+        vec![Field::new("places", actual_list.data_type().clone(), true)].into(),
+        vec![actual_list],
+        Some(NullBuffer::from(vec![true, true, false, true, true, true])),
+    );
+    let input: ArrayRef = Arc::new(structure.slice(1, 4));
+    let canonical_list = DataType::List(Arc::new(Field::new_list_field(DataType::Utf8View, true)));
+    let expected = DataType::Struct(vec![Field::new("places", canonical_list, true)].into());
+    let (schema, chunk) = window_fixture(expected, input);
+
+    let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
+    let recipe = super::online_unit::prepare_recipe(&schema, &[], factory.as_ref()).unwrap();
+    let control = crate::exec::operators::compiled_expression::RuntimeKernelControl::new(Arc::new(
+        RuntimeErrorState::default(),
+    ));
+    let unit = super::online_unit::encode(&recipe, &chunk, factory.as_ref(), &control).unwrap();
+    assert_eq!(unit[36], 0);
+    assert_eq!(
+        first_unit_message(&unit, 1),
+        arrow::ipc::MessageHeader::RecordBatch
+    );
+    assert!(unit.len() < unused.len());
+    let output = super::online_unit::decode(&recipe, &unit, &schema, factory.as_ref()).unwrap();
+    let structure = output[0].columns()[0]
+        .as_any()
+        .downcast_ref::<StructArray>()
+        .unwrap();
+    assert!(structure.is_null(1));
+    let list = structure
+        .column(0)
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap();
+    assert!(list.is_null(2));
+    assert_eq!(list.value_offsets(), &[0, 3, 3, 3, 6]);
+
+    let values = list
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(
+        values.iter().collect::<Vec<_>>(),
+        [
+            Some("Brighton Marina"),
+            Some("Brighton Marina"),
+            None,
+            Some("Björk Harbour"),
+            None,
+            Some("Brighton Marina"),
+        ]
+    );
+    assert_eq!(
+        values
+            .data_buffers()
+            .iter()
+            .map(|buffer| buffer.len())
+            .sum::<usize>(),
+        "Brighton Marina".len() + "Björk Harbour".len()
+    );
+}
+
+#[test]
+fn online_binary_view_unit_copies_only_the_selected_overlapping_ranges() {
+    use arrow::array::{BinaryViewArray, BinaryViewBuilder};
+
+    let mut builder = BinaryViewBuilder::new();
+    let mut backing = vec![0; 256 * 1024];
+    backing[1024..1064].copy_from_slice(b"0123456789012345678901234567890123456789");
+    let owner = Arc::new(backing);
+    let pointer = std::ptr::NonNull::new(owner.as_ptr().cast_mut()).unwrap();
+    // SAFETY: Arrow takes the immutable allocation owner together with the
+    // valid pointer and byte extent. The owner keeps that pointer stable.
+    let foreign =
+        unsafe { arrow::buffer::Buffer::from_custom_allocation(pointer, owner.len(), owner) };
+    let region = builder.append_block(foreign);
+    builder.try_append_view(region, 0, 100).unwrap();
+    builder.try_append_view(region, 1024, 30).unwrap();
+    builder.try_append_view(region, 1034, 30).unwrap();
+    builder.try_append_view(region, 1024, 30).unwrap();
+    let input: ArrayRef = Arc::new(builder.finish().slice(1, 3));
+    let (schema, chunk) = window_fixture(DataType::BinaryView, input);
+    let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
+    let recipe = super::online_unit::prepare_recipe(&schema, &[], factory.as_ref()).unwrap();
+    let control = crate::exec::operators::compiled_expression::RuntimeKernelControl::new(Arc::new(
+        RuntimeErrorState::default(),
+    ));
+    let unit = super::online_unit::encode(&recipe, &chunk, factory.as_ref(), &control).unwrap();
+    assert_eq!(
+        first_unit_message(&unit, 1),
+        arrow::ipc::MessageHeader::RecordBatch
+    );
+    let output = super::online_unit::decode(&recipe, &unit, &schema, factory.as_ref()).unwrap();
+    let values = output[0].columns()[0]
+        .as_any()
+        .downcast_ref::<BinaryViewArray>()
+        .unwrap();
+    let expected = b"012345678901234567890123456789";
+    assert_eq!(
+        values.iter().collect::<Vec<_>>(),
+        vec![Some(expected.as_slice()); 3]
+    );
+    // Both ranges and the repeated descriptor address one 40-byte union.
+    assert_eq!(
+        values
+            .data_buffers()
+            .iter()
+            .map(|buffer| buffer.len())
+            .sum::<usize>(),
+        40
+    );
+}
+
+#[test]
+fn online_window_returns_original_cancellation_and_can_retry_the_unchanged_source() {
+    use arrow::array::StringViewArray;
+    use novarocks_failure_contract::FailureProjection;
+    use novarocks_functions::{KernelEvaluationControl, KernelFailure};
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+
+    struct StopAfter {
+        steps: AtomicUsize,
+        cause: KernelFailure,
+    }
+    impl KernelEvaluationControl for StopAfter {
+        fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
+            let step = self.steps.fetch_add(1, Ordering::Relaxed);
+            if step >= 128 {
+                Err(self.cause.clone())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
+            panic!("online byte construction did not request a wait");
+        }
+    }
+
+    let view: ArrayRef = Arc::new(StringViewArray::from(vec![Some("Brighton Marina"); 256]));
+    let (schema, chunk) = window_fixture(DataType::Utf8View, view);
+    let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
+    let recipe = super::online_unit::prepare_recipe(&schema, &[], factory.as_ref()).unwrap();
+    let control = StopAfter {
+        steps: AtomicUsize::new(0),
+        cause: KernelFailure::from_domain(novarocks_type_contract::CompileControlError::Cancelled),
+    };
+    let error =
+        super::online_unit::encode(&recipe, &chunk, factory.as_ref(), &control).unwrap_err();
+    assert_eq!(error.failure_fact(), control.cause.failure_fact());
+    assert_eq!(control.steps.load(Ordering::Relaxed), 129);
+
+    let healthy = crate::exec::operators::compiled_expression::RuntimeKernelControl::new(Arc::new(
+        RuntimeErrorState::default(),
+    ));
+    let retry = super::online_unit::encode(&recipe, &chunk, factory.as_ref(), &healthy).unwrap();
+    let decoded = super::online_unit::decode(&recipe, &retry, &schema, factory.as_ref()).unwrap();
+    assert_eq!(decoded[0].columns(), chunk.columns());
+}
+
+fn first_unit_message(wire: &[u8], columns: usize) -> arrow::ipc::MessageHeader {
+    let start = 36 + columns;
+    assert_eq!(&wire[start..start + 4], &[0xff; 4]);
+    let len = i32::from_le_bytes(wire[start + 4..start + 8].try_into().unwrap()) as usize;
+    arrow::ipc::root_as_message(&wire[start + 8..start + 8 + len])
+        .unwrap()
+        .header_type()
+}
+
+fn window_fixture(slot_type: DataType, input: ArrayRef) -> (ChunkSchemaRef, Chunk) {
+    use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+    let pure = ValueTypeStorageLifetime::pure();
+    let value = FunctionValueType::new(slot_type.clone(), true);
+    let schema_for = |carrier| {
+        let slot = ChunkSlotSchema::try_new_typed(
+            SlotId::new(1),
+            Arc::new(Field::new("s", carrier, true)),
+            value.typed_binding().clone(),
+            None,
+            pure.clone(),
+        )
+        .unwrap();
+        Arc::new(ChunkSchema::try_new_typed(vec![slot], pure.clone()).unwrap())
+    };
+    let schema = schema_for(slot_type);
+    let chunk =
+        Chunk::try_new_typed_with_columns_observed::<crate::runtime::task::ExecutionFailure, _>(
+            schema_for(input.data_type().clone()),
+            vec![Arc::clone(&input)],
+            input.len(),
+            |_| Ok(()),
+        )
+        .unwrap();
+    (schema, chunk)
+}
+
+#[test]
 fn compiled_recipe_ignores_root_aliases_but_preserves_logical_nullability() {
     use crate::exec::pipeline::operator::ConstructionFailure;
     use novarocks_local_program::StaticLayout;

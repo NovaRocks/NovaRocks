@@ -39,8 +39,8 @@ never renders the physical plan tree.
 
 ## Storage (Iceberg v3)
 
-All cases here run on **Iceberg v3** via `init.sql`'s
-`lowcard_cat_${suite_uuid0}` external catalog. Low-cardinality execution uses
+All cases here run on **Iceberg v3** through the preconfigured
+`ice_hadoop` catalog. Low-cardinality execution uses
 file- or batch-local dictionary carriers and does not require statistics
 collection.
 

@@ -407,12 +407,27 @@ fn rewrite_preparation_retains_complete_input_declarations() {
                 "name",
                 Type::Primitive(PrimitiveType::String),
             )),
+            Arc::new(NestedField::optional(
+                3,
+                "bytes",
+                Type::Primitive(PrimitiveType::Binary),
+            )),
+            Arc::new(NestedField::required(
+                4,
+                "fixed",
+                Type::Primitive(PrimitiveType::Fixed(4)),
+            )),
+            Arc::new(NestedField::optional(
+                5,
+                "recorded_at",
+                Type::Primitive(PrimitiveType::Timestamptz),
+            )),
         ])
         .build()
         .unwrap();
     let spec = PartitionSpec::builder(declaration.clone())
         .with_spec_id(0)
-        .add_partition_field("id", "id", Transform::Identity)
+        .add_partition_field("name", "name", Transform::Identity)
         .unwrap()
         .build()
         .unwrap();
@@ -491,6 +506,96 @@ fn rewrite_preparation_retains_complete_input_declarations() {
         assert_eq!(
             preparation.input().fields()[0].field().data_type(),
             &DataType::Int8
+        );
+
+        use crate::commit::{
+            freeze_rewrite_write_input_request, freeze_write_input_request,
+            validate_session_write_input_request,
+        };
+        use novarocks_spi::connector::{ConnectorWriteFieldRequest, ConnectorWriteInputRequest};
+        let requests = |fields: &[ConnectorWriteFieldBinding]| {
+            fields
+                .iter()
+                .map(|field| {
+                    assert!(field.storage_type().is_none());
+                    ConnectorWriteFieldRequest::try_new_typed(
+                        field.field().clone(),
+                        field.execution_type().unwrap().clone(),
+                    )
+                    .unwrap()
+                })
+                .collect()
+        };
+        let proposed = match preparation.input() {
+            ConnectorWriteInputShape::Data { fields } => ConnectorWriteInputRequest::Data {
+                fields: requests(fields),
+            },
+            ConnectorWriteInputShape::RowLineage {
+                data_fields,
+                row_identity_fields,
+            } => ConnectorWriteInputRequest::RowLineage {
+                data_fields: requests(data_fields),
+                row_identity_fields: requests(row_identity_fields),
+            },
+            _ => unreachable!("rewrite has data or lineage input"),
+        };
+        let context = admission_context("hive");
+        let exact = freeze_rewrite_write_input_request(&metadata, &proposed, &context).unwrap();
+        validate_session_write_input_request(&proposed, &exact, &context).unwrap();
+        let ordinary = freeze_write_input_request(&metadata, &proposed, &context).unwrap();
+        assert!(validate_session_write_input_request(&proposed, &ordinary, &context).is_err());
+
+        let data_fields = |input: ConnectorWriteInputRequest| match input {
+            ConnectorWriteInputRequest::Data { fields } => fields,
+            ConnectorWriteInputRequest::RowLineage {
+                data_fields,
+                row_identity_fields,
+            } => {
+                assert_eq!(row_identity_fields.len(), 2);
+                assert!(row_identity_fields.iter().all(|field| {
+                    field.field().is_nullable() && field.field().data_type() == &DataType::Int64
+                }));
+                data_fields
+            }
+            _ => unreachable!("rewrite has data or lineage input"),
+        };
+        let exact_fields = data_fields(exact);
+        let ordinary_fields = data_fields(ordinary);
+        let expected = [
+            (DataType::Int8, DataType::Int8),
+            (DataType::Utf8, DataType::Utf8View),
+            (DataType::Binary, DataType::BinaryView),
+            (DataType::FixedSizeBinary(4), DataType::Binary),
+            (DataType::FixedSizeBinary(14), DataType::FixedSizeBinary(14)),
+        ];
+        for (ordinal, (exact_type, ordinary_type)) in expected.iter().enumerate() {
+            let field = &exact_fields[ordinal];
+            assert_eq!(field.field().data_type(), exact_type);
+            assert_eq!(ordinary_fields[ordinal].field().data_type(), ordinary_type);
+            assert_eq!(field.execution_type(), execution.binding(ordinal));
+            assert!(field.storage_type().is_none());
+            assert_eq!(
+                field
+                    .field()
+                    .metadata()
+                    .get(parquet::arrow::PARQUET_FIELD_ID_META_KEY),
+                Some(&(ordinal + 1).to_string())
+            );
+        }
+        assert!(!exact_fields[3].field().is_nullable());
+        assert!(matches!(
+            exact_fields[4]
+                .execution_type()
+                .unwrap()
+                .value_type()
+                .kind(),
+            novarocks_type_contract::ValueKind::Temporal(
+                novarocks_type_contract::TemporalType::TimestampWithTimeZone(_)
+            )
+        ));
+        assert_eq!(
+            ordinary_fields[3].storage_type().unwrap().data_type(),
+            &DataType::FixedSizeBinary(4)
         );
     }
 }

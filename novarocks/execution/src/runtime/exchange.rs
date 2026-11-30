@@ -2317,17 +2317,17 @@ mod typed_receiver_header_tests {
         )
         .unwrap()
     }
-    fn dictionary_batch() -> RecordBatch {
+    fn dictionary_batch(rows: usize) -> RecordBatch {
         // Only dictionary key 0 is selected. The unused NULL belongs to
         // the ordinary text encoding; native JSON is a separate column.
         let text: ArrayRef = Arc::new(
             DictionaryArray::<Int32Type>::try_new(
-                Int32Array::from(vec![0]),
+                Int32Array::from(vec![0; rows]),
                 Arc::new(StringArray::from(vec![Some("{}"), None])),
             )
             .unwrap(),
         );
-        let json: ArrayRef = Arc::new(LargeBinaryArray::from(vec![&[1, 0x80, 1, 0][..]]));
+        let json: ArrayRef = Arc::new(LargeBinaryArray::from(vec![&[1, 0x80, 1, 0][..]; rows]));
         #[allow(deprecated)]
         let field = Field::new_dict("wire_payload", text.data_type().clone(), false, 271, false);
         let schema = Schema::new(vec![
@@ -2377,7 +2377,7 @@ mod typed_receiver_header_tests {
         let baseline = tracker.current();
         assert!(baseline > 0);
         tracker.install_limit_once(baseline + 1).unwrap();
-        let batch = dictionary_batch();
+        let batch = dictionary_batch(1);
         let original_array = batch.column(0).clone();
         let wire = ExchangeWireMeta {
             slot_ids_by_index: vec![SlotId::new(33), SlotId::new(34)],
@@ -2407,7 +2407,9 @@ mod typed_receiver_header_tests {
     #[test]
     fn typed_receiver_ipc_dictionary_preserves_json_and_last_schema_hold_only() {
         let expected = declaration();
-        let batch = dictionary_batch();
+        // Keep one repeated value so this unit exercises the dictionary ID
+        // projection and its lifetime alongside the JSON column.
+        let batch = dictionary_batch(2);
         let source_schema = crate::exec::chunk::ChunkSchema::try_ref_from_schema_and_slot_ids(
             batch.schema().as_ref(),
             &[SlotId::new(33), SlotId::new(34)],

@@ -17,48 +17,8 @@
 
 //! Iceberg materialized-view metadata statement dispatch.
 
-use novarocks_mv_application::engine_properties::MvRefreshPropertyChanges;
-use novarocks_mv_application::persistence::codec::{ConfigurationDocument, RefreshPolicy};
-use novarocks_mv_application::persistence::definition::MvDesiredRefreshPolicy;
 use novarocks_parser::ast::Visit;
 use novarocks_types::naming::normalize_identifier;
-
-fn desired_refresh_configuration(
-    configuration: &ConfigurationDocument,
-) -> Result<novarocks_mv_application::persistence::semantic::MvRefreshDesiredConfiguration, String>
-{
-    novarocks_mv_application::persistence::semantic::MvRefreshDesiredConfiguration::new(
-        match configuration.refresh_policy {
-            RefreshPolicy::Manual => MvDesiredRefreshPolicy::Manual,
-            RefreshPolicy::AsyncOnChange => MvDesiredRefreshPolicy::AsyncOnChange,
-            RefreshPolicy::AsyncInterval => MvDesiredRefreshPolicy::AsyncInterval,
-        },
-        configuration.paused,
-        configuration
-            .refresh_interval_ms
-            .map(i64::try_from)
-            .transpose()
-            .map_err(|_| "MV refresh interval exceeds the SQL duration range".to_string())?,
-        configuration
-            .max_staleness_ms
-            .map(i64::try_from)
-            .transpose()
-            .map_err(|_| "MV maximum staleness exceeds the SQL duration range".to_string())?,
-    )
-}
-
-/// The pure configuration transition used by original control preparation.
-pub(crate) fn configuration_after_alter(
-    configuration: &ConfigurationDocument,
-    changes: &MvRefreshPropertyChanges,
-) -> Result<novarocks_mv_application::persistence::semantic::MvRefreshDesiredConfiguration, String>
-{
-    let current = desired_refresh_configuration(configuration)
-        .map_err(|error| format!("stored Iceberg MV refresh configuration is invalid: {error}"))?;
-    changes
-        .apply(current)
-        .map_err(|error| format!("invalid Iceberg MV refresh transition: {error}"))
-}
 
 /// Analyze the output column types of a MV SELECT SQL without executing it.
 ///
@@ -211,35 +171,6 @@ mod tests {
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
     use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
-
-    #[test]
-    fn alter_refresh_reads_every_desired_field_from_configuration() {
-        let configuration = super::ConfigurationDocument {
-            refresh_policy: super::RefreshPolicy::AsyncInterval,
-            paused: true,
-            refresh_interval_ms: Some(123),
-            max_staleness_ms: Some(456),
-        };
-        let desired = super::desired_refresh_configuration(&configuration).unwrap();
-        assert_eq!(desired.policy, super::MvDesiredRefreshPolicy::AsyncInterval);
-        assert!(desired.paused);
-        assert_eq!(desired.interval_ms, Some(123));
-        assert_eq!(desired.max_staleness_ms, Some(456));
-    }
-
-    #[test]
-    fn alter_refresh_rejects_duration_overflow_instead_of_truncating() {
-        let mut configuration = super::ConfigurationDocument {
-            refresh_policy: super::RefreshPolicy::AsyncInterval,
-            paused: false,
-            refresh_interval_ms: Some(u64::MAX),
-            max_staleness_ms: None,
-        };
-        assert!(super::desired_refresh_configuration(&configuration).is_err());
-        configuration.refresh_interval_ms = Some(123);
-        configuration.max_staleness_ms = Some(u64::MAX);
-        assert!(super::desired_refresh_configuration(&configuration).is_err());
-    }
 
     fn parse_query(sql: &str) -> novarocks_parser::ast::Query {
         novarocks_parser::parser::parse_query(sql).expect("parse query")

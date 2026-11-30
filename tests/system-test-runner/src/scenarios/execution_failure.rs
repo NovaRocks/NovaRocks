@@ -530,7 +530,7 @@ fn assert_healthy_terminal(terminal: &QueryLifecycleStructuredSnapshot) -> Resul
     Ok(())
 }
 
-fn assert_text_rows(observed: &StatementResult, expected: &[&str]) -> Result<()> {
+pub(super) fn assert_text_rows(observed: &StatementResult, expected: &[&str]) -> Result<()> {
     check_payload_columns(&observed.columns)?;
     ensure!(
         observed.is_result_set() && observed.rows.len() == expected.len(),

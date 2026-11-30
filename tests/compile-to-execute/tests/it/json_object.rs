@@ -122,7 +122,12 @@ fn c16_p1_json_object_real_sql_package_local_compiler_and_frame_keep_selected_ro
                     assert_eq!(args.len(), 2);
                     let key = &unit.definition(args[0]).unwrap().ty;
                     let value = &unit.definition(args[1]).unwrap().ty;
-                    assert_eq!(key.data_type(), &DataType::Utf8);
+                    let expected_key_layout = if scenario == 0 {
+                        DataType::Utf8
+                    } else {
+                        DataType::Utf8View
+                    };
+                    assert_eq!(key.data_type(), &expected_key_layout);
                     assert_eq!(key.logical_type(), ValueLogicalType::Physical);
                     assert_eq!(value.data_type(), &DataType::LargeBinary);
                     assert_eq!(value.logical_type(), ValueLogicalType::Json);

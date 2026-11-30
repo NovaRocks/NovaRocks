@@ -16,16 +16,23 @@
 // under the License.
 
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
+use crate::scenario::{ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail};
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
+use novarocks_cluster_harness::preconfigured_catalog::{
+    PreconfiguredCatalog, PreconfiguredCatalogSnapshot,
+};
 use novarocks_cluster_harness::{
     CrossProcessChildEnvironment, CrossProcessConfigOverlay, TestClusterOwner,
 };
+use novarocks_spi::connector::{
+    CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
+    CredentialConsumerRole, StaticCredentialReference,
+};
+use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A failed client reader is not a terminal server receipt. Retain the original
 /// typed SQL failure if cancellation or another physical cleanup also fails.
@@ -54,15 +61,11 @@ const ACCESS_KEY_ENV: &str = "NOVAROCKS_UEA7_MV_S3_ACCESS_KEY_ID";
 const SECRET_KEY_ENV: &str = "NOVAROCKS_UEA7_MV_S3_SECRET_ACCESS_KEY";
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-pub fn scenarios() -> Vec<Box<dyn Scenario>> {
-    vec![Box::new(MvManagementReadmission::default())]
-}
-
 /// Owns the private REST/S3 services from cluster launch through teardown.
 /// A restarted FE must still see the same external catalog and object store.
 pub(super) struct ManagedMvRestFixture {
     rest: IsolatedIcebergRestFixture,
-    create_catalog_sql: String,
+    dynamic_catalog_sql: Option<String>,
     recording: Option<novarocks_cluster_harness::recording_rest_catalog::RecordingRestCatalog>,
 }
 
@@ -71,11 +74,22 @@ impl ManagedMvRestFixture {
         scenario_root: &Path,
         catalog: &str,
     ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let rest = IsolatedIcebergRestFixture::start(scenario_root)
-            .context("start private Iceberg REST and MinIO fixture for managed MV")?;
-        Self::from_private_rest(rest, catalog)
+        let fixture = Self::start_unbound(scenario_root)?;
+        let launch = fixture.static_launch(scenario_root, catalog, fixture.rest_uri())?;
+        Ok((fixture, launch))
     }
 
+    pub(super) fn start_unbound(scenario_root: &Path) -> Result<Self> {
+        let rest = IsolatedIcebergRestFixture::start(scenario_root)
+            .context("start private Iceberg REST and MinIO fixture for managed MV")?;
+        Ok(Self {
+            rest,
+            dynamic_catalog_sql: None,
+            recording: None,
+        })
+    }
+
+    // The original listing and historical producer retain dynamic admission.
     pub(super) fn start_private_with_budget(
         scenario_root: &Path,
         catalog: &str,
@@ -83,16 +97,8 @@ impl ManagedMvRestFixture {
     ) -> Result<(Self, ScenarioLaunchConfig)> {
         let (rest, _control) =
             IsolatedIcebergRestFixture::start_private_with_budget(scenario_root, budget, false)?;
-        Self::from_private_rest(rest, catalog)
-    }
-
-    fn from_private_rest(
-        rest: IsolatedIcebergRestFixture,
-        catalog: &str,
-    ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let endpoints = rest.endpoints().clone();
-        let identity = rest.static_s3_identity();
-        let create_catalog_sql = format!(
+        let endpoints = rest.endpoints();
+        let dynamic_catalog_sql = format!(
             "CREATE CATALOG {catalog} USING iceberg WITH (\
              \"iceberg.catalog.type\"='rest',\
              \"uri\"='{}',\
@@ -110,6 +116,46 @@ impl ManagedMvRestFixture {
              \"aws.s3.enable_path_style_access\"='true')",
             endpoints.rest_uri, endpoints.rest_warehouse, endpoints.minio_endpoint,
         );
+        let fixture = Self {
+            rest,
+            dynamic_catalog_sql: Some(dynamic_catalog_sql),
+            recording: None,
+        };
+        let launch = fixture.role_config();
+        Ok((fixture, launch))
+    }
+
+    pub(super) fn static_launch(
+        &self,
+        scenario_root: &Path,
+        catalog: &str,
+        rest_uri: &str,
+    ) -> Result<ScenarioLaunchConfig> {
+        self.static_launch_at(&scenario_root.join("catalogs.toml"), catalog, rest_uri)
+    }
+
+    pub(super) fn static_launch_at(
+        &self,
+        snapshot_path: &Path,
+        catalog: &str,
+        rest_uri: &str,
+    ) -> Result<ScenarioLaunchConfig> {
+        let endpoints = self.rest.endpoints();
+        let catalog = preconfigured_rest_catalog(
+            catalog,
+            rest_uri,
+            &endpoints.rest_warehouse,
+            &endpoints.minio_endpoint,
+            (CREDENTIAL_NAME, CREDENTIAL_GENERATION),
+            BTreeMap::new(),
+        )?;
+        let mut launch = self.role_config();
+        install_static_catalogs_at(snapshot_path, &mut launch, &[catalog])?;
+        Ok(launch)
+    }
+
+    fn role_config(&self) -> ScenarioLaunchConfig {
+        let identity = self.rest.static_s3_identity();
         let mut child_environment = CrossProcessChildEnvironment::default();
         for child in [&mut child_environment.fe, &mut child_environment.be] {
             child.insert(ACCESS_KEY_ENV.to_string(), identity.access_key_id.clone());
@@ -131,7 +177,7 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
         );
         let data_credential =
             metadata_credential.replace("object-store-metadata", "object-store-data");
-        let launch = ScenarioLaunchConfig {
+        ScenarioLaunchConfig {
             child_environment,
             config_overlay: CrossProcessConfigOverlay {
                 fe: Some(metadata_credential),
@@ -139,32 +185,28 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
                 ..Default::default()
             },
             ..Default::default()
-        };
-        Ok((
-            Self {
-                rest,
-                create_catalog_sql,
-                recording: None,
-            },
-            launch,
-        ))
+        }
     }
 
     pub(super) fn start_recorded(
         scenario_root: &Path,
         catalog: &str,
     ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let (mut fixture, launch) = Self::start(scenario_root, catalog)?;
-        let recording =
+        let mut fixture = Self::start_unbound(scenario_root)?;
+        fixture.recording = Some(
             novarocks_cluster_harness::recording_rest_catalog::RecordingRestCatalog::start(
                 fixture.rest_uri(),
-            )?;
-        fixture.create_catalog_sql = fixture
-            .create_catalog_sql
-            .replace(fixture.rest_uri(), recording.uri());
-        fixture.recording = Some(recording);
+            )?,
+        );
+        let rest_uri = fixture
+            .recording
+            .as_ref()
+            .context("request recorder missing")?
+            .uri();
+        let launch = fixture.static_launch(scenario_root, catalog, rest_uri)?;
         Ok((fixture, launch))
     }
+
     pub(super) fn recorded_requests(
         &self,
     ) -> Result<Vec<novarocks_cluster_harness::recording_rest_catalog::RecordedRestRequest>> {
@@ -175,7 +217,9 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
     }
 
     pub(super) fn create_catalog_sql(&self) -> &str {
-        &self.create_catalog_sql
+        self.dynamic_catalog_sql
+            .as_deref()
+            .expect("catalog DDL requires a dynamic fixture")
     }
 
     pub(super) fn rest_fixture(&self) -> &IsolatedIcebergRestFixture {
@@ -196,218 +240,86 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
     }
 }
 
-#[derive(Default)]
-struct MvManagementReadmission {
-    fixture: Mutex<Option<ManagedMvRestFixture>>,
+pub(super) fn preconfigured_rest_catalog(
+    catalog: &str,
+    rest_uri: &str,
+    warehouse: &str,
+    endpoint: &str,
+    credential: (&str, &str),
+    mut properties: BTreeMap<String, String>,
+) -> Result<PreconfiguredCatalog> {
+    properties.extend([
+        ("iceberg.catalog.type".into(), "rest".into()),
+        ("uri".into(), rest_uri.into()),
+        ("warehouse".into(), warehouse.into()),
+        ("aws.s3.endpoint".into(), endpoint.into()),
+        ("aws.s3.region".into(), "us-east-1".into()),
+        ("aws.s3.enable_path_style_access".into(), "true".into()),
+    ]);
+    let reference = StaticCredentialReference::try_new(credential.0, credential.1)?;
+    let bindings = [
+        (
+            CatalogCredentialPurpose::ObjectStoreMetadata,
+            CredentialConsumerRole::Frontend,
+        ),
+        (
+            CatalogCredentialPurpose::ObjectStoreData,
+            CredentialConsumerRole::Backend,
+        ),
+    ]
+    .into_iter()
+    .map(|(purpose, role)| {
+        CatalogCredentialBinding::try_new(
+            purpose,
+            role,
+            CatalogCredentialMode::Static(reference.clone()),
+        )
+    })
+    .collect::<Result<Vec<_>, _>>()?;
+    PreconfiguredCatalog::new(catalog, "iceberg", properties, bindings)
 }
 
-impl Scenario for MvManagementReadmission {
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
-            "mv_uea7",
-            self.name(),
-            self.is_explicit_stage(),
-            self.is_compatibility_stage(),
-        )
-    }
+pub(super) fn install_static_catalogs(
+    scenario_root: &Path,
+    launch: &mut ScenarioLaunchConfig,
+    catalogs: &[PreconfiguredCatalog],
+) -> Result<()> {
+    install_static_catalogs_at(&scenario_root.join("catalogs.toml"), launch, catalogs)
+}
 
-    fn name(&self) -> &'static str {
-        "mv/management-readmission"
-    }
+fn install_static_catalogs_at(
+    snapshot_path: &Path,
+    launch: &mut ScenarioLaunchConfig,
+    catalogs: &[PreconfiguredCatalog],
+) -> Result<()> {
+    let snapshot = PreconfiguredCatalogSnapshot::prepare(snapshot_path, catalogs)?;
+    launch.config_overlay.fe =
+        Some(snapshot.apply_to_fe_config(launch.config_overlay.fe.as_deref().unwrap_or_default())?);
+    Ok(())
+}
 
-    fn is_explicit_stage(&self) -> bool {
-        true
-    }
-
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (rest, launch) = ManagedMvRestFixture::start(scenario_root, "uea7_mv_readmission")?;
-        let mut fixture = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?;
-        if fixture.is_some() {
-            bail!("managed MV fixture was initialized more than once");
+pub(super) fn require_preconfigured_catalog(
+    conn: &mut SqlSession,
+    catalog: &str,
+    deadline: Instant,
+) -> Result<()> {
+    let probe = format!("USE {catalog}.information_schema");
+    loop {
+        match conn.execute(&probe) {
+            Ok(_) => return Ok(()),
+            Err(StatementFailure::Trino(error))
+                if error.error_name == "SERVER_STARTING_UP" && Instant::now() < deadline =>
+            {
+                thread::sleep(
+                    POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
+                );
+            }
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("require preconfigured catalog {catalog} to be ready")
+                });
+            }
         }
-        *fixture = Some(rest);
-        Ok(launch)
-    }
-
-    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        require_three_backends(context)?;
-        let create_catalog_sql = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .as_ref()
-            .context("managed MV fixture is missing after cluster launch")?
-            .create_catalog_sql()
-            .to_owned();
-        let mut conn = connect(context)?;
-        execute(
-            context,
-            &mut conn,
-            "create private REST catalog",
-            &create_catalog_sql,
-        )?;
-        execute(
-            context,
-            &mut conn,
-            "create managed MV namespace",
-            "CREATE SCHEMA uea7_mv_readmission.ns",
-        )?;
-        execute(
-            context,
-            &mut conn,
-            "create row-lineage source table",
-            "CREATE TABLE uea7_mv_readmission.ns.orders (k1 INT, v2 BIGINT) WITH (format_version = 3)",
-        )?;
-        execute(
-            context,
-            &mut conn,
-            "insert source rows",
-            "INSERT INTO uea7_mv_readmission.ns.orders VALUES (1, 10), (2, 20)",
-        )?;
-        select_catalog_and_namespace(context, &mut conn, "uea7_mv_readmission")?;
-        execute(
-            context,
-            &mut conn,
-            "create document-managed Iceberg MV",
-            "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, SUM(v2) AS total FROM orders GROUP BY k1",
-        )?;
-        execute(
-            context,
-            &mut conn,
-            "publish first MV snapshot",
-            "REFRESH MATERIALIZED VIEW orders_mv",
-        )?;
-        assert_rows(
-            context,
-            &mut conn,
-            "SELECT k1, total FROM orders_mv ORDER BY k1",
-            &[(1, 10), (2, 20)],
-            "read first publication before FE restart",
-        )?;
-        require_status_phase(
-            context,
-            &mut conn,
-            "uea7_mv_readmission",
-            "orders_mv",
-            "MANAGEABLE",
-            "verify the original FE manages the published MV",
-        )?;
-        drop(conn);
-
-        context.action("restart FE while preserving the private REST catalog and its MV documents");
-        let deadline = context.deadline();
-        context
-            .handle()
-            .restart_fe_until(deadline)
-            .context("restart FE with the same private REST catalog")?;
-        let mut conn = connect(context)?;
-        let closed = wait_for_status_phase(
-            context,
-            &mut conn,
-            "uea7_mv_readmission",
-            "orders_mv",
-            "AWAITING_EFFECT_SETTLEMENT",
-            "wait for the new FE to discover the closed MV",
-        )?;
-        require_property(&closed, "UnsettledEffects", "1")?;
-        assert_rows(
-            context,
-            &mut conn,
-            "SELECT k1, total FROM uea7_mv_readmission.ns.orders_mv ORDER BY k1",
-            &[(1, 10), (2, 20)],
-            "read lake publication while management is closed",
-        )?;
-        select_catalog_and_namespace(context, &mut conn, "uea7_mv_readmission")?;
-        context.action("verify refresh is refused before readmission");
-        let error = match conn.execute("REFRESH MATERIALIZED VIEW orders_mv") {
-            Err(error) => error,
-            Ok(_) => bail!(
-                "closed management accepted refresh before readmission; {}",
-                context.diagnostics()
-            ),
-        };
-        let public_error = mv_public_error(&error)?;
-        if !public_error
-            .message
-            .contains("MV target requires a successful fresh Current observation")
-        {
-            bail!(
-                "closed MV refresh returned an unexpected error {error}; {}",
-                context.diagnostics()
-            );
-        }
-
-        // The challenge is process-local and one-use. Read a fresh status,
-        // then declare exactly the incarnation that status says is unsettled.
-        let status = status(context, &mut conn, "uea7_mv_readmission", "orders_mv")?;
-        require_property(&status, "Phase", "AWAITING_EFFECT_SETTLEMENT")?;
-        let challenge = property(&status, "Challenge")?;
-        let previous_incarnation = property(&status, "UnsettledEffect1Incarnation")?;
-        let resume_sql = format!(
-            "CALL novarocks_mv_resume_management('uea7_mv_readmission', 'ns', 'orders_mv', \
-             '{challenge}', '{previous_incarnation}', 'uea7-system-runner', \
-             'the system scenario replaced the declared frontend process before this statement')"
-        );
-        context.action("declare the previous FE incarnation isolated and readmit the MV");
-        let resumed: Vec<(String, Option<String>)> = mv_properties(
-            &conn
-                .execute(resume_sql)
-                .context("resume closed MV through the public management procedure")?,
-        )?;
-        let settled = property(&resumed, "SettledEffects")?
-            .parse::<usize>()
-            .context("parse settled effect count")?;
-        if settled != 1 {
-            bail!(
-                "readmission settled {settled} effects, expected one; {}",
-                context.diagnostics()
-            );
-        }
-        require_status_phase(
-            context,
-            &mut conn,
-            "uea7_mv_readmission",
-            "orders_mv",
-            "MANAGEABLE",
-            "verify management reopened after canonical Current readmission",
-        )?;
-        execute(
-            context,
-            &mut conn,
-            "insert source row after readmission",
-            "INSERT INTO orders VALUES (1, 5)",
-        )?;
-        full_refresh_orders(
-            context,
-            &mut conn,
-            "publish an explicit full refresh after readmission",
-        )?;
-        assert_rows(
-            context,
-            &mut conn,
-            "SELECT k1, total FROM orders_mv ORDER BY k1",
-            &[(1, 15), (2, 20)],
-            "read second publication after readmission",
-        )?;
-        context.action(
-            "proved restart closure, exact operator readmission, and subsequent publication",
-        );
-        Ok(())
-    }
-
-    fn teardown(&self) -> Result<()> {
-        let fixture = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .take();
-        let Some(mut fixture) = fixture else {
-            return Ok(());
-        };
-        fixture.shutdown()
     }
 }
 
@@ -421,13 +333,6 @@ pub(super) fn require_three_backends(context: &mut ScenarioContext) -> Result<()
     }
     context.action("confirmed native 1FE+3BE topology");
     Ok(())
-}
-
-pub(super) fn connect(context: &mut ScenarioContext) -> Result<SqlSession> {
-    context.remaining("connect MV SQL client")?;
-    context.action("connect through public Trino protocol");
-    SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())
-        .map_err(Into::into)
 }
 
 pub(super) fn execute(
@@ -524,13 +429,34 @@ pub(super) fn status(
     mv: &str,
 ) -> Result<Vec<(String, Option<String>)>> {
     context.remaining("read managed MV status")?;
-    mv_properties(
-        &conn
-            .execute(format!(
-                "CALL novarocks_mv_management_status('{catalog}', 'ns', '{mv}')"
-            ))
-            .context("read managed MV status")?,
-    )
+    let result = conn
+        .execute(format!(
+            "SELECT manageability, data_eligibility, unsettled_effects \
+         FROM system.runtime.materialized_view_states \
+         WHERE catalog_name = '{catalog}' AND schema_name = 'ns' AND name = '{mv}'"
+        ))
+        .context("read exact managed MV status")?;
+    let [row] = result.rows.as_slice() else {
+        bail!("expected one exact MV status row");
+    };
+    let [
+        TrinoValue::Text(phase),
+        TrinoValue::Text(eligibility),
+        count,
+    ] = row.as_slice()
+    else {
+        bail!("MV state table returned an unexpected row: {row:?}");
+    };
+    let unsettled = match count {
+        TrinoValue::Integer(count) => Some(count.to_string()),
+        TrinoValue::Null => None,
+        count => bail!("MV state table returned an invalid count: {count:?}"),
+    };
+    Ok(vec![
+        ("Phase".into(), Some(phase.clone())),
+        ("DataEligibility".into(), Some(eligibility.clone())),
+        ("UnsettledEffects".into(), unsettled),
+    ])
 }
 
 pub(super) fn mv_public_error(
@@ -621,20 +547,6 @@ pub(super) fn require_property(
         bail!("managed MV {name} is {actual:?}, expected {expected:?}: {rows:?}");
     }
     Ok(())
-}
-
-pub(super) fn require_status_phase(
-    context: &mut ScenarioContext,
-    conn: &mut SqlSession,
-    catalog: &str,
-    mv: &str,
-    expected: &str,
-    action: &str,
-) -> Result<Vec<(String, Option<String>)>> {
-    context.action(action);
-    let rows = status(context, conn, catalog, mv)?;
-    require_property(&rows, "Phase", expected)?;
-    Ok(rows)
 }
 
 pub(super) fn wait_for_status_phase(

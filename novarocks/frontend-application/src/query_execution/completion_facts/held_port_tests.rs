@@ -384,7 +384,7 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
         .block_on(StateStoreMvRepository::open(store, Default::default()))
         .unwrap();
     let product = novarocks_mv_application::service::MvKeyedProductService::new_with_keyed_management_continuation(
-        Default::default(), repository, Default::default(),
+        repository, Default::default(),
         crate::mv::domain::test_admission::management_entrance(), Default::default(),
     );
     let inventory = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(

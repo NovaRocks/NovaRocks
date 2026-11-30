@@ -77,14 +77,14 @@ FROM ${case_db}.trc_l7_measurements GROUP BY k;
 
 -- query 11
 SELECT table_name
-FROM iceberg_ivm_cat_${suite_uuid0}.information_schema.tables
+FROM ice_rest.information_schema.tables
 WHERE table_schema = '${case_db}'
   AND table_name IN ('trc_l7_count_control', 'trc_l7_count_filtered', 'trc_l7_approx_distinct', 'trc_l7_approx_distinct_explicit');
 
 -- query 12
 SELECT name
 FROM system.runtime.materialized_view_states
-WHERE catalog_name = 'iceberg_ivm_cat_${suite_uuid0}'
+WHERE catalog_name = 'ice_rest'
   AND schema_name = '${case_db}'
   AND name IN ('trc_l7_count_control', 'trc_l7_count_filtered', 'trc_l7_approx_distinct', 'trc_l7_approx_distinct_explicit');
 

@@ -172,6 +172,7 @@ async fn prepare_refresh_inner(
     let full_overwrite = refresh.full_overwrite;
     let mut work = match plan.contract.decision {
         ExecutableRefreshDecision::SkipEmpty => PreparedMvRefreshWork::NoOp,
+        ExecutableRefreshDecision::NoChange => PreparedMvRefreshWork::NoChange,
         ExecutableRefreshDecision::MetadataOnly => {
             let (write, admitted) = prepare_metadata_only_publication(
                 io,
@@ -394,6 +395,7 @@ pub(crate) async fn analyze_visible_refresh_query(
         current_catalog,
         current_database,
         visible_query,
+        None,
         connector_context,
     )
     .await?;
@@ -406,6 +408,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
     current_catalog: Option<&str>,
     current_database: &str,
     visible_query: &novarocks_parser::ast::Query,
+    saved_binding: Option<&novarocks_mv_application::persistence::codec::BindingDocument>,
     connector_context: &novarocks_spi::connector::ConnectorRequestContext,
 ) -> Result<
     (
@@ -433,6 +436,12 @@ pub(crate) async fn capture_visible_refresh_analysis(
         true,
     )
     .await?;
+    if let Some(saved) = saved_binding {
+        crate::mv::domain::persistence::source_bindings::validate_saved_nested_sources(
+            saved,
+            &captured_catalog.bindings,
+        )?;
+    }
     let analysis = crate::mv::domain::analysis_adapter::analyze_mv_select_with_provider(
         current_catalog,
         captured_catalog.catalog.provider(),
@@ -468,6 +477,19 @@ async fn retain_exact_repartition_target(
         .target_binding(source, &target, connector_context)
         .await?;
     validate_retained_target_identity(&target, binding.identity())?;
+    let observed = crate::mv::domain::lake_rebuild::current_from_named_table(
+        binding.planning_pin(),
+        binding.metadata(),
+        connector_context.clone(),
+    )
+    .map_err(super::io_gate::document_error)?;
+    io.install_named_current(
+        source,
+        observed,
+        Some(binding.planning_pin()),
+        connector_context.clone(),
+    )
+    .await?;
     let schema_validation = crate::mv::domain::storage_observation::observe_schema_validation(
         source.storage_observation(),
         binding.planning_pin(),
@@ -615,7 +637,6 @@ async fn prepare_managed_repartition_transition(
     let MvRepartitionFields {
         properties,
         partitioning_index,
-        configuration,
         ..
     } = fields;
     use novarocks_spi::connector::{DdlPropertyChange, DdlPropertyValue};
@@ -676,7 +697,6 @@ async fn prepare_managed_repartition_transition(
     Ok(PreparedManagedRepartitionTransition {
         replacement,
         preview,
-        configuration: configuration.clone(),
     })
 }
 
@@ -830,7 +850,6 @@ async fn prepare_frontend_first_refresh_write(
             &projection,
             None,
             attempt.publication_id,
-            repartition_transition.and_then(|transition| transition.configuration.as_ref()),
             &connector_context,
         )
         .await?;
@@ -1291,7 +1310,6 @@ async fn prepare_metadata_only_publication(
             &projection,
             None,
             attempt.publication_id,
-            None,
             connector_context,
         )
         .await?;
@@ -1804,8 +1822,6 @@ async fn prepare_frontend_incremental_write(
         let installed = ready.facts.source_revision();
         if installed.target != original_current.view.table
             || installed.target_object_id != original_current.view.object_id
-            || installed.deployment_owner != original_current.deployment_owner
-            || installed.process_incarnation != original_current.process_incarnation
             || ready.facts.versions() != &original_current.versions
             || ready
                 .facts
@@ -2027,7 +2043,7 @@ async fn prepare_frontend_incremental_write(
                 admitted,
             ));
         }
-        let mut verified_current = None;
+        let mut pending_fence = None;
         let mode = match strategy {
             RefreshStrategy::AppendOnly => MvIncrementalWriteMode::FastAppend,
             RefreshStrategy::ContentLocate(_) if replay.is_some() => {
@@ -2040,7 +2056,7 @@ async fn prepare_frontend_incremental_write(
                     target_binding.planning_pin().clone(),
                     Arc::new(rewrite.mv_definition.facts.clone()),
                 )?;
-                verified_current = Some((fence, original_current.clone()));
+                pending_fence = Some(fence);
                 MvIncrementalWriteMode::RowDelta
             }
             RefreshStrategy::ContentLocate(requirement) => {
@@ -2081,30 +2097,17 @@ async fn prepare_frontend_incremental_write(
                     connector_context.clone(),
                 )
                 .await?;
-                let observed = io
-                    .observe_current(
-                        source,
-                        &documents,
-                        crate::mv::domain::staged_create::keyed_request(
-                            &documents,
-                            original_current.view.table.clone(),
-                            original_current.view.object_id.clone(),
-                            connector_context.clone(),
-                        ),
-                    )
-                    .await?;
-                fence.verify(&observed)?;
-                verified_current = Some((fence, observed));
+                pending_fence = Some(fence);
                 MvIncrementalWriteMode::RowDelta
             }
             _ => unreachable!(
                 "non-writing refresh strategies returned before change-stream preparation"
             ),
         };
-        let (target_binding, pending) = if let Some((fence, observed)) = verified_current {
+        let (target_binding, pending) = if let Some(fence) = pending_fence {
             // Pending changes the catalog pointer even though main still names the
-            // same snapshot. Position deletes must freeze the complete generation
-            // that actually contains the verified fence.
+            // same snapshot. Verify the fence and freeze the position-delete
+            // layout from the same observation.
             let planning = target_binding.planning_pin();
             let identity = target_binding.identity();
             let current = io
@@ -2115,6 +2118,13 @@ async fn prepare_frontend_incremental_write(
                     &identity.table,
                 )
                 .await?;
+            let observed = crate::mv::domain::lake_rebuild::current_from_named_table(
+                planning,
+                &current,
+                connector_context.clone(),
+            )
+            .map_err(super::io_gate::document_error)?;
+            fence.verify(&observed)?;
             let schema = crate::mv::domain::storage_observation::observe_schema_validation(
                 source.storage_observation(),
                 planning,
@@ -2292,7 +2302,6 @@ async fn prepare_frontend_incremental_write(
                 rewrite.mv_definition.as_ref(),
                 None,
                 attempt.publication_id,
-                None,
                 &connector_context,
             )
             .await?;
@@ -2527,7 +2536,6 @@ async fn prepare_canonical_incremental_write(
             rewrite.mv_definition.as_ref(),
             recovery_management_dependencies,
             attempt.publication_id,
-            None,
             &connector_context,
         )
         .await?;

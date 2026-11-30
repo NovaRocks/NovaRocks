@@ -32,20 +32,19 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG ice_ivm_ldm_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA ice_ivm_ldm_${uuid0}.ns_${uuid0};
-CREATE TABLE ice_ivm_ldm_${uuid0}.ns_${uuid0}.orders_${uuid0} (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.orders_${uuid0} (
   id     BIGINT NOT NULL,
   region VARCHAR,
   amount BIGINT
 ) WITH (format_version = 3);
-USE ice_ivm_ldm_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
 -- Insert 5000 base rows (in a separate step so catalog metadata is refreshed)
 -- id 1..5000, region alternates APAC/EMEA, amount cycles via id*7%1000+1
-INSERT INTO ice_ivm_ldm_${uuid0}.ns_${uuid0}.orders_${uuid0}
+INSERT INTO ice_rest.ns_${uuid0}.orders_${uuid0}
 SELECT
   generate_series AS id,
   CASE WHEN generate_series % 3 = 0 THEN 'EMEA' ELSE 'APAC' END AS region,
@@ -56,7 +55,7 @@ FROM TABLE(sequence(1, 5000)) AS generate_series(generate_series);
 -- @skip_result_check=true
 -- Initial full refresh
 CREATE MATERIALIZED VIEW orders_mv_${uuid0} AS SELECT id, region, amount
-FROM ice_ivm_ldm_${uuid0}.ns_${uuid0}.orders_${uuid0}
+FROM ice_rest.ns_${uuid0}.orders_${uuid0}
 WHERE amount > 500;
 REFRESH MATERIALIZED VIEW orders_mv_${uuid0};
 
@@ -70,7 +69,7 @@ ORDER BY region;
 -- query 5
 -- Ground truth from base must match MV
 SELECT region, COUNT(*) AS cnt, SUM(amount) AS total
-FROM ice_ivm_ldm_${uuid0}.ns_${uuid0}.orders_${uuid0}
+FROM ice_rest.ns_${uuid0}.orders_${uuid0}
 WHERE amount > 500
 GROUP BY region
 ORDER BY region;
@@ -79,11 +78,11 @@ ORDER BY region;
 -- @skip_result_check=true
 -- Mixed delta: INSERT 500 new rows (all pass filter) + DELETE 100 rows (position-delete)
 -- INSERT 500 rows: id 5001..5500, region=APAC, amount=600 (all pass amount>500 filter)
-INSERT INTO ice_ivm_ldm_${uuid0}.ns_${uuid0}.orders_${uuid0}
+INSERT INTO ice_rest.ns_${uuid0}.orders_${uuid0}
 SELECT generate_series + 5000, 'APAC', 600
 FROM TABLE(sequence(1, 500)) AS generate_series(generate_series);
 -- DELETE 100 rows from the base (ids 1..100)
-DELETE FROM ice_ivm_ldm_${uuid0}.ns_${uuid0}.orders_${uuid0} WHERE id >= 1 AND id <= 100;
+DELETE FROM ice_rest.ns_${uuid0}.orders_${uuid0} WHERE id >= 1 AND id <= 100;
 
 -- query 7
 -- @skip_result_check=true
@@ -100,7 +99,7 @@ ORDER BY region;
 -- query 9
 -- Ground truth from base after delta must match MV
 SELECT region, COUNT(*) AS cnt, SUM(amount) AS total
-FROM ice_ivm_ldm_${uuid0}.ns_${uuid0}.orders_${uuid0}
+FROM ice_rest.ns_${uuid0}.orders_${uuid0}
 WHERE amount > 500
 GROUP BY region
 ORDER BY region;
@@ -109,6 +108,5 @@ ORDER BY region;
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW orders_mv_${uuid0};
-DROP TABLE ice_ivm_ldm_${uuid0}.ns_${uuid0}.orders_${uuid0} ;
-DROP SCHEMA ice_ivm_ldm_${uuid0}.ns_${uuid0};
-DROP CATALOG ice_ivm_ldm_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.orders_${uuid0} ;
+DROP SCHEMA ice_rest.ns_${uuid0};

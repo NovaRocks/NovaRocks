@@ -23,9 +23,10 @@ use crate::json_value::{
 use crate::kernel_control::{internal, invalid};
 use crate::{FunctionValueType, KernelFailure};
 use arrow_array::{
-    Array, BinaryArray, BooleanArray, Date32Array, Decimal128Array, FixedSizeBinaryArray,
-    Float32Array, Float64Array, Int8Array, Int16Array, Int32Array, Int64Array, LargeBinaryArray,
-    LargeListArray, LargeStringArray, ListArray, MapArray, StringArray, StructArray,
+    Array, BinaryArray, BinaryViewArray, BooleanArray, Date32Array, Decimal128Array,
+    FixedSizeBinaryArray, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
+    Int64Array, LargeBinaryArray, LargeListArray, LargeStringArray, ListArray, MapArray,
+    StringArray, StringViewArray, StructArray,
 };
 use arrow_schema::{DataType, Fields};
 use novarocks_type_contract::{
@@ -244,7 +245,7 @@ impl<'a> HashNode<'a> {
             }
             (
                 ValueKind::String | ValueKind::BoundedCharacter(_),
-                DataType::Utf8 | DataType::LargeUtf8,
+                DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View,
             ) => {
                 let trim_padding = matches!(
                     self.value.kind(),
@@ -255,9 +256,10 @@ impl<'a> HashNode<'a> {
                     Kind::Text { trim_padding },
                 )
             }
-            (ValueKind::Binary, DataType::Binary | DataType::LargeBinary) => {
-                HashShape::Leaf(13, Kind::Binary)
-            }
+            (
+                ValueKind::Binary,
+                DataType::Binary | DataType::LargeBinary | DataType::BinaryView,
+            ) => HashShape::Leaf(13, Kind::Binary),
             (ValueKind::Temporal(temporal), layout) if layout == &temporal.carrier() => {
                 HashShape::Temporal(*temporal)
             }
@@ -438,6 +440,7 @@ impl HashRecipe {
                 let text = match array.data_type() {
                     DataType::Utf8 => value!(StringArray),
                     DataType::LargeUtf8 => value!(LargeStringArray),
+                    DataType::Utf8View => value!(StringViewArray),
                     _ => return Err(wrong_carrier()),
                 };
                 let text = if *trim_padding {
@@ -451,6 +454,7 @@ impl HashRecipe {
                 let bytes = match array.data_type() {
                     DataType::Binary => value!(BinaryArray),
                     DataType::LargeBinary => value!(LargeBinaryArray),
+                    DataType::BinaryView => value!(BinaryViewArray),
                     _ => return Err(wrong_carrier()),
                 };
                 hash_bytes(bytes, work)?

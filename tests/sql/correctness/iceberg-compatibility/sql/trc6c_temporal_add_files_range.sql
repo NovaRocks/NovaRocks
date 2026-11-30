@@ -42,21 +42,21 @@ tr -d '\r' < "$receipt_dir/prepare.log" | grep -x 'TRC6C_WIDE_ZONED_SOURCE_READY
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE iceberg_compat_${suite_uuid0}.${case_db}.trc6c_wide_zoned_${uuid0} (
+CREATE TABLE ice_rest_add_files.${case_db}.trc6c_wide_zoned_${uuid0} (
     instant TIMESTAMP(6) WITH TIME ZONE
 ) WITH (format_version = 2);
-ALTER TABLE iceberg_compat_${suite_uuid0}.${case_db}.trc6c_wide_zoned_${uuid0}
+ALTER TABLE ice_rest_add_files.${case_db}.trc6c_wide_zoned_${uuid0}
 EXECUTE add_files(location => '${iceberg_test_warehouse}/trc6c-wide-zoned-${uuid0}/source.parquet', format => 'PARQUET');
 
 -- query 3
 SELECT count(*) AS snapshots
-FROM iceberg_compat_${suite_uuid0}.${case_db}."trc6c_wide_zoned_${uuid0}$snapshots";
+FROM ice_rest_add_files.${case_db}."trc6c_wide_zoned_${uuid0}$snapshots";
 
 -- query 4
 -- @be_log_contains=NOVAROCKS_CONNECTOR_UNIT_READER_OPEN
 -- @expect_error=Data failure (reason 4:1)
-SELECT instant FROM iceberg_compat_${suite_uuid0}.${case_db}.trc6c_wide_zoned_${uuid0};
+SELECT instant FROM ice_rest_add_files.${case_db}.trc6c_wide_zoned_${uuid0};
 
 -- query 5
 -- @skip_result_check=true
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.trc6c_wide_zoned_${uuid0};
+DROP TABLE ice_rest_add_files.${case_db}.trc6c_wide_zoned_${uuid0};

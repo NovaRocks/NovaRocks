@@ -959,3 +959,62 @@ fn string_split_part_constant_null_is_deferred_and_no_unrelated_string_size_cap_
     assert!(!result.is_null(0));
     assert_eq!(result.value(0).as_bytes(), large.as_bytes());
 }
+
+#[test]
+fn split_part_view_borrows_the_long_part_and_distinguishes_empty_from_null() {
+    use arrow_array::StringViewArray;
+
+    let ty = FunctionValueType::new(DataType::Utf8View, true);
+    let types = [
+        ty.clone(),
+        ty,
+        FunctionValueType::new(DataType::Int64, true),
+    ];
+    let prepared =
+        prepared_for_test_with_policy("split_part", &types, DecimalOverflowPolicy::OutputNull)
+            .unwrap();
+    assert_eq!(
+        prepared.contract().result_type().data_type(),
+        &DataType::Utf8View
+    );
+    let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
+    let texts = Arc::new(StringViewArray::from(vec![
+        Some("x:long selected part"),
+        Some("x:"),
+        Some("x:"),
+        None,
+        Some("bad"),
+    ]));
+    let input: ArrayRef = texts.clone();
+    let separators: ArrayRef = Arc::new(StringViewArray::from(vec![Some(":"); 5]));
+    let indices = integers(vec![Some(2), Some(2), Some(3), Some(2), Some(0)]);
+    let args = [
+        EvaluatedArgument::Column(&input),
+        EvaluatedArgument::Column(&separators),
+        EvaluatedArgument::Column(&indices),
+    ];
+    let result = kernel
+        .evaluate(Selection::all(5), &args, &Control::default())
+        .unwrap();
+    assert_eq!(
+        result
+            .errors()
+            .iter()
+            .map(|error| error.selected_ordinal())
+            .collect::<Vec<_>>(),
+        vec![4]
+    );
+    let output = result
+        .values()
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(
+        output.iter().collect::<Vec<_>>(),
+        vec![Some("long selected part"), Some(""), None, None, None]
+    );
+    assert_eq!(
+        output.value(0).as_ptr(),
+        texts.value(0).as_bytes()[2..].as_ptr()
+    );
+}

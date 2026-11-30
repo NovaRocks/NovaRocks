@@ -212,13 +212,12 @@ impl PureFunctionMetadataOwner for ParseJsonOwner {
         let result_matches = if self.operation.returns_json() {
             super::json_sql::is_json(result)
         } else {
+            use arrow_schema::DataType::{Binary, BinaryView, Utf8, Utf8View};
             result.logical_type() == novarocks_type_contract::ValueLogicalType::Physical
-                && result.data_type()
-                    == &if self.operation == JsonFunction::Format {
-                        arrow_schema::DataType::Utf8
-                    } else {
-                        arrow_schema::DataType::Binary
-                    }
+                && match self.operation {
+                    JsonFunction::Format => matches!(result.data_type(), Utf8 | Utf8View),
+                    _ => matches!(result.data_type(), Binary | BinaryView),
+                }
         };
         work.finish()?;
         if !result_matches {

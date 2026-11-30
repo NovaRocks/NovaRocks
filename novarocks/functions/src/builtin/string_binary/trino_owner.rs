@@ -426,7 +426,9 @@ impl TrinoByteOwner {
             };
             if !accepted
                 || contract.result_type().logical_type() != ValueLogicalType::Physical
-                || contract.result_type().data_type() != &self.operation.result_type()
+                || !self
+                    .operation
+                    .accepts_result(contract.result_type().data_type())
             {
                 return Err(invalid(
                     "Trino byte contract differs from its installed profile",

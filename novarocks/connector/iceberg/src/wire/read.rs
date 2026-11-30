@@ -53,7 +53,7 @@ use crate::typed_read::{
 };
 
 use super::dto;
-use crate::typed_read::runtime::{IcebergReadExecution, IcebergReadLayout};
+use crate::typed_read::runtime::IcebergReadExecution;
 use crate::typed_read::split::{decode_read_domain, encode_read_domain};
 
 const MAX_PRIVATE_READ_BYTES: usize = 16 * 1024 * 1024;
@@ -72,10 +72,6 @@ impl IcebergReadWireCodec {
         raw.execution = Some(dto::IcebergReadExecution {
             max_read_rows: Some(execution.sizing.max_read_rows),
             max_read_bytes: Some(execution.sizing.max_read_bytes),
-            layout: Some(match execution.layout {
-                IcebergReadLayout::Offsets => dto::IcebergReadLayout::Offsets as i32,
-                IcebergReadLayout::View => dto::IcebergReadLayout::View as i32,
-            }),
             preserve_top_level_dictionary: Some(execution.preserve_top_level_dictionary),
         });
         decode_execution(&raw)?;
@@ -514,7 +510,7 @@ fn field_rule(schema: Schema, field: u32) -> Option<FieldRule> {
             _ => return None,
         },
         ReadExecution => match field {
-            1..=4 => singular(Varint),
+            1 | 2 | 4 => singular(Varint),
             _ => return None,
         },
         Decryption => match field {
@@ -2271,19 +2267,6 @@ fn decode_execution(
             "Iceberg reader size must be nonnegative",
         ));
     }
-    let layout = execution
-        .layout
-        .ok_or_else(|| missing("iceberg_read_table.execution.layout"))?;
-    let layout = match dto::IcebergReadLayout::try_from(layout) {
-        Ok(dto::IcebergReadLayout::Offsets) => IcebergReadLayout::Offsets,
-        Ok(dto::IcebergReadLayout::View) => IcebergReadLayout::View,
-        _ => {
-            return Err(invalid(
-                "iceberg_read_table.execution.layout",
-                "Iceberg reader layout is unknown",
-            ));
-        }
-    };
     let preserve_top_level_dictionary = execution
         .preserve_top_level_dictionary
         .ok_or_else(|| missing("iceberg_read_table.execution.preserve_top_level_dictionary"))?;
@@ -2292,7 +2275,6 @@ fn decode_execution(
             max_read_rows,
             max_read_bytes,
         },
-        layout,
         preserve_top_level_dictionary,
     })
 }

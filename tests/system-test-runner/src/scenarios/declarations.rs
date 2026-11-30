@@ -538,6 +538,7 @@ pub(super) fn for_module(
         "listing" => &[
             "tests/system-test-runner/src/scenarios/connector.rs",
             "tests/system-test-runner/src/scenarios/connector_control_plan.rs",
+            "tests/system-test-runner/src/scenarios/mv_uea7.rs",
             "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
             "tests/system-test-runner/src/scenarios/storage_control_plan.rs",
         ],
@@ -706,11 +707,21 @@ pub(super) fn for_module(
                 | "listing_real_rest"
         )
         || name.contains("vended-")
+        || name == "catalog-state/drop-blocked-by-mv"
     {
         paths.extend([
             "docker/iceberg-rest/**".into(),
             "tests/fixtures/iceberg-rest-publication/**".into(),
         ]);
+    }
+    if name.contains("vended-") || name == "catalog-state/drop-blocked-by-mv" {
+        paths.push("tests/system-test-runner/src/scenarios/mv_uea7.rs".into());
+    }
+    if module == "native_trust" && name.contains("vended-") {
+        paths.push("tests/system-test-runner/src/scenarios/connector.rs".into());
+    }
+    if name == "catalog-state/drop-blocked-by-mv" {
+        paths.push("novarocks/mv-application/**".into());
     }
     if module == "trino_protocol" && name == "trino-protocol/show-metadata-type-signatures" {
         paths.extend([
@@ -872,6 +883,7 @@ pub(super) fn for_module(
                 | "managed_output_storage"
         )
         || name.contains("vended-")
+        || name == "catalog-state/drop-blocked-by-mv"
     {
         declaration.env_inputs.extend(
             [
@@ -963,6 +975,7 @@ pub(super) fn for_module(
                 | "listing_real_rest"
                 | "frontend_lifecycle"
         ) || name.contains("vended-")
+            || name == "catalog-state/drop-blocked-by-mv"
             || module == "native_trust"
         {
             (

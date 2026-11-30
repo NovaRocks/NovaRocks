@@ -1,0 +1,1325 @@
+{
+  "catalog_loader": {
+    "binding": {
+      "anchor": "for (File file : listCatalogFiles(config.getCatalogConfigurationDir()))",
+      "path": "core/trino-main/src/main/java/io/trino/connector/StaticCatalogManager.java",
+      "project": "trino"
+    },
+    "default_directory": "etc/catalog",
+    "directory_key": "catalog.config-dir",
+    "disabled_catalogs_key": "catalog.disabled-catalogs",
+    "other_bindings": [
+      {
+        "anchor": "@Config(\"catalog.config-dir\")",
+        "path": "core/trino-main/src/main/java/io/trino/connector/StaticCatalogManagerConfig.java",
+        "project": "trino"
+      },
+      {
+        "anchor": "@Config(\"catalog.disabled-catalogs\")",
+        "path": "core/trino-main/src/main/java/io/trino/connector/StaticCatalogManagerConfig.java",
+        "project": "trino"
+      }
+    ],
+    "roles": [
+      "coordinator",
+      "worker"
+    ],
+    "selector": "static-catalog"
+  },
+  "defaults": {
+    "catalog.management": {
+      "binding": {
+        "anchor": "private CatalogMangerKind catalogMangerKind = CatalogMangerKind.STATIC",
+        "path": "core/trino-main/src/main/java/io/trino/connector/CatalogManagerConfig.java",
+        "project": "trino"
+      },
+      "value": "static"
+    },
+    "coordinator": {
+      "binding": {
+        "anchor": "private boolean coordinator = true",
+        "path": "core/trino-main/src/main/java/io/trino/server/ServerConfig.java",
+        "project": "trino"
+      },
+      "value": "true"
+    },
+    "discovery.type": {
+      "binding": {
+        "anchor": "private NodeInventoryType type = NodeInventoryType.ANNOUNCE",
+        "path": "core/trino-main/src/main/java/io/trino/node/NodeInventoryConfig.java",
+        "project": "trino"
+      },
+      "value": "ANNOUNCE"
+    },
+    "memory.heap-headroom-per-node": {
+      "binding": {
+        "anchor": "heapHeadroom = HeapSizeParser.DEFAULT.parse(\"30%\")",
+        "path": "core/trino-main/src/main/java/io/trino/memory/NodeMemoryConfig.java",
+        "project": "trino"
+      },
+      "value": "30% of JVM max heap"
+    },
+    "query.max-memory": {
+      "binding": {
+        "anchor": "DataSize.of(20, GIGABYTE)",
+        "path": "core/trino-main/src/main/java/io/trino/memory/MemoryManagerConfig.java",
+        "project": "trino"
+      },
+      "value": "20GB"
+    },
+    "query.max-memory-per-node": {
+      "binding": {
+        "anchor": "maxQueryMemoryPerNode = HeapSizeParser.DEFAULT.parse(\"30%\")",
+        "path": "core/trino-main/src/main/java/io/trino/memory/NodeMemoryConfig.java",
+        "project": "trino"
+      },
+      "value": "30% of JVM max heap"
+    },
+    "query.max-total-memory": {
+      "binding": {
+        "anchor": "succinctBytes(maxQueryMemory.toBytes() * 2)",
+        "path": "core/trino-main/src/main/java/io/trino/memory/MemoryManagerConfig.java",
+        "project": "trino"
+      },
+      "value": "2 × query.max-memory"
+    },
+    "web-ui.enabled": {
+      "binding": {
+        "anchor": "private boolean enabled = true",
+        "path": "core/trino-main/src/main/java/io/trino/server/ui/WebUiConfig.java",
+        "project": "trino"
+      },
+      "value": "true"
+    }
+  },
+  "direct_configurations": [
+    {
+      "binding": {
+        "line": 314,
+        "path": "bootstrap/src/main/java/io/airlift/bootstrap/Bootstrap.java",
+        "project": "airlift"
+      },
+      "binding_class": "io.airlift.bootstrap.BootstrapConfig",
+      "domain": "server",
+      "metadata": {
+        "line": 1,
+        "path": "bootstrap/src/main/java/io/airlift/bootstrap/BootstrapConfig.java",
+        "project": "airlift"
+      },
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "line": 314,
+        "path": "bootstrap/src/main/java/io/airlift/bootstrap/Bootstrap.java",
+        "project": "airlift"
+      },
+      "binding_class": "io.airlift.bootstrap.BootstrapConfig",
+      "domain": "catalog",
+      "metadata": {
+        "line": 1,
+        "path": "bootstrap/src/main/java/io/airlift/bootstrap/BootstrapConfig.java",
+        "project": "airlift"
+      },
+      "scope": "catalog"
+    },
+    {
+      "binding": {
+        "line": 318,
+        "path": "bootstrap/src/main/java/io/airlift/bootstrap/Bootstrap.java",
+        "project": "airlift"
+      },
+      "binding_class": "io.airlift.log.LoggingConfiguration",
+      "domain": "server",
+      "metadata": {
+        "line": 1,
+        "path": "log-manager/src/main/java/io/airlift/log/LoggingConfiguration.java",
+        "project": "airlift"
+      },
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "line": 163,
+        "path": "src/main/go/args/args.go",
+        "project": "launcher"
+      },
+      "binding_class": "io.airlift.node.NodeConfig",
+      "domain": "node",
+      "metadata": {
+        "line": 1,
+        "path": "node/src/main/java/io/airlift/node/NodeConfig.java",
+        "project": "airlift"
+      },
+      "scope": "server"
+    }
+  ],
+  "direct_keys": [
+    {
+      "binding": {
+        "line": 204,
+        "path": "src/main/go/args/args.go",
+        "project": "launcher"
+      },
+      "binding_class": "launcher/args",
+      "description": "Launcher data directory, used before the JVM starts.",
+      "domain": "node",
+      "scope": "server",
+      "spelling": "node.data-dir"
+    },
+    {
+      "binding": {
+        "anchor": "String connectorName = properties.remove",
+        "path": "core/trino-main/src/main/java/io/trino/connector/StaticCatalogManager.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.connector.StaticCatalogManager",
+      "description": "Connector identity selected by the static catalog loader.",
+      "domain": "catalog",
+      "scope": "catalog",
+      "spelling": "connector.name"
+    }
+  ],
+  "inactive_consumers": [
+    {
+      "binding": {
+        "anchor": "consumeProperty(new ConfigPropertyMetadata(name, securitySensitive))",
+        "path": "lib/trino-filesystem-manager/src/main/java/io/trino/filesystem/manager/FileSystemModule.java",
+        "project": "trino"
+      },
+      "description": "HDFS loader explicitly consumes its own configuration when Hadoop is enabled.",
+      "domain": "catalog",
+      "required_value": "true",
+      "selector": "fs.hadoop.enabled"
+    }
+  ],
+  "open_domains": [
+    {
+      "default_path": "etc/log.properties",
+      "domain": "log",
+      "owner": "Airlift Logging",
+      "path_key": "log.levels-file",
+      "source": {
+        "line": 216,
+        "path": "log-manager/src/main/java/io/airlift/log/Logging.java",
+        "project": "airlift"
+      },
+      "syntax": "logger-level"
+    }
+  ],
+  "plugin_files": [
+    {
+      "activation": "optional-default",
+      "binding": {
+        "anchor": "public void loadSystemAccessControl()",
+        "path": "core/trino-main/src/main/java/io/trino/security/AccessControlManager.java",
+        "project": "trino"
+      },
+      "conditions": [
+        "An empty file list consults the default path, with Trino default access control when absent."
+      ],
+      "default_path": "etc/access-control.properties",
+      "domain": "plugin-access-control",
+      "id": "access-control",
+      "impact": "security",
+      "loader_key": "access-control.name",
+      "owner": "AUTH",
+      "path_key": "access-control.config-files",
+      "path_selection": "replace-nonempty-list",
+      "roles": [
+        "coordinator",
+        "worker"
+      ],
+      "selector": null
+    },
+    {
+      "activation": "optional-default",
+      "binding": {
+        "anchor": "public void loadConfigurationManager()",
+        "path": "core/trino-main/src/main/java/io/trino/execution/resourcegroups/InternalResourceGroupManager.java",
+        "project": "trino"
+      },
+      "conditions": [
+        "Only CoordinatorModule binds the internal resource group manager."
+      ],
+      "default_path": "etc/resource-groups.properties",
+      "domain": "plugin-resource-groups",
+      "id": "resource-groups",
+      "impact": "resource-protection",
+      "loader_key": "resource-groups.configuration-manager",
+      "other_bindings": [
+        {
+          "anchor": "binder.bind(InternalResourceGroupManager.class)",
+          "path": "core/trino-main/src/main/java/io/trino/server/CoordinatorModule.java",
+          "project": "trino"
+        }
+      ],
+      "owner": "MEM-1",
+      "path_key": null,
+      "path_selection": "fixed",
+      "roles": [
+        "coordinator"
+      ],
+      "selector": null
+    },
+    {
+      "activation": "required-when-selected",
+      "binding": {
+        "anchor": "public void loadPasswordAuthenticator()",
+        "path": "core/trino-main/src/main/java/io/trino/server/security/PasswordAuthenticatorManager.java",
+        "project": "trino"
+      },
+      "conditions": [
+        "The HTTP PASSWORD or Web UI form authenticator calls setRequired.",
+        "The Web UI runs on the coordinator when enabled; explicit authentication wins, otherwise HTTP PASSWORD selects form.",
+        "The selected file list must be nonempty and its paths must exist."
+      ],
+      "default_path": "etc/password-authenticator.properties",
+      "default_source": {
+        "anchor": "new File(\"etc/password-authenticator.properties\")",
+        "path": "core/trino-main/src/main/java/io/trino/server/security/PasswordAuthenticatorConfig.java",
+        "project": "trino"
+      },
+      "domain": "plugin-password-authenticator",
+      "id": "password-authenticator",
+      "impact": "security",
+      "loader_key": "password-authenticator.name",
+      "other_bindings": [
+        {
+          "anchor": "authenticatorManager.setRequired()",
+          "path": "core/trino-main/src/main/java/io/trino/server/security/PasswordAuthenticator.java",
+          "project": "trino"
+        },
+        {
+          "anchor": "passwordAuthenticatorManager.setRequired()",
+          "path": "core/trino-main/src/main/java/io/trino/server/ui/PasswordManagerFormAuthenticator.java",
+          "project": "trino"
+        },
+        {
+          "anchor": "buildConfigObject(WebUiConfig.class).isEnabled()",
+          "path": "core/trino-main/src/main/java/io/trino/server/ui/WebUiModule.java",
+          "project": "trino"
+        },
+        {
+          "anchor": "installWebUiAuthenticator(\"form\"",
+          "path": "core/trino-main/src/main/java/io/trino/server/ui/WebUiLegacyAuthenticationModule.java",
+          "project": "trino"
+        }
+      ],
+      "owner": "AUTH",
+      "path_key": "password-authenticator.config-files",
+      "path_selection": "replace-list",
+      "roles": [
+        "coordinator",
+        "worker"
+      ],
+      "selector": "password-required"
+    },
+    {
+      "activation": "required-when-selected",
+      "binding": {
+        "anchor": "public void loadHeaderAuthenticator()",
+        "path": "core/trino-main/src/main/java/io/trino/server/security/HeaderAuthenticatorManager.java",
+        "project": "trino"
+      },
+      "conditions": [
+        "The HTTP HEADER authenticator calls setRequired."
+      ],
+      "default_path": "etc/header-authenticator.properties",
+      "default_source": {
+        "anchor": "new File(\"etc/header-authenticator.properties\")",
+        "path": "core/trino-main/src/main/java/io/trino/server/security/HeaderAuthenticatorConfig.java",
+        "project": "trino"
+      },
+      "domain": "plugin-header-authenticator",
+      "id": "header-authenticator",
+      "impact": "security",
+      "loader_key": "header-authenticator.name",
+      "other_bindings": [
+        {
+          "anchor": "authenticatorManager.setRequired()",
+          "path": "core/trino-main/src/main/java/io/trino/server/security/HeaderAuthenticator.java",
+          "project": "trino"
+        }
+      ],
+      "owner": "AUTH",
+      "path_key": "header-authenticator.config-files",
+      "path_selection": "replace-list",
+      "roles": [
+        "coordinator",
+        "worker"
+      ],
+      "selector": "header-required"
+    },
+    {
+      "activation": "optional-default",
+      "binding": {
+        "anchor": "public void loadCertificateAuthenticator()",
+        "path": "core/trino-main/src/main/java/io/trino/server/security/CertificateAuthenticatorManager.java",
+        "project": "trino"
+      },
+      "conditions": [
+        "The HTTP or Web UI certificate authenticator calls setRequired; a missing file uses certificate defaults."
+      ],
+      "default_path": "etc/certificate-authenticator.properties",
+      "domain": "plugin-certificate-authenticator",
+      "id": "certificate-authenticator",
+      "impact": "security",
+      "loader_key": "certificate-authenticator.name",
+      "other_bindings": [
+        {
+          "anchor": "authenticatorManager.setRequired()",
+          "path": "core/trino-main/src/main/java/io/trino/server/security/CertificateAuthenticator.java",
+          "project": "trino"
+        },
+        {
+          "anchor": "webUiAuthenticator(\"certificate\"",
+          "path": "core/trino-main/src/main/java/io/trino/server/ui/WebUiLegacyAuthenticationModule.java",
+          "project": "trino"
+        }
+      ],
+      "owner": "AUTH",
+      "path_key": null,
+      "path_selection": "fixed",
+      "roles": [
+        "coordinator",
+        "worker"
+      ],
+      "selector": "certificate-required"
+    },
+    {
+      "activation": "optional-default",
+      "binding": {
+        "anchor": "public void loadConfiguredGroupProvider()",
+        "path": "core/trino-main/src/main/java/io/trino/security/GroupProviderManager.java",
+        "project": "trino"
+      },
+      "conditions": [],
+      "default_path": "etc/group-provider.properties",
+      "domain": "plugin-group-provider",
+      "id": "group-provider",
+      "impact": "security",
+      "loader_key": "group-provider.name",
+      "loader_options": [
+        "group-provider.group-case"
+      ],
+      "owner": "AUTH",
+      "path_key": null,
+      "path_selection": "fixed",
+      "roles": [
+        "coordinator",
+        "worker"
+      ],
+      "selector": null
+    },
+    {
+      "activation": "optional-default",
+      "binding": {
+        "anchor": "public void loadConfigurationManager()",
+        "path": "core/trino-main/src/main/java/io/trino/server/SessionPropertyDefaults.java",
+        "project": "trino"
+      },
+      "conditions": [
+        "Server loads it both on the coordinator and the worker when the default file exists."
+      ],
+      "default_path": "etc/session-property-config.properties",
+      "domain": "plugin-session-property-config",
+      "id": "session-property-config",
+      "impact": "result-semantics",
+      "loader_key": "session-property-config.configuration-manager",
+      "other_bindings": [
+        {
+          "anchor": "getInstance(SessionPropertyDefaults.class).loadConfigurationManager()",
+          "path": "core/trino-main/src/main/java/io/trino/server/Server.java",
+          "project": "trino"
+        }
+      ],
+      "owner": "CFG-3e",
+      "path_key": null,
+      "path_selection": "fixed",
+      "roles": [
+        "coordinator",
+        "worker"
+      ],
+      "selector": null
+    },
+    {
+      "activation": "optional-default",
+      "binding": {
+        "anchor": "public void loadEventListeners()",
+        "path": "core/trino-main/src/main/java/io/trino/eventlistener/EventListenerManager.java",
+        "project": "trino"
+      },
+      "conditions": [],
+      "default_path": "etc/event-listener.properties",
+      "domain": "plugin-event-listener",
+      "id": "event-listener",
+      "impact": "observability",
+      "loader_key": "event-listener.name",
+      "other_bindings": [
+        {
+          "anchor": "getInstance(EventListenerManager.class).loadEventListeners()",
+          "path": "core/trino-main/src/main/java/io/trino/server/Server.java",
+          "project": "trino"
+        }
+      ],
+      "owner": "CFG-3f",
+      "path_key": "event-listener.config-files",
+      "path_selection": "replace-nonempty-list",
+      "roles": [
+        "coordinator"
+      ],
+      "selector": null
+    },
+    {
+      "activation": "optional-default",
+      "binding": {
+        "anchor": "public void loadExchangeManager()",
+        "path": "core/trino-main/src/main/java/io/trino/exchange/ExchangeManagerRegistry.java",
+        "project": "trino"
+      },
+      "conditions": [
+        "The explicit path must exist under ExchangeManagerConfig validation; the default path is optional."
+      ],
+      "default_path": "etc/exchange-manager.properties",
+      "domain": "plugin-exchange-manager",
+      "id": "exchange-manager",
+      "impact": "persistence",
+      "loader_key": "exchange-manager.name",
+      "owner": "CFG-3d",
+      "path_key": "exchange-manager.config-file",
+      "path_selection": "replace-single",
+      "roles": [
+        "coordinator",
+        "worker"
+      ],
+      "selector": null
+    },
+    {
+      "activation": "optional-default",
+      "binding": {
+        "anchor": "public void loadConfiguredCatalogStore()",
+        "path": "core/trino-main/src/main/java/io/trino/connector/CatalogStoreManager.java",
+        "project": "trino"
+      },
+      "conditions": [
+        "Dynamic catalog only. Selects the factory using catalog.store; a missing file provides empty factory properties."
+      ],
+      "default_path": "etc/catalog-store.properties",
+      "domain": "plugin-catalog-store",
+      "id": "catalog-store",
+      "impact": "persistence",
+      "loader_key": null,
+      "other_bindings": [
+        {
+          "anchor": "buildConfigObject(ServerConfig.class).isCoordinator()",
+          "path": "core/trino-main/src/main/java/io/trino/connector/DynamicCatalogManagerModule.java",
+          "project": "trino"
+        }
+      ],
+      "owner": "CFG-3d",
+      "path_key": null,
+      "path_selection": "fixed",
+      "roles": [
+        "coordinator"
+      ],
+      "selector": "dynamic-catalog"
+    },
+    {
+      "activation": "required-when-selected",
+      "binding": {
+        "anchor": "public void loadSpoolingManager()",
+        "path": "core/trino-main/src/main/java/io/trino/server/protocol/spooling/SpoolingManagerRegistry.java",
+        "project": "trino"
+      },
+      "conditions": [
+        "Spooling must be enabled; the default path then has to exist."
+      ],
+      "default_path": "etc/spooling-manager.properties",
+      "domain": "plugin-spooling-manager",
+      "id": "spooling-manager",
+      "impact": "result-semantics",
+      "loader_key": "spooling-manager.name",
+      "other_bindings": [
+        {
+          "anchor": "@Config(\"protocol.spooling.enabled\")",
+          "path": "core/trino-main/src/main/java/io/trino/server/protocol/spooling/SpoolingEnabledConfig.java",
+          "project": "trino"
+        }
+      ],
+      "owner": "CFG-3d",
+      "path_key": null,
+      "path_selection": "fixed",
+      "roles": [
+        "coordinator",
+        "worker"
+      ],
+      "selector": "spooling-enabled"
+    },
+    {
+      "activation": "explicit-only",
+      "binding": {
+        "anchor": "public synchronized void loadCacheManagers()",
+        "path": "core/trino-main/src/main/java/io/trino/cache/CacheManagerRegistry.java",
+        "project": "trino"
+      },
+      "conditions": [
+        "Loads each explicitly configured path; otherwise can instantiate its own default cache manager without a file."
+      ],
+      "default_path": null,
+      "domain": "plugin-cache-manager",
+      "id": "cache-manager",
+      "impact": "performance",
+      "loader_key": "cache-manager.name",
+      "owner": "CFG-3d",
+      "path_key": "cache-manager.config-files",
+      "path_selection": "replace-list",
+      "roles": [
+        "coordinator",
+        "worker"
+      ],
+      "selector": null
+    }
+  ],
+  "registered_bindings": [
+    {
+      "annotation": "io.trino.node.ForAnnouncer",
+      "binding": {
+        "anchor": "internalHttpClientModule(\"announcer\", ForAnnouncer.class)",
+        "path": "core/trino-main/src/main/java/io/trino/node/AnnounceNodeInventoryModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.airlift.http.client.HttpClientConfig",
+      "domain": "server",
+      "prefix": "announcer",
+      "scope": "server"
+    },
+    {
+      "annotation": "io.trino.connector.ForCatalogPrune",
+      "binding": {
+        "anchor": "internalHttpClientModule(\"catalog-prune\", ForCatalogPrune.class)",
+        "path": "core/trino-main/src/main/java/io/trino/connector/DynamicCatalogManagerModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.airlift.http.client.HttpClientConfig",
+      "domain": "server",
+      "prefix": "catalog-prune",
+      "scope": "server-coordinator-dynamic"
+    },
+    {
+      "annotation": "io.trino.operator.ForExchange",
+      "binding": {
+        "anchor": "internalHttpClientModule(\"exchange\", ForExchange.class)",
+        "path": "core/trino-main/src/main/java/io/trino/server/ServerMainModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.airlift.http.client.HttpClientConfig",
+      "domain": "server",
+      "prefix": "exchange",
+      "scope": "server"
+    },
+    {
+      "annotation": "io.trino.memory.ForMemoryManager",
+      "binding": {
+        "anchor": "internalHttpClientModule(\"memory-manager\", ForMemoryManager.class)",
+        "path": "core/trino-main/src/main/java/io/trino/server/CoordinatorModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.airlift.http.client.HttpClientConfig",
+      "domain": "server",
+      "prefix": "memory-manager",
+      "scope": "server-coordinator"
+    },
+    {
+      "annotation": "io.trino.node.ForNodeManager",
+      "binding": {
+        "anchor": "internalHttpClientModule(\"node-manager\", ForNodeManager.class)",
+        "path": "core/trino-main/src/main/java/io/trino/node/NodeManagerModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.airlift.http.client.HttpClientConfig",
+      "domain": "server",
+      "prefix": "node-manager",
+      "scope": "server-coordinator"
+    },
+    {
+      "annotation": "io.trino.operator.ForScheduler",
+      "binding": {
+        "anchor": "internalHttpClientModule(\"scheduler\", ForScheduler.class)",
+        "path": "core/trino-main/src/main/java/io/trino/server/CoordinatorModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.airlift.http.client.HttpClientConfig",
+      "domain": "server",
+      "prefix": "scheduler",
+      "scope": "server-coordinator"
+    },
+    {
+      "annotation": "io.trino.server.ForWorkerInfo",
+      "binding": {
+        "anchor": "internalHttpClientModule(\"worker-info\", ForWorkerInfo.class)",
+        "path": "core/trino-main/src/main/java/io/trino/server/CoordinatorModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.airlift.http.client.HttpClientConfig",
+      "domain": "server",
+      "prefix": "worker-info",
+      "scope": "server-coordinator"
+    },
+    {
+      "binding": {
+        "line": 117,
+        "path": "http-server/src/main/java/io/airlift/http/server/HttpServerModule.java",
+        "project": "airlift"
+      },
+      "binding_class": "io.airlift.http.server.HttpConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "line": 103,
+        "path": "http-server/src/main/java/io/airlift/http/server/HttpServerModule.java",
+        "project": "airlift"
+      },
+      "binding_class": "io.airlift.http.server.HttpServerConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "line": 42,
+        "path": "jmx/src/main/java/io/airlift/jmx/JmxModule.java",
+        "project": "airlift"
+      },
+      "binding_class": "io.airlift.jmx.JmxConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "line": 34,
+        "path": "metrics/src/main/java/io/airlift/metrics/MetricsModule.java",
+        "project": "airlift"
+      },
+      "binding_class": "io.airlift.metrics.MetricsConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "line": 32,
+        "path": "node/src/main/java/io/airlift/node/NodeModule.java",
+        "project": "airlift"
+      },
+      "binding_class": "io.airlift.node.NodeConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "line": 84,
+        "path": "opentelemetry/src/main/java/io/airlift/opentelemetry/OpenTelemetryModule.java",
+        "project": "airlift"
+      },
+      "binding_class": "io.airlift.opentelemetry.BaggageConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "line": 83,
+        "path": "opentelemetry/src/main/java/io/airlift/opentelemetry/OpenTelemetryModule.java",
+        "project": "airlift"
+      },
+      "binding_class": "io.airlift.opentelemetry.OpenTelemetryConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "line": 31,
+        "path": "tracing/src/main/java/io/airlift/tracing/TracingModule.java",
+        "project": "airlift"
+      },
+      "binding_class": "io.airlift.tracing.TracingEnabledConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(FeaturesConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ServerMainModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.FeaturesConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(CacheManagerConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/cache/CacheManagerModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.cache.CacheManagerConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "buildConfigObject(CatalogManagerConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/connector/CatalogManagerModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.connector.CatalogManagerConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(CatalogPruneTaskConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/connector/DynamicCatalogManagerModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.connector.CatalogPruneTaskConfig",
+      "domain": "server",
+      "scope": "server-coordinator-dynamic"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(CatalogStoreConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/connector/DynamicCatalogManagerModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.connector.CatalogStoreConfig",
+      "domain": "server",
+      "scope": "server-coordinator-dynamic"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(StaticCatalogManagerConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/connector/StaticCatalogManagerModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.connector.StaticCatalogManagerConfig",
+      "domain": "server",
+      "scope": "server-static"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(QueryMonitorConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/CoordinatorModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.event.QueryMonitorConfig",
+      "domain": "server",
+      "scope": "server-coordinator"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(EventListenerConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/eventlistener/EventListenerModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.eventlistener.EventListenerConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(ExchangeManagerConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/exchange/ExchangeManagerModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.exchange.ExchangeManagerConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(DynamicFilterConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ServerMainModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.execution.DynamicFilterConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "buildConfigObject(QueryManagerConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ServerMainModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.execution.QueryManagerConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(TaskManagerConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ServerMainModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.execution.TaskManagerConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(NodeSchedulerConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ServerMainModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.execution.scheduler.NodeSchedulerConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(StableHostAddressProviderConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/CoordinatorModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.execution.scheduler.StableHostAddressProviderConfig",
+      "domain": "server",
+      "scope": "server-coordinator"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(WarningCollectorConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/execution/warnings/WarningCollectorModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.execution.warnings.WarningCollectorConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(MemoryManagerConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ServerMainModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.memory.MemoryManagerConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(NodeMemoryConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ServerMainModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.memory.NodeMemoryConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(AnnounceNodeAnnouncerConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/node/AnnounceNodeInventoryModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.node.AnnounceNodeAnnouncerConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "buildConfigObject(NodeInventoryConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/node/NodeManagerModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.node.NodeInventoryConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(DirectExchangeClientConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ServerMainModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.operator.DirectExchangeClientConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(AccessControlConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/security/AccessControlModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.security.AccessControlConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "buildConfigObject(InternalCommunicationConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/InternalCommunicationModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.InternalCommunicationConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(JmxNamingConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/PrefixObjectNameGeneratorModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.JmxNamingConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(ProtocolConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ServerMainModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.ProtocolConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "buildConfigObject(ServerConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ServerMainModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.ServerConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(ServerPluginsProviderConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ServerMainModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.ServerPluginsProviderConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "buildConfigObject(QueryDataEncodingConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/protocol/spooling/QueryDataEncodingModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.protocol.spooling.QueryDataEncodingConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "buildConfigObject(SpoolingEnabledConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/protocol/spooling/SpoolingServerModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.protocol.spooling.SpoolingEnabledConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(InsecureAuthenticatorConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/security/ServerSecurityModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.security.InsecureAuthenticatorConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "buildConfigObject(SecurityConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/security/ServerSecurityModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.security.SecurityConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(FormWebUiConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ui/FormUiLegacyAuthenticatorModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.ui.FormWebUiConfig",
+      "domain": "server",
+      "scope": "server-coordinator"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(WebUiAuthenticationConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ui/WebUiLegacyAuthenticationModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.ui.WebUiAuthenticationConfig",
+      "domain": "server",
+      "scope": "server-coordinator"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(WebUiConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ui/WebUiModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.ui.WebUiConfig",
+      "domain": "server",
+      "scope": "server-coordinator"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(NodeSpillConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ServerMainModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.spiller.NodeSpillConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(SqlEnvironmentConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ServerMainModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.sql.SqlEnvironmentConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(CompilerConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ServerMainModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.sql.planner.CompilerConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(OptimizerConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/ServerMainModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.sql.planner.OptimizerConfig",
+      "domain": "server",
+      "scope": "server"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(TransactionManagerConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/transaction/InMemoryTransactionManagerModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.transaction.TransactionManagerConfig",
+      "domain": "server",
+      "scope": "server-coordinator"
+    },
+    {
+      "binding": {
+        "anchor": "buildConfigObject(FileSystemConfig.class",
+        "path": "lib/trino-filesystem-manager/src/main/java/io/trino/filesystem/manager/FileSystemModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.filesystem.manager.FileSystemConfig",
+      "domain": "catalog",
+      "scope": "catalog"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(S3FileSystemConfig.class",
+        "path": "lib/trino-filesystem-s3/src/main/java/io/trino/filesystem/s3/S3FileSystemModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.filesystem.s3.S3FileSystemConfig",
+      "domain": "catalog",
+      "scope": "catalog-s3"
+    },
+    {
+      "binding": {
+        "anchor": "buildConfigObject(S3SecurityMappingEnabledConfig.class",
+        "path": "lib/trino-filesystem-s3/src/main/java/io/trino/filesystem/s3/S3FileSystemModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.filesystem.s3.S3SecurityMappingEnabledConfig",
+      "domain": "catalog",
+      "scope": "catalog-s3"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(ObjectNameGeneratorConfig.class",
+        "path": "lib/trino-plugin-toolkit/src/main/java/io/trino/plugin/base/jmx/ConnectorObjectNameGeneratorModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.base.jmx.ObjectNameGeneratorConfig",
+      "domain": "catalog",
+      "scope": "catalog"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(SortingFileWriterConfig.class, \"iceberg\"",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.hive.SortingFileWriterConfig",
+      "domain": "catalog",
+      "prefix": "iceberg",
+      "scope": "catalog"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(OrcReaderConfig.class",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.hive.orc.OrcReaderConfig",
+      "domain": "catalog",
+      "scope": "catalog"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(OrcWriterConfig.class",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.hive.orc.OrcWriterConfig",
+      "domain": "catalog",
+      "scope": "catalog"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(ParquetReaderConfig.class",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.hive.parquet.ParquetReaderConfig",
+      "domain": "catalog",
+      "scope": "catalog"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(ParquetWriterConfig.class",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.hive.parquet.ParquetWriterConfig",
+      "domain": "catalog",
+      "scope": "catalog"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(IcebergConfig.class",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.iceberg.IcebergConfig",
+      "domain": "catalog",
+      "scope": "catalog"
+    },
+    {
+      "binding": {
+        "anchor": "buildConfigObject(IcebergSecurityConfig.class",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergSecurityModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.iceberg.IcebergSecurityConfig",
+      "domain": "catalog",
+      "scope": "catalog"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(IcebergRestCatalogConfig.class",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/IcebergRestCatalogModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.iceberg.catalog.rest.IcebergRestCatalogConfig",
+      "domain": "catalog",
+      "scope": "catalog"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(IcebergEncryptionConfig.class",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/encryption/IcebergEncryptionModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.iceberg.encryption.IcebergEncryptionConfig",
+      "domain": "catalog",
+      "scope": "catalog"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(PasswordAuthenticatorConfig.class)",
+        "path": "core/trino-main/src/main/java/io/trino/server/security/ServerSecurityModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.security.PasswordAuthenticatorConfig",
+      "domain": "server",
+      "other_bindings": [
+        {
+          "anchor": "bindConfig(PasswordAuthenticatorConfig.class)",
+          "path": "core/trino-main/src/main/java/io/trino/server/ui/FormUiLegacyAuthenticatorModule.java",
+          "project": "trino"
+        }
+      ],
+      "scope": "server-password-authenticator"
+    }
+  ],
+  "scopes": {
+    "catalog": {
+      "domain": "catalog"
+    },
+    "catalog-s3": {
+      "domain": "catalog",
+      "selectors": {
+        "fs.s3.enabled": "true"
+      }
+    },
+    "server": {
+      "domain": "server"
+    },
+    "server-coordinator": {
+      "domain": "server",
+      "role": "coordinator"
+    },
+    "server-coordinator-dynamic": {
+      "domain": "server",
+      "role": "coordinator",
+      "selectors": {
+        "catalog.management": "dynamic"
+      }
+    },
+    "server-password-authenticator": {
+      "any": [
+        {
+          "selectors": {
+            "http-server.authentication.type": "PASSWORD"
+          }
+        },
+        {
+          "role": "coordinator",
+          "selectors": {
+            "web-ui.authentication.type": "form"
+          }
+        }
+      ],
+      "domain": "server"
+    },
+    "server-static": {
+      "domain": "server",
+      "selectors": {
+        "catalog.management": "static"
+      }
+    }
+  }
+}

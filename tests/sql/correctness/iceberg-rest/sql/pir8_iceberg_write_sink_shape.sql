@@ -24,11 +24,11 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.pir8_sink_db_${uuid0};
+CREATE SCHEMA ice_rest.pir8_sink_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE iceberg_rest_${suite_uuid0}.pir8_sink_db_${uuid0}.t_sink_${uuid0} (
+CREATE TABLE ice_rest.pir8_sink_db_${uuid0}.t_sink_${uuid0} (
   id INT,
   region VARCHAR,
   amount INT
@@ -36,27 +36,27 @@ CREATE TABLE iceberg_rest_${suite_uuid0}.pir8_sink_db_${uuid0}.t_sink_${uuid0} (
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO iceberg_rest_${suite_uuid0}.pir8_sink_db_${uuid0}.t_sink_${uuid0}
+INSERT INTO ice_rest.pir8_sink_db_${uuid0}.t_sink_${uuid0}
 VALUES
   ROW(1, 'east', 10),
   ROW(2, 'west', 20);
 
 -- query 4
 -- @skip_result_check=true
-INSERT INTO iceberg_rest_${suite_uuid0}.pir8_sink_db_${uuid0}.t_sink_${uuid0}
+INSERT INTO ice_rest.pir8_sink_db_${uuid0}.t_sink_${uuid0}
 SELECT id + 10, region, amount
-FROM iceberg_rest_${suite_uuid0}.pir8_sink_db_${uuid0}.t_sink_${uuid0}
+FROM ice_rest.pir8_sink_db_${uuid0}.t_sink_${uuid0}
 WHERE id <= 2;
 
 -- query 5
 SELECT id, region, amount
-FROM iceberg_rest_${suite_uuid0}.pir8_sink_db_${uuid0}.t_sink_${uuid0}
+FROM ice_rest.pir8_sink_db_${uuid0}.t_sink_${uuid0}
 ORDER BY id;
 
 -- query 6
 -- @skip_result_check=true
-DROP TABLE iceberg_rest_${suite_uuid0}.pir8_sink_db_${uuid0}.t_sink_${uuid0};
+DROP TABLE ice_rest.pir8_sink_db_${uuid0}.t_sink_${uuid0};
 
 -- query 7
 -- @skip_result_check=true
-DROP SCHEMA iceberg_rest_${suite_uuid0}.pir8_sink_db_${uuid0};
+DROP SCHEMA ice_rest.pir8_sink_db_${uuid0};

@@ -652,7 +652,7 @@ pub(crate) fn reset_case_database_scoped_until(
     deadline: Option<Instant>,
     guard: Option<crate::namespace_guard::NamespaceGuard>,
 ) -> Result<()> {
-    drop_case_database_until(conn, query_timeout, db_name, label, deadline)?;
+    drop_case_database_until(conn, query_timeout, db_name, label, deadline, guard.clone())?;
     run_trino_sql_scoped_until(
         conn,
         query_timeout,
@@ -670,7 +670,12 @@ pub(crate) fn drop_case_database_until(
     db_name: &str,
     label: &str,
     deadline: Option<Instant>,
+    guard: Option<crate::namespace_guard::NamespaceGuard>,
 ) -> Result<()> {
+    let guard = guard.filter(crate::namespace_guard::NamespaceGuard::has_case_scope);
+    if let Some(guard) = &guard {
+        guard.require_case_cleanup(conn, db_name)?;
+    }
     let mut sql = String::new();
     let namespace = quote_identifier(db_name);
     for table in case_table_names(conn, query_timeout, db_name, deadline)? {
@@ -678,7 +683,7 @@ pub(crate) fn drop_case_database_until(
         sql.push_str(&format!("DROP TABLE IF EXISTS {namespace}.{table};\n"));
     }
     sql.push_str(&format!("DROP SCHEMA IF EXISTS {namespace};"));
-    run_trino_sql_until(conn, query_timeout, &sql, deadline)
+    run_trino_sql_scoped_until(conn, query_timeout, &sql, deadline, guard)
         .with_context(|| format!("{} case database cleanup failed: {}", label, db_name))?;
     Ok(())
 }
@@ -868,6 +873,77 @@ mod splitter_tests {
         assert_eq!(
             super::case_table_names_sql("external", "owned_db"),
             r#"SELECT table_name FROM "external".information_schema.tables WHERE table_schema = 'owned_db' AND table_type = 'BASE TABLE';"#
+        );
+    }
+
+    #[test]
+    fn case_cleanup_rejects_another_case_before_opening_the_session() {
+        use crate::namespace_guard::{CatalogFacts, NamespaceGuard};
+        use crate::types::ConnectionConfig;
+        use novarocks_cluster_harness::fixture_run::ScratchIdentity;
+        use std::net::TcpListener;
+        use std::time::Instant;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let connection = ConnectionConfig {
+            time_zone: "UTC".into(),
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port().to_string(),
+            user: "root".into(),
+            catalog: Some("ice_hadoop".into()),
+            db: None,
+        };
+        let identity = ScratchIdentity::create("s3://novarocks/guard-tests").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let guard = NamespaceGuard::new(
+            &identity,
+            None,
+            CatalogFacts::default(),
+            &connection,
+            deadline,
+        )
+        .with_case_scope([("ice_hadoop".into(), "a".into())].into());
+        for cleanup in [
+            super::reset_case_database_scoped_until,
+            super::drop_case_database_until,
+        ] {
+            let error = cleanup(
+                &connection,
+                1,
+                "b",
+                "target",
+                Some(deadline),
+                Some(guard.clone()),
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("case does not own catalog schema ice_hadoop.b")
+            );
+            let wrong_catalog = ConnectionConfig {
+                catalog: Some("ice_rest".into()),
+                ..connection.clone()
+            };
+            let error = cleanup(
+                &wrong_catalog,
+                1,
+                "a",
+                "target",
+                Some(deadline),
+                Some(guard.clone()),
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("connection differs from its bound catalog")
+            );
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
         );
     }
     #[test]
@@ -2119,6 +2195,7 @@ mod session_tests {
             fixture_storage: None,
             fixture_writers_settled: Arc::new(AtomicBool::new(true)),
             namespace_catalogs: Default::default(),
+            fixture_manifest: crate::suite_manifest::SuiteManifest::default(),
             suite_name: "boundary".into(),
             controls: None,
             mode,

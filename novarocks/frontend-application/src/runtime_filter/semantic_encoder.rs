@@ -283,6 +283,7 @@ fn validate_native_type(data_type: &DataType) -> Result<(), DistributedQueryErro
         | DataType::Float32
         | DataType::Float64
         | DataType::Utf8
+        | DataType::Utf8View
         | DataType::Date32 => Ok(()),
         DataType::FixedSizeBinary(width) if *width == LARGEINT_BYTE_WIDTH => Ok(()),
         DataType::Timestamp(TimeUnit::Microsecond | TimeUnit::Nanosecond, _) => Ok(()),
@@ -364,7 +365,7 @@ fn encode_membership_schema_type(
         DataType::FixedSizeBinary(width) if *width == LARGEINT_BYTE_WIDTH => output.push(6),
         DataType::Float32 => output.push(7),
         DataType::Float64 => output.push(8),
-        DataType::Utf8 => output.push(9),
+        DataType::Utf8 | DataType::Utf8View => output.push(9),
         DataType::Date32 => output.push(10),
         DataType::Timestamp(unit, timezone) => {
             output.extend_from_slice(&[
@@ -414,6 +415,7 @@ fn ordered_key_type_supported(data_type: &DataType) -> bool {
             | DataType::Int32
             | DataType::Int64
             | DataType::Utf8
+            | DataType::Utf8View
             | DataType::Date32
             | DataType::Timestamp(_, _)
             | DataType::Decimal128(_, _)
@@ -631,6 +633,7 @@ mod tests {
         for (carrier, logical) in [
             (DataType::Int32, ValueLogicalType::Physical),
             (DataType::Utf8, ValueLogicalType::Physical),
+            (DataType::Utf8View, ValueLogicalType::Physical),
             (DataType::FixedSizeBinary(16), ValueLogicalType::LargeInt),
             (DataType::FixedSizeBinary(16), ValueLogicalType::Uuid),
         ] {
@@ -646,6 +649,38 @@ mod tests {
                 assert_complete_domain(&encoded, std::slice::from_ref(&source));
             }
         }
+    }
+
+    #[test]
+    fn byte_view_text_retains_the_original_filter_key_digests() {
+        let data_types = [DataType::Utf8, DataType::Utf8View];
+        let comparator_digest = [17; 32];
+        let mut contracts = Vec::new();
+        for data_type in data_types {
+            let value_type = novarocks_physical_plan::ValueType::new(data_type, true);
+            let membership = encode_logical_domain(RuntimeFilterLogicalDomainFacts::Membership {
+                value_type: value_type.clone(),
+                null_semantics: RuntimeFilterNullSemantics::NeverMatches,
+            })
+            .expect("text membership must bind its exact carrier");
+            assert_complete_domain(&membership, std::slice::from_ref(&value_type));
+            let ordered = encode_logical_domain(RuntimeFilterLogicalDomainFacts::Ordered {
+                keys: vec![RuntimeFilterOrderKeyFacts {
+                    value_type: value_type.clone(),
+                    direction: RuntimeFilterSortDirection::Ascending,
+                    null_order: RuntimeFilterNullOrder::Last,
+                }],
+                inclusive: true,
+                comparator_digest,
+            })
+            .expect("text ordering must bind its exact carrier");
+            assert_complete_domain(&ordered, &[value_type]);
+            contracts.push((
+                membership.membership_schema_digest().unwrap(),
+                ordered.order_contract_digest.unwrap(),
+            ));
+        }
+        assert_eq!(contracts[0], contracts[1]);
     }
 
     #[test]

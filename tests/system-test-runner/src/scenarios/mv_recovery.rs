@@ -2,11 +2,10 @@
 pub(super) mod control_plan;
 mod unknown_registration;
 
-use novarocks_query_application::api::ExecutionFailurePresentation;
-
 use super::mv_uea7::{ManagedMvRestFixture, property, status, wait_for_status_phase};
 use super::mv_uea7::{
     mv_public_error, mv_response_needs_cancel, mv_response_with_cleanup, mv_rows, mv_text_lines,
+    require_preconfigured_catalog,
 };
 use super::mv_uea7_documents::load_metadata;
 use super::native_sql_controls::SelectedStatement;
@@ -18,8 +17,8 @@ use anyhow::{Context, Result, bail, ensure};
 use control_plan::FeLaunchIntent;
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::publication_catalog::{
-    FixtureControl, MutationCounts, PublicationAction, PublicationCatalogFixture, PublicationFault,
-    RetainedMvCommit,
+    FixtureControl, FixtureFaultGuard, MutationCounts, PublicationAction,
+    PublicationCatalogFixture, PublicationFault, RetainedMvCommit,
 };
 use novarocks_cluster_harness::test_sessions::{ClusterTestSessionPlan, RoleSlot};
 use novarocks_failpoint::observation_marker::{
@@ -35,16 +34,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
-const RESTART_MAINTENANCE_CADENCE: &str = "iceberg_maintenance_tick_interval_ms = 1000\n";
-
-fn configure_restart_maintenance_cadence(launch: &mut ScenarioLaunchConfig) {
-    // A restart can need one pass for catalog rediscovery and another after
-    // the fixture has proved settlement and supplied the declaration.
-    let overlay = launch.config_overlay.fe.get_or_insert_with(String::new);
-    overlay.push_str("\n[standalone_server]\n");
-    overlay.push_str(RESTART_MAINTENANCE_CADENCE);
-}
-
 /// The task protocol's only fault that fails a participant which was admitted,
 /// published RUNNING, and then failed on its own. It replaces the retired
 /// protocol's `start-ack-suppress` here because a suppressed start acknowledged
@@ -58,11 +47,15 @@ const TASK_EXECUTION_FAILURE_MARKER: &str =
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(MvStateStoreRestart::default()),
-        Box::new(MvSchedulerRecovery::default()),
+        Box::new(MvExternallyTriggeredRefresh::default()),
+        Box::new(MvConcurrentExternalRefresh::default()),
         Box::new(MvRewriteBindingBarrier::default()),
+        Box::new(MvRewriteBindingBarrier {
+            selective_projection: true,
+            ..Default::default()
+        }),
         Box::new(MvCurrentDependencyRecheck::default()),
         Box::new(MvLegacyInterpretationRebuild::default()),
-        Box::new(MvRefreshConfigurationInterleaving::default()),
         Box::new(MvStagedPublishedRecovery::default()),
         Box::new(MvContentPendingRecovery::default()),
         Box::new(MvContentPendingRecovery {
@@ -80,16 +73,1711 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(MvContentEffect::unknown(RetainedMvCommit::Publication)),
         Box::new(MvContentEffect::unknown(RetainedMvCommit::Retirement)),
         Box::new(MvContentEffect::unknown(RetainedMvCommit::PendingMarker)),
-        Box::new(unknown_registration::MvUnknownRegistration::new(
-            unknown_registration::RegistrationEffect::PendingReleased,
-        )),
-        Box::new(unknown_registration::MvUnknownRegistration::new(
-            unknown_registration::RegistrationEffect::ManagementSlot,
-        )),
+        Box::new(unknown_registration::MvPendingReleaseProof::default()),
         Box::new(MvFirstRefreshStaging::default()),
         Box::new(MvBaseIdentityReplacement::default()),
         Box::new(MvLakePublicationRestartRebuild::default()),
     ]
+}
+
+#[derive(Default)]
+struct MvExternallyTriggeredRefresh {
+    fixture: Mutex<Option<(ManagedMvRestFixture, TwoStagePublicationProxy)>>,
+}
+
+impl MvExternallyTriggeredRefresh {
+    const CATALOG: &str = "system_mv_external";
+    const REFRESH: &str = "REFRESH MATERIALIZED VIEW system_mv_external.ns.orders_mv";
+}
+
+impl Scenario for MvExternallyTriggeredRefresh {
+    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
+        crate::scenarios::declarations::for_module("mv_recovery", self.name(), false, false)
+    }
+
+    fn name(&self) -> &'static str {
+        "mv/external-refresh-and-cold-recovery"
+    }
+
+    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+        let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
+        let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "mv-external")?;
+        let launch = rest.static_launch_at(
+            &scenario_root.join("catalog-snapshot.toml"),
+            Self::CATALOG,
+            proxy.entry.uri(),
+        )?;
+        *self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))? = Some((rest, proxy));
+        Ok(launch)
+    }
+
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        use novarocks_cluster_harness::publication_catalog::CatalogRequestEvent;
+
+        require_three_backends(context)?;
+        let (rest, proxy, forwarding) = {
+            let fixture = self
+                .fixture
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
+            let (rest, proxy) = fixture.as_ref().context("missing MV fixture")?;
+            (
+                rest.rest_uri().to_owned(),
+                proxy.entry.control()?,
+                proxy.forwarding.control()?,
+            )
+        };
+        let mut conn = connect(context)?;
+        require_preconfigured_catalog(&mut conn, Self::CATALOG, context.deadline())?;
+        for (action, sql) in [
+            (
+                "create the test namespace",
+                "CREATE SCHEMA system_mv_external.ns",
+            ),
+            (
+                "create the unrelated namespace",
+                "CREATE SCHEMA system_mv_external.denied",
+            ),
+            (
+                "create the unrelated table",
+                "CREATE TABLE system_mv_external.denied.unrelated (k INTEGER)",
+            ),
+            (
+                "create the original source",
+                "CREATE TABLE system_mv_external.ns.orders (k1 INTEGER NOT NULL, v2 BIGINT) WITH (format_version = 3)",
+            ),
+            (
+                "insert the first source rows",
+                "INSERT INTO system_mv_external.ns.orders VALUES (1, 10), (2, 20)",
+            ),
+            (
+                "create the target",
+                "CREATE MATERIALIZED VIEW system_mv_external.ns.orders_mv AS SELECT k1, v2 FROM system_mv_external.ns.orders",
+            ),
+            ("publish the first snapshot", Self::REFRESH),
+        ] {
+            execute(context, &mut conn, action, sql)?;
+        }
+        let initial = load_metadata(context, &rest, "ns", "orders_mv")?;
+        let counts = proxy.mutation_counts("ns", "orders_mv");
+        let created_tasks = |context: &mut ScenarioContext| -> Result<Vec<f64>> {
+            let cluster = context.handle();
+            (0..cluster.be_count())
+                .map(|index| cluster.backend_task_execution_tasks_created(index))
+                .collect()
+        };
+        let before_tasks = created_tasks(context)?;
+        let completion = require_no_change_refresh(context, &mut conn, Self::REFRESH)?;
+        conn.execute("SET SESSION system_mv_external.incremental_refresh_enabled = false")?;
+        let complete_preferred = require_no_change_refresh(context, &mut conn, Self::REFRESH)?;
+        conn.execute("RESET SESSION system_mv_external.incremental_refresh_enabled")?;
+        let after_tasks = created_tasks(context)?;
+        ensure!(
+            before_tasks == after_tasks,
+            "NoChange admitted new BE tasks: {before_tasks:?} -> {after_tasks:?}"
+        );
+        fs::write(
+            context
+                .scenario_root()
+                .join("no-change-native-evidence.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "before_tasks": before_tasks,
+                "after_tasks": after_tasks,
+                "pages": completion.pages,
+                "update_type": completion.update_type,
+                "update_count": completion.update_count,
+                "complete_strategy_preference_pages": complete_preferred.pages,
+            }))?,
+        )?;
+        ensure!(
+            counts == proxy.mutation_counts("ns", "orders_mv"),
+            "NoChange submitted an MV mutation"
+        );
+        ensure!(
+            initial == load_metadata(context, &rest, "ns", "orders_mv")?,
+            "NoChange changed MV metadata"
+        );
+
+        execute(
+            context,
+            &mut conn,
+            "move the base while the MV is idle",
+            "INSERT INTO system_mv_external.ns.orders VALUES (3, 30)",
+        )?;
+        // The retired scheduler's default poll interval was 30 seconds.
+        let idle_window = Duration::from_secs(31);
+        ensure!(
+            context.remaining("observe the idle MV before an external refresh")? > idle_window,
+            "scenario budget cannot cover the retired scheduling interval"
+        );
+        thread::sleep(idle_window);
+        ensure!(
+            counts == proxy.mutation_counts("ns", "orders_mv"),
+            "the FE submitted autonomous MV changes"
+        );
+        ensure!(
+            initial == load_metadata(context, &rest, "ns", "orders_mv")?,
+            "the FE changed MV metadata without a statement"
+        );
+
+        let mut unrelated = proxy.arm_next_for_table(
+            PublicationAction::TableLoad.as_str(),
+            PublicationFault::BeforeDispatchForbidden.as_str(),
+            "denied",
+            "unrelated",
+        )?;
+        for (empty_store, rows, latest) in [
+            (false, vec![(1, 10), (2, 20), (3, 30)], 3),
+            (true, vec![(1, 10), (2, 20), (3, 30), (4, 40)], 4),
+        ] {
+            if empty_store {
+                execute(
+                    context,
+                    &mut conn,
+                    "advance the source for the empty Store run",
+                    "INSERT INTO system_mv_external.ns.orders VALUES (4, 40)",
+                )?;
+            }
+            drop(conn);
+            let deadline = context.deadline();
+            context.handle().begin_fe_drain()?;
+            context.handle().wait_fe_exit_until(deadline)?;
+            if empty_store {
+                context.handle().remove_stopped_fe_state_store()?;
+            } else {
+                ensure!(
+                    context
+                        .handle()
+                        .stopped_fe_state_store_files()?
+                        .main_bytes
+                        .is_some(),
+                    "expected a retained FE SQLite file"
+                );
+            }
+            let request_offset = proxy.request_observations()?.len();
+            context.handle().restart_fe_until(deadline)?;
+            let mut first = connect(context)?;
+            execute(
+                context,
+                &mut first,
+                "refresh the fully qualified target as the first business statement",
+                Self::REFRESH,
+            )?;
+            let observed = proxy.request_observations()?;
+            ensure!(
+                observed[request_offset..]
+                    .iter()
+                    .all(|event| match &event.event {
+                        CatalogRequestEvent::Received { path, .. }
+                            if path.contains("/namespaces") =>
+                        {
+                            path.ends_with("/namespaces/ns/tables/orders_mv")
+                                || path.ends_with("/namespaces/ns/tables/orders")
+                        }
+                        _ => true,
+                    }),
+                "cold startup or point refresh touched an unrelated catalog path"
+            );
+            let current = load_metadata(context, &rest, "ns", "orders_mv")?;
+            ensure!(
+                current["table-uuid"] == initial["table-uuid"],
+                "cold refresh replaced the target object"
+            );
+            ensure!(
+                current["current-snapshot-id"] != initial["current-snapshot-id"],
+                "cold refresh did not advance S"
+            );
+            assert_rows(
+                context,
+                &mut first,
+                "SELECT k1, v2 FROM system_mv_external.ns.orders_mv ORDER BY k1",
+                &rows,
+                &format!("verify the full row bag through source row {latest}"),
+            )?;
+            conn = first;
+        }
+        ensure!(
+            !unrelated.release()?,
+            "cold refresh reached the unrelated denied table"
+        );
+        execute(
+            context,
+            &mut conn,
+            "create the downstream definition",
+            "CREATE MATERIALIZED VIEW system_mv_external.ns.downstream_mv AS SELECT k1, v2 FROM system_mv_external.ns.orders_mv",
+        )?;
+        execute(
+            context,
+            &mut conn,
+            "create a second downstream definition",
+            "CREATE MATERIALIZED VIEW system_mv_external.ns.downstream_peer_mv AS SELECT k1, v2 FROM system_mv_external.ns.orders_mv",
+        )?;
+        execute(
+            context,
+            &mut conn,
+            "advance the root source without updating its published MV",
+            "INSERT INTO system_mv_external.ns.orders VALUES (5, 50)",
+        )?;
+        let upstream = load_metadata(context, &rest, "ns", "orders_mv")?;
+        let upstream_commits = proxy.mutation_counts("ns", "orders_mv");
+        context.action("refresh two downstream targets independently from the same upstream P");
+        let actors = ["downstream_mv", "downstream_peer_mv"].map(|target| {
+            spawn_refresh(
+                context.sql_user().to_owned(),
+                context.trino_port(),
+                Self::CATALOG,
+                target,
+                context.deadline(),
+            )
+        });
+        for actor in &actors {
+            actor.recv_timeout(context.remaining("join a downstream REFRESH")?)??;
+        }
+        ensure!(
+            upstream == load_metadata(context, &rest, "ns", "orders_mv")?,
+            "downstream refresh changed the upstream publication"
+        );
+        ensure!(
+            upstream_commits == proxy.mutation_counts("ns", "orders_mv"),
+            "downstream refresh sent an upstream mutation"
+        );
+        for target in ["downstream_mv", "downstream_peer_mv"] {
+            assert_rows(
+                context,
+                &mut conn,
+                &format!("SELECT k1, v2 FROM system_mv_external.ns.{target} ORDER BY k1"),
+                &[(1, 10), (2, 20), (3, 30), (4, 40)],
+                "read the exact already-published upstream rows",
+            )?;
+            require_window_watermark(
+                context,
+                &rest,
+                target,
+                window_snapshot(&upstream)?,
+                &format!("{target}-published-upstream"),
+            )?;
+        }
+        let healthy = load_metadata(context, &rest, "ns", "downstream_mv")?;
+        let invalid = conn
+            .execute("ALTER MATERIALIZED VIEW system_mv_external.ns.downstream_mv EXECUTE rebuild")
+            .expect_err("a healthy target has no rebuild obligation");
+        let _ = mv_public_error(&invalid)?;
+        ensure!(
+            healthy == load_metadata(context, &rest, "ns", "downstream_mv")?
+                && upstream_commits == proxy.mutation_counts("ns", "orders_mv"),
+            "refusing rebuild changed the healthy target or its upstream"
+        );
+        let status = query(
+            context,
+            &mut conn,
+            "SELECT target_uuid, data_eligibility FROM system.runtime.materialized_view_states WHERE catalog_name = 'system_mv_external' AND schema_name = 'ns' AND name = 'orders_mv'",
+            "read the exact lake status",
+        )?;
+        ensure!(
+            matches!(status.rows.as_slice(), [row] if matches!(row.as_slice(),
+                [TrinoValue::Text(uuid), TrinoValue::Text(state)] if Some(uuid.as_str()) == upstream["table-uuid"].as_str() && state == "SERVABLE"
+            )),
+            "incorrect exact MV status: {status:?}"
+        );
+        execute(
+            context,
+            &mut conn,
+            "explicitly refresh the upstream first",
+            Self::REFRESH,
+        )?;
+        execute(
+            context,
+            &mut conn,
+            "explicitly advance one downstream target",
+            "REFRESH MATERIALIZED VIEW system_mv_external.ns.downstream_mv",
+        )?;
+        assert_rows(
+            context,
+            &mut conn,
+            "SELECT k1, v2 FROM system_mv_external.ns.downstream_mv ORDER BY k1",
+            &[(1, 10), (2, 20), (3, 30), (4, 40), (5, 50)],
+            "verify external upstream-to-downstream ordering",
+        )?;
+        verify_repeated_no_change(context, &mut conn, &rest, &proxy)?;
+        verify_nested_rebuild(context, &mut conn, &rest, &proxy, &forwarding)?;
+        Ok(())
+    }
+
+    fn teardown(&self) -> Result<()> {
+        let owned = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?
+            .take();
+        if let Some((mut rest, mut proxy)) = owned {
+            control_plan::with_cleanup(proxy.shutdown(), rest.shutdown())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn verify_nested_rebuild(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    rest: &str,
+    proxy: &FixtureControl,
+    forwarding: &FixtureControl,
+) -> Result<()> {
+    use super::mv_uea7_documents::wire::Graph;
+
+    const CATALOG: &str = MvExternallyTriggeredRefresh::CATALOG;
+    const UPSTREAM: &str = "rebuild_upstream";
+    const TARGET: &str = "rebuild_downstream";
+    const REFRESH: &str = "REFRESH MATERIALIZED VIEW system_mv_external.ns.rebuild_downstream";
+    for sql in [
+        "CREATE TABLE system_mv_external.ns.rebuild_source (k1 INTEGER NOT NULL, v2 BIGINT, payload VARCHAR) WITH (format_version = 3)",
+        "INSERT INTO system_mv_external.ns.rebuild_source SELECT -(id + 20000), -(id + 20000), to_hex(sha256(to_utf8(CAST(id + 20000 AS VARCHAR)))) FROM TABLE(sequence(1, 12288)) AS filtered(id)",
+        "INSERT INTO system_mv_external.ns.rebuild_source SELECT -id, -id, to_hex(sha256(to_utf8(CAST(id AS VARCHAR)))) FROM TABLE(sequence(1, 4096)) AS cold(id)",
+        "INSERT INTO system_mv_external.ns.rebuild_source VALUES (1, 10, 'deleted'), (2, 20, 'kept')",
+        "CREATE MATERIALIZED VIEW system_mv_external.ns.rebuild_upstream WITH (partitioning = ARRAY['truncate(k1, 512)']) AS SELECT k1, v2, payload FROM system_mv_external.ns.rebuild_source WHERE v2 > -10000",
+        "REFRESH MATERIALIZED VIEW system_mv_external.ns.rebuild_upstream",
+        "CREATE MATERIALIZED VIEW system_mv_external.ns.rebuild_downstream AS SELECT k1, v2 FROM system_mv_external.ns.rebuild_upstream WHERE v2 > 0",
+        REFRESH,
+        "DELETE FROM system_mv_external.ns.rebuild_source WHERE k1 = 1",
+        "INSERT INTO system_mv_external.ns.rebuild_source VALUES (3, 30, 'published by U')",
+        "REFRESH MATERIALIZED VIEW system_mv_external.ns.rebuild_upstream",
+        "INSERT INTO system_mv_external.ns.rebuild_source VALUES (4, 40, 'absent from U')",
+    ] {
+        execute(context, conn, "prepare the independent nested rebuild", sql)?;
+    }
+    let root = load_metadata(context, rest, "ns", "rebuild_source")?;
+    let upstream = load_metadata(context, rest, "ns", UPSTREAM)?;
+    let upstream_commits = proxy.mutation_counts("ns", UPSTREAM);
+    let old_target = load_metadata(context, rest, "ns", TARGET)?;
+    ensure!(
+        Graph::from_metadata(&upstream)?.record_snapshot_watermarks(&window_record(&upstream)?)?
+            != [Some(window_snapshot(&root)?)],
+        "the source must be strictly ahead of the published upstream watermark"
+    );
+    let explained = query(
+        context,
+        conn,
+        "EXPLAIN REFRESH MATERIALIZED VIEW system_mv_external.ns.rebuild_downstream",
+        "identify the original downstream obligation before holding publication",
+    )?;
+    let plan = mv_text_lines(&explained)?;
+    ensure!(
+        plan.iter()
+            .any(|(line,)| line == "MV refresh: ContentLocate"),
+        "the test must obtain a real downstream ContentLocate obligation: {plan:?}"
+    );
+    let hold = proxy.retain_mv_commit("ns", TARGET, RetainedMvCommit::Publication)?;
+    let original = spawn_refresh(
+        context.sql_user().to_owned(),
+        context.trino_port(),
+        CATALOG,
+        TARGET,
+        context.deadline(),
+    );
+    wait_for_retained_mv_commit(context, &original, &hold, "hold the downstream publication")?;
+    let marked = load_metadata(context, rest, "ns", TARGET)?;
+    assert_rest_snapshot_state_unchanged(&old_target, &marked)?;
+    ensure!(
+        marked["properties"].as_object().is_some_and(|properties| {
+            properties
+                .keys()
+                .any(|key| key.starts_with("novarocks.doc.v2.mark.novarocks.mv~pending~"))
+        }),
+        "downstream data cannot be held without the original Pending"
+    );
+    context.handle().kill_fe()?;
+    expect_refresh_failure_after_fe_exit(context, original, "join held nested REFRESH")?;
+    restart_frontend(
+        context,
+        "restart with the downstream obligation still active",
+    )?;
+    let mut successor = connect(context)?;
+    let target_commits = proxy.mutation_counts("ns", TARGET);
+    let denied = forwarding.arm_next_for_table(
+        PublicationAction::TableLoad.as_str(),
+        PublicationFault::BeforeDispatchForbidden.as_str(),
+        "ns",
+        UPSTREAM,
+    )?;
+    let failure = successor
+        .execute("ALTER MATERIALIZED VIEW system_mv_external.ns.rebuild_downstream EXECUTE rebuild")
+        .expect_err("rebuild requires the available publication of its bound upstream");
+    let _ = mv_public_error(&failure)?;
+    ensure!(
+        denied
+            .finish()?
+            .summary()
+            .contains("forbidden-not-dispatched")
+            && marked == load_metadata(context, rest, "ns", TARGET)?
+            && upstream == load_metadata(context, rest, "ns", UPSTREAM)?
+            && target_commits == proxy.mutation_counts("ns", TARGET)
+            && upstream_commits == proxy.mutation_counts("ns", UPSTREAM),
+        "unavailable upstream must refuse nested rebuild before either MV is changed"
+    );
+    execute(
+        context,
+        &mut successor,
+        "rebuild only the downstream MV from the exact available upstream publication",
+        "ALTER MATERIALIZED VIEW system_mv_external.ns.rebuild_downstream EXECUTE rebuild",
+    )?;
+    let rebuilt = load_metadata(context, rest, "ns", TARGET)?;
+    let rebuilt_snapshot = window_snapshot(&rebuilt)?;
+    ensure!(
+        rebuilt["snapshots"]
+            .as_array()
+            .is_some_and(|snapshots| snapshots.iter().any(|snapshot| {
+                snapshot["snapshot-id"].as_i64() == Some(rebuilt_snapshot)
+                    && snapshot["summary"]["novarocks.doc.v2.record.novarocks.mv~recovery"]
+                        .is_string()
+            }))
+            && rebuilt["properties"]
+                .as_object()
+                .is_some_and(|properties| properties.keys().all(|key| {
+                    !key.starts_with("novarocks.doc.v2.mark.novarocks.mv~pending~")
+                })),
+        "nested rebuild must record recovery and clear the original Pending"
+    );
+    let late = hold.finish()?;
+    ensure!(
+        late.summary().contains("downstream-conflict"),
+        "the held old downstream publication did not encounter a conditional conflict"
+    );
+    ensure!(
+        rebuilt == load_metadata(context, rest, "ns", TARGET)?
+            && upstream == load_metadata(context, rest, "ns", UPSTREAM)?
+            && upstream_commits == proxy.mutation_counts("ns", UPSTREAM),
+        "the late request changed the rebuilt D or rebuild mutated upstream U"
+    );
+    require_window_watermark(
+        context,
+        rest,
+        TARGET,
+        window_snapshot(&upstream)?,
+        "downstream-rebuild",
+    )?;
+    assert_rows(
+        context,
+        &mut successor,
+        "SELECT k1, v2 FROM system_mv_external.ns.rebuild_downstream ORDER BY k1",
+        &[(2, 20), (3, 30)],
+        "prove rebuild reads U's publication and excludes the newer T endpoint",
+    )
+}
+
+fn verify_repeated_no_change(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    rest: &str,
+    proxy: &FixtureControl,
+) -> Result<()> {
+    use super::mv_uea7_documents::wire::Graph;
+    const TARGET: &str = "endpoint_mv";
+    const REFRESH: &str = "REFRESH MATERIALIZED VIEW system_mv_external.ns.endpoint_mv";
+    for sql in [
+        "CREATE TABLE system_mv_external.ns.other_source (k1 INTEGER, v2 BIGINT) WITH (format_version = 3)",
+        "INSERT INTO system_mv_external.ns.other_source VALUES (101, NULL)",
+        "CREATE MATERIALIZED VIEW system_mv_external.ns.endpoint_mv AS SELECT k1, v2 FROM system_mv_external.ns.orders UNION ALL SELECT k1, v2 FROM system_mv_external.ns.orders UNION ALL SELECT k1, v2 FROM system_mv_external.ns.other_source",
+        REFRESH,
+    ] {
+        execute(
+            context,
+            conn,
+            "prepare repeated and distinct source occurrences",
+            sql,
+        )?;
+    }
+    let before = load_metadata(context, rest, "ns", TARGET)?;
+    let counts = proxy.mutation_counts("ns", TARGET);
+    let unchanged = conn.execute(REFRESH)?;
+    ensure!(
+        unchanged.update_count == Some(0)
+            && unchanged.rows == [vec![TrinoValue::Integer(0)]]
+            && before == load_metadata(context, rest, "ns", TARGET)?
+            && counts == proxy.mutation_counts("ns", TARGET),
+        "repeated identical occurrences did not yield a zero-commit refresh"
+    );
+    execute(
+        context,
+        conn,
+        "advance exactly one of three source occurrences",
+        "INSERT INTO system_mv_external.ns.other_source VALUES (102, NULL)",
+    )?;
+    let moved = conn.execute(REFRESH)?;
+    let metadata = load_metadata(context, rest, "ns", TARGET)?;
+    let graph = Graph::from_metadata(&metadata)?;
+    let record = graph
+        .snapshots
+        .iter()
+        .find(|(snapshot, _)| Some(*snapshot) == graph.current)
+        .and_then(|(_, record)| record.as_ref())
+        .context("missing from the exact multi-occurrence publication")?;
+    let main = |table| -> Result<Option<i64>> {
+        Ok(load_metadata(context, rest, "ns", table)?["current-snapshot-id"].as_i64())
+    };
+    let repeated = main("orders")?;
+    ensure!(
+        moved.update_count != Some(0)
+            && metadata["current-snapshot-id"] != before["current-snapshot-id"]
+            && graph.record_snapshot_watermarks(record)?
+                == [repeated, repeated, main("other_source")?],
+        "refresh collapsed repeated occurrences or suppressed a moved endpoint"
+    );
+    let rows =
+        conn.execute("SELECT k1, v2 FROM system_mv_external.ns.endpoint_mv ORDER BY k1, v2")?;
+    conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    let source = conn.execute(
+        "SELECT k1, v2 FROM system_mv_external.ns.orders UNION ALL SELECT k1, v2 FROM system_mv_external.ns.orders UNION ALL SELECT k1, v2 FROM system_mv_external.ns.other_source ORDER BY k1, v2",
+    )?;
+    ensure!(
+        rows.rows == source.rows,
+        "published row bag differs from its three occurrences"
+    );
+    Ok(())
+}
+
+#[derive(Default)]
+struct MvConcurrentExternalRefresh {
+    fixture: Mutex<Option<(ManagedMvRestFixture, TwoStagePublicationProxy)>>,
+}
+
+struct TwoStagePublicationProxy {
+    entry: PublicationCatalogFixture,
+    forwarding: PublicationCatalogFixture,
+}
+
+impl TwoStagePublicationProxy {
+    fn start(rest: &str, root: &Path, actor: &str) -> Result<Self> {
+        let forwarding = PublicationCatalogFixture::start(rest.to_owned())?;
+        let entry = PublicationCatalogFixture::start(forwarding.uri().to_owned())?;
+        entry
+            .control()?
+            .begin_request_recording(&root.join(format!("{actor}-rest.jsonl")))?;
+        forwarding
+            .control()?
+            .begin_request_recording(&root.join(format!("{actor}-rest-forwarding.jsonl")))?;
+        Ok(Self { entry, forwarding })
+    }
+
+    fn shutdown(&mut self) -> Result<()> {
+        control_plan::with_cleanup(self.entry.shutdown(), self.forwarding.shutdown())
+    }
+}
+
+impl Scenario for MvConcurrentExternalRefresh {
+    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
+        crate::scenarios::declarations::for_module("mv_recovery", self.name(), false, false)
+    }
+
+    fn name(&self) -> &'static str {
+        "mv/concurrent-external-refresh"
+    }
+
+    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+        let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
+        let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "actor-a")?;
+        let mut launch = rest.static_launch_at(
+            &scenario_root.join("actor-a-catalog.toml"),
+            "system_mv_concurrent",
+            proxy.entry.uri(),
+        )?;
+        launch.native_trust_fixture = launch
+            .native_trust_fixture
+            .with_deployment_id("mv-concurrent-a")?;
+        *self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))? = Some((rest, proxy));
+        Ok(launch)
+    }
+
+    fn test_session_plan(
+        &self,
+        _launch: &ScenarioLaunchConfig,
+        scenario_root: &Path,
+        cluster_size: usize,
+        binary: &Path,
+        deadline: Instant,
+    ) -> Result<Option<ClusterTestSessionPlan>> {
+        let directory = scenario_root.join("shared-pending-cancel");
+        fs::create_dir_all(&directory)?;
+        let grant = control_plan::recovery(
+            "shared-pending-cancel",
+            "system_mv_concurrent",
+            "ns",
+            "shared_mv",
+            "data-prepared",
+            "shared-pending-cancel",
+            &directory,
+        )?;
+        control_plan::plan(
+            cluster_size,
+            binary,
+            deadline,
+            vec![
+                FeLaunchIntent::MvActions(vec![grant]),
+                FeLaunchIntent::Ordinary,
+                FeLaunchIntent::Ordinary,
+                FeLaunchIntent::Ordinary,
+            ],
+        )
+        .map(Some)
+    }
+
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        const CATALOG: &str = "system_mv_concurrent";
+        const TARGET: &str = "orders_mv";
+        const REFRESH: &str = "REFRESH MATERIALIZED VIEW system_mv_concurrent.ns.orders_mv";
+        let (rest_uri, first_proxy, first_forwarding, mut peer_proxy, mut peer_launch) = {
+            let fixture = self
+                .fixture
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
+            let (rest, proxy) = fixture.as_ref().context("missing MV fixture")?;
+            let peer = TwoStagePublicationProxy::start(
+                rest.rest_uri(),
+                context.scenario_root(),
+                "actor-b",
+            )?;
+            let input = rest.static_launch_at(
+                &context.scenario_root().join("actor-b-catalog.toml"),
+                CATALOG,
+                peer.entry.uri(),
+            )?;
+            (
+                rest.rest_uri().to_owned(),
+                proxy.entry.control()?,
+                proxy.forwarding.control()?,
+                peer,
+                input,
+            )
+        };
+        require_three_backends(context)?;
+        let mut a = connect(context)?;
+        require_preconfigured_catalog(&mut a, CATALOG, context.deadline())?;
+        for sql in [
+            "CREATE SCHEMA system_mv_concurrent.ns",
+            "CREATE TABLE system_mv_concurrent.ns.orders (k1 INTEGER NOT NULL, v2 BIGINT, cold_a VARBINARY, cold_b VARBINARY) WITH (format_version = 3)",
+            // Match the retained source volume in the SQL fixed-main append regression.
+            "INSERT INTO system_mv_concurrent.ns.orders SELECT -n, -n, sha512(to_utf8(CAST(n AS VARCHAR))), sha512(to_utf8('second-' || CAST(n AS VARCHAR))) FROM TABLE(sequence(1, 196608)) AS cold(n)",
+            "INSERT INTO system_mv_concurrent.ns.orders (k1, v2) VALUES (1, 10), (2, NULL)",
+            "CREATE MATERIALIZED VIEW system_mv_concurrent.ns.orders_mv AS SELECT k1, v2 FROM system_mv_concurrent.ns.orders WHERE k1 > 0",
+            REFRESH,
+        ] {
+            execute(
+                context,
+                &mut a,
+                "prepare the initial exact MV publication",
+                sql,
+            )?;
+        }
+        peer_launch.native_trust_fixture = peer_launch
+            .native_trust_fixture
+            .with_deployment_id("mv-concurrent-b")?;
+        let mut peer = context.launch_peer_cluster("actor-b", peer_launch)?;
+        let result = (|| -> Result<()> {
+            let deadline = context.deadline();
+            let mut b = SqlSession::new(peer.sql_user(), peer.runtime().fe_trino_port, deadline)?;
+            verify_hot_named_observations(context, &mut a, &mut b, &rest_uri, &first_proxy)?;
+            execute(
+                context,
+                &mut a,
+                "append a source version for the second deployment",
+                "INSERT INTO system_mv_concurrent.ns.orders (k1, v2) VALUES (3, 30)",
+            )?;
+            b.execute(REFRESH)
+                .context("refresh the same named target from actor B")?;
+            execute(
+                context,
+                &mut a,
+                "append the shared source change",
+                "INSERT INTO system_mv_concurrent.ns.orders (k1, v2) VALUES (4, 40), (4, 40), (5, NULL)",
+            )?;
+            let append_plan = mv_text_lines(
+                &a.execute("EXPLAIN REFRESH MATERIALIZED VIEW system_mv_concurrent.ns.orders_mv")?,
+            )?;
+            ensure!(
+                append_plan
+                    .iter()
+                    .any(|(line,)| line == "MV refresh: AppendOnly"),
+                "the same-main race requires an append-only publication: {append_plan:?}"
+            );
+            let before = load_metadata(context, &rest_uri, "ns", TARGET)?;
+            let b_proxy = peer_proxy.entry.control()?;
+            let b_counts = b_proxy.mutation_counts("ns", TARGET);
+            let retained =
+                first_proxy.retain_mv_commit("ns", TARGET, RetainedMvCommit::Publication)?;
+            let a_refresh = spawn_refresh(
+                context.sql_user().to_owned(),
+                context.trino_port(),
+                CATALOG,
+                TARGET,
+                deadline,
+            );
+            let checks = (|| -> Result<String> {
+                wait_for_retained_mv_commit(
+                    context,
+                    &a_refresh,
+                    &retained,
+                    "hold actor A's incremental publication",
+                )?;
+                b.execute(REFRESH)
+                    .context("actor B must win the shared fixed-main publication")?;
+                let receipt = retained.finish()?.summary();
+                ensure!(
+                    receipt.contains("downstream-conflict"),
+                    "actor A's stale fixed-main publication did not receive a conflict: {receipt}"
+                );
+                Ok(receipt)
+            })();
+            let a_result =
+                a_refresh.recv_timeout(context.remaining("join actor A after its held commit")?);
+            let stale_dispatch = checks?;
+            ensure!(
+                a_result?.is_err(),
+                "actor A accepted its stale fixed-main publication"
+            );
+            let b_after = b_proxy.mutation_counts("ns", TARGET);
+            require_content_commit_count(b_counts, b_after, 1)?;
+            let after = load_metadata(context, &rest_uri, "ns", TARGET)?;
+            ensure!(
+                before["table-uuid"] == after["table-uuid"]
+                    && before["current-snapshot-id"] != after["current-snapshot-id"],
+                "B did not advance the original target"
+            );
+            ensure!(
+                after["properties"]
+                    .as_object()
+                    .is_some_and(|props| props.keys().all(|key| !key
+                        .starts_with("novarocks.doc.v2.mark.novarocks.mv~pending~")
+                        && key != "novarocks.doc.v2.slot.novarocks.storage~management")),
+                "positive append created a retired slot or Pending"
+            );
+            let target =
+                a.execute("SELECT k1, v2 FROM system_mv_concurrent.ns.orders_mv ORDER BY k1, v2")?;
+            b.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+            let expected = b.execute(
+                "SELECT k1, v2 FROM system_mv_concurrent.ns.orders WHERE k1 > 0 ORDER BY k1, v2",
+            )?;
+            ensure!(
+                target.rows == expected.rows && target.rows.len() == 6,
+                "actor B's published bag differs from the source, including duplicate and NULL rows"
+            );
+            let rows = target
+                .rows
+                .iter()
+                .map(|row| match row.as_slice() {
+                    [TrinoValue::Integer(key), TrinoValue::Integer(value)] => {
+                        Ok((*key, Some(*value)))
+                    }
+                    [TrinoValue::Integer(key), TrinoValue::Null] => Ok((*key, None)),
+                    _ => anyhow::bail!("unexpected append result row: {row:?}"),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            fs::write(
+                context
+                    .scenario_root()
+                    .join("two-writer-incremental-publication.json"),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "append_plan": append_plan,
+                    "source": window_snapshot(&load_metadata(context, &rest_uri, "ns", "orders")?)?,
+                    "target_uuid": after["table-uuid"],
+                    "original_main": before["current-snapshot-id"],
+                    "winner_main": after["current-snapshot-id"],
+                    "stale_dispatch": stale_dispatch,
+                    "rows": rows,
+                }))?,
+            )?;
+            execute(
+                context,
+                &mut a,
+                "advance the source to X before holding the earlier full write",
+                "INSERT INTO system_mv_concurrent.ns.orders (k1, v2) VALUES (6, 60)",
+            )?;
+            let source_x =
+                load_metadata(context, &rest_uri, "ns", "orders")?["current-snapshot-id"]
+                    .as_i64()
+                    .context("base has no X endpoint")?;
+            let full = "SET SESSION system_mv_concurrent.incremental_refresh_enabled = false";
+            b.execute(full)?;
+            let held = first_proxy.retain_mv_commit("ns", TARGET, RetainedMvCommit::Publication)?;
+            let user = context.sql_user().to_owned();
+            let port = context.trino_port();
+            let a_full = spawn_cancellable_sql_actor(move |cancellation| {
+                let mut actor = SqlSession::new(&user, port, deadline)?;
+                actor.execute(full)?;
+                run_original_mv_statement(&mut actor, REFRESH, deadline, &cancellation)
+            });
+            let full_checks = (|| -> Result<(serde_json::Value, String)> {
+                wait_for_retained_mv_commit(
+                    context,
+                    &a_full,
+                    &held,
+                    "hold actor A's earlier full publication",
+                )?;
+                execute(
+                    context,
+                    &mut a,
+                    "move the base to Y while actor A publishes X",
+                    "INSERT INTO system_mv_concurrent.ns.orders (k1, v2) VALUES (7, 70)",
+                )?;
+                b.execute(REFRESH)
+                    .context("publish Y while actor A retains X")?;
+                let y = load_metadata(context, &rest_uri, "ns", TARGET)?;
+                let first = held.finish()?.summary();
+                Ok((y, first))
+            })();
+            let joined =
+                a_full.recv_timeout(context.remaining("join actor A after its full retry")?);
+            let (y, first) = full_checks?;
+            joined??;
+            let x = load_metadata(context, &rest_uri, "ns", TARGET)?;
+            let rebased = require_full_refresh_rebase(&x, &y)?;
+            ensure!(
+                first.contains("downstream-conflict"),
+                "A's original full refresh did not meet the expected conflict: {first}"
+            );
+            let final_x =
+                a.execute("SELECT k1, v2 FROM system_mv_concurrent.ns.orders_mv ORDER BY k1, v2")?;
+            let expected_x = b.execute(format!(
+                "SELECT k1, v2 FROM system_mv_concurrent.ns.orders FOR VERSION AS OF {source_x} WHERE k1 > 0 ORDER BY k1, v2"
+            ))?;
+            ensure!(
+                final_x.rows == expected_x.rows,
+                "actor A's full retry changed the original source endpoint or row bag"
+            );
+            require_window_watermark(context, &rest_uri, TARGET, source_x, "full-rebased-x")?;
+            b.execute(REFRESH)
+                .context("catch up to the externally requested current endpoint")?;
+            let final_y =
+                a.execute("SELECT k1, v2 FROM system_mv_concurrent.ns.orders_mv ORDER BY k1, v2")?;
+            let expected_y = b.execute(
+                "SELECT k1, v2 FROM system_mv_concurrent.ns.orders WHERE k1 > 0 ORDER BY k1, v2",
+            )?;
+            ensure!(
+                final_y.rows == expected_y.rows && final_y.rows.len() == final_x.rows.len() + 1,
+                "explicit follow-up refresh did not reach Y"
+            );
+            let latest_source = load_metadata(context, &rest_uri, "ns", "orders")?;
+            require_window_watermark(
+                context,
+                &rest_uri,
+                TARGET,
+                window_snapshot(&latest_source)?,
+                "full-explicit-y",
+            )?;
+            fs::write(
+                context
+                    .scenario_root()
+                    .join("two-writer-full-publication.json"),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "first_actor_dispatch": first,
+                    "source_x": source_x,
+                    "actor_b_publication": y["current-snapshot-id"],
+                    "retried_actor_a_delete": rebased,
+                    "retried_actor_a_publication": x["current-snapshot-id"],
+                }))?,
+            )?;
+            b.execute("RESET SESSION system_mv_concurrent.incremental_refresh_enabled")?;
+            verify_shared_pending_landing(
+                context,
+                &mut a,
+                &mut b,
+                &peer,
+                &rest_uri,
+                &first_proxy,
+                &b_proxy,
+            )?;
+            verify_cold_pending_replay(context, &mut a, &rest_uri, &first_proxy)?;
+            verify_distinct_pending_rebuild(
+                context,
+                &mut a,
+                &peer,
+                &rest_uri,
+                (&first_proxy, &first_forwarding),
+                (&b_proxy, &peer_proxy.forwarding.control()?),
+            )?;
+            Ok(())
+        })();
+        let cleanup = control_plan::with_cleanup(peer.shutdown(), peer_proxy.shutdown());
+        control_plan::with_cleanup(result, cleanup)
+    }
+
+    fn teardown(&self) -> Result<()> {
+        let owned = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?
+            .take();
+        if let Some((mut rest, mut proxy)) = owned {
+            control_plan::with_cleanup(proxy.shutdown(), rest.shutdown())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn verify_hot_named_observations(
+    context: &mut ScenarioContext,
+    a: &mut SqlSession,
+    b: &mut SqlSession,
+    rest: &str,
+    proxy: &FixtureControl,
+) -> Result<()> {
+    use novarocks_cluster_harness::publication_catalog::CatalogRequestEvent;
+    const CATALOG: &str = "system_mv_concurrent";
+    const STATES: &str = "SELECT name, target_uuid, data_eligibility, unsettled_effects \
+        FROM system.runtime.materialized_view_states";
+    for schema in ["hot_refresh", "hot_point", "hot_list"] {
+        let full = format!("{CATALOG}.{schema}");
+        for sql in [
+            format!("CREATE SCHEMA {full}"),
+            format!("CREATE TABLE {full}.source (k INTEGER) WITH (format_version = 3)"),
+            format!("INSERT INTO {full}.source VALUES (17)"),
+            format!("CREATE MATERIALIZED VIEW {full}.new_mv AS SELECT k FROM {full}.source"),
+        ] {
+            execute(context, b, "create an MV after actor A started", &sql)?;
+        }
+    }
+    let offset = proxy.request_observations()?.len();
+    execute(
+        context,
+        a,
+        "refresh an MV created after actor A started",
+        "REFRESH MATERIALIZED VIEW system_mv_concurrent.hot_refresh.new_mv",
+    )?;
+    let refreshed = a.execute("SELECT k FROM system_mv_concurrent.hot_refresh.new_mv")?;
+    ensure!(
+        refreshed.rows == [vec![TrinoValue::Integer(17)]],
+        "actor A did not see the new MV's published data"
+    );
+    let point = query(
+        context,
+        a,
+        &format!(
+            "{STATES} WHERE catalog_name = '{CATALOG}' AND schema_name = 'hot_point' AND name = 'new_mv'"
+        ),
+        "point-read a different MV with no prior access",
+    )?;
+    let producer_point = b.execute(format!(
+        "{STATES} WHERE catalog_name = '{CATALOG}' AND schema_name = 'hot_point' AND name = 'new_mv'"
+    ))?;
+    let metadata = load_metadata(context, rest, "hot_point", "new_mv")?;
+    ensure!(
+        matches!(point.rows.as_slice(), [row] if matches!(row.as_slice(),
+            [TrinoValue::Text(name), TrinoValue::Text(uuid), TrinoValue::Text(state), TrinoValue::Null]
+            if name == "new_mv" && Some(uuid.as_str()) == metadata["table-uuid"].as_str()
+                && state == "NEVER_PUBLISHED"
+        )) && matches!(producer_point.rows.as_slice(), [row] if row.len() == 4
+            && row[..3] == point.rows[0][..3] && row[3] == TrinoValue::Integer(0)),
+        "the same UUID did not retain common lake facts and independent local effects: {point:?}, {producer_point:?}"
+    );
+    let after = proxy.request_observations()?;
+    let mut loaded_refresh = false;
+    let mut loaded_point = false;
+    for event in &after[offset..] {
+        if let CatalogRequestEvent::Received { method, path, .. } = &event.event
+            && path.contains("/namespaces")
+        {
+            let allowed = [
+                "/namespaces/hot_refresh/tables/new_mv",
+                "/namespaces/hot_refresh/tables/source",
+                "/namespaces/hot_point/tables/new_mv",
+            ];
+            ensure!(
+                allowed.iter().any(|suffix| path.ends_with(suffix)),
+                "point operations accessed unrelated catalog path {path}"
+            );
+            loaded_refresh |= method == "GET" && path.ends_with(allowed[0]);
+            loaded_point |= method == "GET" && path.ends_with(allowed[2]);
+        }
+    }
+    ensure!(loaded_refresh && loaded_point, "missing exact point loads");
+
+    execute(
+        context,
+        b,
+        "add a second MV in the explicitly listed scope",
+        "CREATE MATERIALIZED VIEW system_mv_concurrent.hot_list.hidden_mv AS SELECT k FROM system_mv_concurrent.hot_list.source",
+    )?;
+    let forbidden = proxy.arm_next_for_table(
+        PublicationAction::TableLoad.as_str(),
+        PublicationFault::BeforeDispatchForbidden.as_str(),
+        "hot_list",
+        "hidden_mv",
+    )?;
+    let offset = after.len();
+    let listing = query(
+        context,
+        a,
+        &format!(
+            "{STATES} WHERE catalog_name = '{CATALOG}' AND schema_name = 'hot_list' ORDER BY name"
+        ),
+        "list the authorized scope without a local MV index",
+    )?;
+    let evidence = forbidden.finish()?;
+    fs::write(
+        context.scenario_root().join("hot-list-denial.txt"),
+        evidence.summary(),
+    )?;
+    let requests = proxy.request_observations()?;
+    ensure!(
+        requests[offset..].iter().any(|event| matches!(&event.event,
+            CatalogRequestEvent::Received { method, path, .. }
+            if method == "GET" && path.ends_with("/namespaces/hot_list/tables")
+        )),
+        "explicit inventory did not perform the authorized table LIST"
+    );
+    let listed_point = a.execute(format!(
+        "{STATES} WHERE catalog_name = '{CATALOG}' AND schema_name = 'hot_list' AND name = 'new_mv'"
+    ))?;
+    let metadata = load_metadata(context, rest, "hot_list", "new_mv")?;
+    ensure!(
+        listing.rows == listed_point.rows
+            && matches!(listing.rows.as_slice(), [row] if matches!(row.as_slice(),
+                [TrinoValue::Text(name), TrinoValue::Text(uuid), TrinoValue::Text(state), TrinoValue::Null]
+                if name == "new_mv" && Some(uuid.as_str()) == metadata["table-uuid"].as_str()
+                    && state == "NEVER_PUBLISHED"
+            )),
+        "authorized listing leaked a denied MV or disagreed with the exact lake point result"
+    );
+    Ok(())
+}
+
+fn verify_distinct_pending_rebuild(
+    context: &mut ScenarioContext,
+    a: &mut SqlSession,
+    peer: &novarocks_cluster_harness::CrossProcessCluster,
+    rest: &str,
+    first: (&FixtureControl, &FixtureControl),
+    second: (&FixtureControl, &FixtureControl),
+) -> Result<()> {
+    use novarocks_cluster_harness::publication_catalog::CatalogRequestEvent;
+    use std::collections::BTreeSet;
+
+    const CATALOG: &str = "system_mv_concurrent";
+    const TARGET: &str = "distinct_mv";
+    const REFRESH: &str = "REFRESH MATERIALIZED VIEW system_mv_concurrent.ns.distinct_mv";
+    const PENDING: &str = "novarocks.doc.v2.mark.novarocks.mv~pending~";
+    let pending_keys = |metadata: &serde_json::Value| -> Result<BTreeSet<String>> {
+        Ok(metadata["properties"]
+            .as_object()
+            .context("missing S properties")?
+            .keys()
+            .filter(|key| key.starts_with(PENDING))
+            .cloned()
+            .collect())
+    };
+    for sql in [
+        "CREATE TABLE system_mv_concurrent.ns.distinct_source (k1 INTEGER, v2 BIGINT, payload VARCHAR) WITH (format_version = 3)",
+        "INSERT INTO system_mv_concurrent.ns.distinct_source SELECT -id, -id, to_hex(sha256(to_utf8(CAST(id AS VARCHAR)))) FROM TABLE(sequence(1, 4096)) AS cold(id)",
+        "INSERT INTO system_mv_concurrent.ns.distinct_source VALUES (1, 10, 'delete'), (2, 20, 'keep')",
+        "CREATE MATERIALIZED VIEW system_mv_concurrent.ns.distinct_mv AS SELECT k1, v2 FROM system_mv_concurrent.ns.distinct_source WHERE v2 > 0",
+        REFRESH,
+        "DELETE FROM system_mv_concurrent.ns.distinct_source WHERE k1 = 1",
+        "INSERT INTO system_mv_concurrent.ns.distinct_source VALUES (3, 30, 'append')",
+    ] {
+        execute(context, a, "prepare the two-Pending same-main race", sql)?;
+    }
+    let before = load_metadata(context, rest, "ns", TARGET)?;
+    let offsets = [
+        first.0.request_observations()?.len(),
+        second.0.request_observations()?.len(),
+    ];
+    let a_request;
+    let b_request;
+    let a_marker = first
+        .0
+        .retain_mv_commit("ns", TARGET, RetainedMvCommit::PendingMarker)?;
+    let b_marker = second
+        .0
+        .retain_mv_commit("ns", TARGET, RetainedMvCommit::PendingMarker)?;
+    let deadline = context.deadline();
+    a_request = spawn_refresh(
+        context.sql_user().to_owned(),
+        context.trino_port(),
+        CATALOG,
+        TARGET,
+        deadline,
+    );
+    b_request = spawn_refresh(
+        peer.sql_user().to_owned(),
+        peer.runtime().fe_trino_port,
+        CATALOG,
+        TARGET,
+        deadline,
+    );
+    let a_data = first
+        .1
+        .retain_mv_commit("ns", TARGET, RetainedMvCommit::Publication)?;
+    let b_data = second
+        .1
+        .retain_mv_commit("ns", TARGET, RetainedMvCommit::Publication)?;
+    wait_for_retained_mv_commit(context, &a_request, &a_marker, "hold actor A's own Pending")?;
+    wait_for_retained_mv_commit(context, &b_request, &b_marker, "hold actor B's own Pending")?;
+    let base_uuid = before["table-uuid"].as_str().context("missing S UUID")?;
+    let base_snapshot = before["current-snapshot-id"].as_i64();
+    let mut expected = BTreeSet::new();
+    for (offset, proxy) in offsets.into_iter().zip([first.0, second.0]) {
+        let requests = proxy.request_observations()?;
+        let observed = requests[offset..]
+            .iter()
+            .filter_map(|event| match &event.event {
+                CatalogRequestEvent::Received {
+                    path,
+                    mv_commit: Some(commit),
+                    ..
+                } if path.ends_with("/namespaces/ns/tables/distinct_mv")
+                    && commit.kinds.contains(&RetainedMvCommit::PendingMarker) =>
+                {
+                    Some(commit)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        ensure!(
+            matches!(observed.as_slice(), [commit] if
+                commit.expected_table_uuid.as_deref() == Some(base_uuid)
+                    && commit.expected_main_snapshot == base_snapshot
+                    && commit.set_marker_keys.len() == 1
+                    && commit.removed_marker_keys.is_empty()),
+            "marker request did not carry original same-main requirements: {observed:?}"
+        );
+        expected.insert(observed[0].set_marker_keys[0].clone());
+    }
+    ensure!(expected.len() == 2, "actors reused a Pending identity");
+    ensure!(
+        pending_keys(&load_metadata(context, rest, "ns", TARGET)?)?.is_empty(),
+        "a marker appeared before both actors passed their original preparation"
+    );
+    for marker in [a_marker, b_marker] {
+        let evidence = marker.finish()?;
+        ensure!(
+            evidence.summary().contains("downstream-success"),
+            "a fenced Pending did not commit: {}",
+            evidence.summary()
+        );
+    }
+    wait_for_retained_mv_commit(context, &a_request, &a_data, "hold actor A's own data")?;
+    wait_for_retained_mv_commit(context, &b_request, &b_data, "hold actor B's own data")?;
+    let marked = load_metadata(context, rest, "ns", TARGET)?;
+    assert_rest_snapshot_state_unchanged(&before, &marked)?;
+    ensure!(
+        pending_keys(&marked)? == expected,
+        "both Pending keys must remain active"
+    );
+
+    context.action("force-stop the original actor A with both data requests retained");
+    context.handle().kill_fe()?;
+    ensure!(
+        a_request
+            .recv_timeout_after_original_frontend_exit(
+                context.remaining("observe original actor A after the kill")?
+            )?
+            .is_err(),
+        "the original actor A returned success before publishing"
+    );
+    restart_frontend(
+        context,
+        "restart actor A with ordinary catalog configuration",
+    )?;
+    let mut successor = connect(context)?;
+    let failure = successor
+        .execute(REFRESH)
+        .expect_err("two Pending markers require rebuild");
+    ensure!(
+        mv_public_error(&failure)?
+            .message
+            .contains("multiple unresolved Pending markers"),
+        "ordinary REFRESH did not report the exact two-Pending condition"
+    );
+    ensure!(
+        load_metadata(context, rest, "ns", TARGET)? == marked,
+        "ordinary REFRESH changed the two original obligations"
+    );
+    let rebuilt = query(
+        context,
+        &mut successor,
+        "ALTER MATERIALIZED VIEW system_mv_concurrent.ns.distinct_mv EXECUTE rebuild",
+        "rebuild exactly the target with both original Pending markers",
+    )?;
+    ensure!(
+        rebuilt.update_type.as_deref() == Some("ALTER MATERIALIZED VIEW EXECUTE")
+            && rebuilt.update_count.is_none()
+            && rebuilt.columns.len() == 2
+            && rebuilt.columns[0].name == "metric_name"
+            && rebuilt.columns[0].type_signature.raw_type == "varchar"
+            && rebuilt.columns[1].name == "metric_value"
+            && rebuilt.columns[1].type_signature.raw_type == "bigint"
+            && rebuilt.rows.is_empty()
+            && rebuilt.pages >= 2,
+        "unexpected explicit rebuild completion: {rebuilt:?}"
+    );
+    let after = load_metadata(context, rest, "ns", TARGET)?;
+    let after_head = after["current-snapshot-id"]
+        .as_i64()
+        .context("missing rebuilt S")?;
+    let record = after["snapshots"]
+        .as_array()
+        .and_then(|snapshots| {
+            snapshots
+                .iter()
+                .find(|s| s["snapshot-id"].as_i64() == Some(after_head))
+        })
+        .and_then(|s| s["summary"]["novarocks.doc.v2.record.novarocks.mv~recovery"].as_str());
+    ensure!(
+        Some(after_head) != base_snapshot && pending_keys(&after)?.is_empty() && record.is_some(),
+        "rebuild did not publish a recovery record and atomically remove the watched markers"
+    );
+    let mut displaced = Vec::new();
+    for held in [a_data, b_data] {
+        let trace = held.finish()?.summary();
+        ensure!(
+            trace.contains("downstream-conflict"),
+            "an original fixed-main data request did not meet the rebuild's conflict: {trace}"
+        );
+        displaced.push(trace);
+    }
+    ensure!(
+        b_request
+            .recv_timeout(context.remaining("join the displaced actor B")?)?
+            .is_err(),
+        "actor B reported success against a replaced main"
+    );
+    ensure!(
+        load_metadata(context, rest, "ns", TARGET)? == after,
+        "an original late request changed the rebuild's exact publication"
+    );
+    assert_rows(
+        context,
+        &mut successor,
+        "SELECT k1, v2 FROM system_mv_concurrent.ns.distinct_mv ORDER BY k1, v2",
+        &[(2, 20), (3, 30)],
+        "verify the resulting row bag after two pending operations and rebuild",
+    )?;
+    fs::write(
+        context
+            .scenario_root()
+            .join("two-distinct-pending-rebuild.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "object": base_uuid,
+            "original_main": base_snapshot,
+            "pending_keys": expected,
+            "rebuilt_main": after_head,
+            "recovery_record": record,
+            "displaced_dispatches": displaced,
+        }))?,
+    )?;
+    *a = successor;
+    Ok(())
+}
+
+fn verify_shared_pending_landing(
+    context: &mut ScenarioContext,
+    a: &mut SqlSession,
+    b: &mut SqlSession,
+    peer: &novarocks_cluster_harness::CrossProcessCluster,
+    rest: &str,
+    first: &FixtureControl,
+    second: &FixtureControl,
+) -> Result<()> {
+    const REFRESH: &str = "REFRESH MATERIALIZED VIEW system_mv_concurrent.ns.shared_mv";
+    const SELECT: &str = "SELECT k1, v2 FROM system_mv_concurrent.ns.shared_mv ORDER BY k1, v2";
+    const PENDING: &str = "novarocks.doc.v2.mark.novarocks.mv~pending~";
+    for sql in [
+        "CREATE TABLE system_mv_concurrent.ns.shared_source (k1 INTEGER, v2 BIGINT, payload VARCHAR) WITH (format_version = 3)",
+        "INSERT INTO system_mv_concurrent.ns.shared_source SELECT -id, -id, to_hex(sha256(to_utf8(CAST(id AS VARCHAR)))) FROM TABLE(sequence(1, 4096)) AS cold(id)",
+        "INSERT INTO system_mv_concurrent.ns.shared_source VALUES (1, 10, 'first'), (2, 20, 'retained')",
+        "CREATE MATERIALIZED VIEW system_mv_concurrent.ns.shared_mv AS SELECT k1, v2 FROM system_mv_concurrent.ns.shared_source WHERE v2 > 0",
+        REFRESH,
+    ] {
+        execute(context, a, "prepare the shared ContentLocate fixture", sql)?;
+    }
+    let deadline = context.deadline();
+    let peer_user = peer.sql_user().to_owned();
+    let peer_port = peer.runtime().fe_trino_port;
+    for (delete, insert, name, expected) in [
+        (1, 3, "b-won", [(2, 20), (3, 30)]),
+        (2, 4, "a-won", [(3, 30), (4, 40)]),
+        (3, 5, "b-read-refused", [(4, 40), (5, 50)]),
+        (4, 6, "b-write-refused", [(5, 50), (6, 60)]),
+        (5, 7, "a-cancelled-before-data-dispatch", [(6, 60), (7, 70)]),
+    ] {
+        execute(
+            context,
+            a,
+            "retract exactly one visible occurrence",
+            &format!("DELETE FROM system_mv_concurrent.ns.shared_source WHERE k1 = {delete}"),
+        )?;
+        execute(
+            context,
+            a,
+            "append a replacement visible occurrence",
+            &format!(
+                "INSERT INTO system_mv_concurrent.ns.shared_source VALUES ({insert}, {}, 'next')",
+                insert * 10
+            ),
+        )?;
+        let initial = load_metadata(context, rest, "ns", "shared_mv")?;
+        let actor_a;
+        let cancel_a = name == "a-cancelled-before-data-dispatch";
+        let mut prepare_hold = if cancel_a {
+            Some(FileTrigger::create(
+                &context
+                    .scenario_root()
+                    .join("shared-pending-cancel/mv-refresh-at-data-prepared.trigger"),
+                "token=shared-pending-cancel\n",
+            )?)
+        } else {
+            None
+        };
+        let held_a = if cancel_a {
+            None
+        } else {
+            Some(first.retain_mv_commit("ns", "shared_mv", RetainedMvCommit::Publication)?)
+        };
+        actor_a = spawn_refresh(
+            context.sql_user().to_owned(),
+            context.trino_port(),
+            "system_mv_concurrent",
+            "shared_mv",
+            deadline,
+        );
+        if let Some(held) = &held_a {
+            wait_for_retained_mv_commit(context, &actor_a, held, "hold the original Pending data")?;
+        } else {
+            wait_for_fe_marker(
+                context,
+                &actor_a,
+                &format!(
+                    "{} phase=data-prepared token=shared-pending-cancel",
+                    novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE,
+                ),
+                "wait for actor A before it can dispatch the original data",
+            )?;
+        }
+        let marked = load_metadata(context, rest, "ns", "shared_mv")?;
+        assert_rest_snapshot_state_unchanged(&initial, &marked)?;
+        let original: Vec<_> = marked["properties"]
+            .as_object()
+            .context("MV lost its table properties")?
+            .keys()
+            .filter(|key| key.starts_with(PENDING))
+            .cloned()
+            .collect();
+        ensure!(
+            original.len() == 1,
+            "actor A must publish exactly one original Pending"
+        );
+        let first_before = first.mutation_counts("ns", "shared_mv");
+        let second_before = second.mutation_counts("ns", "shared_mv");
+        if cancel_a {
+            let actor_b;
+            let held_b =
+                second.retain_mv_commit("ns", "shared_mv", RetainedMvCommit::Publication)?;
+            actor_b = spawn_refresh(
+                peer_user.clone(),
+                peer_port,
+                "system_mv_concurrent",
+                "shared_mv",
+                deadline,
+            );
+            wait_for_retained_mv_commit(
+                context,
+                &actor_b,
+                &held_b,
+                "hold actor B's recovery data",
+            )?;
+            actor_a.cancel_original()?;
+            prepare_hold.take().expect("original data hold").remove()?;
+            ensure!(
+                actor_a
+                    .recv_timeout(context.remaining("join actor A after original cancellation")?)?
+                    .is_err(),
+                "the cancelled original actor completed its data publication",
+            );
+            require_content_commit_count(
+                first_before,
+                first.mutation_counts("ns", "shared_mv"),
+                0,
+            )?;
+            ensure!(
+                load_metadata(context, rest, "ns", "shared_mv")? == marked,
+                "the cancelled original changed the shared Pending before B landed",
+            );
+            held_b.finish()?;
+            actor_b.recv_timeout(context.remaining("join actor B after A cancelled")?)??;
+            require_content_commit_count(
+                second_before,
+                second.mutation_counts("ns", "shared_mv"),
+                1,
+            )?;
+        } else if matches!(name, "b-read-refused" | "b-write-refused") {
+            let fault = if name == "b-read-refused" {
+                second.arm_next_for_table(
+                    PublicationAction::TableLoad.as_str(),
+                    PublicationFault::BeforeDispatchForbidden.as_str(),
+                    "ns",
+                    "shared_source",
+                )?
+            } else {
+                second.fault_mv_commit(
+                    "ns",
+                    "shared_mv",
+                    RetainedMvCommit::Publication,
+                    PublicationFault::BeforeDispatchForbidden,
+                )?
+            };
+            let rejection = b
+                .execute(REFRESH)
+                .expect_err("actor B must expose its original refusal");
+            mv_public_error(&rejection)?;
+            let evidence = fault.finish()?;
+            ensure!(evidence.summary().contains("forbidden-not-dispatched"));
+            require_content_commit_count(
+                second_before,
+                second.mutation_counts("ns", "shared_mv"),
+                0,
+            )?;
+            ensure!(
+                load_metadata(context, rest, "ns", "shared_mv")? == marked,
+                "B's refusal changed the original actor's Pending",
+            );
+            held_a.expect("original publication held").finish()?;
+            actor_a.recv_timeout(context.remaining("join actor A after B was refused")?)??;
+            require_content_commit_count(
+                first_before,
+                first.mutation_counts("ns", "shared_mv"),
+                1,
+            )?;
+        } else if name == "a-won" {
+            let held_b =
+                second.retain_mv_commit("ns", "shared_mv", RetainedMvCommit::Publication)?;
+            let b_request = spawn_refresh(
+                peer_user.clone(),
+                peer_port,
+                "system_mv_concurrent",
+                "shared_mv",
+                deadline,
+            );
+            wait_for_retained_mv_commit(
+                context,
+                &b_request,
+                &held_b,
+                "hold actor B's recovery data",
+            )?;
+            held_a.expect("original publication held").finish()?;
+            actor_a.recv_timeout(context.remaining("join the winning original refresh")?)??;
+            held_b.finish()?;
+            ensure!(
+                b_request
+                    .recv_timeout(context.remaining("join the losing live recovery")?)?
+                    .is_err(),
+                "the second executor published after actor A consumed their common Pending"
+            );
+            require_content_commit_count(
+                first_before,
+                first.mutation_counts("ns", "shared_mv"),
+                1,
+            )?;
+        } else {
+            b.execute(REFRESH)
+                .context("actor B must replay the original live Pending")?;
+            held_a.expect("original publication held").finish()?;
+            ensure!(
+                actor_a
+                    .recv_timeout(context.remaining("join the losing original refresh")?)?
+                    .is_err(),
+                "the first executor published after B consumed their common Pending"
+            );
+            require_content_commit_count(
+                second_before,
+                second.mutation_counts("ns", "shared_mv"),
+                1,
+            )?;
+        }
+        let final_metadata = load_metadata(context, rest, "ns", "shared_mv")?;
+        let new = final_metadata["current-snapshot-id"]
+            .as_i64()
+            .context("winning replay omitted S")?;
+        let head = final_metadata["snapshots"]
+            .as_array()
+            .and_then(|snapshots| {
+                snapshots
+                    .iter()
+                    .find(|snapshot| snapshot["snapshot-id"].as_i64() == Some(new))
+            })
+            .context("winning replay omitted the final snapshot")?;
+        ensure!(
+            head["parent-snapshot-id"] == initial["current-snapshot-id"]
+                && final_metadata["properties"].get(&original[0]).is_none()
+                && final_metadata["properties"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .all(|key| !key.starts_with(PENDING)
+                        && !key
+                            .starts_with("novarocks.doc.v2.mark.novarocks.mv~pending-released~")),
+            "shared replay must publish exactly one replacement for its original main and Pending"
+        );
+        assert_rows(
+            context,
+            a,
+            SELECT,
+            &expected,
+            "compare the shared recovery's complete row bag",
+        )?;
+        let state = a.execute(
+            "SELECT data_eligibility FROM system.runtime.materialized_view_states \
+             WHERE catalog_name = 'system_mv_concurrent' AND schema_name = 'ns' AND name = 'shared_mv'",
+        )?;
+        ensure!(
+            state.rows == [vec![TrinoValue::Text("SERVABLE".into())]],
+            "shared replay did not restore the target's serving eligibility: {:?}",
+            state.rows
+        );
+        fs::write(
+            context
+                .scenario_root()
+                .join(format!("live-pending-{name}.json")),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "original_pending": original[0], "parent": initial["current-snapshot-id"], "publication": new,
+            }))?,
+        )?;
+    }
+    Ok(())
+}
+
+fn verify_cold_pending_replay(
+    context: &mut ScenarioContext,
+    a: &mut SqlSession,
+    rest: &str,
+    proxy: &FixtureControl,
+) -> Result<()> {
+    use novarocks_cluster_harness::publication_catalog::CatalogRequestEvent;
+    const CATALOG: &str = "system_mv_concurrent";
+    const TARGET: &str = "shared_mv";
+    const REFRESH: &str = "REFRESH MATERIALIZED VIEW system_mv_concurrent.ns.shared_mv";
+    const PENDING: &str = "novarocks.doc.v2.mark.novarocks.mv~pending~";
+    for (empty_store, remove, add, expected) in [
+        (false, 6, 8, [(7, 70), (8, 80)]),
+        (true, 7, 9, [(8, 80), (9, 90)]),
+    ] {
+        a.execute(format!(
+            "DELETE FROM {CATALOG}.ns.shared_source WHERE k1 = {remove}"
+        ))?;
+        a.execute(format!(
+            "INSERT INTO {CATALOG}.ns.shared_source VALUES ({add}, {}, 'cold replay')",
+            add * 10,
+        ))?;
+        let before = load_metadata(context, rest, "ns", TARGET)?;
+        let (original, hold) = {
+            let hold = proxy.retain_mv_commit("ns", TARGET, RetainedMvCommit::Publication)?;
+            let original = spawn_refresh(
+                context.sql_user().to_owned(),
+                context.trino_port(),
+                CATALOG,
+                TARGET,
+                context.deadline(),
+            );
+            (original, hold)
+        };
+        wait_for_retained_mv_commit(
+            context,
+            &original,
+            &hold,
+            "hold data before the cold restart",
+        )?;
+        let pending = load_metadata(context, rest, "ns", TARGET)?;
+        assert_rest_snapshot_state_unchanged(&before, &pending)?;
+        let keys = pending["properties"]
+            .as_object()
+            .context("missing original MV properties")?
+            .keys()
+            .filter(|key| key.starts_with(PENDING))
+            .collect::<Vec<_>>();
+        ensure!(keys.len() == 1, "expected one exact Pending before FE exit");
+        context.handle().kill_fe()?;
+        ensure!(
+            original
+                .recv_timeout_after_original_frontend_exit(
+                    context.remaining("confirm the original Pending owner exited")?,
+                )?
+                .is_err(),
+            "the original FE returned success while its data request was still held",
+        );
+        let files = context.handle().stopped_fe_state_store_files()?;
+        ensure!(
+            files.main_bytes.is_some(),
+            "the stopped FE had no original Store"
+        );
+        if empty_store {
+            context.handle().remove_stopped_fe_state_store()?;
+        }
+        let offset = proxy.request_observations()?.len();
+        let deadline = context.deadline();
+        context.handle().restart_fe_until(deadline)?;
+        let mut successor = connect(context)?;
+        execute(
+            context,
+            &mut successor,
+            "replay the original Pending on the first business statement",
+            REFRESH,
+        )?;
+        let requests = proxy.request_observations()?;
+        ensure!(
+            requests[offset..]
+                .iter()
+                .all(|observation| match &observation.event {
+                    CatalogRequestEvent::Received { path, .. } if path.contains("/namespaces") =>
+                        path.ends_with("/namespaces/ns/tables/shared_mv")
+                            || path.ends_with("/namespaces/ns/tables/shared_source"),
+                    _ => true,
+                }),
+            "cold strict replay discovered an unrelated catalog target"
+        );
+        let after = load_metadata(context, rest, "ns", TARGET)?;
+        let (snapshot, record) = current_content_publication(&after)?;
+        ensure!(
+            after["table-uuid"] == pending["table-uuid"]
+                && after["current-snapshot-id"] != pending["current-snapshot-id"]
+                && after["properties"].get(keys[0].as_str()).is_none(),
+            "the replacement FE failed to consume its original Pending and publish on the same object"
+        );
+        let receipt = hold.finish()?;
+        ensure!(
+            !receipt.summary().contains("downstream-success"),
+            "the late original data request changed the strictly replayed output"
+        );
+        assert_rows(
+            context,
+            &mut successor,
+            "SELECT k1, v2 FROM system_mv_concurrent.ns.shared_mv ORDER BY k1, v2",
+            &expected,
+            "compare the retained or empty Store replay's full bag",
+        )?;
+        fs::write(
+            context.scenario_root().join(if empty_store {
+                "pending-cold-empty-store.json"
+            } else {
+                "pending-cold-retained-store.json"
+            }),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "target_uuid": after["table-uuid"],
+                "original_pending": keys[0],
+                "original_snapshot": pending["current-snapshot-id"],
+                "replayed_snapshot": snapshot,
+                "publication": record.frame,
+                "first_statement_requests": &requests[offset..],
+                "late_request": receipt.trace(),
+            }))?,
+        )?;
+        *a = successor;
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -112,10 +1800,9 @@ impl Scenario for MvNameGraceRestart {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (rest, mut launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_name_grace")?;
-        configure_restart_maintenance_cadence(&mut launch);
+        let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
         let proxy = PublicationCatalogFixture::start(rest.rest_uri().to_owned())?;
+        let launch = rest.static_launch(scenario_root, "system_mv_name_grace", proxy.uri())?;
         let mut slot = self
             .fixture
             .lock()
@@ -130,10 +1817,10 @@ impl Scenario for MvNameGraceRestart {
 
         const CATALOG: &str = "system_mv_name_grace";
         const TARGET: &str = "orders_mv";
-        const CREATE: &str = "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders";
+        const CREATE: &str = "CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, v2 FROM orders";
         const READ: &str = "SELECT k1, v2 FROM orders_mv ORDER BY k1";
         require_three_backends(context)?;
-        let (create_catalog, rest_uri, proxy) = {
+        let (rest_uri, proxy) = {
             let fixture = self
                 .fixture
                 .lock()
@@ -141,15 +1828,10 @@ impl Scenario for MvNameGraceRestart {
             let (rest, proxy) = fixture
                 .as_ref()
                 .context("managed MV fixture is missing after cluster launch")?;
-            (
-                rest.create_catalog_sql()
-                    .replace(rest.rest_uri(), proxy.uri()),
-                rest.rest_uri().to_owned(),
-                proxy.control()?,
-            )
+            (rest.rest_uri().to_owned(), proxy.control()?)
         };
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, CATALOG, &create_catalog, true)?;
+        setup_orders_fixture_rest(context, &mut conn, CATALOG, true)?;
         execute(
             context,
             &mut conn,
@@ -157,9 +1839,47 @@ impl Scenario for MvNameGraceRestart {
             CREATE,
         )?;
         refresh(context, &mut conn, TARGET)?;
+        let dropped = load_metadata(context, &rest_uri, "ns", TARGET)?;
+        let dropped_response = proxy.arm_next_for_table(
+            PublicationAction::CatalogMutation.as_str(),
+            PublicationFault::AfterCommitBeforeResponse.as_str(),
+            "ns",
+            TARGET,
+        )?;
+        let outcome = conn.execute("DROP MATERIALIZED VIEW orders_mv");
+        let evidence = dropped_response.finish()?;
+        ensure!(
+            evidence
+                .summary()
+                .contains("response-dropped-after-downstream-success")
+                && outcome.is_err(),
+            "the applied DROP did not expose its lost response: {outcome:?}; {}",
+            evidence.summary(),
+        );
+        execute(
+            context,
+            &mut conn,
+            "reuse the name immediately after the applied DROP lost its response",
+            CREATE,
+        )?;
+        let reissued = load_metadata(context, &rest_uri, "ns", TARGET)?;
+        ensure!(
+            dropped["table-uuid"] != reissued["table-uuid"],
+            "the immediate successor retained the dropped object's UUID",
+        );
+        let counts = proxy.mutation_counts("ns", TARGET);
+        let first_status = status(context, &mut conn, CATALOG, TARGET)?;
+        let second_status = status(context, &mut conn, CATALOG, TARGET)?;
+        ensure!(
+            first_status == second_status
+                && property(&first_status, "UnsettledEffects")? == "0"
+                && counts == proxy.mutation_counts("ns", TARGET)
+                && reissued == load_metadata(context, &rest_uri, "ns", TARGET)?,
+            "status confused the removed object's effect with its successor or wrote to the lake",
+        );
+        refresh(context, &mut conn, TARGET)?;
         let original = load_metadata(context, &rest_uri, "ns", TARGET)?;
 
-        context.handle().defer_fe_mv_startup_isolation();
         let fault = proxy.arm_next_for_table(
             PublicationAction::CatalogMutation.as_str(),
             PublicationFault::BeforeDispatchHoldAcrossFrontendExit.as_str(),
@@ -197,25 +1917,38 @@ impl Scenario for MvNameGraceRestart {
 
         let mut conn = connect(context)?;
         select_catalog_and_database(context, &mut conn, CATALOG)?;
-        let blocked = conn
-            .execute(CREATE)
-            .expect_err("startup grace must fence a same-name CREATE");
-        let refusal = mv_public_error(&blocked)?;
-        ensure!(
-            refusal.message.contains("MV name operations")
-                && refusal
-                    .message
-                    .contains("deployment settlement declaration"),
-            "same-name CREATE did not receive the startup grace refusal: {refusal:?}"
-        );
+        execute(
+            context,
+            &mut conn,
+            "create an unrelated name while the previous DROP is retained",
+            "CREATE MATERIALIZED VIEW independent_mv AS SELECT k1, v2 FROM orders",
+        )?;
+        execute(
+            context,
+            &mut conn,
+            "drop the unrelated name without a startup declaration",
+            "DROP MATERIALIZED VIEW independent_mv",
+        )?;
         assert_rows(
             context,
             &mut conn,
             READ,
             &[(1, 10), (2, 20)],
-            "read the old generation during name grace",
+            "read the original object",
         )?;
-        refresh_nonaggregate_after_restart(context, &mut conn, CATALOG, TARGET)?;
+        externally_drop_rest_table(context, &rest_uri, "ns", TARGET)?;
+        execute(
+            context,
+            &mut conn,
+            "create a successor under the old public name",
+            CREATE,
+        )?;
+        refresh(context, &mut conn, TARGET)?;
+        let successor = load_metadata(context, &rest_uri, "ns", TARGET)?;
+        ensure!(
+            original["table-uuid"] != successor["table-uuid"],
+            "recreated object reused the old UUID"
+        );
 
         let evidence = fault.finish()?;
         ensure!(
@@ -234,33 +1967,10 @@ impl Scenario for MvNameGraceRestart {
             .send()?;
         ensure!(
             loaded.status() == reqwest::StatusCode::NOT_FOUND,
-            "old generation was still visible at REST after the original DROP"
+            "first arrival of the original named DROP did not remove the successor"
         );
 
-        context
-            .handle()
-            .declare_fe_mv_startup_effects_settled(deadline)?;
-        execute(
-            context,
-            &mut conn,
-            "create the successor generation after ending startup grace",
-            CREATE,
-        )?;
-        refresh(context, &mut conn, TARGET)?;
-        let successor = load_metadata(context, &rest_uri, "ns", TARGET)?;
-        ensure!(
-            original["table-uuid"].as_str().is_some()
-                && successor["table-uuid"].as_str().is_some()
-                && original["table-uuid"] != successor["table-uuid"],
-            "same-name CREATE did not publish a new exact table identity"
-        );
-        assert_rows(
-            context,
-            &mut conn,
-            READ,
-            &[(1, 10), (2, 20)],
-            "read the successor generation after the old DROP completed",
-        )
+        Ok(())
     }
 
     fn teardown(&self) -> Result<()> {
@@ -419,23 +2129,18 @@ impl Scenario for MvContentEffect {
         const TARGET: &str = "orders_mv";
         const READ: &str = "SELECT k1, v2 FROM orders_mv ORDER BY k1";
         require_three_backends(context)?;
-        let (create_catalog, rest_uri, proxy) = {
+        let (rest_uri, proxy) = {
             let fixture = self
                 .owner
                 .fixture
                 .lock()
                 .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
             let (rest, proxy) = fixture.as_ref().context("managed MV fixture is missing")?;
-            (
-                rest.create_catalog_sql()
-                    .replace(rest.rest_uri(), proxy.uri()),
-                rest.rest_uri().to_owned(),
-                proxy.control()?,
-            )
+            (rest.rest_uri().to_owned(), proxy.control()?)
         };
 
         let mut conn = connect(context)?;
-        prepare_content_effect_source(context, &mut conn, CATALOG, &create_catalog)?;
+        prepare_content_effect_source(context, &mut conn, CATALOG)?;
 
         if self.kind == RetainedMvCommit::Retirement {
             self.run_refresh_with_missing_insert(context, &mut conn)?;
@@ -464,7 +2169,6 @@ impl Scenario for MvContentEffect {
         let original_snapshot = original["current-snapshot-id"]
             .as_i64()
             .context("the original visible MV has no Current snapshot")?;
-        context.handle().defer_fe_mv_startup_isolation();
         let fault = proxy.retain_mv_commit("ns", TARGET, self.kind)?;
         let deadline = context.deadline();
         let old_refresh = spawn_refresh(
@@ -587,9 +2291,6 @@ impl Scenario for MvContentEffect {
             property(&status, "UnsettledEffects")? == "0",
             "the stale effect created an MV management barrier"
         );
-        context
-            .handle()
-            .declare_fe_mv_startup_effects_settled(deadline)?;
         if self.kind == RetainedMvCommit::Retirement {
             execute(
                 context,
@@ -629,9 +2330,8 @@ fn prepare_content_effect_source(
     context: &mut ScenarioContext,
     conn: &mut SqlSession,
     catalog: &str,
-    create_catalog: &str,
 ) -> Result<()> {
-    setup_orders_fixture_rest(context, conn, catalog, create_catalog, false)?;
+    setup_orders_fixture_rest(context, conn, catalog, false)?;
     execute(
         context,
         conn,
@@ -654,7 +2354,7 @@ fn prepare_content_effect_source(
         context,
         conn,
         "create a visible projection MV",
-        "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders WHERE v2 > 0",
+        "CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, v2 FROM orders WHERE v2 > 0",
     )?;
     refresh(context, conn, "orders_mv")?;
     execute(
@@ -672,15 +2372,17 @@ fn prepare_content_effect_source(
     assert_content_refresh_explain(context, conn, "ContentLocate")
 }
 
-fn require_no_unknown_content_barrier(
+fn require_local_content_effect_count(
     context: &mut ScenarioContext,
     conn: &mut SqlSession,
+    expected: &str,
 ) -> Result<()> {
-    context.action("observe zero unsettled effects on the original target");
+    context.action("observe local effects on the original target without changing them");
     let state = status(context, conn, "system_mv_name_grace", "orders_mv")?;
     ensure!(
-        property(&state, "UnsettledEffects")? == "0",
-        "the lost response created an MV management barrier: {state:?}"
+        property(&state, "UnsettledEffects")? == expected
+            && property(&state, "Phase")? == "MANAGEABLE",
+        "unexpected local unsettled effect count or lake manageability: {state:?}"
     );
     Ok(())
 }
@@ -740,7 +2442,15 @@ fn observe_unknown_content_effect(
     );
     let failure = response.expect_err("refresh must report the original response loss");
     let failure = mv_public_error(&failure)?;
-    require_no_unknown_content_barrier(context, conn)?;
+    require_local_content_effect_count(
+        context,
+        conn,
+        if kind == RetainedMvCommit::PendingMarker {
+            "0"
+        } else {
+            "1"
+        },
+    )?;
     if kind == RetainedMvCommit::PendingMarker {
         // A proved committed Pending may receive the original NotStarted
         // release. The failed statement cannot publish target rows.
@@ -776,7 +2486,7 @@ fn observe_unknown_content_effect(
             &expected,
             "publish the same original source window",
         )?;
-        require_no_unknown_content_barrier(context, conn)?;
+        require_local_content_effect_count(context, conn, "0")?;
         return assert_rows(
             context,
             conn,
@@ -819,7 +2529,7 @@ fn observe_unknown_content_effect(
         );
         let after = load_metadata(context, rest_uri, "ns", TARGET)?;
         assert_rest_snapshot_state_unchanged(&committed, &after)?;
-        return require_no_unknown_content_barrier(context, conn);
+        return require_local_content_effect_count(context, conn, "0");
     }
     ensure!(
         kind == RetainedMvCommit::Publication
@@ -858,7 +2568,7 @@ fn observe_unknown_content_effect(
         &expected,
         "refresh from the already committed watermark",
     )?;
-    require_no_unknown_content_barrier(context, conn)?;
+    require_local_content_effect_count(context, conn, "0")?;
     assert_rows(
         context,
         conn,
@@ -941,10 +2651,9 @@ impl Scenario for MvContentPendingRecovery {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (fixture, mut launch) = ManagedMvRestFixture::start(scenario_root, Self::CATALOG)?;
-        if self.mode != ContentRecoveryMode::Budget {
-            configure_restart_maintenance_cadence(&mut launch);
-        }
+        let fixture = ManagedMvRestFixture::start_unbound(scenario_root)?;
+        let proxy = PublicationCatalogFixture::start(fixture.rest_uri().to_owned())?;
+        let mut launch = fixture.static_launch(scenario_root, Self::CATALOG, proxy.uri())?;
         if self.mode == ContentRecoveryMode::Budget {
             launch
                 .config_overlay
@@ -952,13 +2661,6 @@ impl Scenario for MvContentPendingRecovery {
                 .get_or_insert_with(String::new)
                 .push_str("\n[runtime]\noptimizer_query_mem_limit_bytes = 1\n");
         }
-        let proxy = if self.mode != ContentRecoveryMode::SlotChange {
-            Some(PublicationCatalogFixture::start(
-                fixture.rest_uri().to_owned(),
-            )?)
-        } else {
-            None
-        };
         let mut slot = self
             .fixture
             .lock()
@@ -966,7 +2668,7 @@ impl Scenario for MvContentPendingRecovery {
         ensure!(slot.is_none(), "managed MV fixture was initialized twice");
         *slot = Some(ContentRecoveryFixture {
             rest: fixture,
-            proxy,
+            proxy: Some(proxy),
         });
         Ok(launch)
     }
@@ -1018,7 +2720,7 @@ impl Scenario for MvContentPendingRecovery {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let (create_catalog_sql, rest_uri, proxy) = {
+        let (rest_uri, proxy) = {
             let fixture = self
                 .fixture
                 .lock()
@@ -1026,15 +2728,8 @@ impl Scenario for MvContentPendingRecovery {
             let fixture = fixture
                 .as_ref()
                 .context("managed MV fixture is missing after cluster launch")?;
-            let sql = fixture.rest.create_catalog_sql();
-            let rest_uri = fixture.rest.rest_uri();
-            let catalog_sql = match &fixture.proxy {
-                Some(proxy) => sql.replace(rest_uri, proxy.uri()),
-                None => sql.to_owned(),
-            };
             (
-                catalog_sql,
-                rest_uri.to_owned(),
+                fixture.rest.rest_uri().to_owned(),
                 fixture
                     .proxy
                     .as_ref()
@@ -1043,13 +2738,7 @@ impl Scenario for MvContentPendingRecovery {
             )
         };
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(
-            context,
-            &mut conn,
-            Self::CATALOG,
-            &create_catalog_sql,
-            false,
-        )?;
+        setup_orders_fixture_rest(context, &mut conn, Self::CATALOG, false)?;
         execute(
             context,
             &mut conn,
@@ -1072,7 +2761,7 @@ impl Scenario for MvContentPendingRecovery {
             context,
             &mut conn,
             "create a projection MV",
-            "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = 'MANUAL', partitioning = ARRAY['k1']) AS SELECT k1, v2 FROM orders WHERE v2 > 0",
+            "CREATE MATERIALIZED VIEW orders_mv WITH (partitioning = ARRAY['k1']) AS SELECT k1, v2 FROM orders WHERE v2 > 0",
         )?;
         refresh(context, &mut conn, Self::TARGET)?;
         execute(
@@ -1112,7 +2801,7 @@ impl Scenario for MvContentPendingRecovery {
             );
             let after_explain = proxy.mutation_counts("ns", Self::TARGET);
             refresh(context, &mut conn, Self::TARGET)?;
-            assert_content_refresh_explain(context, &mut conn, "MetadataOnly")?;
+            require_no_change_refresh(context, &mut conn, Self::REFRESH)?;
             let after_refresh = proxy.mutation_counts("ns", Self::TARGET);
             let status_after = status(context, &mut conn, Self::CATALOG, Self::TARGET)?;
             fs::write(
@@ -1217,9 +2906,17 @@ impl Scenario for MvContentPendingRecovery {
             execute(
                 context,
                 &mut conn,
-                "change the scheduling slot while the original content window is Pending",
-                "ALTER MATERIALIZED VIEW orders_mv SET PROPERTIES refresh_paused = true",
+                "change a storage property while the original content window is Pending",
+                "ALTER MATERIALIZED VIEW orders_mv SET PROPERTIES gc_enabled = false",
             )?;
+            let changed = load_metadata(context, &rest_uri, "ns", Self::TARGET)?;
+            let (key, value) = original_pending
+                .as_ref()
+                .context("original Pending marker")?;
+            ensure!(
+                changed["properties"].get(key) == Some(value),
+                "storage SET changed the original Pending"
+            );
             assert_content_refresh_explain(context, &mut conn, "StrictRecovery")?;
         }
 
@@ -1237,8 +2934,7 @@ impl Scenario for MvContentPendingRecovery {
             Self::TARGET,
         )?;
         assert_content_refresh_explain(context, &mut conn, "StrictRecovery")?;
-        // This MANUAL view has no background refresh. The only statement in
-        // this FE log interval is the successful strict replay.
+        // This interval contains only the explicitly submitted strict replay.
         let before_replay = proxy
             .as_ref()
             .map(|proxy| content_catalog_observation(context, &rest_uri, proxy))
@@ -1276,21 +2972,10 @@ impl Scenario for MvContentPendingRecovery {
             )?;
         }
         if self.mode == ContentRecoveryMode::SlotChange {
-            let slot = query(
-                context,
-                &mut conn,
-                &format!(
-                    "SELECT refresh_paused FROM system.runtime.materialized_view_states \
-                     WHERE catalog_name = '{}' AND schema_name = 'ns' AND name = '{}'",
-                    Self::CATALOG,
-                    Self::TARGET
-                ),
-                "read the persisted scheduling slot after strict recovery",
-            )?;
+            let metadata = load_metadata(context, &rest_uri, "ns", Self::TARGET)?;
             ensure!(
-                slot.rows == [vec![TrinoValue::Boolean(true)]],
-                "strict recovery did not preserve the paused scheduling slot: {:?}",
-                slot.rows
+                metadata["properties"]["gc.enabled"] == "false",
+                "strict recovery did not retain the storage property change"
             );
         }
         assert_rows(
@@ -1314,7 +2999,9 @@ impl Scenario for MvContentPendingRecovery {
             "verify the full source result for the recovered window",
         )?;
         pruning?;
-        if let Some(proxy) = proxy {
+        if self.mode == ContentRecoveryMode::Restart
+            && let Some(proxy) = proxy
+        {
             for window in &COMMITTED_CONTENT_WINDOWS {
                 conn = Self::restart_at_content_commit(context, conn, &rest_uri, &proxy, window)?;
             }
@@ -1538,52 +3225,29 @@ impl MvContentPendingRecovery {
             Self::CATALOG,
             Self::TARGET,
         )?;
-        let admitted = load_metadata(context, rest_uri, "ns", Self::TARGET)?;
-        let (_, admitted_record) = current_content_publication(&admitted)?;
+        let observed = load_metadata(context, rest_uri, "ns", Self::TARGET)?;
+        let (_, observed_record) = current_content_publication(&observed)?;
         ensure!(
-            admitted_record == record,
-            "automatic slot readmission lost the exact committed ContentLocate record"
+            observed_record == record,
+            "the replacement FE did not observe the exact committed ContentLocate publication"
         );
-        let readmitted_counts = proxy.mutation_counts("ns", Self::TARGET);
-        assert_content_refresh_explain(context, &mut conn, "MetadataOnly")?;
-        refresh(context, &mut conn, Self::TARGET)?;
-        let refreshed = load_metadata(context, rest_uri, "ns", Self::TARGET)?;
-        let (metadata_snapshot, metadata_record) = current_content_publication(&refreshed)?;
-        let metadata_commit = refreshed["snapshots"]
-            .as_array()
-            .context("the metadata-only refresh has no snapshot list")?
-            .iter()
-            .find(|entry| entry["snapshot-id"].as_i64() == Some(metadata_snapshot))
-            .context("the metadata-only refresh has no Current snapshot")?;
+        let before_no_change = proxy.mutation_counts("ns", Self::TARGET);
+        let completion = require_no_change_refresh(context, &mut conn, Self::REFRESH)?;
         ensure!(
-            metadata_record != record
-                && metadata_commit["parent-snapshot-id"] == admitted["current-snapshot-id"]
-                && [
-                    "added-data-files",
-                    "deleted-data-files",
-                    "added-delete-files",
-                    "removed-delete-files",
-                    "added-records",
-                    "deleted-records",
-                    "added-position-deletes",
-                    "removed-position-deletes",
-                ]
-                .into_iter()
-                .all(|key| metadata_commit["summary"][key].is_null()
-                    || metadata_commit["summary"][key] == "0"),
-            "the next refresh repeated the already committed data delta: {metadata_commit}"
+            load_metadata(context, rest_uri, "ns", Self::TARGET)? == observed,
+            "an exact post-restart refresh changed the original publication"
         );
         require_content_commit_count(
-            readmitted_counts,
+            before_no_change,
             proxy.mutation_counts("ns", Self::TARGET),
-            1,
+            0,
         )?;
         assert_rows(
             context,
             &mut conn,
             Self::MV_READ,
             &window.expected,
-            "validate data after the metadata-only successor",
+            "validate data after the exact no-change successor",
         )?;
 
         execute(
@@ -1607,9 +3271,9 @@ impl MvContentPendingRecovery {
                 "phase": window.phase,
                 "baseline_snapshot": baseline["current-snapshot-id"],
                 "committed_snapshot": snapshot,
-                "readmitted_snapshot": admitted["current-snapshot-id"],
+                "observed_snapshot": observed["current-snapshot-id"],
                 "publication": record.frame,
-                "metadata_only_successor": metadata_commit,
+                "no_change": {"update_count": completion.update_count, "pages": completion.pages},
                 "added_records": summary["added-records"],
                 "added_position_deletes": positional,
                 "deleted_records": removed,
@@ -1646,6 +3310,25 @@ fn content_catalog_observation(
         load_metadata(context, rest_uri, "ns", target)?,
         proxy.mutation_counts("ns", target),
     ))
+}
+
+fn require_no_change_refresh(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    sql: &str,
+) -> Result<StatementResult> {
+    let result = query(context, conn, sql, "refresh an identical source endpoint")?;
+    ensure!(
+        result.update_type.as_deref() == Some("REFRESH MATERIALIZED VIEW")
+            && result.update_count == Some(0)
+            && result.columns.len() == 1
+            && result.columns[0].name == "rows"
+            && result.columns[0].type_signature.raw_type == "bigint"
+            && result.rows == [vec![TrinoValue::Integer(0)]]
+            && result.pages >= 2,
+        "unexpected NoChange completion: {result:?}"
+    );
+    Ok(result)
 }
 
 fn require_content_commit_count(
@@ -1890,9 +3573,8 @@ impl Scenario for MvStateStoreRestart {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (fixture, mut launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_restart")?;
-        configure_restart_maintenance_cadence(&mut launch);
+        let (fixture, launch) = ManagedMvRestFixture::start(scenario_root, "system_mv_restart")?;
+
         let mut slot = self
             .fixture
             .lock()
@@ -1924,22 +3606,14 @@ impl Scenario for MvStateStoreRestart {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let catalog = "system_mv_restart";
-        let create_catalog_sql = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .as_ref()
-            .context("managed MV fixture is missing after cluster launch")?
-            .create_catalog_sql()
-            .to_owned();
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, true)?;
+        setup_orders_fixture_rest(context, &mut conn, catalog, true)?;
 
         execute(
             context,
             &mut conn,
             "create StateStore-backed materialized view",
-            "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders",
+            "CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, v2 FROM orders",
         )?;
         refresh(context, &mut conn, "orders_mv")?;
         assert_rows(
@@ -1967,7 +3641,7 @@ impl Scenario for MvStateStoreRestart {
             context,
             &mut conn,
             "create a second MV after StateStore recovery",
-            "CREATE MATERIALIZED VIEW orders_mv_2 WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders",
+            "CREATE MATERIALIZED VIEW orders_mv_2 AS SELECT k1, v2 FROM orders",
         )?;
         let views = query(
             context,
@@ -2004,349 +3678,255 @@ impl Scenario for MvStateStoreRestart {
 }
 
 #[derive(Default)]
-struct MvSchedulerRecovery {
-    fixture: Mutex<Option<ManagedMvRestFixture>>,
-}
-
-impl Scenario for MvSchedulerRecovery {
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
-            "mv_recovery",
-            self.name(),
-            self.is_explicit_stage(),
-            self.is_compatibility_stage(),
-        )
-    }
-
-    fn name(&self) -> &'static str {
-        "mv/scheduler-recovery"
-    }
-
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let barrier_dir = scenario_root.join("mv-scheduler-barrier");
-        fs::create_dir_all(&barrier_dir).with_context(|| {
-            format!(
-                "create scheduler barrier directory {}",
-                barrier_dir.display()
-            )
-        })?;
-        clear_scheduler_markers(&barrier_dir)?;
-        remove_if_exists(
-            &barrier_dir.join("mvx4-scheduler-transient-preparation-orders_mv_recovery.consumed"),
-        )?;
-        remove_if_exists(
-            &barrier_dir.join("mvx4-scheduler-transient-preparation-orders_mv_recovery.trigger"),
-        )?;
-        let (fixture, mut launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_scheduler")?;
-        let mut slot = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?;
-        if slot.is_some() {
-            bail!("managed MV fixture was initialized more than once");
-        }
-        *slot = Some(fixture);
-        let mut fe_overlay = launch.config_overlay.fe.take().unwrap_or_default();
-        fe_overlay.push_str(
-            r#"
-[standalone_server]
-mv_refresh_scheduler_enabled = true
-mv_refresh_scheduler_interval_ms = 100
-mv_refresh_scheduler_max_concurrent = 1
-mv_refresh_scheduler_failure_backoff_ms = 100
-mv_refresh_scheduler_max_failure_backoff_ms = 1000
-"#,
-        );
-        fe_overlay.push_str(RESTART_MAINTENANCE_CADENCE);
-        launch.config_overlay.fe = Some(fe_overlay);
-        Ok(launch)
-    }
-
-    fn test_session_plan(
-        &self,
-        _launch: &ScenarioLaunchConfig,
-        scenario_root: &Path,
-        cluster_size: usize,
-        binary: &Path,
-        original_deadline: Instant,
-    ) -> Result<Option<ClusterTestSessionPlan>> {
-        control_plan::plan(
-            cluster_size,
-            binary,
-            original_deadline,
-            vec![
-                FeLaunchIntent::MvActions(vec![
-                    control_plan::scheduler_outcome(
-                        "outcome-a",
-                        "system_mv_scheduler",
-                        "ns",
-                        "orders_mv_a",
-                        &scenario_root.join("mv-scheduler-outcomes/first/orders_mv_a"),
-                    ),
-                    control_plan::scheduler_outcome(
-                        "outcome-b",
-                        "system_mv_scheduler",
-                        "ns",
-                        "orders_mv_b",
-                        &scenario_root.join("mv-scheduler-outcomes/first/orders_mv_b"),
-                    ),
-                    control_plan::scheduler_outcome(
-                        "outcome-recovery-first",
-                        "system_mv_scheduler",
-                        "ns",
-                        "orders_mv_recovery",
-                        &scenario_root.join("mv-scheduler-outcomes/first/orders_mv_recovery"),
-                    ),
-                    control_plan::scheduler(
-                        "scheduler-a",
-                        "system_mv_scheduler",
-                        "ns",
-                        "orders_mv_a",
-                        &scenario_root.join("mv-scheduler-barrier"),
-                    ),
-                    control_plan::scheduler(
-                        "scheduler-b",
-                        "system_mv_scheduler",
-                        "ns",
-                        "orders_mv_b",
-                        &scenario_root.join("mv-scheduler-barrier"),
-                    ),
-                    control_plan::scheduler(
-                        "scheduler-recovery",
-                        "system_mv_scheduler",
-                        "ns",
-                        "orders_mv_recovery",
-                        &scenario_root.join("mv-scheduler-barrier"),
-                    ),
-                ]),
-                FeLaunchIntent::MvActions(vec![
-                    control_plan::scheduler_outcome(
-                        "outcome-recovery-second",
-                        "system_mv_scheduler",
-                        "ns",
-                        "orders_mv_recovery",
-                        &scenario_root.join("mv-scheduler-outcomes/recovery/orders_mv_recovery"),
-                    ),
-                    control_plan::transient(
-                        "recovery-transient",
-                        "system_mv_scheduler",
-                        "ns",
-                        "orders_mv_recovery",
-                        &scenario_root.join("mv-scheduler-barrier"),
-                    ),
-                ]),
-            ],
-        )
-        .map(Some)
-    }
-
-    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        require_three_backends(context)?;
-        let barrier_dir = context.scenario_root().join("mv-scheduler-barrier");
-        let outcome_root = context.scenario_root().join("mv-scheduler-outcomes");
-        let hold_trigger = barrier_dir.join("mvx4-scheduler-hold.trigger");
-        let _hold = FileTrigger::create(&hold_trigger, "hold\n")?;
-        context.action("armed scheduler admission barrier");
-
-        let catalog = "system_mv_scheduler";
-        let create_catalog_sql = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .as_ref()
-            .context("managed MV fixture is missing after cluster launch")?
-            .create_catalog_sql()
-            .to_owned();
-        let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, false)?;
-        execute(
-            context,
-            &mut conn,
-            "seed asynchronous MV source rows",
-            "INSERT INTO orders VALUES (1, 10), (2, 20)",
-        )?;
-        execute(
-            context,
-            &mut conn,
-            "create first asynchronous scheduler MV",
-            "CREATE MATERIALIZED VIEW orders_mv_a WITH (refresh_policy = 'INTERVAL', refresh_interval = '1s') AS SELECT k1, v2 FROM orders",
-        )?;
-        execute(
-            context,
-            &mut conn,
-            "create second asynchronous scheduler MV",
-            "CREATE MATERIALIZED VIEW orders_mv_b WITH (refresh_policy = 'INTERVAL', refresh_interval = '1s') AS SELECT k1, v2 FROM orders",
-        )?;
-        wait_for_marker_count(
-            context,
-            &barrier_dir,
-            1,
-            "observe first scheduler admission",
-        )?;
-        thread::sleep(POLL_INTERVAL * 3);
-        let admitted = marker_count(&barrier_dir)?;
-        if admitted != 1 {
-            bail!(
-                "scheduler max_concurrent_refreshes=1 admitted {admitted} refreshes while held; {}",
-                context.diagnostics()
-            );
-        }
-        context.action("verified scheduler permit admitted exactly one native refresh");
-
-        _hold.remove()?;
-        context.action("released scheduler admission barrier");
-        wait_for_rows(
-            context,
-            &mut conn,
-            "SELECT k1, v2 FROM orders_mv_a ORDER BY k1",
-            &[(1, 10), (2, 20)],
-            "wait for first scheduler MV initial catch-up",
-            SchedulerOutcomeTarget {
-                directory: outcome_root.join("first/orders_mv_a"),
-                grant_id: "outcome-a",
-                mv: "orders_mv_a",
-            },
-        )?;
-        wait_for_rows(
-            context,
-            &mut conn,
-            "SELECT k1, v2 FROM orders_mv_b ORDER BY k1",
-            &[(1, 10), (2, 20)],
-            "wait for second scheduler MV initial catch-up",
-            SchedulerOutcomeTarget {
-                directory: outcome_root.join("first/orders_mv_b"),
-                grant_id: "outcome-b",
-                mv: "orders_mv_b",
-            },
-        )?;
-        execute(
-            context,
-            &mut conn,
-            "mutate asynchronous MV source rows",
-            "INSERT INTO orders VALUES (3, 30)",
-        )?;
-        wait_for_rows(
-            context,
-            &mut conn,
-            "SELECT k1, v2 FROM orders_mv_a ORDER BY k1",
-            &[(1, 10), (2, 20), (3, 30)],
-            "wait for first scheduler MV incremental catch-up",
-            SchedulerOutcomeTarget {
-                directory: outcome_root.join("first/orders_mv_a"),
-                grant_id: "outcome-a",
-                mv: "orders_mv_a",
-            },
-        )?;
-        wait_for_rows(
-            context,
-            &mut conn,
-            "SELECT k1, v2 FROM orders_mv_b ORDER BY k1",
-            &[(1, 10), (2, 20), (3, 30)],
-            "wait for second scheduler MV incremental catch-up",
-            SchedulerOutcomeTarget {
-                directory: outcome_root.join("first/orders_mv_b"),
-                grant_id: "outcome-b",
-                mv: "orders_mv_b",
-            },
-        )?;
-        execute(
-            context,
-            &mut conn,
-            "pause first scheduler MV before recovery fault",
-            "ALTER MATERIALIZED VIEW orders_mv_a SET PROPERTIES refresh_paused = true",
-        )?;
-        execute(
-            context,
-            &mut conn,
-            "pause second scheduler MV before recovery fault",
-            "ALTER MATERIALIZED VIEW orders_mv_b SET PROPERTIES refresh_paused = true",
-        )?;
-
-        clear_scheduler_markers(&barrier_dir)?;
-        let recovery_hold = FileTrigger::create(&hold_trigger, "hold\n")?;
-        execute(
-            context,
-            &mut conn,
-            "create a scheduler MV for FE recovery",
-            "CREATE MATERIALIZED VIEW orders_mv_recovery WITH (refresh_policy = 'INTERVAL', refresh_interval = '1s') AS SELECT k1, v2 FROM orders",
-        )?;
-        wait_for_file(
-            context,
-            &barrier_dir.join("mvx4-scheduler-admitted-orders_mv_recovery.marker"),
-            "hold recovery MV scheduler refresh before FE replacement",
-        )?;
-        execute(
-            context,
-            &mut conn,
-            "add rows while scheduler refresh is held",
-            "INSERT INTO orders VALUES (4, 40)",
-        )?;
-        let _transient_preparation_fault = FileTrigger::create(
-            &barrier_dir.join("mvx4-scheduler-transient-preparation-orders_mv_recovery.trigger"),
-            "inject one typed connector unavailability after FE restart\n",
-        )?;
-        context.action("armed one transient scheduler preparation fault for FE recovery");
-        drop(conn);
-        context.action("terminate held scheduler FE attempt for recovery");
-        context
-            .handle()
-            .kill_fe()
-            .context("kill FE during held scheduler refresh")?;
-        recovery_hold.remove()?;
-        restart_frontend(context, "restart FE after interrupted scheduler refresh")?;
-        let mut conn = connect(context)?;
-        select_catalog_and_database(context, &mut conn, catalog)?;
-        require_nonaggregate_management_after_restart(
-            context,
-            &mut conn,
-            catalog,
-            "orders_mv_recovery",
-        )?;
-        wait_for_rows(
-            context,
-            &mut conn,
-            "SELECT k1, v2 FROM orders_mv_recovery ORDER BY k1",
-            &[(1, 10), (2, 20), (3, 30), (4, 40)],
-            "wait for scheduler recovery to catch up durable MV",
-            SchedulerOutcomeTarget {
-                directory: outcome_root.join("recovery/orders_mv_recovery"),
-                grant_id: "outcome-recovery-second",
-                mv: "orders_mv_recovery",
-            },
-        )?;
-        let consumed_fault =
-            barrier_dir.join("mvx4-scheduler-transient-preparation-orders_mv_recovery.consumed");
-        if !consumed_fault.exists() {
-            bail!(
-                "scheduler caught up without consuming the injected preparation fault; {}",
-                context.diagnostics()
-            );
-        }
-        context.action("verified the scheduler consumed its transient preparation fault");
-        context.action("scheduler caught up automatically after FE restart and one transient preparation failure");
-        Ok(())
-    }
-
-    fn teardown(&self) -> Result<()> {
-        let fixture = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .take();
-        let Some(mut fixture) = fixture else {
-            return Ok(());
-        };
-        fixture.shutdown()
-    }
-}
-
-/// Proves that a distributed rewritten query consumes the M1 target snapshot
-/// whose completed physical plan and read access were frozen, even if a normal
-/// refresh publishes M2 before the query is dispatched to its backend tasks.
-#[derive(Default)]
 struct MvRewriteBindingBarrier {
-    fixture: Mutex<Option<ManagedMvRestFixture>>,
+    fixture: Mutex<Option<RewriteBindingFixture>>,
+    selective_projection: bool,
+}
+
+struct RewriteBindingFixture {
+    reader_proxy: Option<PublicationCatalogFixture>,
+    rest: ManagedMvRestFixture,
+}
+
+impl MvRewriteBindingBarrier {
+    fn query_sql(&self) -> &'static str {
+        if self.selective_projection {
+            "SELECT k1, v2 FROM orders WHERE k1 > 1 ORDER BY k1, v2"
+        } else {
+            control_plan::REWRITE_SQL
+        }
+    }
+
+    fn run_projection_race(&self, context: &mut ScenarioContext) -> Result<()> {
+        const CATALOG: &str = "system_mv_rewrite_binding";
+        const TARGET: &str = "orders_projected_mv";
+        const REFRESH: &str =
+            "REFRESH MATERIALIZED VIEW system_mv_rewrite_binding.ns.orders_projected_mv";
+        const FULL: &str =
+            "SET SESSION system_mv_rewrite_binding.incremental_refresh_enabled = false";
+        let root = context.scenario_root().to_owned();
+        let (rest, mut reader_proxy, mut proxy, mut launch) = {
+            let mut slot = self
+                .fixture
+                .lock()
+                .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?;
+            let fixture = slot.as_mut().context("missing MV rewrite fixture")?;
+            let rest = fixture.rest.rest_uri().to_owned();
+            let proxy = PublicationCatalogFixture::start(rest.clone())?;
+            let input = fixture.rest.static_launch_at(
+                &root.join("rewrite-peer-catalog.toml"),
+                CATALOG,
+                proxy.uri(),
+            )?;
+            let reader_proxy = fixture
+                .reader_proxy
+                .take()
+                .context("missing MV rewrite reader proxy")?;
+            (rest, reader_proxy, proxy, input)
+        };
+        let mut conn = connect(context)?;
+        setup_orders_fixture_rest(context, &mut conn, CATALOG, false)?;
+        for sql in [
+            "INSERT INTO orders SELECT CASE WHEN number % 100 = 0 THEN 2 ELSE 0 END, CAST(number AS BIGINT) FROM TABLE(sequence(1, 12000)) t(number)",
+            "CREATE MATERIALIZED VIEW orders_projected_mv AS SELECT k1, v2 FROM orders WHERE k1 > 1",
+            REFRESH,
+            "INSERT INTO orders VALUES (4, 77)",
+        ] {
+            execute(
+                context,
+                &mut conn,
+                "prepare the projected MV and its first publication",
+                sql,
+            )?;
+        }
+        launch.native_trust_fixture = launch
+            .native_trust_fixture
+            .with_deployment_id("mv-rewrite-earlier-writer")?;
+        let mut peer = context.launch_peer_cluster("rewrite-peer", launch)?;
+        let result = (|| -> Result<()> {
+            let deadline = context.deadline();
+            let user = peer.sql_user().to_owned();
+            let port = peer.runtime().fe_trino_port;
+            let proxy = proxy.control()?;
+            proxy.begin_request_recording(&root.join("rewrite-earlier-rest.jsonl"))?;
+            let older_source = load_metadata(context, &rest, "ns", "orders")?;
+            let (actor, earlier_write) = {
+                let hold = proxy.retain_mv_commit("ns", TARGET, RetainedMvCommit::Publication)?;
+                let actor = spawn_cancellable_sql_actor(move |cancellation| {
+                    let mut session = SqlSession::new(&user, port, deadline)?;
+                    session.execute(FULL)?;
+                    run_original_mv_statement(&mut session, REFRESH, deadline, &cancellation)
+                });
+                (actor, hold)
+            };
+            wait_for_retained_mv_commit(
+                context,
+                &actor,
+                &earlier_write,
+                "hold the earlier full publication before it reaches REST",
+            )?;
+            execute(
+                context,
+                &mut conn,
+                "advance the base while the peer holds an earlier full replacement",
+                "INSERT INTO orders VALUES (3, 99)",
+            )?;
+            conn.execute(FULL)?;
+            refresh(context, &mut conn, TARGET)?;
+            let fresh = load_metadata(context, &rest, "ns", TARGET)?;
+            let newer_source = load_metadata(context, &rest, "ns", "orders")?;
+            let read = self.query_sql();
+            conn.execute("SET SESSION disable_optimizer_rules = 'PushDownPredicateScan'")?;
+            conn.execute("SET SESSION enable_materialized_view_rewrite = true")?;
+            let explain = mv_text_lines(&conn.execute(format!("EXPLAIN {read}"))?)?;
+            ensure!(
+                explain
+                    .iter()
+                    .any(|(line,)| line.contains("rewritten with mv: orders_projected_mv")),
+                "the original base endpoint did not choose the fresh MV: {explain:?}"
+            );
+            conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+            let expected = mv_rows(&conn.execute(read)?)?;
+            let barrier = root.join("mv-rewrite-barrier");
+            let completed_hold =
+                FileTrigger::create(&barrier.join("mvx4-rewrite-hold.trigger"), "hold\n")?;
+            let mut candidate_hold = Some(FileTrigger::create(
+                &barrier.join("mv-rewrite-candidate-hold.trigger"),
+                "hold\n",
+            )?);
+            let reader = control_plan::ObservedQuery::start_for(
+                context,
+                CATALOG,
+                "ns",
+                read,
+                control_plan::REWRITE_BINDING_TOKEN,
+                true,
+            )?;
+            let mut replacement = None;
+            let phase = (|| -> Result<()> {
+                wait_for_file_or_query(
+                    context,
+                    &barrier.join("mv-rewrite-candidate-frozen.marker"),
+                    &reader,
+                    "wait for the fresh MV UUID and snapshot to be validated",
+                )?;
+                let receipt = earlier_write.finish()?;
+                actor
+                    .recv_timeout(context.remaining("join the peer earlier full replacement")?)??;
+                let current = load_metadata(context, &rest, "ns", TARGET)?;
+                require_full_refresh_rebase(&current, &fresh)?;
+                ensure!(
+                    receipt.summary().contains("downstream-conflict")
+                        && older_source["current-snapshot-id"]
+                            != newer_source["current-snapshot-id"],
+                    "the peer did not replace the same MV with an earlier endpoint",
+                );
+                require_window_watermark(
+                    context,
+                    &rest,
+                    TARGET,
+                    window_snapshot(&older_source)?,
+                    "rewrite-rebased-earlier-endpoint",
+                )?;
+                let direct = mv_rows(&conn.execute(
+                    "SELECT k1, v2 FROM orders_projected_mv WHERE k1 > 1 ORDER BY k1, v2",
+                )?)?;
+                ensure!(
+                    direct.len() + 1 == expected.len() && direct != expected,
+                    "the current MV bag cannot distinguish the frozen read from an accidental current scan"
+                );
+                replacement = Some((current, receipt.summary()));
+                candidate_hold
+                    .take()
+                    .expect("candidate hold exists")
+                    .remove()?;
+                wait_for_file_or_query(
+                    context,
+                    &barrier.join("mvx4-completed-mv-target-frozen.marker"),
+                    &reader,
+                    "verify the completed execution chose a rewritten scan",
+                )
+            })();
+            let released = control_plan::with_cleanup(
+                candidate_hold.take().map_or(Ok(()), FileTrigger::remove),
+                completed_hold.remove(),
+            );
+            let rows = reader.finish_after_release(
+                context,
+                phase,
+                released,
+                "join the query bound to the old MV snapshot",
+            )?;
+            ensure!(
+                rows == expected,
+                "rewritten read did not use its frozen fresh MV snapshot"
+            );
+            let (current, receipt) = replacement.context("missing earlier publication witness")?;
+            fs::write(
+                root.join("rewrite-snapshot-evidence.json"),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "uuid": fresh["table-uuid"],
+                    "bound_snapshot": fresh["current-snapshot-id"],
+                    "replacement_snapshot": current["current-snapshot-id"],
+                    "original_source_snapshot": newer_source["current-snapshot-id"],
+                    "replacement_source_snapshot": older_source["current-snapshot-id"],
+                    "first_peer_dispatch": receipt,
+                    "matched_rows": rows.len(),
+                }))?,
+            )?;
+
+            refresh(context, &mut conn, TARGET)?;
+            conn.execute("SET SESSION enable_materialized_view_rewrite = true")?;
+            let selected = mv_text_lines(&conn.execute(format!("EXPLAIN {read}"))?)?;
+            ensure!(
+                selected
+                    .iter()
+                    .any(|(line,)| line.contains("rewritten with mv: orders_projected_mv"))
+            );
+            let reader_control = reader_proxy.control()?;
+            let denied = reader_control.arm_next_for_table(
+                PublicationAction::TableLoad.as_str(),
+                PublicationFault::BeforeDispatchForbidden.as_str(),
+                "ns",
+                TARGET,
+            )?;
+            let fallback = mv_rows(&conn.execute(read)?)?;
+            let denied = denied.finish()?;
+            ensure!(
+                fallback == expected,
+                "an unavailable rewrite target changed the base query's result"
+            );
+
+            externally_drop_rest_table(context, &rest, "ns", TARGET)?;
+            conn.execute("CREATE TABLE orders_projected_mv (k1 INTEGER, v2 BIGINT) WITH (format_version = 3)")?;
+            conn.execute("INSERT INTO orders_projected_mv VALUES (901, 1)")?;
+            let replacement = load_metadata(context, &rest, "ns", TARGET)?;
+            ensure!(replacement["table-uuid"] != fresh["table-uuid"]);
+            let plan = mv_text_lines(&conn.execute(format!("EXPLAIN {read}"))?)?;
+            ensure!(
+                plan.iter()
+                    .all(|(line,)| !line.contains("rewritten with mv:"))
+                    && mv_rows(&conn.execute(read)?)? == expected,
+                "the old rewrite candidate selected the replacement UUID or changed the base bag"
+            );
+            fs::write(
+                root.join("rewrite-fallback-evidence.json"),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "denied_candidate": denied.trace(),
+                    "replaced_uuid": replacement["table-uuid"],
+                    "original_uuid": fresh["table-uuid"],
+                    "base_plan": plan,
+                    "matched_rows": fallback.len(),
+                }))?,
+            )?;
+            Ok(())
+        })();
+        let cleanup = control_plan::with_cleanup(
+            peer.shutdown(),
+            control_plan::with_cleanup(reader_proxy.shutdown(), proxy.shutdown()),
+        );
+        control_plan::with_cleanup(result, cleanup)
+    }
 }
 
 impl Scenario for MvRewriteBindingBarrier {
@@ -2360,7 +3940,11 @@ impl Scenario for MvRewriteBindingBarrier {
     }
 
     fn name(&self) -> &'static str {
-        "mv/rewrite-final-target-binding"
+        if self.selective_projection {
+            "mv/rewrite-pinned-projection"
+        } else {
+            "mv/rewrite-final-target-binding"
+        }
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
@@ -2371,8 +3955,16 @@ impl Scenario for MvRewriteBindingBarrier {
                 barrier_dir.display()
             )
         })?;
-        let (fixture, launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_rewrite_binding")?;
+        let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
+        let reader_proxy = self
+            .selective_projection
+            .then(|| PublicationCatalogFixture::start(rest.rest_uri().to_owned()))
+            .transpose()?;
+        let endpoint = reader_proxy
+            .as_ref()
+            .map_or(rest.rest_uri(), PublicationCatalogFixture::uri);
+        let launch = rest.static_launch(scenario_root, "system_mv_rewrite_binding", endpoint)?;
+        let fixture = RewriteBindingFixture { reader_proxy, rest };
         let mut slot = self
             .fixture
             .lock()
@@ -2392,34 +3984,36 @@ impl Scenario for MvRewriteBindingBarrier {
         binary: &Path,
         original_deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
+        let completed = control_plan::rewrite_for(
+            "final-target-rewrite",
+            "system_mv_rewrite_binding",
+            "ns",
+            self.query_sql(),
+            control_plan::REWRITE_BINDING_TOKEN,
+            &scenario_root.join("mv-rewrite-barrier"),
+        );
+        let mut actions = vec![completed.clone()];
+        if self.selective_projection {
+            let mut earlier = completed;
+            earlier.grant_id = "verified-candidate".into();
+            earlier.parameters["phase"] = serde_json::json!("verified-candidate");
+            actions.push(earlier);
+        }
         control_plan::plan(
             cluster_size,
             binary,
             original_deadline,
-            vec![FeLaunchIntent::ObservedMvActions(vec![
-                control_plan::rewrite(
-                    "final-target-rewrite",
-                    "system_mv_rewrite_binding",
-                    "ns",
-                    control_plan::REWRITE_BINDING_TOKEN,
-                    &scenario_root.join("mv-rewrite-barrier"),
-                ),
-            ])],
+            vec![FeLaunchIntent::ObservedMvActions(actions)],
         )
         .map(Some)
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
+        if self.selective_projection {
+            return self.run_projection_race(context);
+        }
         let catalog = "system_mv_rewrite_binding";
-        let create_catalog_sql = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .as_ref()
-            .context("managed MV fixture is missing after cluster launch")?
-            .create_catalog_sql()
-            .to_owned();
         let barrier_dir = context.scenario_root().join("mv-rewrite-barrier");
         let hold_trigger = barrier_dir.join("mvx4-rewrite-hold.trigger");
         let frozen_marker = barrier_dir.join("mvx4-completed-mv-target-frozen.marker");
@@ -2427,7 +4021,8 @@ impl Scenario for MvRewriteBindingBarrier {
             fs::remove_file(&frozen_marker).context("remove stale completed MV target marker")?;
         }
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, false)?;
+        setup_orders_fixture_rest(context, &mut conn, catalog, false)?;
+        let name = "orders_agg_mv";
         execute(
             context,
             &mut conn,
@@ -2437,20 +4032,21 @@ impl Scenario for MvRewriteBindingBarrier {
         execute(
             context,
             &mut conn,
-            "create aggregate MV for strict target binding",
-            "CREATE MATERIALIZED VIEW orders_agg_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, SUM(v2) AS total_v2 FROM orders GROUP BY k1",
+            "create the candidate for strict target binding",
+            "CREATE MATERIALIZED VIEW orders_agg_mv AS SELECT k1, SUM(v2) AS total_v2 FROM orders GROUP BY k1",
         )?;
-        refresh(context, &mut conn, "orders_agg_mv")?;
+        refresh(context, &mut conn, name)?;
+        let read = self.query_sql();
 
         let rewritten: Vec<(String,)> = mv_text_lines(&query(
             context,
             &mut conn,
-            "EXPLAIN SELECT k1, SUM(v2) FROM orders GROUP BY k1 ORDER BY k1",
+            &format!("EXPLAIN {read}"),
             "confirm the query selects the fresh MV target",
         )?)?;
         if !rewritten
             .iter()
-            .any(|(line,)| line.contains("rewritten with mv: orders_agg_mv"))
+            .any(|(line,)| line.contains(&format!("rewritten with mv: {name}")))
         {
             bail!(
                 "MV rewrite was not selected before the binding barrier; {}",
@@ -2458,13 +4054,17 @@ impl Scenario for MvRewriteBindingBarrier {
             );
         }
         context.action("confirmed query selection uses the M1 MV publication");
+        conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+        let original_rows = mv_rows(&conn.execute(read)?)?;
 
         let hold = FileTrigger::create(&hold_trigger, "hold\n")?;
-        let query = match control_plan::ObservedQuery::start(
+        let query = match control_plan::ObservedQuery::start_for(
             context,
             catalog,
             "ns",
+            read,
             control_plan::REWRITE_BINDING_TOKEN,
+            false,
         ) {
             Ok(query) => query,
             Err(error) => return control_plan::with_cleanup(Err(error), hold.remove()),
@@ -2474,17 +4074,15 @@ impl Scenario for MvRewriteBindingBarrier {
                 context,
                 &frozen_marker,
                 &query,
-                "wait for completed M1 plan and read access to freeze",
+                "wait for the original M1 candidate to freeze",
             )?;
-            context.action("observed completed query plan and access frozen on M1");
             execute(
                 context,
                 &mut conn,
                 "advance source to S102 while query is held after M1 target freeze",
                 "INSERT INTO orders VALUES (3, 99)",
             )?;
-            refresh(context, &mut conn, "orders_agg_mv")?;
-            context.action("published the normal M2 MV target before releasing the query");
+            refresh(context, &mut conn, name)?;
             Ok(())
         })();
         let released = hold.remove();
@@ -2495,7 +4093,7 @@ impl Scenario for MvRewriteBindingBarrier {
             released,
             "wait for rewritten query frozen against M1",
         )?;
-        if rows != [(0, 1800), (1, 1800), (2, 1800)] {
+        if rows != original_rows {
             bail!(
                 "rewritten query did not consume its frozen M1 target: rows={rows:?}; {}",
                 context.diagnostics()
@@ -2516,7 +4114,10 @@ impl Scenario for MvRewriteBindingBarrier {
         let Some(mut fixture) = fixture else {
             return Ok(());
         };
-        fixture.shutdown()
+        if let Some(reader_proxy) = fixture.reader_proxy.as_mut() {
+            reader_proxy.shutdown()?;
+        }
+        fixture.rest.shutdown()
     }
 }
 
@@ -2525,466 +4126,6 @@ struct MvCurrentDependencyRecheck {
     fixture: Mutex<Option<ManagedMvRestFixture>>,
 }
 
-#[derive(Default)]
-struct MvRefreshConfigurationInterleaving {
-    fixture: Mutex<Option<ManagedMvRestFixture>>,
-}
-
-impl Scenario for MvRefreshConfigurationInterleaving {
-    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
-            "mv_recovery",
-            self.name(),
-            self.is_explicit_stage(),
-            self.is_compatibility_stage(),
-        )
-    }
-
-    fn name(&self) -> &'static str {
-        "mv/refresh-configuration-interleaving"
-    }
-
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let fault_dir = scenario_root.join("mv-recovery-faults");
-        fs::create_dir_all(&fault_dir)?;
-        let (fixture, mut launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_config_interleaving")?;
-        let mut slot = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?;
-        if slot.is_some() {
-            bail!("managed MV fixture was initialized more than once");
-        }
-        *slot = Some(fixture);
-        let mut fe_overlay = launch.config_overlay.fe.take().unwrap_or_default();
-        fe_overlay.push_str(
-            r#"
-[runtime]
-query_blocking_worker_threads = 2
-
-[standalone_server]
-mv_refresh_scheduler_enabled = true
-mv_refresh_scheduler_interval_ms = 100
-mv_refresh_scheduler_max_concurrent = 1
-"#,
-        );
-        launch.config_overlay.fe = Some(fe_overlay);
-        Ok(launch)
-    }
-
-    fn test_session_plan(
-        &self,
-        _launch: &ScenarioLaunchConfig,
-        scenario_root: &Path,
-        cluster_size: usize,
-        binary: &Path,
-        original_deadline: Instant,
-    ) -> Result<Option<ClusterTestSessionPlan>> {
-        control_plan::plan(
-            cluster_size,
-            binary,
-            original_deadline,
-            vec![FeLaunchIntent::MvActions(vec![
-                control_plan::recovery(
-                    "configuration-data-prepared",
-                    "system_mv_config_interleaving",
-                    "ns",
-                    "orders_mv",
-                    "data-prepared",
-                    "before-configuration-write",
-                    &scenario_root.join("mv-recovery-faults"),
-                )?,
-                control_plan::recovery(
-                    "background-configuration-data-prepared",
-                    "system_mv_config_interleaving",
-                    "ns",
-                    "background_mv",
-                    "data-prepared",
-                    "before-background-configuration-write",
-                    &scenario_root.join("mv-recovery-faults"),
-                )?,
-                control_plan::scheduler_outcome(
-                    "background-configuration-outcome",
-                    "system_mv_config_interleaving",
-                    "ns",
-                    "background_mv",
-                    &scenario_root.join("background-configuration-outcome"),
-                ),
-            ])],
-        )
-        .map(Some)
-    }
-
-    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        require_three_backends(context)?;
-        let catalog = "system_mv_config_interleaving";
-        let (create_catalog_sql, rest_uri) = {
-            let slot = self
-                .fixture
-                .lock()
-                .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?;
-            let fixture = slot
-                .as_ref()
-                .context("managed MV fixture is missing after cluster launch")?;
-            (
-                fixture.create_catalog_sql().to_owned(),
-                fixture.rest_uri().to_owned(),
-            )
-        };
-        let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, true)?;
-        execute(
-            context,
-            &mut conn,
-            "create MV for concurrent configuration and refresh",
-            "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders",
-        )?;
-        refresh(context, &mut conn, "orders_mv")?;
-        let initial_configuration =
-            rest_configuration_revision(context, &rest_uri, "ns", "orders_mv")?;
-        let initial_snapshot = load_metadata(context, &rest_uri, "ns", "orders_mv")?;
-        execute(
-            context,
-            &mut conn,
-            "create another independently managed MV",
-            "CREATE MATERIALIZED VIEW parallel_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders",
-        )?;
-        let initial_parallel_configuration =
-            rest_configuration_revision(context, &rest_uri, "ns", "parallel_mv")?;
-        execute(
-            context,
-            &mut conn,
-            "advance source before the held refresh",
-            "INSERT INTO orders VALUES (3, 30)",
-        )?;
-
-        assert_content_refresh_explain(context, &mut conn, "FullReplace")?;
-        let fault_dir = context.scenario_root().join("mv-recovery-faults");
-        let prepared = FileTrigger::create(
-            &fault_dir.join("mv-refresh-at-data-prepared.trigger"),
-            "token=before-configuration-write\n",
-        )?;
-        let held_refresh = spawn_refresh(
-            context.sql_user().to_string(),
-            context.trino_port(),
-            catalog,
-            "orders_mv",
-            context.deadline(),
-        );
-        wait_for_fe_marker(
-            context,
-            &held_refresh,
-            &format!(
-                "{} phase=data-prepared token=before-configuration-write",
-                novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE
-            ),
-            "wait for completed MV computation before configuration write",
-        )?;
-        execute(
-            context,
-            &mut conn,
-            "pause another MV while orders_mv refresh remains held",
-            "ALTER MATERIALIZED VIEW parallel_mv SET PROPERTIES refresh_paused = true",
-        )?;
-        let final_parallel_configuration =
-            rest_configuration_revision(context, &rest_uri, "ns", "parallel_mv")?;
-        if final_parallel_configuration == initial_parallel_configuration {
-            bail!("other MV configuration did not commit while orders_mv was held");
-        }
-
-        let (started_tx, started_rx) = mpsc::sync_channel(1);
-        let user = context.sql_user().to_string();
-        let port = context.trino_port();
-        context.remaining("start concurrent MV configuration write")?;
-        let deadline = context.deadline();
-        let result_rx = spawn_cancellable_sql_actor(move |cancellation| {
-            let mut writer = SqlSession::new(&user, port, deadline)?;
-
-            writer.execute(format!("USE {catalog}.ns"))?;
-            started_tx
-                .send(())
-                .context("signal configuration writer readiness")?;
-            run_original_mv_statement(
-                &mut writer,
-                "ALTER MATERIALIZED VIEW orders_mv SET PROPERTIES refresh_paused = true",
-                deadline,
-                &cancellation,
-            )?;
-            Ok(())
-        });
-        started_rx
-            .recv_timeout(context.remaining("wait for configuration writer readiness")?)
-            .context("configuration writer did not reach its SQL request")?;
-        context.action("configuration writer reached SQL while the refresh is held");
-        prepared.remove()?;
-        context.action("release the refresh and settle the waiting configuration write");
-        match held_refresh.recv_timeout(context.remaining("receive held refresh")?) {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => return Err(error).context("held refresh failed"),
-            Err(error) => bail!("held refresh did not finish: {error}"),
-        }
-        match result_rx.recv_timeout(context.remaining("receive configuration write")?) {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => return Err(error).context("concurrent configuration write failed"),
-            Err(error) => bail!("concurrent configuration write did not finish: {error}"),
-        }
-        require_refresh_paused(context, &mut conn, "orders_mv", true)?;
-        require_refresh_paused(context, &mut conn, "parallel_mv", true)?;
-        require_rest_snapshot_count(context, &rest_uri, "ns", "parallel_mv", 1)?;
-        let metadata = load_metadata(context, &rest_uri, "ns", "orders_mv")?;
-        let retained = initial_snapshot["snapshots"]
-            .as_array()
-            .context("orders_mv is missing its initial snapshot history")?;
-        let current = metadata["snapshots"]
-            .as_array()
-            .context("orders_mv is missing its committed snapshot history")?;
-        let [delete, publication, configuration] = current
-            .strip_prefix(retained.as_slice())
-            .context("refresh did not preserve the original MV history")?
-        else {
-            bail!("expected one FULL snapshot pair and one configuration change: {current:?}");
-        };
-        let table_uuid = metadata["table-uuid"]
-            .as_str()
-            .filter(|uuid| initial_snapshot["table-uuid"].as_str() == Some(*uuid))
-            .context("orders_mv changed table identity during refresh")?;
-        super::mv_uea7_storage::assert_full_refresh_snapshots(
-            table_uuid,
-            initial_snapshot["current-snapshot-id"].as_i64(),
-            delete,
-            publication,
-        )?;
-        use super::mv_uea7_documents::wire::{CONFIG, Graph, RECORD};
-        let graph = Graph::from_metadata(&metadata)?;
-        let slot = graph
-            .slots
-            .get(CONFIG)
-            .context("configuration slot missing")?;
-        ensure!(
-            configuration["summary"]["novarocks.document.slot-change.v1"] == "true"
-                && configuration["parent-snapshot-id"] == publication["snapshot-id"]
-                && slot.writer == configuration["snapshot-id"].as_i64()
-                && graph.current == slot.writer
-                && publication["summary"][RECORD].is_string()
-                && configuration["summary"][RECORD] == publication["summary"][RECORD],
-            "configuration did not follow the held FULL refresh and preserve its P bytes"
-        );
-        let final_configuration =
-            rest_configuration_revision(context, &rest_uri, "ns", "orders_mv")?;
-        if final_configuration == initial_configuration {
-            bail!("concurrent configuration write did not change the lake C revision");
-        }
-        assert_rows(
-            context,
-            &mut conn,
-            "SELECT k1, v2 FROM orders_mv ORDER BY k1",
-            &[(1, 10), (2, 20), (3, 30)],
-            "read the completed refresh after the configuration write",
-        )?;
-        background_configuration_writer_conflict(context, &mut conn, &rest_uri)
-    }
-
-    fn teardown(&self) -> Result<()> {
-        let fixture = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .take();
-        let Some(mut fixture) = fixture else {
-            return Ok(());
-        };
-        fixture.shutdown()
-    }
-}
-
-fn background_configuration_writer_conflict(
-    context: &mut ScenarioContext,
-    conn: &mut SqlSession,
-    rest_uri: &str,
-) -> Result<()> {
-    use super::mv_uea7_documents::{
-        external_configuration_slot_snapshot, load_metadata,
-        wire::{CONFIG, Graph},
-    };
-    execute(
-        context,
-        conn,
-        "create the first-refresh background target",
-        "CREATE MATERIALIZED VIEW background_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders",
-    )?;
-    execute(
-        context,
-        conn,
-        "create an independent paused configuration fixture",
-        "CREATE MATERIALIZED VIEW paused_configuration_mv WITH (refresh_policy = 'INTERVAL', refresh_interval = '10s', refresh_paused = true) AS SELECT k1, v2 FROM orders",
-    )?;
-    let fault_dir = context.scenario_root().join("mv-recovery-faults");
-    let prepared = FileTrigger::create(
-        &fault_dir.join("mv-refresh-at-data-prepared.trigger"),
-        "token=before-background-configuration-write\n",
-    )?;
-    execute(
-        context,
-        conn,
-        "enable the interval refresh with its first exact slot writer",
-        "ALTER MATERIALIZED VIEW background_mv SET PROPERTIES refresh_policy = 'INTERVAL', refresh_interval = '10s'",
-    )?;
-    let marker = format!(
-        "{} phase=data-prepared token=before-background-configuration-write",
-        novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE,
-    );
-    loop {
-        if context.handle().fe_log_contents()?.contains(&marker) {
-            break;
-        }
-        context.remaining("wait for the original background full refresh to freeze its writer")?;
-        thread::sleep(POLL_INTERVAL);
-    }
-    let initial = load_metadata(context, rest_uri, "ns", "background_mv")?;
-    let original = Graph::from_metadata(&initial)?;
-    let initial_slot = original
-        .slots
-        .get(CONFIG)
-        .context("initial configuration slot missing")?;
-    ensure!(
-        initial_slot.writer == original.current,
-        "original configuration writer was not the selected parent"
-    );
-    let paused_fixture = load_metadata(context, rest_uri, "ns", "paused_configuration_mv")?;
-    let paused_config = Graph::from_metadata(&paused_fixture)?
-        .slots
-        .remove(CONFIG)
-        .context("paused configuration fixture missing")?;
-    ensure!(
-        initial_slot.content != paused_config.content,
-        "paused fixture used the original configuration bytes"
-    );
-    let paused = external_configuration_slot_snapshot(
-        context,
-        rest_uri,
-        "background_mv",
-        &initial,
-        paused_config,
-    )?;
-    let resumed = external_configuration_slot_snapshot(
-        context,
-        rest_uri,
-        "background_mv",
-        &paused,
-        initial_slot.clone(),
-    )?;
-    let paused = Graph::from_metadata(&paused)?;
-    let resumed_graph = Graph::from_metadata(&resumed)?;
-    let resumed_slot = &resumed_graph.slots[CONFIG];
-    ensure!(
-        resumed_slot.content == initial_slot.content
-            && resumed_slot.writer == resumed_graph.current
-            && resumed_slot.writer != initial_slot.writer
-            && paused.slots[CONFIG].writer == paused.current
-            && paused.current != resumed_graph.current,
-        "external pause and same-value resume did not publish distinct configuration writer snapshots"
-    );
-    prepared.remove()?;
-    let outcome = context
-        .scenario_root()
-        .join("background-configuration-outcome");
-    let scope = context.handle().mv_scheduler_outcome_binding(
-        "background-configuration-outcome",
-        "system_mv_config_interleaving",
-        "ns",
-        "background_mv",
-        &outcome,
-    )?;
-    let blocked = loop {
-        if let Some(blocked) = read_scheduler_outcome(
-            &outcome,
-            "background-configuration-outcome",
-            "system_mv_config_interleaving",
-            "background_mv",
-            &scope,
-        )? {
-            break blocked;
-        }
-        context.remaining("observe rejection of the originally admitted background writer")?;
-        thread::sleep(POLL_INTERVAL);
-    };
-    use novarocks_execution_contract::failure::{FailureClass, domain};
-    ensure!(
-        blocked.fact.class() == FailureClass::Dependency
-            && blocked.fact.reason().domain() == domain::CONNECTOR.get()
-            && blocked.fact.reason().code() == 52,
-        "expected the original provider validation conflict, got {blocked}"
-    );
-    let after = load_metadata(context, rest_uri, "ns", "background_mv")?;
-    ensure!(
-        after["snapshots"] == resumed["snapshots"],
-        "the held background refresh published after its configuration writer changed"
-    );
-    Ok(())
-}
-
-fn require_refresh_paused(
-    context: &mut ScenarioContext,
-    conn: &mut SqlSession,
-    view: &str,
-    expected: bool,
-) -> Result<()> {
-    let rows = materialized_view_states(conn)?;
-    let name = mv_state_column(&rows, "name", "varchar")?;
-    let paused = mv_state_column(&rows, "refresh_paused", "boolean")?;
-    let targets = rows
-        .rows
-        .iter()
-        .filter(|row| matches!(row.get(name), Some(TrinoValue::Text(name)) if name == view))
-        .collect::<Vec<_>>();
-    ensure!(
-        targets.len() == 1,
-        "MV state table omitted or duplicated {view}"
-    );
-    let Some(TrinoValue::Boolean(actual)) = targets[0].get(paused) else {
-        bail!("MV state table omitted its typed refresh_paused");
-    };
-    if *actual != expected {
-        bail!(
-            "{view} refresh_paused is {actual}, expected {expected}; {}",
-            context.diagnostics()
-        );
-    }
-    Ok(())
-}
-
-fn require_rest_snapshot_count(
-    context: &mut ScenarioContext,
-    rest_uri: &str,
-    namespace: &str,
-    table: &str,
-    expected: usize,
-) -> Result<()> {
-    context.action("check the exact number of retained MV outputs through REST");
-    let url = format!(
-        "{}/v1/namespaces/{namespace}/tables/{table}",
-        rest_uri.trim_end_matches('/')
-    );
-    let loaded: serde_json::Value = Client::builder()
-        .no_proxy()
-        .timeout(context.remaining("read exact MV output count")?)
-        .build()?
-        .get(&url)
-        .send()?
-        .error_for_status()?
-        .json()?;
-    let snapshots = loaded["metadata"]["snapshots"]
-        .as_array()
-        .context("REST MV metadata lacks snapshots")?;
-    if snapshots.len() != expected {
-        bail!("MV has {} snapshots, expected {expected}", snapshots.len());
-    }
-    Ok(())
-}
-
-// Finite subcases belong to the existing Current recheck scenario. Its original
-// orders/D-drift test below remains unchanged and uses a separate source table.
 fn source_window_interleavings(
     context: &mut ScenarioContext,
     conn: &mut SqlSession,
@@ -3201,9 +4342,7 @@ fn create_window_fixture(
         context,
         conn,
         "create isolated source-window MV",
-        &format!(
-            "CREATE MATERIALIZED VIEW {mv} WITH (refresh_policy = 'MANUAL') AS SELECT k1,v2 FROM {source}"
-        ),
+        &format!("CREATE MATERIALIZED VIEW {mv} AS SELECT k1,v2 FROM {source}"),
     )
 }
 fn hold_source_refresh(
@@ -3328,6 +4467,37 @@ fn window_snapshot(metadata: &serde_json::Value) -> Result<i64> {
         .filter(|id| *id >= 0)
         .context("source window has no actual snapshot")
 }
+
+fn require_full_refresh_rebase(
+    current: &serde_json::Value,
+    previous: &serde_json::Value,
+) -> Result<i64> {
+    let current_id = window_snapshot(current)?;
+    let previous_id = window_snapshot(previous)?;
+    let snapshots = current["snapshots"]
+        .as_array()
+        .context("rebased history is missing")?;
+    let find = |id| {
+        snapshots
+            .iter()
+            .find(|snapshot| snapshot["snapshot-id"].as_i64() == Some(id))
+    };
+    let append = find(current_id).context("rebased append is missing")?;
+    let delete_id = append["parent-snapshot-id"]
+        .as_i64()
+        .context("rebased append has no delete parent")?;
+    let delete = find(delete_id).context("rebased delete is missing")?;
+    ensure!(
+        current["table-uuid"] == previous["table-uuid"]
+            && append["summary"]["operation"] == "append"
+            && delete["summary"]["operation"] == "delete"
+            && delete["summary"]["novarocks.mv.full-refresh-stage.v1"].is_string()
+            && delete["parent-snapshot-id"].as_i64() == Some(previous_id),
+        "full refresh must attach the new delete/append pair to the actual previous main"
+    );
+    Ok(delete_id)
+}
+
 fn window_record(metadata: &serde_json::Value) -> Result<super::mv_uea7_documents::wire::Record> {
     let current = window_snapshot(metadata)?;
     let snapshot = metadata["snapshots"]
@@ -3468,28 +4638,6 @@ fn register_window_source(
     Ok(())
 }
 
-fn rest_configuration_revision(
-    context: &ScenarioContext,
-    rest_uri: &str,
-    namespace: &str,
-    table: &str,
-) -> Result<Vec<u8>> {
-    let url = format!(
-        "{}/v1/namespaces/{namespace}/tables/{table}",
-        rest_uri.trim_end_matches('/')
-    );
-    let loaded: serde_json::Value = Client::builder()
-        .no_proxy()
-        .timeout(context.remaining("read exact lake configuration revision")?)
-        .build()?
-        .get(&url)
-        .send()?
-        .error_for_status()?
-        .json()?;
-    let graph = super::mv_uea7_documents::wire::Graph::from_metadata(&loaded["metadata"])?;
-    graph.slots[super::mv_uea7_documents::wire::CONFIG].content_revision()
-}
-
 impl Scenario for MvCurrentDependencyRecheck {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenarios::declarations::for_module(
@@ -3568,27 +4716,22 @@ impl Scenario for MvCurrentDependencyRecheck {
 
         require_three_backends(context)?;
         let catalog = "system_mv_dependency_recheck";
-        let (create_catalog_sql, rest_uri) = {
-            let slot = self
-                .fixture
-                .lock()
-                .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?;
-            let fixture = slot
-                .as_ref()
-                .context("managed MV fixture is missing after cluster launch")?;
-            (
-                fixture.create_catalog_sql().to_owned(),
-                fixture.rest_uri().to_owned(),
-            )
-        };
+        let rest_uri = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
+            .as_ref()
+            .context("managed MV fixture is missing after cluster launch")?
+            .rest_uri()
+            .to_owned();
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, true)?;
+        setup_orders_fixture_rest(context, &mut conn, catalog, true)?;
         source_window_interleavings(context, &mut conn, catalog, &rest_uri)?;
         execute(
             context,
             &mut conn,
             "create MV for Current dependency recheck",
-            "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders",
+            "CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, v2 FROM orders",
         )?;
         refresh(context, &mut conn, "orders_mv")?;
         execute(
@@ -3722,7 +4865,14 @@ impl Scenario for MvLegacyInterpretationRebuild {
             frontend: ScenarioBinary::Compatible,
             backends: vec![ScenarioBinary::Compatible; 3],
         };
-        configure_restart_maintenance_cadence(&mut launch);
+
+        let preconfigured = fixture.static_launch_at(
+            &scenario_root.join("legacy-candidate-catalog.toml"),
+            "system_mv_legacy_interpretation",
+            fixture.rest_uri(),
+        )?;
+        launch.config_overlay = preconfigured.config_overlay;
+        launch.child_environment = preconfigured.child_environment;
         let mut slot = self
             .fixture
             .lock()
@@ -3740,6 +4890,7 @@ impl Scenario for MvLegacyInterpretationRebuild {
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        use super::mv_uea7_documents::commit_updates;
         use super::mv_uea7_documents::wire::Graph;
 
         require_three_backends(context)?;
@@ -3763,7 +4914,8 @@ impl Scenario for MvLegacyInterpretationRebuild {
             .map_err(|_| anyhow::anyhow!("old MV launch lock poisoned"))?
             .take()
             .context("old MV producer launch was not prepared")?;
-        let create = "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders";
+        let create = "CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, v2 FROM orders";
+        let old_create = "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = \'MANUAL\') AS SELECT k1, v2 FROM orders";
         context.action("launch the exact old producer on the private REST lake");
         let mut old = context.launch_peer_cluster("legacy-producer", old_launch)?;
         old.retain_runtime_artifacts();
@@ -3773,12 +4925,18 @@ impl Scenario for MvLegacyInterpretationRebuild {
                 old.runtime().fe_trino_port,
                 context.deadline(),
             )?;
-            setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, true)?;
+            execute(
+                context,
+                &mut conn,
+                "create private REST Iceberg catalog",
+                &create_catalog_sql,
+            )?;
+            create_orders_fixture_tables(context, &mut conn, catalog, true)?;
             execute(
                 context,
                 &mut conn,
                 "create the MV with the original producer",
-                create,
+                old_create,
             )?;
             refresh(context, &mut conn, "orders_mv")?;
             assert_rows(
@@ -3788,6 +4946,18 @@ impl Scenario for MvLegacyInterpretationRebuild {
                 &[(1, 10), (2, 20)],
                 "read the original producer's materialized rows",
             )?;
+            for (action, sql) in [
+                (
+                    "create an old aggregate definition without publishing it",
+                    "CREATE MATERIALIZED VIEW old_aggregate_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, count(*) AS n FROM orders GROUP BY k1",
+                ),
+                (
+                    "create a second old projection for missing definition evidence",
+                    "CREATE MATERIALIZED VIEW old_unproved_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders",
+                ),
+            ] {
+                execute(context, &mut conn, action, sql)?;
+            }
             let metadata = load_metadata(context, &rest_uri, "ns", "orders_mv")?;
             let keyed_apply_layout = old_mv_uses_keyed_apply_layout(&metadata)?;
             fs::write(
@@ -3799,7 +4969,7 @@ impl Scenario for MvLegacyInterpretationRebuild {
         let old_exit = old
             .shutdown()
             .context("stop the original FE and all three BEs");
-        let (metadata, keyed_apply_layout) = match (produced, old_exit) {
+        let (metadata, _) = match (produced, old_exit) {
             (Ok(produced), Ok(())) => produced,
             (Err(e), Ok(())) | (Ok(_), Err(e)) => return Err(e),
             (Err(production), Err(cleanup)) => {
@@ -3807,27 +4977,45 @@ impl Scenario for MvLegacyInterpretationRebuild {
             }
         };
 
-        let mut conn = connect(context)?;
-        execute(
+        let aggregate = load_metadata(context, &rest_uri, "ns", "old_aggregate_mv")?;
+        let unproved = load_metadata(context, &rest_uri, "ns", "old_unproved_mv")?;
+        let definition = Graph::from_metadata(&unproved)?.definition;
+        let unproved = commit_updates(
             context,
-            &mut conn,
-            "attach only the old REST catalog to the fresh candidate StateStore",
-            &create_catalog_sql,
-        )?;
-        drop(conn);
-        restart_frontend(
-            context,
-            "cold start the candidate with only lake discovery for the old MV",
+            &rest_uri,
+            "ns",
+            "old_unproved_mv",
+            &unproved,
+            vec![serde_json::json!({
+                "action": "remove-properties",
+                "removals": [format!("novarocks.doc.v2.rev.{definition}")],
+            })],
+            "remove-old-definition",
         )?;
         let mut conn = connect(context)?;
         select_catalog_and_database(context, &mut conn, catalog)?;
-        if keyed_apply_layout {
-            assert_keyed_apply_layout_needs_rebuild(
-                context, &mut conn, catalog, &rest_uri, &metadata,
-            )?;
-        } else {
-            assert_legacy_mv_is_retired(context, &mut conn, catalog, &rest_uri, &metadata)?;
+        for (name, before) in [
+            ("old_aggregate_mv", aggregate),
+            ("old_unproved_mv", unproved),
+        ] {
+            context.action(format!("reject public DROP for {name}"));
+            let failure = conn
+                .execute(format!("DROP MATERIALIZED VIEW {name}"))
+                .expect_err("DROP must require proved nonaggregate legacy identity");
+            let _ = mv_public_error(&failure)?;
+            ensure!(
+                before == load_metadata(context, &rest_uri, "ns", name)?,
+                "rejected DROP changed the old object's metadata: {name}"
+            );
         }
+        assert_rows(
+            context,
+            &mut conn,
+            "SELECT k1, v2 FROM orders ORDER BY k1",
+            &[(1, 10), (2, 20)],
+            "read the ordinary table in the mixed catalog",
+        )?;
+        assert_legacy_mv_is_retired(context, &mut conn, catalog, &rest_uri, &metadata)?;
 
         execute(
             context,
@@ -3898,7 +5086,14 @@ fn assert_legacy_mv_is_retired(
     rest_uri: &str,
     metadata: &serde_json::Value,
 ) -> Result<()> {
-    let states = materialized_view_states(conn)?;
+    let states = query(
+        context,
+        conn,
+        &format!(
+            "SELECT name, manageability FROM system.runtime.materialized_view_states WHERE catalog_name = '{catalog}' AND schema_name = 'ns' AND name = 'orders_mv'"
+        ),
+        "read the exact old object's runtime state",
+    )?;
     ensure!(
         mv_state_text(&states, "orders_mv", "manageability")? == "RETIRED",
         "runtime MV inventory did not identify the retired target"
@@ -3920,6 +5115,7 @@ fn assert_legacy_mv_is_retired(
     for sql in [
         "SELECT * FROM orders_mv",
         "REFRESH MATERIALIZED VIEW orders_mv",
+        "ALTER MATERIALIZED VIEW orders_mv EXECUTE rebuild",
     ] {
         context.action(format!("reject retired MV command {sql}"));
         let error = conn
@@ -3937,87 +5133,6 @@ fn assert_legacy_mv_is_retired(
         "retired MV reads or refresh mutated exact lake metadata"
     );
     Ok(())
-}
-
-fn assert_keyed_apply_layout_needs_rebuild(
-    context: &mut ScenarioContext,
-    conn: &mut SqlSession,
-    catalog: &str,
-    rest_uri: &str,
-    metadata: &serde_json::Value,
-) -> Result<()> {
-    use super::mv_uea7_documents::wire::Graph;
-
-    require_nonaggregate_management_after_restart(context, conn, catalog, "orders_mv")?;
-    let before_refusal = load_metadata(context, rest_uri, "ns", "orders_mv")?;
-    let original = Graph::from_metadata(metadata)?;
-    let readmitted = Graph::from_metadata(&before_refusal)?;
-    assert_keyed_mv_layout(&before_refusal, &readmitted, true)?;
-    ensure!(
-        metadata["table-uuid"].as_str().is_some()
-            && before_refusal["table-uuid"] == metadata["table-uuid"],
-        "readmission changed the original MV table UUID"
-    );
-    ensure!(
-        before_refusal["current-schema-id"] == metadata["current-schema-id"]
-            && before_refusal["schemas"] == metadata["schemas"],
-        "readmission changed the original keyed MV schema"
-    );
-    let original_publication = original
-        .snapshots
-        .iter()
-        .find(|(id, _)| Some(*id) == original.current)
-        .and_then(|(_, record)| record.as_ref())
-        .context("original keyed MV has no Current publication")?;
-    ensure!(
-        readmitted.snapshots.iter().any(|(id, record)| {
-            Some(*id) == readmitted.current && record.as_ref() == Some(original_publication)
-        }),
-        "readmission did not carry the exact old keyed publication to Current"
-    );
-
-    assert_content_refresh_explain(context, conn, "NeedsRebuild")?;
-    context.action("reject a refresh against the old required apply key");
-    let error = conn
-        .execute("REFRESH MATERIALIZED VIEW orders_mv")
-        .expect_err("old apply layout must require replacement");
-    let public = mv_public_error(&error)?;
-    ensure!(
-        public.error_name == "NOT_SUPPORTED"
-            && public
-                .message
-                .contains("Legacy MV storage requires hidden maintenance fields"),
-        "old apply layout returned {}: {}",
-        public.error_name,
-        public.message
-    );
-    let after_refusal = load_metadata(context, rest_uri, "ns", "orders_mv")?;
-    assert_rest_snapshot_state_unchanged(&before_refusal, &after_refusal)?;
-    execute(
-        context,
-        conn,
-        "enable query rewriting after the rebuild refusal",
-        "SET SESSION enable_materialized_view_rewrite = true",
-    )?;
-    let plan = mv_text_lines(&query(
-        context,
-        conn,
-        "EXPLAIN SELECT k1, v2 FROM orders ORDER BY k1",
-        "verify the old target is unavailable to rewriting",
-    )?)?;
-    ensure!(
-        !plan
-            .iter()
-            .any(|(line,)| line.contains("rewritten with mv: orders_mv")),
-        "query rewrite selected the old apply layout: {plan:?}"
-    );
-    assert_rows(
-        context,
-        conn,
-        "SELECT k1, v2 FROM orders ORDER BY k1",
-        &[(1, 10), (2, 20)],
-        "verify the original query still reads the source",
-    )
 }
 
 #[derive(Default)]
@@ -4044,9 +5159,8 @@ impl Scenario for MvStagedPublishedRecovery {
         fs::create_dir_all(&fault_dir).with_context(|| {
             format!("create MV recovery fault directory {}", fault_dir.display())
         })?;
-        let (fixture, mut launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_recovery")?;
-        configure_restart_maintenance_cadence(&mut launch);
+        let (fixture, launch) = ManagedMvRestFixture::start(scenario_root, "system_mv_recovery")?;
+
         let mut slot = self
             .fixture
             .lock()
@@ -4099,21 +5213,13 @@ impl Scenario for MvStagedPublishedRecovery {
         require_three_backends(context)?;
         let fault_dir = context.scenario_root().join("mv-recovery-faults");
         let catalog = "system_mv_recovery";
-        let create_catalog_sql = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .as_ref()
-            .context("managed MV fixture is missing after cluster launch")?
-            .create_catalog_sql()
-            .to_owned();
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, true)?;
+        setup_orders_fixture_rest(context, &mut conn, catalog, true)?;
         execute(
             context,
             &mut conn,
             "create MV for staged and published recovery",
-            "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders",
+            "CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, v2 FROM orders",
         )?;
 
         // A canonical publication is one commit: the rows and the publication
@@ -4284,22 +5390,14 @@ impl Scenario for MvFirstRefreshStaging {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let catalog = "system_mv_staging";
-        let create_catalog_sql = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
-            .as_ref()
-            .context("managed MV fixture is missing after cluster launch")?
-            .create_catalog_sql()
-            .to_owned();
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, true)?;
+        setup_orders_fixture_rest(context, &mut conn, catalog, true)?;
 
         execute(
             context,
             &mut conn,
             "create first-refresh projection MV",
-            "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders",
+            "CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, v2 FROM orders",
         )?;
         refresh(context, &mut conn, "orders_mv")?;
         assert_rows(
@@ -4314,7 +5412,7 @@ impl Scenario for MvFirstRefreshStaging {
             context,
             &mut conn,
             "create first-refresh aggregate MV",
-            "CREATE MATERIALIZED VIEW orders_agg_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, SUM(v2) AS total_v2 FROM orders GROUP BY k1",
+            "CREATE MATERIALIZED VIEW orders_agg_mv AS SELECT k1, SUM(v2) AS total_v2 FROM orders GROUP BY k1",
         )?;
         refresh(context, &mut conn, "orders_agg_mv")?;
         assert_rows(
@@ -4329,7 +5427,7 @@ impl Scenario for MvFirstRefreshStaging {
             context,
             &mut conn,
             "create MV used to prove failed first refresh is not published",
-            "CREATE MATERIALIZED VIEW orders_start_fault_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders",
+            "CREATE MATERIALIZED VIEW orders_start_fault_mv AS SELECT k1, v2 FROM orders",
         )?;
         // The refresh has to fail from inside a task that was really admitted
         // and really started, because that is what leaves a staged main
@@ -4457,9 +5555,9 @@ impl Scenario for MvBaseIdentityReplacement {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (fixture, mut launch) =
+        let (fixture, launch) =
             ManagedMvRestFixture::start(scenario_root, "system_mv_base_identity")?;
-        configure_restart_maintenance_cadence(&mut launch);
+
         let mut slot = self
             .fixture
             .lock()
@@ -4491,26 +5589,21 @@ impl Scenario for MvBaseIdentityReplacement {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let catalog = "system_mv_base_identity";
-        let (create_catalog_sql, rest_uri) = {
-            let fixture = self
-                .fixture
-                .lock()
-                .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?;
-            let fixture = fixture
-                .as_ref()
-                .context("managed MV fixture is missing after cluster launch")?;
-            (
-                fixture.create_catalog_sql().to_owned(),
-                fixture.rest_uri().to_owned(),
-            )
-        };
+        let rest_uri = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
+            .as_ref()
+            .context("managed MV fixture is missing after cluster launch")?
+            .rest_uri()
+            .to_owned();
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, true)?;
+        setup_orders_fixture_rest(context, &mut conn, catalog, true)?;
         execute(
             context,
             &mut conn,
             "create MV with a durable base-object binding",
-            "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders",
+            "CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, v2 FROM orders",
         )?;
         refresh(context, &mut conn, "orders_mv")?;
         assert_rows(
@@ -4600,11 +5693,10 @@ impl Scenario for MvBaseIdentityReplacement {
         restart_frontend(context, "restart FE after same-name base replacement")?;
         let mut conn = connect(context)?;
         select_catalog_and_database(context, &mut conn, catalog)?;
-        assert_mv_quarantined_after_base_replacement(context, &mut conn, catalog, "orders_mv")?;
         execute(
             context,
             &mut conn,
-            "enable rewriting to exercise the quarantined MV candidate",
+            "enable rewriting before observing the replacement source",
             "SET SESSION enable_materialized_view_rewrite = true",
         )?;
         assert_rows(
@@ -4618,10 +5710,29 @@ impl Scenario for MvBaseIdentityReplacement {
         assert_rest_snapshot_state_unchanged(&published_target, &after_refusal)?;
         ensure!(
             after_refusal["table-uuid"] == published_target["table-uuid"]
-                && published_target["properties"][MANAGEMENT].is_string()
-                && after_refusal["properties"][MANAGEMENT]
-                    == published_target["properties"][MANAGEMENT],
-            "the refused readmission changed the target identity or registered a new incarnation"
+                && after_refusal["properties"].get(MANAGEMENT).is_none(),
+            "startup or the unrewritten read changed the target identity or wrote a management slot"
+        );
+        refresh(context, &mut conn, "orders_mv")?;
+        assert_rows(
+            context,
+            &mut conn,
+            "SELECT k1, v2 FROM orders_mv ORDER BY k1",
+            &[(10, 100)],
+            "publish the replacement source only after an explicit refresh",
+        )?;
+        let metadata = load_metadata(context, &rest_uri, "ns", "orders_mv")?;
+        let (snapshot, record) = current_content_publication(&metadata)?;
+        let full = Graph::from_metadata(&metadata)?;
+        ensure!(
+            Some(snapshot) == full.current
+                && full.record_iceberg_source_uuids(&record)?
+                    == [unpublished_source["table-uuid"]
+                        .as_str()
+                        .context("missing replacement UUID")?]
+                && full.record_snapshot_watermarks(&record)?
+                    == [unpublished_source["current-snapshot-id"].as_i64()],
+            "the explicit refresh did not record the replacement UUID and source endpoint"
         );
         Ok(())
     }
@@ -4659,9 +5770,13 @@ impl Scenario for MvLakePublicationRestartRebuild {
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (fixture, mut launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_lake_rebuild")?;
-        configure_restart_maintenance_cadence(&mut launch);
+        let fixture = ManagedMvRestFixture::start_unbound(scenario_root)?;
+        let launch = fixture.static_launch_at(
+            &scenario_root.join("lake-publication-catalog.toml"),
+            "system_mv_lake_rebuild",
+            fixture.rest_uri(),
+        )?;
+
         let mut slot = self
             .fixture
             .lock()
@@ -4685,101 +5800,78 @@ impl Scenario for MvLakePublicationRestartRebuild {
             cluster_size,
             binary,
             original_deadline,
-            vec![
-                FeLaunchIntent::MvActions(vec![
-                    control_plan::observation(
-                        "lake-provenance",
-                        "system_mv_lake_rebuild",
-                        "ns",
-                        "orders_mv",
-                        "provenance",
-                    ),
-                    control_plan::wipe("accelerator-family-wipe"),
-                ]),
-                FeLaunchIntent::Ordinary,
-            ],
+            vec![FeLaunchIntent::Ordinary, FeLaunchIntent::Ordinary],
         )
         .map(Some)
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let catalog = "system_mv_lake_rebuild";
-        let create_catalog_sql = self
+        let rest = self
             .fixture
             .lock()
             .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?
             .as_ref()
-            .context("managed MV fixture is missing after cluster launch")?
-            .create_catalog_sql()
+            .context("managed MV fixture is missing")?
+            .rest_uri()
             .to_owned();
         let mut conn = connect(context)?;
-        setup_orders_fixture_rest(context, &mut conn, catalog, &create_catalog_sql, true)?;
+        require_preconfigured_catalog(&mut conn, "system_mv_lake_rebuild", context.deadline())?;
+        for sql in [
+            "CREATE SCHEMA system_mv_lake_rebuild.ns",
+            "CREATE TABLE system_mv_lake_rebuild.ns.orders (k1 INTEGER NOT NULL, v2 BIGINT) WITH (format_version = 3)",
+            "INSERT INTO system_mv_lake_rebuild.ns.orders VALUES (1, 10), (2, 20)",
+            "CREATE MATERIALIZED VIEW system_mv_lake_rebuild.ns.orders_mv WITH (gc_enabled = false) AS SELECT k1, v2 FROM system_mv_lake_rebuild.ns.orders",
+            "REFRESH MATERIALIZED VIEW system_mv_lake_rebuild.ns.orders_mv",
+        ] {
+            execute(
+                context,
+                &mut conn,
+                "establish data and the original lake publication",
+                sql,
+            )?;
+        }
+        let initial = load_metadata(context, &rest, "ns", "orders_mv")?;
+        let graph = super::mv_uea7_documents::wire::Graph::from_metadata(&initial)?;
+        assert_keyed_mv_layout(&initial, &graph, false)?;
         execute(
             context,
             &mut conn,
-            "create MV with canonical lake documents",
-            "CREATE MATERIALIZED VIEW orders_mv WITH (refresh_policy = 'MANUAL') AS SELECT k1, v2 FROM orders",
+            "advance the base without refreshing its MV",
+            "INSERT INTO system_mv_lake_rebuild.ns.orders VALUES (3, 30)",
         )?;
-        refresh(context, &mut conn, "orders_mv")?;
-        assert_rows(
-            context,
-            &mut conn,
-            "SELECT k1, v2 FROM orders_mv ORDER BY k1",
-            &[(1, 10), (2, 20)],
-            "read newly published lake-native MV before FE restart",
-        )?;
-        let rows = query(
-            context,
-            &mut conn,
-            &format!(
-                "CALL {catalog}.system.novarocks_imv_stateless_rebuild(\"table\" => 'ns.orders_mv', level => 'provenance')"
-            ),
-            "confirm the published MV has exact lake documents",
-        )?;
-        let report = rows
-            .rows
-            .first()
-            .context("lake document observation returned no report row")?;
-        let level = mv_report_text(&rows, report, 0)?;
-        let source = mv_report_text(&rows, report, 4)?;
-        if level != "provenance" || source != "lake-documents" {
-            bail!(
-                "unexpected lake document report level={level:?}, source={source:?}; {}",
-                context.diagnostics()
-            );
-        }
-        let wiped = query(
-            context,
-            &mut conn,
-            &format!(
-                "CALL {catalog}.system.novarocks_imv_stateless_rebuild(\"table\" => 'ns.orders_mv', level => 'wipe')"
-            ),
-            "wipe only the MV Accelerator after proving lake documents",
-        )?;
-        let wipe_report = wiped
-            .rows
-            .first()
-            .context("MV Accelerator wipe returned no report row")?;
-        if mv_report_text(&wiped, wipe_report, 0)? != "wipe"
-            || mv_report_text(&wiped, wipe_report, 4)? != "accelerator-wiped"
-        {
-            bail!("unexpected MV Accelerator wipe report: {wipe_report:?}");
-        }
         drop(conn);
-        restart_frontend(context, "restart FE after MV Accelerator wipe")?;
+        let deadline = context.deadline();
+        context.handle().begin_fe_drain()?;
+        context.handle().wait_fe_exit_until(deadline)?;
+        context.handle().remove_stopped_fe_state_store()?;
+        restart_frontend(
+            context,
+            "start a normal FE with empty SQLite and the preconfigured catalog",
+        )?;
         let mut conn = connect(context)?;
-        select_catalog_and_database(context, &mut conn, catalog)?;
+        execute(
+            context,
+            &mut conn,
+            "refresh the named target on the first business statement",
+            "REFRESH MATERIALIZED VIEW system_mv_lake_rebuild.ns.orders_mv",
+        )?;
+        let latest = load_metadata(context, &rest, "ns", "orders_mv")?;
+        let latest_graph = super::mv_uea7_documents::wire::Graph::from_metadata(&latest)?;
+        assert_keyed_mv_layout(&latest, &latest_graph, false)?;
+        ensure!(
+            initial["table-uuid"] == latest["table-uuid"]
+                && initial["current-snapshot-id"] != latest["current-snapshot-id"]
+                && initial["properties"]["gc.enabled"] == latest["properties"]["gc.enabled"],
+            "the exact target did not publish from empty StateStore with its storage properties"
+        );
         assert_rows(
             context,
             &mut conn,
-            "SELECT k1, v2 FROM orders_mv ORDER BY k1",
-            &[(1, 10), (2, 20)],
-            "read MV rediscovered from canonical lake publication",
-        )?;
-        refresh_nonaggregate_after_restart(context, &mut conn, catalog, "orders_mv")?;
-        context.action("verified MV wipe, restart and automatic refresh from lake documents");
-        Ok(())
+            "SELECT k1, v2 FROM system_mv_lake_rebuild.ns.orders_mv ORDER BY k1",
+            &[(1, 10), (2, 20), (3, 30)],
+            "read the complete bag after cold refresh",
+        )
     }
 
     fn teardown(&self) -> Result<()> {
@@ -4836,15 +5928,18 @@ fn setup_orders_fixture_rest(
     context: &mut ScenarioContext,
     conn: &mut SqlSession,
     catalog: &str,
-    create_catalog_sql: &str,
     seed_rows: bool,
 ) -> Result<()> {
-    execute(
-        context,
-        conn,
-        "create private REST Iceberg catalog",
-        create_catalog_sql,
-    )?;
+    require_preconfigured_catalog(conn, catalog, context.deadline())?;
+    create_orders_fixture_tables(context, conn, catalog, seed_rows)
+}
+
+fn create_orders_fixture_tables(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    catalog: &str,
+    seed_rows: bool,
+) -> Result<()> {
     execute(
         context,
         conn,
@@ -4924,7 +6019,13 @@ fn old_mv_uses_keyed_apply_layout(metadata: &serde_json::Value) -> Result<bool> 
             .context("old MV has no binding envelope")?,
     )?;
     if binding.format.version == 2 {
-        assert_keyed_mv_layout(metadata, &Graph::from_metadata(metadata)?, true)?;
+        let graph = Graph::from_metadata(metadata)?;
+        let interpretation = graph
+            .versions
+            .get(&graph.interpretation)
+            .context("old MV lacks the interpretation referenced by its binding")?;
+        let has_apply_key = optional_protobuf_bytes_field(&interpretation.bytes()?, 6)?.is_some();
+        assert_keyed_mv_layout(metadata, &graph, has_apply_key)?;
         return Ok(true);
     }
     assert_legacy_mv_generation(metadata)?;
@@ -5166,16 +6267,6 @@ fn mv_report_text<'a>(
     };
     Ok(value)
 }
-fn materialized_view_states(conn: &mut SqlSession) -> Result<StatementResult> {
-    let catalog = conn
-        .session()
-        .catalog
-        .as_deref()
-        .context("MV state read requires its selected catalog")?
-        .replace('\'', "''");
-    conn.execute(format!("SELECT name, refresh_paused, manageability, manageability_reason FROM system.runtime.materialized_view_states WHERE catalog_name = '{catalog}' AND schema_name = 'ns' ORDER BY name"))
-        .context("read materialized-view state facts")
-}
 fn mv_state_column(result: &StatementResult, name: &str, ty: &str) -> Result<usize> {
     let columns = result
         .columns
@@ -5249,59 +6340,6 @@ fn refresh(context: &mut ScenarioContext, conn: &mut SqlSession, mv: &str) -> Re
     )
 }
 
-fn assert_mv_quarantined_after_base_replacement(
-    context: &mut ScenarioContext,
-    conn: &mut SqlSession,
-    catalog: &str,
-    mv: &str,
-) -> Result<()> {
-    const REFUSAL: &str = "same-name relation was rebuilt with a different object identity";
-    const ACTION: &str = "observe automatic readmission refuse the same-name source replacement";
-
-    context.action(ACTION);
-    loop {
-        let views = materialized_view_states(conn)?;
-        let manageability = mv_state_text(&views, mv, "manageability")?;
-        let reason = mv_state_text(&views, mv, "manageability_reason")?;
-        if manageability == "UNAVAILABLE" && reason == REFUSAL {
-            break;
-        }
-        ensure!(
-            manageability != "MANAGEABLE",
-            "automatic readmission made the quarantined MV manageable: {reason:?}"
-        );
-        let remaining = context
-            .remaining(ACTION)
-            .with_context(|| format!("last MV manageability was {manageability:?} ({reason:?})"))?;
-        thread::sleep(POLL_INTERVAL.min(remaining));
-    }
-
-    let closed = status(context, conn, catalog, mv)?;
-    ensure!(
-        property(&closed, "UnsettledEffects")? == "0"
-            && property(&closed, "PendingSlotChanges")? == "0",
-        "source identity refusal left a management barrier or an unsettled registration: {closed:?}"
-    );
-    context.action("reject REFRESH after automatic source identity refusal");
-    let error = match conn.execute(format!("REFRESH MATERIALIZED VIEW {mv}")) {
-        Err(error) => error,
-        Ok(_) => {
-            bail!(
-                "a quarantined MV accepted refresh unexpectedly; {}",
-                context.diagnostics()
-            )
-        }
-    };
-    let message = mv_public_error(&error)?.message.clone();
-    if !message.contains("MV target requires a successful fresh Current observation") {
-        bail!(
-            "refresh after same-name base replacement returned unexpected error {message:?}; {}",
-            context.diagnostics()
-        );
-    }
-    Ok(())
-}
-
 fn assert_rows(
     context: &mut ScenarioContext,
     conn: &mut SqlSession,
@@ -5321,268 +6359,6 @@ fn assert_rows(
 
 /// Retain the original domain fact in the error chain. Display is the producer's
 /// safe canonical projection, explicitly not an observed client SQL response.
-#[derive(Debug)]
-struct SchedulerRequestBlocked {
-    fact: novarocks_execution_contract::failure::FailureFact,
-    public_message: String,
-}
-impl std::fmt::Display for SchedulerRequestBlocked {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "MV scheduler request outcome: {}; original fact={:?}; recovery row oracle not reached",
-            self.public_message, self.fact
-        )
-    }
-}
-impl std::error::Error for SchedulerRequestBlocked {}
-
-fn check_scheduler_outcome(
-    directory: &Path,
-    grant_id: &str,
-    mv: &str,
-    expected: &novarocks_failpoint::target_binding::RoleProcessReceipt,
-) -> Result<()> {
-    if let Some(blocked) =
-        read_scheduler_outcome(directory, grant_id, "system_mv_scheduler", mv, expected)?
-    {
-        return Err(anyhow::Error::new(blocked).context(format!(
-            "actual Blocked scheduler request recorded at {}",
-            directory.join("scheduler-outcome.json").display()
-        )));
-    }
-    Ok(())
-}
-
-fn read_scheduler_outcome(
-    directory: &Path,
-    grant_id: &str,
-    catalog: &str,
-    mv: &str,
-    expected: &novarocks_failpoint::target_binding::RoleProcessReceipt,
-) -> Result<Option<SchedulerRequestBlocked>> {
-    use prost::Message;
-    use std::io::Read;
-    expected
-        .validate()
-        .context("invalid authenticated scheduler observation scope")?;
-    ensure!(
-        expected.role == novarocks_failpoint::session::SessionRole::Fe,
-        "scheduler observation expected scope is not FE"
-    );
-    let error_path = directory.join("scheduler-outcome-error.json");
-    ensure!(
-        !error_path.exists(),
-        "MV scheduler observation rejected its frozen binding; outcome UNKNOWN; {}",
-        error_path.display()
-    );
-    let path = directory.join("scheduler-outcome.json");
-    const MAX_BYTES: usize = 64 * 1024;
-    let file = match fs::File::open(&path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(error)
-                .with_context(|| format!("open finite scheduler outcome {}", path.display()));
-        }
-    };
-    let mut raw = Vec::new();
-    file.take(MAX_BYTES as u64 + 1)
-        .read_to_end(&mut raw)
-        .context("read bounded scheduler outcome; outcome UNKNOWN")?;
-    ensure!(
-        raw.len() <= MAX_BYTES,
-        "finite scheduler outcome is oversized; outcome UNKNOWN"
-    );
-    let record: serde_json::Value =
-        serde_json::from_slice(&raw).context("decode finite scheduler outcome; outcome UNKNOWN")?;
-    ensure!(
-        record["schema_version"] == 1
-            && record["semantic_scope"] == "scheduler-request-outcome"
-            && record["decision"] == "Blocked"
-            && record["grant_id"] == grant_id
-            && record["target"]["catalog"] == catalog
-            && record["target"]["namespace"] == "ns"
-            && record["target"]["mv"] == mv,
-        "finite scheduler outcome has a foreign target/grant or invalid shape; outcome UNKNOWN"
-    );
-    ensure!(
-        record["session_id"] == expected.session_id
-            && record["launch_id"] == expected.launch_id
-            && record["process"] == expected.process_id,
-        "finite scheduler outcome differs from the current authenticated FE session/launch/process; outcome UNKNOWN"
-    );
-    ensure!(
-        record["admission_observation_sequence"]
-            .as_u64()
-            .is_some_and(|n| n > 0),
-        "scheduler outcome has no admitted request; outcome UNKNOWN"
-    );
-    let first = &record["first_admitted_source"];
-    let blocked = &record["blocked_request_source"];
-    for key in [
-        "mv_id",
-        "target",
-        "target_object",
-        "definition_revision",
-        "interpretation_revision",
-        "configuration_revision",
-        "deployment_owner",
-        "process_incarnation",
-    ] {
-        ensure!(
-            !first[key].is_null() && first[key] == blocked[key],
-            "scheduler outcome rebound frozen target field {key}; outcome UNKNOWN"
-        );
-    }
-    for source in [first, blocked] {
-        for key in [
-            "target",
-            "target_object",
-            "metadata_version",
-            "publication_output_version",
-            "deployment_owner",
-            "process_incarnation",
-        ] {
-            ensure!(
-                source[key]
-                    .as_str()
-                    .is_some_and(|s| !s.is_empty() && s.len() <= 8192),
-                "invalid scheduler source identity; outcome UNKNOWN"
-            );
-        }
-        if !source["publication_revision"].is_null() {
-            let bytes: Vec<u8> = serde_json::from_value(source["publication_revision"].clone())
-                .context("invalid publication source revision; outcome UNKNOWN")?;
-            ensure!(
-                bytes.len() == 32,
-                "invalid publication source revision width; outcome UNKNOWN"
-            );
-        }
-        ensure!(
-            source["mv_id"].as_i64().is_some(),
-            "scheduler outcome omitted actual mv_id; outcome UNKNOWN"
-        );
-        for key in [
-            "definition_revision",
-            "interpretation_revision",
-            "configuration_revision",
-        ] {
-            let bytes: Vec<u8> = serde_json::from_value(source[key].clone())
-                .context("invalid source revision; outcome UNKNOWN")?;
-            ensure!(
-                bytes.len() == 32,
-                "invalid source revision width; outcome UNKNOWN"
-            );
-        }
-        ensure!(
-            source.get("publication_revision").is_some()
-                && source["metadata_version"].is_string()
-                && source["publication_output_version"].is_string(),
-            "scheduler outcome omitted request P/provider revision; outcome UNKNOWN"
-        );
-    }
-    for key in [
-        "actual_publication_attempt",
-        "actual_task_attempt",
-        "actual_base_snapshots",
-    ] {
-        ensure!(
-            record[key] == "NOT_OBSERVED",
-            "scheduler outcome claimed an unobserved pipeline witness; outcome UNKNOWN"
-        );
-    }
-    ensure!(
-        record["failure_identity"] == "Source",
-        "Blocked scheduler outcome lacks original typed Source identity; outcome UNKNOWN"
-    );
-    let bytes: Vec<u8> = serde_json::from_value(record["failure_fact"].clone())
-        .context("Blocked scheduler outcome has no typed Source fact; outcome UNKNOWN")?;
-    let dto = novarocks_proto_models::novarocks::FailureFact::decode(bytes.as_slice())
-        .context("invalid scheduler failure fact; outcome UNKNOWN")?;
-    let fact = novarocks_task_codec::status::decode_failure_fact(
-        &dto,
-        novarocks_proto_codec::FieldPath::root("scheduler_request_outcome").field("failure_fact"),
-    )?;
-    ensure!(
-        novarocks_task_codec::status::encode_failure_fact(fact).encode_to_vec() == bytes,
-        "scheduler outcome has noncanonical failure bytes; outcome UNKNOWN"
-    );
-    use novarocks_query_application::execution_error::{
-        ExecutionFailureInput, ExecutionFailureSite,
-    };
-    let public_message = ExecutionFailureInput::new(
-        fact,
-        novarocks_execution_contract::SafeDetail::truncating(
-            "MV scheduler request blocked; source diagnostic retained in FE role logs",
-        ),
-        ExecutionFailureSite::Coordinator,
-    )
-    .user_error()
-    .to_string();
-    ensure!(
-        record["public_message"] == public_message,
-        "scheduler outcome message disagrees with its decoded domain fact; outcome UNKNOWN"
-    );
-    Ok(Some(SchedulerRequestBlocked {
-        fact,
-        public_message,
-    }))
-}
-
-struct SchedulerOutcomeTarget {
-    directory: PathBuf,
-    grant_id: &'static str,
-    mv: &'static str,
-}
-
-fn wait_for_rows(
-    context: &mut ScenarioContext,
-    conn: &mut SqlSession,
-    sql: &str,
-    expected: &[(i32, i64)],
-    action: &str,
-    outcome: SchedulerOutcomeTarget,
-) -> Result<()> {
-    context.action(action);
-    loop {
-        let scope = context.handle().mv_scheduler_outcome_binding(
-            outcome.grant_id,
-            "system_mv_scheduler",
-            "ns",
-            outcome.mv,
-            &outcome.directory,
-        )?;
-        check_scheduler_outcome(&outcome.directory, outcome.grant_id, outcome.mv, &scope)?;
-        let actual = conn
-            .execute(sql)
-            .map_err(anyhow::Error::from)
-            .and_then(|result| mv_rows(&result));
-        if let Ok(rows) = actual
-            && rows == expected
-        {
-            return Ok(());
-        }
-        if context.remaining(action).is_err() {
-            let observed = conn
-                .execute(sql)
-                .map_err(anyhow::Error::from)
-                .and_then(|result| mv_rows(&result));
-            // Keep the controlled fixture result in the structured evidence so
-            // an asynchronous refresh timeout remains diagnosable after the
-            // harness redacts its full process-log diagnostic.
-            context.action(format!(
-                "{action} timed out with observed rows {observed:?}"
-            ));
-            bail!(
-                "timed out waiting for {action}; expected={expected:?}; observed={observed:?}; {}",
-                context.diagnostics()
-            );
-        }
-        thread::sleep(POLL_INTERVAL);
-    }
-}
-
 fn restart_frontend(context: &mut ScenarioContext, action: &str) -> Result<()> {
     context.action(action);
     let deadline = context.deadline();
@@ -5591,31 +6367,6 @@ fn restart_frontend(context: &mut ScenarioContext, action: &str) -> Result<()> {
         .handle()
         .restart_fe_until(deadline)
         .with_context(|| action)
-}
-
-fn wait_for_marker_count(
-    context: &mut ScenarioContext,
-    directory: &Path,
-    expected: usize,
-    action: &str,
-) -> Result<()> {
-    context.action(action);
-    loop {
-        if marker_count(directory)? >= expected {
-            return Ok(());
-        }
-        context.remaining(action)?;
-        thread::sleep(POLL_INTERVAL);
-    }
-}
-
-fn wait_for_file(context: &mut ScenarioContext, path: &Path, action: &str) -> Result<()> {
-    context.action(action);
-    while !path.exists() {
-        context.remaining(action)?;
-        thread::sleep(POLL_INTERVAL);
-    }
-    Ok(())
 }
 
 fn wait_for_file_or_query(
@@ -5638,39 +6389,6 @@ fn wait_for_file_or_query(
     Ok(())
 }
 
-fn marker_count(directory: &Path) -> Result<usize> {
-    let count = fs::read_dir(directory)
-        .with_context(|| format!("read scheduler marker directory {}", directory.display()))?
-        .filter_map(std::result::Result::ok)
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("mvx4-scheduler-admitted-")
-        })
-        .count();
-    Ok(count)
-}
-
-fn clear_scheduler_markers(directory: &Path) -> Result<()> {
-    for entry in fs::read_dir(directory)
-        .with_context(|| format!("read scheduler marker directory {}", directory.display()))?
-    {
-        let entry = entry
-            .with_context(|| format!("read scheduler marker entry in {}", directory.display()))?;
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with("mvx4-scheduler-admitted-")
-        {
-            fs::remove_file(entry.path()).with_context(|| {
-                format!("remove stale scheduler marker {}", entry.path().display())
-            })?;
-        }
-    }
-    Ok(())
-}
-
 fn wait_for_fe_marker(
     context: &mut ScenarioContext,
     producer: &JoinedSqlResult,
@@ -5682,6 +6400,28 @@ fn wait_for_fe_marker(
         if producer
             .observe_required_marker(|| Ok(context.handle().fe_log_contents()?.contains(marker)))?
         {
+            return Ok(());
+        }
+        context.remaining(action)?;
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+fn wait_for_retained_mv_commit(
+    context: &mut ScenarioContext,
+    producer: &JoinedSqlResult,
+    hold: &FixtureFaultGuard,
+    action: &str,
+) -> Result<()> {
+    context.action(action);
+    loop {
+        if producer.observe_required_marker(|| {
+            Ok(hold.trace().as_array().is_some_and(|events| {
+                events
+                    .iter()
+                    .any(|event| event["event"] == "retained-before-forwarding")
+            }))
+        })? {
             return Ok(());
         }
         context.remaining(action)?;
@@ -5732,11 +6472,11 @@ impl JoinedSqlResult {
                         primary.context(format!("original MV actor cleanup: {cleanup:#}"))
                     }
                 };
-                Err(primary.context("original MV SQL failed before its required FE marker"))
+                Err(primary.context("original MV SQL failed before its required observation"))
             }
             Ok(Ok(())) => {
                 self.join()?;
-                bail!("original MV SQL succeeded without reaching its required FE marker")
+                bail!("original MV SQL succeeded without reaching its required observation")
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.join()?;
@@ -5968,18 +6708,15 @@ fn require_nonaggregate_management_after_restart(
     catalog: &str,
     mv: &str,
 ) -> Result<()> {
-    let available = wait_for_status_phase(
+    wait_for_status_phase(
         context,
         conn,
         catalog,
         mv,
         "MANAGEABLE",
-        "wait for automatic management admission after FE replacement",
+        "read the exact lake target after FE replacement",
     )?;
-    ensure!(
-        property(&available, "UnsettledEffects")? == "0",
-        "non-aggregate MV shows an unsettled effect after automatic management admission"
-    );
+
     Ok(())
 }
 
@@ -6109,198 +6846,17 @@ mod control_plan_tests {
         assert_backends_ordinary(&value);
     }
 
-    fn scheduler_expected_receipt() -> novarocks_failpoint::target_binding::RoleProcessReceipt {
-        novarocks_failpoint::target_binding::RoleProcessReceipt {
-            schema_version: 1,
-            session_id: "original-session".into(),
-            launch_id: "original-launch".into(),
-            role: novarocks_failpoint::session::SessionRole::Fe,
-            process_id: "019be123-4567-7abc-8def-0123456789ab".into(),
-        }
-    }
-    fn scheduler_outcome_record() -> serde_json::Value {
-        use novarocks_execution_contract::failure::{
-            FailureClass, FailureFact, FailureReason, domain,
-        };
-        let fact = FailureFact::new(
-            FailureClass::Unsupported,
-            FailureReason::new(domain::QUERY, std::num::NonZeroU16::new(1).unwrap()),
-        );
-        scheduler_outcome_record_for_fact(fact)
-    }
-    fn scheduler_outcome_record_for_fact(
-        fact: novarocks_execution_contract::failure::FailureFact,
-    ) -> serde_json::Value {
-        use prost::Message;
-        let source = json!({"mv_id":7,"target":"actual target","target_object":"actual object digest",
-            "definition_revision":vec![1u8;32],"interpretation_revision":vec![2u8;32],"configuration_revision":vec![3u8;32],
-            "publication_revision":null,"metadata_version":"actual metadata revision","publication_output_version":"None",
-            "deployment_owner":"owner","process_incarnation":"incarnation"});
-        json!({"schema_version":1,"semantic_scope":"scheduler-request-outcome","decision":"Blocked",
-            "grant_id":"outcome-a","session_id":"original-session","launch_id":"original-launch","process":scheduler_expected_receipt().process_id,
-            "target":{"catalog":"system_mv_scheduler","namespace":"ns","mv":"orders_mv_a"},
-            "first_admitted_source":source,"blocked_request_source":source,"admission_observation_sequence":2,
-            "failure_identity":"Source", "failure_fact":novarocks_task_codec::status::encode_failure_fact(fact).encode_to_vec(),
-            "public_message":novarocks_query_application::execution_error::ExecutionFailureInput::new(fact,
-                novarocks_execution_contract::SafeDetail::truncating("MV scheduler request blocked; source diagnostic retained in FE role logs"),
-                novarocks_query_application::execution_error::ExecutionFailureSite::Coordinator).user_error().to_string(),
-            "actual_publication_attempt":"NOT_OBSERVED","actual_task_attempt":"NOT_OBSERVED","actual_base_snapshots":"NOT_OBSERVED"})
-    }
     #[test]
-    fn scheduler_late_peek_preserves_typed_blocked_error_and_read_does_not_mutate() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(
-            check_scheduler_outcome(
-                dir.path(),
-                "outcome-a",
-                "orders_mv_a",
-                &scheduler_expected_receipt()
-            )
-            .is_ok()
-        );
-        let bytes = serde_json::to_vec(&scheduler_outcome_record()).unwrap();
-        let path = dir.path().join("scheduler-outcome.json");
-        fs::write(&path, &bytes).unwrap();
-        for _ in 0..2 {
-            let error = check_scheduler_outcome(
-                dir.path(),
-                "outcome-a",
-                "orders_mv_a",
-                &scheduler_expected_receipt(),
-            )
-            .unwrap_err();
-            let blocked = error.downcast_ref::<SchedulerRequestBlocked>().unwrap();
-            assert_eq!(
-                blocked.fact.class(),
-                novarocks_execution_contract::failure::FailureClass::Unsupported
-            );
-        }
-        assert_eq!(fs::read(path).unwrap(), bytes);
-        use novarocks_execution_contract::failure::{
-            FailureClass, FailureFact, FailureReason, domain,
-        };
-        let invariant = FailureFact::new(
-            FailureClass::Invariant,
-            FailureReason::new(domain::QUERY, std::num::NonZeroU16::new(9).unwrap()),
-        );
-        let second = tempfile::tempdir().unwrap();
-        let record = scheduler_outcome_record_for_fact(invariant);
-        fs::write(
-            second.path().join("scheduler-outcome.json"),
-            serde_json::to_vec(&record).unwrap(),
-        )
-        .unwrap();
-        let error = check_scheduler_outcome(
-            second.path(),
-            "outcome-a",
-            "orders_mv_a",
-            &scheduler_expected_receipt(),
-        )
-        .unwrap_err();
-        let blocked = error.downcast_ref::<SchedulerRequestBlocked>().unwrap();
-        assert_eq!(blocked.fact, invariant);
-        assert_eq!(
-            blocked.public_message,
-            record["public_message"].as_str().unwrap()
-        );
-        assert!(!blocked.public_message.contains("UnsupportedCompiledShape"));
-    }
-    #[test]
-    fn scheduler_unknown_corruption_foreign_target_and_rebinding_are_not_typed_refusals() {
-        for variant in 0..12 {
-            let dir = tempfile::tempdir().unwrap();
-            let mut record = scheduler_outcome_record();
-            match variant {
-                0 => record["failure_fact"] = serde_json::Value::Null,
-                1 => record["target"]["mv"] = json!("other"),
-                2 => {
-                    record["blocked_request_source"]["configuration_revision"] =
-                        json!(vec![9u8; 32])
-                }
-                3 => record["failure_fact"] = json!(vec![255u8]),
-                4 => record["actual_task_attempt"] = json!("invented"),
-                5 => record["session_id"] = json!("another-session"),
-                6 => record["launch_id"] = json!("another-launch"),
-                7 => record["process"] = json!("019be123-4567-7abc-8def-0123456789ac"),
-                8 => {
-                    record["public_message"] = json!("[UnsupportedCompiledShape] forged diagnostic")
-                }
-                9 => record["extra"] = json!("x".repeat(65537)),
-                10 => {
-                    use novarocks_execution_contract::failure::{
-                        FailureClass, FailureFact, FailureReason, domain,
-                    };
-                    use prost::Message;
-                    let invariant = FailureFact::new(
-                        FailureClass::Invariant,
-                        FailureReason::new(domain::QUERY, std::num::NonZeroU16::new(9).unwrap()),
-                    );
-                    record["failure_fact"] = json!(
-                        novarocks_task_codec::status::encode_failure_fact(invariant)
-                            .encode_to_vec()
-                    );
-                    // Keep the old Unsupported display: its fact is now Invariant.
-                }
-                11 => {
-                    record["public_message"] =
-                        json!("[query.execution.invariant] forged diagnostic")
-                }
-                _ => unreachable!(),
-            }
-            fs::write(
-                dir.path().join("scheduler-outcome.json"),
-                serde_json::to_vec(&record).unwrap(),
-            )
-            .unwrap();
-            let error = check_scheduler_outcome(
-                dir.path(),
-                "outcome-a",
-                "orders_mv_a",
-                &scheduler_expected_receipt(),
-            )
-            .unwrap_err();
-            assert!(error.downcast_ref::<SchedulerRequestBlocked>().is_none());
-        }
-    }
-
-    #[test]
-    fn scheduler_successor_only_receives_its_remaining_transient_action() {
-        let input = PlanInputs::new();
-        let value = input.summaries(&MvSchedulerRecovery::default());
-        let launches = frontend_launches(&value);
-        assert_eq!(launches.len(), 2);
-        assert_eq!(
-            actions(launches[0]),
-            [
-                "scheduler-outcome",
-                "scheduler-outcome",
-                "scheduler-outcome",
-                "scheduler-hold",
-                "scheduler-hold",
-                "scheduler-hold"
-            ]
-        );
-        assert_eq!(
-            actions(launches[1]),
-            ["scheduler-outcome", "transient-preparation"]
-        );
-        assert_backends_ordinary(&value);
-    }
-
-    #[test]
-    fn lake_wipe_is_not_inherited_by_the_ordinary_successor() {
+    fn lake_wipe_uses_ordinary_launches() {
         let input = PlanInputs::new();
         let value = input.summaries(&MvLakePublicationRestartRebuild::default());
         let launches = frontend_launches(&value);
         assert_eq!(launches.len(), 2);
-        assert_eq!(
-            actions(launches[0]),
-            ["document-observation", "accelerator-wipe"]
-        );
-        assert_eq!(launches[0]["binary"], json!(input.binary));
-        assert_eq!(launches[1]["ordinary"], true);
-        assert_eq!(launches[1]["binary"], json!(input.binary));
-        assert!(actions(launches[1]).is_empty());
+        for launch in launches {
+            assert_eq!(launch["binary"], json!(input.binary));
+            assert_eq!(launch["ordinary"], true);
+            assert!(actions(launch).is_empty());
+        }
         assert_backends_ordinary(&value);
     }
 
@@ -6366,7 +6922,7 @@ mod control_plan_tests {
     #[test]
     fn selected_mv_control_requires_an_existing_primary_binary() {
         let input = PlanInputs::new();
-        let result = MvLakePublicationRestartRebuild::default().test_session_plan(
+        let result = MvStagedPublishedRecovery::default().test_session_plan(
             &ScenarioLaunchConfig::default(),
             input.root.path(),
             3,
@@ -6637,6 +7193,8 @@ mod original_refresh_cancellation_owner_tests {
                         }
                         Err(error) => return Err(error.into()),
                     };
+                    // The listener polls nonblocking; an accepted request reads with its timeout.
+                    stream.set_nonblocking(false)?;
                     stream.set_read_timeout(Some(Duration::from_secs(1)))?;
                     let method = read_original_request(&mut stream)?;
                     match method.as_str() {

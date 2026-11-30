@@ -215,7 +215,10 @@ fn prove_topn_placement(
             || aggregate.is_merge.iter().any(|is_merge| *is_merge)
             || aggregate.aggregates.iter().any(|call| call.distinct)
             || !ordered_filter_scan_payload_supported(scan)
-            || !matches!(group_input.value_type.data_type(), DataType::Utf8)
+            || !matches!(
+                group_input.value_type.data_type(),
+                DataType::Utf8 | DataType::Utf8View
+            )
             || !novarocks_local_program::is_ordered_filter_flat_payload_type(
                 &group_input.value_type,
             )

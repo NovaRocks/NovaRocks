@@ -21,8 +21,8 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA lake_publication_${suite_uuid0}.ns_${uuid0};
-CREATE TABLE lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test (id BIGINT, part INTEGER, value BIGINT)
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.rows_under_test (id BIGINT, part INTEGER, value BIGINT)
 WITH (partitioning = ARRAY['part'], format_version = 3, max_commit_retry = 3,
       extra_properties = MAP(ARRAY['commit.retry.min-wait-ms', 'commit.retry.max-wait-ms', 'write.delete.mode'],
                              ARRAY['0', '0', 'merge-on-read']));
@@ -32,13 +32,13 @@ WITH (partitioning = ARRAY['part'], format_version = 3, max_commit_retry = 3,
 -- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
 -- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
 -- @be_log_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
-INSERT INTO lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test VALUES ROW(1, 10, 100), ROW(2, 10, 200), ROW(3, 20, 300);
+INSERT INTO ice_rest.ns_${uuid0}.rows_under_test VALUES ROW(1, 10, 100), ROW(2, 10, 200), ROW(3, 20, 300);
 
 -- query 3
 -- @skip_result_check=true
 -- @result_contains=TableDelete
 -- @result_contains=rows:bigint
-EXPLAIN DELETE FROM lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test WHERE part = 10;
+EXPLAIN DELETE FROM ice_rest.ns_${uuid0}.rows_under_test WHERE part = 10;
 
 -- query 4
 -- @skip_result_check=true
@@ -53,7 +53,7 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/lake-public
 -- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
 -- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
 -- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
-DELETE FROM lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test WHERE part = 10;
+DELETE FROM ice_rest.ns_${uuid0}.rows_under_test WHERE part = 10;
 
 -- query 6
 -- @skip_result_check=true
@@ -61,9 +61,9 @@ DELETE FROM lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test WHERE pa
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/lake-publication/verify_interleaving.py" metadata-delete-finish '${iceberg_rest_uri}' rwm18_metadata_delete_concurrent_delete '${uuid0}' 'ns_${uuid0}.rows_under_test'
 
 -- query 7
-SELECT id, part, value FROM lake_publication_${suite_uuid0}.ns_${uuid0}.rows_under_test ORDER BY id;
+SELECT id, part, value FROM ice_rest.ns_${uuid0}.rows_under_test ORDER BY id;
 
 -- query 8
 -- @cleanup=true
 -- @skip_result_check=true
-DROP SCHEMA IF EXISTS lake_publication_${suite_uuid0}.ns_${uuid0} CASCADE;
+DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0} CASCADE;

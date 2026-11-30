@@ -418,14 +418,23 @@ fn selected_json_structure_body(
     target: &FunctionValueType,
     mode: novarocks_type_contract::TrinoCastMode,
 ) -> (arrow_array::ArrayRef, Box<[crate::RowDataError]>) {
+    let host: std::sync::Arc<dyn crate::AggregateStateAllocator> =
+        std::sync::Arc::new(crate::source_custody_direct_tests::Host::default());
+    selected_json_structure_body_in(inputs, target, mode, &host)
+}
+
+fn selected_json_structure_body_in(
+    inputs: Vec<Option<&str>>,
+    target: &FunctionValueType,
+    mode: novarocks_type_contract::TrinoCastMode,
+    host: &std::sync::Arc<dyn crate::AggregateStateAllocator>,
+) -> (arrow_array::ArrayRef, Box<[crate::RowDataError]>) {
     use crate::{EvaluatedArgument, PreparedCastRecipe, Selection};
     use std::sync::Arc;
 
     let control = Control::default();
     let len = inputs.len();
-    let host: Arc<dyn crate::AggregateStateAllocator> =
-        Arc::new(crate::source_custody_direct_tests::Host::default());
-    let charge = crate::opaque_memory::OpaqueRetainedCharge::try_new(Arc::clone(&host)).unwrap();
+    let charge = crate::opaque_memory::OpaqueRetainedCharge::try_new(Arc::clone(host)).unwrap();
     let mut checkpoints = EvaluationCheckpoints::new(&control);
     let input: arrow_array::ArrayRef = Arc::new(arrow_array::LargeBinaryArray::from_iter(
         inputs.into_iter().map(|value| {
@@ -449,7 +458,7 @@ fn selected_json_structure_body(
             Selection::all(len),
             &[],
             &control,
-            Some(&host),
+            Some(host),
         )
         .unwrap();
     (Arc::clone(selected.values()), selected.errors().into())
@@ -621,4 +630,142 @@ fn json_structure_check_map_keys_after_conversion_and_reject_unsupported_leaf_ty
         ),
         Err(CastPrepareError::Illegal),
     );
+}
+
+#[test]
+fn json_structure_map_cast_builds_view_keys_with_original_nominal_values_and_duplicates() {
+    use crate::{
+        AggregateStateAllocator, builtin::signature::declared_map,
+        source_custody_direct_tests::Host,
+    };
+    use arrow_array::{Array, LargeBinaryArray, MapArray, StringViewArray};
+    use novarocks_type_contract::TrinoCastMode;
+    use std::sync::Arc;
+
+    let host = Arc::new(Host::default());
+    let allocator: Arc<dyn AggregateStateAllocator> = host.clone();
+    let key = FunctionValueType::new(DataType::Utf8View, false);
+    let json = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        true,
+        ValueLogicalType::Json,
+    )
+    .unwrap();
+    let target = declared_map(&key, &json, true).unwrap();
+    for (mode, expected_errors) in [(TrinoCastMode::Explicit, 1), (TrinoCastMode::Try, 0)] {
+        let (output, errors) = selected_json_structure_body_in(
+            vec![
+                Some(r#"{"long original map key 東京":null,"ok":1}"#),
+                Some(
+                    r#"{"duplicate original map key 東京":1,"duplicate original map key 東京":2}"#,
+                ),
+                Some("{}"),
+            ],
+            &target,
+            mode,
+            &allocator,
+        );
+        assert_eq!(output.data_type(), target.data_type());
+        assert_eq!(errors.len(), expected_errors);
+        if let Some(error) = errors.first() {
+            assert_eq!(error.selected_ordinal(), 1);
+        }
+        let map = output.as_any().downcast_ref::<MapArray>().unwrap();
+        assert!(map.is_null(1));
+        assert_eq!(map.value_length(2), 0);
+        let keys = map
+            .keys()
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        assert_eq!(
+            keys.iter().collect::<Vec<_>>(),
+            vec![Some("long original map key 東京"), Some("ok")]
+        );
+        let values = map
+            .values()
+            .as_any()
+            .downcast_ref::<LargeBinaryArray>()
+            .unwrap();
+        assert!(matches!(
+            crate::json_value::Node::from_root(values.value(0))
+                .unwrap()
+                .kind()
+                .unwrap(),
+            crate::json_value::Kind::Null,
+        ));
+        assert!(matches!(
+            crate::json_value::Node::from_root(values.value(1))
+                .unwrap()
+                .kind()
+                .unwrap(),
+            crate::json_value::Kind::Scalar(crate::json_value::Scalar::Integer(1)),
+        ));
+        let retained = keys.data_buffers()[0].clone();
+        drop(errors);
+        drop(output);
+        assert!(host.ledger.lock().unwrap().opaque > 0);
+        drop(retained);
+        host.zero();
+    }
+}
+
+#[test]
+fn json_structure_row_cast_builds_view_fields_and_retires_failed_row_output() {
+    use crate::{
+        AggregateStateAllocator, builtin::signature::declared_struct,
+        source_custody_direct_tests::Host,
+    };
+    use arrow_array::{Array, Int32Array, StringViewArray, StructArray};
+    use novarocks_type_contract::TrinoCastMode;
+    use std::sync::Arc;
+
+    let host = Arc::new(Host::default());
+    let allocator: Arc<dyn AggregateStateAllocator> = host.clone();
+    let target = declared_struct(
+        vec![
+            (
+                "star".into(),
+                FunctionValueType::new(DataType::Utf8View, true),
+            ),
+            (
+                "number".into(),
+                FunctionValueType::new(DataType::Int32, true),
+            ),
+        ],
+        true,
+    )
+    .unwrap();
+    let (output, errors) = selected_json_structure_body_in(
+        vec![
+            Some(r#"{"number":3,"STAR":"very long original field 東京"}"#),
+            Some(r#"["partially built failed field 東京","bad"]"#),
+            Some(r#"{"number":7}"#),
+            Some(r#"[null,8]"#),
+        ],
+        &target,
+        TrinoCastMode::Try,
+        &allocator,
+    );
+    assert_eq!(output.data_type(), target.data_type());
+    assert!(errors.is_empty());
+    let row = output.as_any().downcast_ref::<StructArray>().unwrap();
+    assert!(row.is_null(1));
+    assert!(row.is_valid(2));
+    assert!(row.is_valid(3));
+    let texts = row
+        .column(0)
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(
+        texts.iter().collect::<Vec<_>>(),
+        vec![Some("very long original field 東京"), None, None, None]
+    );
+    let numbers = row.column(1).as_any().downcast_ref::<Int32Array>().unwrap();
+    assert_eq!(numbers.value(0), 3);
+    assert_eq!(numbers.value(2), 7);
+    assert_eq!(numbers.value(3), 8);
+    drop(output);
+    host.zero();
 }

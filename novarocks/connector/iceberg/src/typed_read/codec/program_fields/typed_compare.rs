@@ -92,11 +92,7 @@ pub(super) fn value(
                 _ => false,
             };
             work.step()?;
-            let expected_layout = if raw_fixed {
-                expected
-            } else {
-                projection.byte_carrier(&expected, domain)
-            };
+            let expected_layout = projection.byte_carrier(&expected, domain);
             if !same_kind || layout != &expected_layout {
                 return Err(invalid(
                     "public execution value differs from its explicit Iceberg source domain/layout",

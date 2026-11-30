@@ -43,20 +43,20 @@ printf 'SPARK_UPGRADE_READY\n'
 
 -- query 2
 -- @skip_result_check=true
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.up_unpartitioned_${uuid0} SELECT 99,'empty' WHERE FALSE;
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.up_partitioned_${uuid0} VALUES ROW(5,'c');
+INSERT INTO ice_rest_add_files.${case_db}.up_unpartitioned_${uuid0} SELECT 99,'empty' WHERE FALSE;
+INSERT INTO ice_rest_add_files.${case_db}.up_partitioned_${uuid0} VALUES ROW(5,'c');
 
 -- query 3
 SELECT 'empty-insert' AS first_write, COUNT(*) AS total_rows, COUNT(_row_id) AS assigned_rows, COUNT(DISTINCT _row_id) AS unique_rows
-FROM iceberg_compat_${suite_uuid0}.${case_db}.up_unpartitioned_${uuid0}
+FROM ice_rest_add_files.${case_db}.up_unpartitioned_${uuid0}
 UNION ALL
 SELECT 'insert' AS first_write, COUNT(*) AS total_rows, COUNT(_row_id) AS assigned_rows, COUNT(DISTINCT _row_id) AS unique_rows
-FROM iceberg_compat_${suite_uuid0}.${case_db}.up_partitioned_${uuid0}
+FROM ice_rest_add_files.${case_db}.up_partitioned_${uuid0}
 ORDER BY first_write;
 
 -- query 4
 -- @skip_result_check=true
-INSERT INTO iceberg_compat_${suite_uuid0}.${case_db}.up_unpartitioned_${uuid0} VALUES ROW(5,'c');
+INSERT INTO ice_rest_add_files.${case_db}.up_unpartitioned_${uuid0} VALUES ROW(5,'c');
 
 -- query 5
 -- @result_contains=SPARK_HISTORICAL_ALLOCATION_OK
@@ -95,5 +95,5 @@ printf 'SPARK_HISTORICAL_ROW_IDS_OK\n'
 
 -- query 7
 -- @skip_result_check=true
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.up_unpartitioned_${uuid0} ;
-DROP TABLE iceberg_compat_${suite_uuid0}.${case_db}.up_partitioned_${uuid0} ;
+DROP TABLE ice_rest_add_files.${case_db}.up_unpartitioned_${uuid0} ;
+DROP TABLE ice_rest_add_files.${case_db}.up_partitioned_${uuid0} ;

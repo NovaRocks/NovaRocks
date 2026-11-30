@@ -46,10 +46,10 @@ pub(crate) use creation::ProgramCreationFailure;
 
 mod evaluator;
 pub use evaluator::{
-    CompiledExpressionInstance, CompiledFilterConjunctionInstance, EvaluationInput,
-    ExprEvaluationFailure, InputColumnProjection, InputSourceStorage, InputStorageFailure,
-    RequiredExpressionRowError, ScalarCallFailure, ScalarCallHost, ScalarCallPhase,
-    ScalarCallRequestFacts,
+    CompiledExpressionInstance, CompiledFilterConjunctionInstance, EvaluationBatch,
+    EvaluationInput, ExprEvaluationFailure, InputColumnProjection, InputSourceStorage,
+    InputStorageFailure, RequiredExpressionRowError, ScalarCallFailure, ScalarCallHost,
+    ScalarCallPhase, ScalarCallRequestFacts,
 };
 
 #[cfg(any(test, novarocks_dev_controls))]

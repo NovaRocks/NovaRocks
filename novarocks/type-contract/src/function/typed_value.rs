@@ -37,9 +37,9 @@ pub(crate) fn compatible<E>(
     compatible_write_projection(left, right, nulls, false, observe)
 }
 
-// The original semantic comparison body. Only the checked write-projection
-// author enables its one physical-byte leaf exception; all original callers
-// retain false and their exact observer sequence.
+// Only the checked writer and catalog read projections enable the plain
+// Fixed-to-Binary semantic exception. Their separate layout proofs constrain
+// the eligible carriers. Other callers retain their exact observation order.
 pub(crate) fn compatible_write_projection<E>(
     left: &ValueTypeRef,
     right: &ValueTypeRef,

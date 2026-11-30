@@ -157,7 +157,8 @@ pub use kernel_control::*;
 pub use kernel_input::validate_type_observed as validate_function_value_type_observed;
 pub use kernel_input::{
     EvaluationCheckpoints, inspect_logical_null,
-    validate_argument_observed as validate_evaluated_argument_observed, visit_selected_nulls,
+    validate_argument_observed as validate_evaluated_argument_observed,
+    validate_required_input_rows_observed, visit_selected_nulls,
 };
 pub use lambda_rows::*;
 pub use novarocks_constant_contract::{

@@ -543,6 +543,25 @@ fn execute_existing_publication(
                             &request.context,
                         )?;
                         (Some(guard), loaded)
+                    } else if matches!(
+                        &request.operation,
+                        ConnectorCatalogMutationOperation::SetTableProperties {
+                            expected_mv: Some(_),
+                            ..
+                        }
+                    ) {
+                        (
+                            None,
+                            provider
+                                .runtime()
+                                .observe_table_classified_for_request_with_snapshots(
+                                    &table.namespace,
+                                    &table.table,
+                                    &request.context,
+                                    crate::catalog::SnapshotLoading::Refs,
+                                )
+                                .map_err(|(kind, message)| ConnectorError::new(kind, message))?,
+                        )
                     } else {
                         (
                             None,
@@ -569,8 +588,12 @@ fn execute_existing_publication(
                         }
                         ConnectorCatalogMutationOperation::SetTableProperties {
                             properties,
+                            expected_mv,
                             ..
-                        } => prepare_set_table_properties(metadata, properties, &request.context)?,
+                        } => {
+                            validate_mv_property_target(&loaded.table, expected_mv.as_ref())?;
+                            prepare_set_table_properties(metadata, properties, &request.context)?
+                        }
                         ConnectorCatalogMutationOperation::AlterProperties {
                             changes,
                             authority,
@@ -1851,6 +1874,30 @@ fn prepare_property_change(
         updates: property_updates(metadata, changes, authority)?,
         requirements,
     })
+}
+
+fn validate_mv_property_target(
+    table: &crate::iceberg::table::Table,
+    expected: Option<&(
+        novarocks_spi::connector::ConnectorTableObjectId,
+        ConnectorCommittedVersion,
+    )>,
+) -> Result<(), ConnectorError> {
+    let Some((object, version)) = expected else {
+        return Ok(());
+    };
+    let metadata = table.metadata();
+    let observed = crate::document_storage::observation::committed_version_from_metadata(
+        metadata,
+        table.metadata_location(),
+    )?;
+    if metadata.uuid().to_string().as_bytes() != object.as_bytes().as_ref() || &observed != version
+    {
+        return Err(invalid(
+            "Materialized view changed after exact SET PROPERTIES admission",
+        ));
+    }
+    Ok(())
 }
 
 fn prepare_set_table_properties(
@@ -4472,6 +4519,7 @@ mod tests {
             ),
             (
                 ConnectorCatalogMutationOperation::SetTableProperties {
+                    expected_mv: None,
                     table: table.clone(),
                     properties: Arc::from([]),
                 },
@@ -7111,6 +7159,7 @@ mod tests {
                     changes: vec![schema_change()],
                 },
                 "partition" => ConnectorCatalogMutationOperation::SetTableProperties {
+                    expected_mv: None,
                     table,
                     properties: partitioning_property(&["bucket(id, 4)"]),
                 },
@@ -7880,6 +7929,7 @@ mod tests {
                 incarnation: provider.incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::SetTableProperties {
+                expected_mv: None,
                 table: table.clone(),
                 properties: Arc::from([("extra_properties".into(), DdlPropertyChange::Set(value))]),
             },
@@ -8034,6 +8084,7 @@ mod tests {
                 incarnation: provider.incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::SetTableProperties {
+                expected_mv: None,
                 table,
                 properties: Arc::from([
                     ("gc_enabled".into(), Set(DdlPropertyValue::Boolean(false))),
@@ -8132,6 +8183,7 @@ mod tests {
                 }],
             },
             ConnectorCatalogMutationOperation::SetTableProperties {
+                expected_mv: None,
                 table: table.clone(),
                 properties: partitioning_property(&["renamed"]),
             },
@@ -9575,6 +9627,7 @@ mod tests {
         }];
         let operations = [
             ConnectorCatalogMutationOperation::SetTableProperties {
+                expected_mv: None,
                 table: table.clone(),
                 properties: partitioning_property(&["id", "bucket(id, 4)"]),
             },

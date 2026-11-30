@@ -22,6 +22,8 @@
 //! listener-wide admission layer before routing, while public SQL proves the
 //! normal FE-to-BE production path continues through the same 1FE+3BE launch.
 
+use super::connector::preconfigured_vended_catalog;
+use super::mv_uea7::{install_static_catalogs, require_preconfigured_catalog};
 use crate::actors::sql;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use crate::scenarios::native_sql_controls::SqlIntentOwner;
@@ -58,6 +60,7 @@ const GRPC_UNIMPLEMENTED: u16 = 12;
 const UNKNOWN_NATIVE_PATH: &str = "/novarocks.NovaRocksGrpc/Nwt3Unknown";
 const HEARTBEAT_PATH: &str = "/novarocks.NovaRocksGrpc/Heartbeat";
 const APPLY_TASK_OPERATIONS_PATH: &str = "/novarocks.NovaRocksGrpc/ApplyTaskOperations";
+const VENDED_PARITY_CATALOG: &str = "vended_parity";
 const VENDED_METADATA_CREDENTIAL_NAME: &str = "native-trust-vended-metadata";
 const VENDED_METADATA_CREDENTIAL_GENERATION: &str = "v1";
 const VENDED_METADATA_ACCESS_KEY_ENV: &str = "NOVAROCKS_NATIVE_TRUST_METADATA_ACCESS_KEY_ID";
@@ -354,21 +357,6 @@ impl VendedCredentialTransportParity {
         }
     }
 
-    fn fixture_endpoints(&self) -> Result<(String, String, String)> {
-        let fixture = self
-            .rest
-            .lock()
-            .map_err(|_| anyhow::anyhow!("vended transport parity fixture lock poisoned"))?;
-        let fixture = fixture
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("vended transport parity fixture is missing"))?;
-        Ok((
-            fixture.proxy.uri().to_owned(),
-            fixture.rest.endpoints().rest_warehouse.clone(),
-            fixture.rest.endpoints().minio_endpoint.clone(),
-        ))
-    }
-
     fn table_loads(&self) -> Result<u64> {
         let fixture = self
             .rest
@@ -449,6 +437,19 @@ impl Scenario for VendedCredentialTransportParity {
             fixture.is_none(),
             "vended transport parity fixture was initialized more than once"
         );
+        let catalog = preconfigured_vended_catalog(
+            VENDED_PARITY_CATALOG,
+            proxy.uri(),
+            &endpoints,
+            (
+                VENDED_METADATA_CREDENTIAL_NAME,
+                VENDED_METADATA_CREDENTIAL_GENERATION,
+            ),
+            (
+                VENDED_EXECUTION_CREDENTIAL_NAME,
+                VENDED_EXECUTION_CREDENTIAL_GENERATION,
+            ),
+        )?;
         *fixture = Some(VendedCredentialParityFixture { rest, proxy });
         let mut child_environment = CrossProcessChildEnvironment::default();
         child_environment.fe.insert(
@@ -498,12 +499,14 @@ token = "${{ENV:{environment_name}}}"
                 ),
             );
         }
-        Ok(ScenarioLaunchConfig {
+        let mut launch = ScenarioLaunchConfig {
             native_trust_fixture: self.fixture.clone(),
             child_environment,
             config_overlay,
             ..Default::default()
-        })
+        };
+        install_static_catalogs(scenario_root, &mut launch, &[catalog])?;
+        Ok(launch)
     }
 
     fn test_session_plan(
@@ -535,18 +538,9 @@ token = "${{ENV:{environment_name}}}"
         );
         assert_credential_domain_task_ingress(context, self.fixture.mode())?;
 
-        let (proxy_uri, warehouse, minio_endpoint) = self.fixture_endpoints()?;
         let mut connection =
             sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-        const CATALOG: &str = "vended_parity";
-        let sql_proxy_uri = proxy_uri.replace('\'', "''");
-        let sql_warehouse = warehouse.replace('\'', "''");
-        let sql_minio_endpoint = minio_endpoint.replace('\'', "''");
-        connection
-            .execute(format!(
-                "CREATE CATALOG {CATALOG} USING iceberg WITH (\"iceberg.catalog.type\" = 'rest',\"uri\" = '{sql_proxy_uri}',\"iceberg.catalog.warehouse\" = '{sql_warehouse}',\"aws.s3.endpoint\" = '{sql_minio_endpoint}',\"aws.s3.region\" = 'us-east-1',\"aws.s3.enable_path_style_access\" = 'true',\"credential.object-store-metadata.consumer-role\" = 'frontend',\"credential.object-store-metadata.mode\" = 'static',\"credential.object-store-metadata.name\" = '{VENDED_METADATA_CREDENTIAL_NAME}',\"credential.object-store-metadata.generation\" = '{VENDED_METADATA_CREDENTIAL_GENERATION}',\"credential.object-store-data.consumer-role\" = 'backend',\"credential.object-store-data.mode\" = 'vended',\"credential.data-credential-vending.consumer-role\" = 'backend',\"credential.data-credential-vending.mode\" = 'static',\"credential.data-credential-vending.name\" = '{VENDED_EXECUTION_CREDENTIAL_NAME}',\"credential.data-credential-vending.generation\" = '{VENDED_EXECUTION_CREDENTIAL_GENERATION}')"
-            ))
-            .context("create real REST-vended catalog for Native transport parity")?;
+        require_preconfigured_catalog(&mut connection, VENDED_PARITY_CATALOG, context.deadline())?;
 
         let query = native_trust_controls::PARITY_SQL;
         let establish_before = (0..REQUIRED_BACKENDS)

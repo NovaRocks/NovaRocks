@@ -50,6 +50,7 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::fixture_run::{RunBudget, RunStorageScope};
 use crate::resource_registration::{Registration, register};
+use crate::{CrossProcessChildEnvironment, CrossProcessConfigOverlay};
 use std::sync::Mutex;
 
 const FIXTURE_PREFIX: &str = "isolated-rest";
@@ -194,6 +195,13 @@ impl fmt::Debug for IsolatedIcebergRestEndpoints {
 pub struct IsolatedS3Identity {
     pub access_key_id: String,
     pub secret_access_key: String,
+}
+
+/// Inputs for one regular FE/BE launch against an isolated REST fixture.
+/// Only the role environment carries credentials.
+pub struct StaticRestCatalogLaunchInput {
+    pub config_overlay: CrossProcessConfigOverlay,
+    pub child_environment: CrossProcessChildEnvironment,
 }
 
 impl fmt::Debug for IsolatedS3Identity {
@@ -765,6 +773,23 @@ impl IsolatedIcebergRestFixture {
     /// generation in every process before creating a REST catalog.
     pub fn static_s3_identity(&self) -> IsolatedS3Identity {
         self.minio_root_identity.clone()
+    }
+
+    /// Materialize a catalog snapshot that survives an empty FE StateStore.
+    /// `rest_uri` may be the fixture's real endpoint or its runner-owned proxy.
+    pub fn static_rest_catalog_input(
+        &self,
+        snapshot_path: &Path,
+        catalog: &str,
+        rest_uri: &str,
+    ) -> Result<StaticRestCatalogLaunchInput> {
+        static_rest_catalog_input(
+            snapshot_path,
+            catalog,
+            rest_uri,
+            &self.endpoints,
+            self.static_s3_identity(),
+        )
     }
 
     /// Independent object-existence oracle, restricted to this fixture's buckets.
@@ -2722,6 +2747,114 @@ fn validate_catalog_identifier(kind: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+fn static_rest_catalog_input(
+    snapshot_path: &Path,
+    catalog: &str,
+    rest_uri: &str,
+    endpoints: &IsolatedIcebergRestEndpoints,
+    identity: IsolatedS3Identity,
+) -> Result<StaticRestCatalogLaunchInput> {
+    validate_catalog_identifier("catalog", catalog)?;
+    let endpoint = reqwest::Url::parse(rest_uri).context("parse static REST catalog URI")?;
+    ensure!(
+        matches!(endpoint.scheme(), "http" | "https")
+            && endpoint.host_str().is_some()
+            && endpoint.username().is_empty()
+            && endpoint.password().is_none()
+            && endpoint.query().is_none()
+            && endpoint.fragment().is_none(),
+        "static REST catalog URI requires an HTTP endpoint without credentials or query"
+    );
+
+    const CREDENTIAL_NAME: &str = "isolated-rest-s3";
+    const GENERATION: &str = "v1";
+    const ACCESS_KEY_ENV: &str = "NOVA_ISOLATED_REST_S3_ACCESS_KEY";
+    const SECRET_KEY_ENV: &str = "NOVA_ISOLATED_REST_S3_SECRET_KEY";
+
+    let uri = toml::Value::String(rest_uri.into());
+    let warehouse = toml::Value::String(endpoints.rest_warehouse.clone());
+    let minio_endpoint = toml::Value::String(endpoints.minio_endpoint.clone());
+    let snapshot = format!(
+        r#"format_version = 3
+[[catalogs]]
+instance_id = "{catalog}"
+provider_id = "iceberg"
+display_name = "{catalog}"
+config_format_version = 3
+[[catalogs.credential_bindings]]
+purpose = "object-store-metadata"
+consumer_role = "frontend"
+mode = "static"
+name = "{CREDENTIAL_NAME}"
+generation = "{GENERATION}"
+[[catalogs.credential_bindings]]
+purpose = "object-store-data"
+consumer_role = "backend"
+mode = "static"
+name = "{CREDENTIAL_NAME}"
+generation = "{GENERATION}"
+[catalogs.properties]
+type = "iceberg"
+"iceberg.catalog.type" = "rest"
+uri = {uri}
+warehouse = {warehouse}
+"aws.s3.endpoint" = {minio_endpoint}
+"aws.s3.region" = "us-east-1"
+"aws.s3.enable_path_style_access" = "true"
+"#
+    );
+    {
+        use std::io::Write;
+
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(snapshot_path)
+            .with_context(|| {
+                format!(
+                    "create isolated catalog snapshot {}",
+                    snapshot_path.display()
+                )
+            })?;
+        file.write_all(snapshot.as_bytes())
+            .context("write isolated REST catalog snapshot")?;
+    }
+    let snapshot_path =
+        fs::canonicalize(snapshot_path).context("locate isolated catalog snapshot")?;
+    let snapshot_path = toml::Value::String(snapshot_path.to_string_lossy().into_owned());
+    let credential = |purpose| {
+        format!(
+            r#"[[connector.credentials]]
+purpose = "{purpose}"
+name = "{CREDENTIAL_NAME}"
+generation = "{GENERATION}"
+kind = "s3"
+access_key_id = "${{ENV:{ACCESS_KEY_ENV}}}"
+access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
+"#
+        )
+    };
+    let environment = BTreeMap::from([
+        (ACCESS_KEY_ENV.to_owned(), identity.access_key_id),
+        (SECRET_KEY_ENV.to_owned(), identity.secret_access_key),
+    ]);
+    Ok(StaticRestCatalogLaunchInput {
+        config_overlay: CrossProcessConfigOverlay {
+            fe: Some(format!(
+                "[catalog_source]\nmode = \"static-file\"\nstatic_file_path = {snapshot_path}\n{}",
+                credential("object-store-metadata")
+            )),
+            be: Some(credential("object-store-data")),
+            ..Default::default()
+        },
+        child_environment: CrossProcessChildEnvironment {
+            fe: environment.clone(),
+            be: environment,
+            ..Default::default()
+        },
+    })
+}
+
 fn write_config(
     config_file: &Path,
     compose_project: &str,
@@ -3036,6 +3169,80 @@ mod tests {
         assert_eq!(shared.rest_uris()[0], "http://127.0.0.1:48001");
         assert_eq!(private.owner(), RestObjectStoreOwner::PrivateObjectStore);
         assert_eq!(private.rest_uris()[0], "http://127.0.0.1:38001");
+    }
+
+    #[test]
+    fn static_rest_catalog_launch_binds_both_roles_to_an_independent_proxy_without_secrets_in_toml()
+    {
+        let (root, mut fixture, _) = manifest_fixture();
+        fixture.endpoints.rest_warehouse = "s3://warehouse/test/rest".into();
+        fixture.endpoints.minio_endpoint = "http://127.0.0.1:38000".into();
+        let path = root.path().join("catalogs.toml");
+        let launch = fixture
+            .static_rest_catalog_input(&path, "mv_store", "http://127.0.0.1:38003")
+            .expect("materialize preconfigured REST catalog");
+        let snapshot = fs::read_to_string(&path).unwrap();
+        let parsed: toml::Value = snapshot.parse().unwrap();
+        let catalog = &parsed["catalogs"].as_array().unwrap()[0];
+        assert_eq!(catalog["instance_id"].as_str(), Some("mv_store"));
+        assert_eq!(
+            catalog["properties"]["uri"].as_str(),
+            Some("http://127.0.0.1:38003")
+        );
+        assert_eq!(
+            catalog["properties"]["warehouse"].as_str(),
+            Some("s3://warehouse/test/rest")
+        );
+        let bindings = catalog["credential_bindings"].as_array().unwrap();
+        for (role, purpose, overlay, environment) in [
+            (
+                "frontend",
+                "object-store-metadata",
+                launch.config_overlay.fe,
+                launch.child_environment.fe,
+            ),
+            (
+                "backend",
+                "object-store-data",
+                launch.config_overlay.be,
+                launch.child_environment.be,
+            ),
+        ] {
+            let overlay = overlay.unwrap();
+            let parsed: toml::Value = overlay.parse().unwrap();
+            let credential = &parsed["connector"]["credentials"].as_array().unwrap()[0];
+            let binding = bindings
+                .iter()
+                .find(|binding| binding["consumer_role"].as_str() == Some(role))
+                .unwrap();
+            assert_eq!(binding["purpose"].as_str(), Some(purpose));
+            assert_eq!(binding["purpose"], credential["purpose"]);
+            assert_eq!(binding["name"], credential["name"]);
+            assert_eq!(binding["generation"], credential["generation"]);
+            for (field, secret) in [
+                ("access_key_id", &fixture.minio_root_identity.access_key_id),
+                (
+                    "access_key_secret",
+                    &fixture.minio_root_identity.secret_access_key,
+                ),
+            ] {
+                assert!(!snapshot.contains(secret));
+                assert!(!overlay.contains(secret));
+                let reference = credential[field].as_str().unwrap();
+                let key = reference
+                    .strip_prefix("${ENV:")
+                    .unwrap()
+                    .strip_suffix('}')
+                    .unwrap();
+                assert_eq!(environment.get(key), Some(secret));
+            }
+        }
+        assert!(
+            fixture
+                .static_rest_catalog_input(&path, "mv_store", "http://127.0.0.1:38004")
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), snapshot);
     }
 
     #[cfg(unix)]

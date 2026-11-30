@@ -20,7 +20,6 @@
 
 mod control;
 mod control_create;
-mod dependencies;
 pub(crate) use control::MvControlRequest;
 mod native;
 mod step;
@@ -64,7 +63,6 @@ use std::{
 #[derive(Clone)]
 pub(crate) struct MvExecutionServices {
     pub(crate) query_memory_budget_bytes: u64,
-    pub(crate) client: novarocks_query_application::api::QueryExecutionClient,
     #[cfg(novarocks_dev_controls)]
     pub(crate) controls: Option<Arc<crate::mv::test_controls::MvTestControls>>,
     pub(crate) launcher: Arc<dyn LogicalExecutionLauncher>,
@@ -87,9 +85,11 @@ struct MvCommandCompletionFacts {
 #[derive(Clone, Default)]
 pub(crate) struct MvCommandCompletionReceiving(Arc<MvCommandCompletionFacts>);
 impl MvCommandCompletionReceiving {
+    #[cfg(test)]
     pub(crate) fn observed(&self) -> Option<&MvCommandCompletion> {
         self.0.completed.get()
     }
+    #[cfg(test)]
     pub(crate) fn observed_failure(
         &self,
     ) -> Option<&crate::mv::domain::application::MvApplicationError> {
@@ -167,6 +167,7 @@ pub(crate) fn classify_refresh_execution_failure(
     Class::IncompleteEvidence
 }
 
+#[derive(Clone)]
 pub(crate) struct CreateRequest {
     pub(crate) target: SqlMvTarget,
     pub(crate) statement: crate::mv::domain::application::MvCreateStatement,
@@ -180,10 +181,7 @@ pub(crate) enum MvCommandRequest {
         requested: SqlMvTarget,
         session_properties:
             Arc<novarocks_query_application::sql::session::registry::SessionPropertyInputs>,
-    },
-    ScheduledRefresh {
-        statement: MvRefreshRequest,
-        requested: SqlMvTarget,
+        procedure_presentation: Option<novarocks_result_contract::ClientPresentationFamily>,
     },
     Repartition {
         statement: MvRefreshRequest,
@@ -196,7 +194,7 @@ impl MvCommandRequest {
         match self {
             Self::Create(request) => &request.target,
             Self::Control(request) => request.target(),
-            Self::Refresh { requested, .. } | Self::ScheduledRefresh { requested, .. } => requested,
+            Self::Refresh { requested, .. } => requested,
             Self::Repartition { target, .. } => target,
         }
     }
@@ -205,7 +203,6 @@ impl MvCommandRequest {
             Self::Create(_) => MvActivityOwner::Create,
             Self::Control(request) => request.owner(),
             Self::Refresh { .. } => MvActivityOwner::ManualRefresh,
-            Self::ScheduledRefresh { .. } => MvActivityOwner::ScheduledRefresh,
             Self::Repartition { .. } => MvActivityOwner::Repartition,
         }
     }
@@ -219,9 +216,6 @@ pub(super) enum StepRequest {
         repartition: Option<MvRepartitionFields>,
         replay: Option<Arc<crate::mv::domain::refresh::pending_fence::PendingFence>>,
     },
-    Unsupported {
-        display_name: String,
-    },
 }
 
 struct CommandInput {
@@ -234,7 +228,6 @@ struct CommandInput {
     services: MvExecutionServices,
     request: MvCommandRequest,
     execution: QueryExecutionContext,
-    context: ConnectorRequestContext,
 }
 #[derive(Debug, Default)]
 struct MvWake(futures::task::AtomicWaker);
@@ -260,7 +253,6 @@ struct MvCommandOriginal {
     wake: Arc<MvWake>,
     io: Option<Arc<MetadataIoAdmission>>,
     store: Option<StateStoreOriginalOwner>,
-    graph: Option<dependencies::DependencyPreparation>,
     steps: std::collections::VecDeque<StepRequest>,
     active: Option<step::MvStepOriginal>,
     retry: Option<RefreshRetryWait>,
@@ -269,11 +261,11 @@ struct MvCommandOriginal {
     context_for_next: ConnectorRequestContext,
     progress_refusal: Option<WorkError>,
     initialized: bool,
-    graph_received: bool,
     selected: Option<Result<(), MvPhaseFailure>>,
     health: Option<StatementNativeHealthFailure>,
     completion: MvCommandCompletionReceiving,
     performed_publication: bool,
+    refresh_proved_no_change: bool,
     #[cfg(novarocks_dev_controls)]
     exit_observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
@@ -351,7 +343,7 @@ pub(crate) fn prepare_in(
     })?;
     // This is only a borrowed original identity. No Native window/position is
     // acquired until a real data assembly reaches MvNativePhase.
-    let context_for_next = context.clone();
+    let context_for_next = context;
     #[cfg(novarocks_dev_controls)]
     let exit_observation = if matches!(&request, MvCommandRequest::Refresh { .. }) {
         execution
@@ -370,7 +362,6 @@ pub(crate) fn prepare_in(
         services,
         request,
         execution,
-        context,
     });
     Ok(Box::new(MvAction {
         original: Some(MvCommandOriginal {
@@ -384,7 +375,6 @@ pub(crate) fn prepare_in(
             wake: Arc::new(MvWake::default()),
             io: None,
             store: None,
-            graph: None,
             steps: Default::default(),
             active: None,
             retry: None,
@@ -393,11 +383,11 @@ pub(crate) fn prepare_in(
             context_for_next,
             progress_refusal: None,
             initialized: false,
-            graph_received: false,
             selected: None,
             health: None,
             completion,
             performed_publication: false,
+            refresh_proved_no_change: false,
             #[cfg(novarocks_dev_controls)]
             exit_observation,
         }),
@@ -437,18 +427,34 @@ impl MvCommandOriginal {
         Some(
             result
                 .clone()
-                .map(|()| {
+                .and_then(|()| {
                     use novarocks_query_application::session_control::StatementCommandCompletion;
-                    let completion = if matches!(
-                        &self.input.request,
-                        MvCommandRequest::Refresh { .. }
-                            | MvCommandRequest::ScheduledRefresh { .. }
-                    ) {
-                        StatementCommandCompletion::no_count()
-                    } else {
-                        StatementCommandCompletion::empty()
+                    let completion = match &self.input.request {
+                        MvCommandRequest::Refresh {
+                            procedure_presentation: Some(family),
+                            ..
+                        } => {
+                            let producer =
+                                novarocks_query_application::api::LocalResultProducer::try_new(
+                                    &self.root,
+                                    self.origin.clone(),
+                                    *family,
+                                )
+                                .map_err(service)?;
+                            let local = producer
+                                .produce(|| {
+                                    crate::table_maintenance::result::procedure_metrics_result(None)
+                                })
+                                .map_err(service)?;
+                            return Ok(StatementActionValue::Local(local));
+                        }
+                        MvCommandRequest::Refresh { .. } if self.refresh_proved_no_change => {
+                            StatementCommandCompletion::new(0)
+                        }
+                        MvCommandRequest::Refresh { .. } => StatementCommandCompletion::no_count(),
+                        _ => StatementCommandCompletion::empty(),
                     };
-                    StatementActionValue::Ok(completion)
+                    Ok(StatementActionValue::Ok(completion))
                 })
                 .map_err(|failure| match self.observed_effect() {
                     Some(disposition) => failure
@@ -486,11 +492,6 @@ impl MvCommandOriginal {
                 self.retired
                     .iter()
                     .find_map(step::MvStepOriginal::local_health_failure)
-            })
-            .or_else(|| {
-                self.graph
-                    .as_ref()
-                    .and_then(dependencies::DependencyPreparation::local_health_failure)
             })
     }
     fn poll_initialize(
@@ -551,28 +552,30 @@ impl MvCommandOriginal {
             Err(error) => return Poll::Ready(Err(original_error(error))),
             Ok(true) => {}
         }
-        let io = self.io.as_ref().unwrap().clone();
-        let capacity = io.root_capacity().map_err(original_error)?;
-        let requests = Arc::new(
-            self.store
-                .as_ref()
-                .unwrap()
-                .execution_requests(
-                    self.input.state_store.transaction_deadline,
-                    Some(self.input.context.deadline()),
-                )
-                .map_err(QueryServiceError::from_failure_cause)?,
-        );
-        let cancellation =
-            QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
-        self.graph = Some(dependencies::DependencyPreparation::new(
-            self.input.clone(),
-            io,
-            capacity,
-            requests,
-            cancellation,
-            self.wake.clone(),
-        )?);
+        self.steps.push_back(match &self.input.request {
+            MvCommandRequest::Create(request) => StepRequest::Create(request.clone()),
+            MvCommandRequest::Control(request) => StepRequest::Control(request.clone()),
+            MvCommandRequest::Refresh {
+                statement,
+                requested,
+                ..
+            } => StepRequest::Iceberg {
+                target: requested.clone(),
+                statement: statement.clone(),
+                repartition: None,
+                replay: None,
+            },
+            MvCommandRequest::Repartition {
+                statement,
+                target,
+                fields,
+            } => StepRequest::Iceberg {
+                target: target.clone(),
+                statement: statement.clone(),
+                repartition: Some(fields.clone()),
+                replay: None,
+            },
+        });
         self.initialized = true;
         Poll::Ready(Ok(()))
     }
@@ -599,19 +602,6 @@ impl MvCommandOriginal {
         self.poll_original_progress(cx);
         if self.local_health_failure().is_some() {
             return Poll::Pending;
-        }
-        if !self.graph_received && self.selected.is_none() {
-            let graph = self.graph.as_mut().unwrap();
-            match graph.poll_steps(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Ok(steps)) => {
-                    self.steps = steps.into();
-                    self.graph_received = true;
-                }
-                Poll::Ready(Err(error)) => {
-                    self.selected = Some(Err(error));
-                }
-            }
         }
         loop {
             // Prior business Ready does not drive its Provider or Native tail.
@@ -681,11 +671,11 @@ impl MvCommandOriginal {
             match polled {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(result) => {
-                    if result.is_ok() {
-                        self.performed_publication |=
-                            self.active.as_ref().unwrap().performed_publication();
-                    }
                     let active = self.active.take().unwrap();
+                    if result.is_ok() {
+                        self.performed_publication |= active.performed_publication();
+                        self.refresh_proved_no_change = active.refresh_proved_no_change();
+                    }
                     let request = result.as_ref().err().and_then(|failure| {
                         use novarocks_mv_application::refresh_failure::MvRefreshFailureClass as Class;
                         (classify_refresh_execution_failure(&failure.service) == Class::TemporaryShortage)
@@ -770,12 +760,6 @@ impl MvCommandOriginal {
             }
             Poll::Ready(Ok(())) => {}
         };
-        let mut graph_closed = true;
-        if let Some(graph) = self.graph.as_mut() {
-            let polled = graph.poll_closed(cx);
-            graph_closed = matches!(&polled, Poll::Ready(Ok(())));
-            receive(polled);
-        }
         if let Some(active) = self.active.as_mut() {
             receive(active.poll_closed(cx));
         }
@@ -789,11 +773,10 @@ impl MvCommandOriginal {
         // Logical inventory may remain in these same originals after their
         // last possible domain request. Release the StateStore and MIO physical
         // resources independently, while retaining the original lease/custody.
-        let physical_closed = graph_closed
-            && self
-                .active
-                .as_ref()
-                .is_none_or(step::MvStepOriginal::physical_exit_observed)
+        let physical_closed = self
+            .active
+            .as_ref()
+            .is_none_or(step::MvStepOriginal::physical_exit_observed)
             && self
                 .retired
                 .iter()

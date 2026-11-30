@@ -99,7 +99,6 @@ pub fn parse_meta_line(line: &str, meta_re: &Regex) -> Option<(String, String)> 
                 key.trim().to_ascii_lowercase().as_str(),
                 "expect_trino_error"
                     | "expect_update_count"
-                    | "iceberg_scan_layout"
                     | "iceberg_dictionary_output"
                     | "iceberg_view_fixture"
                     | "iceberg_view_fixture_unchanged"
@@ -1012,13 +1011,6 @@ fn parse_meta_with_name_binding(
                 }
                 meta.native_observation_attempts = Some(attempts);
             }
-            "iceberg_scan_layout" => {
-                meta.iceberg_scan_layout = Some(match raw_value.as_str() {
-                    "offsets" => IcebergScanLayout::Offsets,
-                    "view" => IcebergScanLayout::View,
-                    _ => bail!("@iceberg_scan_layout requires offsets or view"),
-                });
-            }
             "iceberg_dictionary_output" => {
                 meta.iceberg_dictionary_output = Some(match raw_value.as_str() {
                     "true" => true,
@@ -1444,9 +1436,6 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
             .native_observation_attempts
             .clone()
             .or_else(|| base.native_observation_attempts.clone()),
-        iceberg_scan_layout: override_meta
-            .iceberg_scan_layout
-            .or(base.iceberg_scan_layout),
         iceberg_dictionary_output: override_meta
             .iceberg_dictionary_output
             .or(base.iceberg_dictionary_output),
@@ -2118,33 +2107,19 @@ mod opt5_directive_tests {
     }
 
     #[test]
-    fn iceberg_layout_and_dictionary_directives_are_independent_and_checked() {
+    fn iceberg_dictionary_directive_preserves_default_true_and_explicit_false() {
         let re = Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+)$").unwrap();
         let parse = |value: &str| parse_meta(&[value.to_string()], &re);
-        let view = parse("-- @iceberg_scan_layout=view").unwrap();
-        assert_eq!(view.iceberg_scan_layout, Some(IcebergScanLayout::View));
-        assert_eq!(view.iceberg_dictionary_output, None);
-        let dict = parse("-- @iceberg_dictionary_output=true").unwrap();
-        assert_eq!(dict.iceberg_scan_layout, None);
-        assert_eq!(dict.iceberg_dictionary_output, Some(true));
-        let merged = merge_meta(&view, &dict);
-        assert_eq!(merged.iceberg_scan_layout, Some(IcebergScanLayout::View));
-        assert_eq!(merged.iceberg_dictionary_output, Some(true));
+        let enabled = parse("-- @iceberg_dictionary_output=true").unwrap();
+        let disabled = parse("-- @iceberg_dictionary_output=false").unwrap();
+        assert_eq!(QueryMeta::default().iceberg_dictionary_output, None);
+        assert_eq!(enabled.iceberg_dictionary_output, Some(true));
+        assert_eq!(disabled.iceberg_dictionary_output, Some(false));
         assert_eq!(
-            parse("-- @iceberg_scan_layout=offsets")
-                .unwrap()
-                .iceberg_scan_layout,
-            Some(IcebergScanLayout::Offsets)
-        );
-        assert_eq!(
-            parse("-- @iceberg_dictionary_output=false")
-                .unwrap()
-                .iceberg_dictionary_output,
+            merge_meta(&enabled, &disabled).iceberg_dictionary_output,
             Some(false)
         );
         for invalid in [
-            "-- @iceberg_scan_layout=",
-            "-- @iceberg_scan_layout=dictionary",
             "-- @iceberg_dictionary_output=",
             "-- @iceberg_dictionary_output=1",
         ] {
@@ -2342,8 +2317,13 @@ mod opt5_directive_tests {
                 .unwrap()
                 .unwrap();
         assert_eq!(case.steps.len(), 8);
-        let fault = &case.steps[1];
-        assert_eq!(fault.query_number, 2);
+        let restart = &case.steps[1];
+        assert_eq!(restart.query_number, 2);
+        assert!(restart.meta.restart_fe_after_step);
+        assert!(restart.meta.skip_result_check);
+        assert_eq!(restart.sql.trim(), "SELECT 1;");
+        let fault = &case.steps[2];
+        assert_eq!(fault.query_number, 3);
         assert!(fault.meta.publication_catalog_fault.is_some());
         assert_eq!(
             fault.meta.publication_catalog_fault_target,
@@ -2352,14 +2332,17 @@ mod opt5_directive_tests {
                 table: "a_mv".into(),
             })
         );
-        assert_eq!(
-            fault.meta.publication_catalog_fault_timing,
-            Some(PublicationCatalogFaultTiming::AfterFrontendExit),
+        assert_eq!(fault.meta.publication_catalog_fault_timing, None);
+        assert!(!fault.meta.restart_fe_after_step);
+        assert!(
+            fault
+                .sql
+                .contains("FROM system.runtime.materialized_view_states")
         );
-        assert!(fault.meta.restart_fe_after_step);
-        assert!(fault.meta.skip_result_check);
-        assert_eq!(fault.sql.trim(), "SELECT 1;");
-        assert!(case.steps[0].sql.contains("lnp3d_pkg_${uuid0}.ns_${uuid0}"));
+        let failure = fault.meta.expect_trino_error.as_ref().unwrap();
+        assert_eq!(failure.name, "REMOTE_TASK_ERROR");
+        assert_eq!(failure.error_type, "INTERNAL_ERROR");
+        assert!(case.steps[0].sql.contains("ice_rest.ns_${uuid0}"));
     }
 
     #[test]

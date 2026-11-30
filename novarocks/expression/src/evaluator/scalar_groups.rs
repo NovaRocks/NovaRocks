@@ -424,3 +424,120 @@ fn selected_payload(array: &ArrayRef, row: usize) -> Option<usize> {
         ty => ty.primitive_width(),
     }
 }
+
+/// Positive replay proof for one ordinary call within an actual input batch.
+/// Each group has the same complete tuple of mapped source coordinates and
+/// constant arguments under the original call's one checked environment.
+pub(super) struct EqualMappedRows {
+    representatives: Vec<usize>,
+    callers: Vec<(usize, usize)>,
+    _hold: Option<OpaqueReservation>,
+}
+
+impl EqualMappedRows {
+    pub(super) fn plan(
+        prepared: scalar_invocation::PreparedCall<'_>,
+        children: &[Value<'_>],
+        active: &[usize],
+        allocator: Option<&Arc<dyn AggregateStateAllocator>>,
+        work: &mut Work<'_, '_, impl Sized>,
+    ) -> Result<Option<Self>, KernelFailure> {
+        let scalar_invocation::PreparedCall::Kernel(kernel) = prepared else {
+            return Ok(None);
+        };
+        let effects = prepared.contract().effects();
+        if active.len() < 2
+            || effects.value_stability.is_volatile()
+            || effects.instance_state != FunctionInstanceState::None
+            || !effects.observable_effects.is_empty()
+            || !matches!(
+                effects.argument_control,
+                ArgumentControl::Eager | ArgumentControl::OrderedNull
+            )
+        {
+            return Ok(None);
+        }
+        let mut mapped_argument = false;
+        for (argument, child) in children.iter().enumerate() {
+            work.step()?;
+            match child.uncontinued() {
+                Value::Mapped(_) if kernel.supports_scalar_broadcast(argument) => {
+                    mapped_argument = true;
+                }
+                Value::Constant(_) | Value::ConstantView(_) => {}
+                // A different logical column can change both the value and the
+                // first failing call. Keep the original per-row selection.
+                _ => return Ok(None),
+            }
+        }
+        if !mapped_argument {
+            return Ok(None);
+        }
+        let bytes = mapped::bytes::<usize>(active.len())?
+            .checked_add(mapped::bytes::<(usize, usize)>(active.len())?)
+            .ok_or(KernelFailure::ResourceExhausted)?;
+        let hold = mapped::reserve(allocator, bytes)?;
+        let mut representatives = mapped::buffer(active.len())?;
+        let mut callers = mapped::buffer(active.len())?;
+        let _collisions =
+            mapped::reserve(allocator, mapped::bytes::<Option<usize>>(active.len())?)?;
+        let mut collisions = mapped::buffer::<Option<usize>>(active.len())?;
+        let mut hashes = mapped::ScopedMap::<u64, usize>::new();
+        for &ordinal in active {
+            let mut hash = DefaultHasher::new();
+            for child in children {
+                if let Value::Mapped(value) = child.uncontinued() {
+                    value.address(ordinal).hash(&mut hash);
+                }
+                work.step()?;
+            }
+            let key = hash.finish();
+            let head = hashes.get(&key).copied();
+            let mut collision = head;
+            let mut matched = None;
+            while let Some(index) = collision {
+                let original = representatives[index];
+                let mut same = true;
+                for child in children {
+                    if let Value::Mapped(value) = child.uncontinued() {
+                        same &= value.address(ordinal) == value.address(original);
+                    }
+                    work.step()?;
+                }
+                if same {
+                    matched = Some(index);
+                    break;
+                }
+                collision = collisions[index];
+            }
+            let index = match matched {
+                Some(index) => index,
+                None => {
+                    let index = representatives.len();
+                    representatives.push(ordinal);
+                    collisions.push(head);
+                    hashes.insert(key, index, allocator, work)?;
+                    index
+                }
+            };
+            callers.push((ordinal, index));
+            work.step()?;
+        }
+        if representatives.len() == active.len() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            representatives,
+            callers,
+            _hold: hold,
+        }))
+    }
+
+    pub(super) fn representatives(&self) -> &[usize] {
+        &self.representatives
+    }
+
+    pub(super) fn callers(&self) -> &[(usize, usize)] {
+        &self.callers
+    }
+}

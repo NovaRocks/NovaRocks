@@ -19,6 +19,9 @@
 //! Two passes measure and directly write the original capped row result.
 //! Output Layout checks and opaque Arrow construction are not a host grant.
 
+use super::string_case::{observe_view_work, view_write_failure};
+use super::string_measure::SelectedStrings;
+use crate::selected_copy::ByteViewOutputCharge;
 use crate::{
     EvaluatedArgument, FunctionArgumentType, KernelEvaluationControl, KernelFailure,
     ScalarCallInput, SelectedValues,
@@ -29,6 +32,7 @@ use arrow_array::{Array, ArrayRef, ListArray, StringArray};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
 use novarocks_type_contract::{FunctionIntrinsicRowError, ValueLogicalType};
+use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::{alloc::Layout, sync::Arc};
 
 use super::string_concat_core::{ConcatLength, concat_ws_length_observed, emit_concat_ws_observed};
@@ -55,12 +59,9 @@ fn output_capacity(rows: usize, bytes: usize) -> Result<(), KernelFailure> {
     Ok(())
 }
 
-fn carrier<'a>(argument: EvaluatedArgument<'a>) -> Result<&'a StringArray, KernelFailure> {
-    argument
-        .array()
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .ok_or_else(|| internal("concat_ws selected carrier is not Utf8"))
+fn carrier<'a>(argument: EvaluatedArgument<'a>) -> Result<SelectedStrings<'a>, KernelFailure> {
+    SelectedStrings::bind(argument.array())
+        .map_err(|_| internal("concat_ws selected carrier is not Utf8"))
 }
 
 // This header/address check never reads a NULL payload. It remains required
@@ -122,7 +123,7 @@ fn row_length(
 enum Pieces<'a> {
     Arguments,
     Array {
-        values: &'a StringArray,
+        values: SelectedStrings<'a>,
         start: usize,
         count: usize,
     },
@@ -147,11 +148,8 @@ impl<'a> Pieces<'a> {
         if list.is_null(row) {
             return Ok(None);
         }
-        let values = list
-            .values()
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .ok_or_else(|| internal("concat_ws selected list elements are not Utf8"))?;
+        let values = SelectedStrings::bind(list.values())
+            .map_err(|_| internal("concat_ws selected list elements are not Utf8"))?;
         let offsets = list.value_offsets();
         let start = offsets[row] as usize;
         let end = offsets[row + 1] as usize;
@@ -184,7 +182,7 @@ impl<'a> Pieces<'a> {
             (Self::Array { values, start, .. }, 1..) => {
                 let row = start + index - 1;
                 work.step()?;
-                Ok(values.is_valid(row).then(|| values.value(row)))
+                Ok((!values.is_null(row)).then(|| values.value(row)))
             }
             _ => selected_text(input, index, ordinal, batch_row, work),
         }
@@ -206,6 +204,7 @@ fn copy_span(
 pub(super) fn evaluate_string_concat_ws<'a>(
     input: ScalarCallInput<'_, 'a>,
     control: &dyn KernelEvaluationControl,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     control.checkpoint(0)?;
     let mut work = EvaluationCheckpoints::new(control);
@@ -216,7 +215,7 @@ pub(super) fn evaluate_string_concat_ws<'a>(
         if input.arguments().len() < 2
             || selected.argument_types.len() != input.arguments().len()
             || target.logical_type() != ValueLogicalType::Physical
-            || target.data_type() != &DataType::Utf8
+            || !matches!(target.data_type(), DataType::Utf8 | DataType::Utf8View)
             || !target.nullable()
         {
             return Err(invalid(
@@ -235,13 +234,18 @@ pub(super) fn evaluate_string_concat_ws<'a>(
             let list = trino
                 && index == 1
                 && input.arguments().len() == 2
-                && matches!(source.data_type(), DataType::List(child) if child.data_type() == &DataType::Utf8);
+                && matches!(source.data_type(), DataType::List(child) if matches!(child.data_type(), DataType::Utf8 | DataType::Utf8View));
             let exact = source.logical_type() == ValueLogicalType::Physical
-                && (source.data_type() == &DataType::Utf8 || list);
+                && (matches!(source.data_type(), DataType::Utf8 | DataType::Utf8View) || list);
             work.step()?;
             if !exact {
                 return Err(invalid(
                     "concat_ws selected source is outside its installed profile",
+                ));
+            }
+            if argument.array().data_type() != source.data_type() {
+                return Err(internal(
+                    "concat_ws selected carrier differs from its checked type",
                 ));
             }
             let checked = if list {
@@ -258,6 +262,64 @@ pub(super) fn evaluate_string_concat_ws<'a>(
             checked?;
         }
         let selection = input.selection();
+        if target.data_type() == &DataType::Utf8View {
+            let charge = ByteViewOutputCharge::new(host)?;
+            let mut output = ValueBuilder::new(ByteLayout::Utf8View);
+            let mut grow = |layout| charge.grow(layout);
+            let mut errors = Vec::new();
+            for (ordinal, row) in selection.iter().enumerate() {
+                let length = row_length(&input, ordinal, row, &mut work)?;
+                if let ConcatLength::Value(_) = length {
+                    let pieces = Pieces::at_row(&input, ordinal, row)?
+                        .ok_or_else(|| internal("concat_ws changed its measured source NULL"))?;
+                    let mut value = output.begin_row();
+                    let mut context = (&input, ordinal, row, &mut value, &mut work);
+                    emit_concat_ws_observed(
+                        pieces.count(&input),
+                        &mut context,
+                        |context| {
+                            selected_text(context.0, 0, context.1, context.2, context.4)?
+                                .ok_or_else(|| {
+                                    internal("concat_ws changed its measured separator NULL")
+                                })
+                        },
+                        |context, index| {
+                            pieces.read(context.0, index, context.1, context.2, context.4)
+                        },
+                        |context, text| {
+                            context
+                                .3
+                                .write_str(text, &mut grow, &mut |units| {
+                                    observe_view_work(context.4, units)
+                                })
+                                .map_err(view_write_failure)
+                        },
+                        |context, _| context.4.step(),
+                    )?;
+                    value
+                        .commit(&mut grow, &mut |units| observe_view_work(&mut work, units))
+                        .map_err(view_write_failure)?;
+                } else {
+                    if trino && let Some(error) = length.data_error(ordinal) {
+                        errors
+                            .try_reserve(1)
+                            .map_err(|_| KernelFailure::ResourceExhausted)?;
+                        errors.push(error);
+                    }
+                    output
+                        .append_null(&mut grow, &mut |units| observe_view_work(&mut work, units))
+                        .map_err(view_write_failure)?;
+                }
+            }
+            let array = charge.finish(output, &mut work)?;
+            return SelectedValues::try_new_observed(
+                selection,
+                target.data_type(),
+                array,
+                errors.into_boxed_slice(),
+                || work.step(),
+            );
+        }
         output_capacity(selection.len(), 0)?;
         let mut total = 0usize;
         for (ordinal, row) in selection.iter().enumerate() {

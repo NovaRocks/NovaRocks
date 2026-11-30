@@ -21,57 +21,57 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_ref_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_rest_ref_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} (id INT, v INT) WITH (format_version = 3);
+CREATE TABLE ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} (id INT, v INT) WITH (format_version = 3);
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO iceberg_rest_${suite_uuid0}.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} VALUES ROW(1, 10), ROW(2, 20);
+INSERT INTO ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} VALUES ROW(1, 10), ROW(2, 20);
 
 -- query 4
 -- @skip_result_check=true
-CREATE BRANCH dev IN TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0};
+CREATE BRANCH dev IN TABLE ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0};
 
 -- query 5
 -- @skip_result_check=true
-ALTER TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} EXECUTE create_tag(name => 'release_v1', replace => false, if_not_exists => false);
+ALTER TABLE ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} EXECUTE create_tag(name => 'release_v1', replace => false, if_not_exists => false);
 
 -- query 6
 -- @skip_result_check=true
-INSERT INTO iceberg_rest_${suite_uuid0}.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} @dev VALUES (3, 30);
+INSERT INTO ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} @dev VALUES (3, 30);
 
 -- query 7
 -- main is unchanged: 2 rows.
 SELECT id, v
-  FROM iceberg_rest_${suite_uuid0}.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0}
+  FROM ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0}
   FOR VERSION AS OF 'main' ORDER BY id;
 
 -- query 8
 -- dev now has 3 rows.
 SELECT id, v
-  FROM iceberg_rest_${suite_uuid0}.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0}
+  FROM ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0}
   FOR VERSION AS OF 'dev' ORDER BY id;
 
 -- query 9
 -- @skip_result_check=true
-DROP BRANCH dev IN TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0};
+DROP BRANCH dev IN TABLE ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0};
 
 -- query 10
 -- @skip_result_check=true
-ALTER TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} EXECUTE drop_tag(name => 'release_v1', if_exists => false);
+ALTER TABLE ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} EXECUTE drop_tag(name => 'release_v1', if_exists => false);
 
 -- query 11
 -- @skip_result_check=true
 -- Idempotent IF EXISTS after DROP.
-DROP BRANCH IF EXISTS dev IN TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0};
+DROP BRANCH IF EXISTS dev IN TABLE ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0};
 
 -- query 12
 -- @skip_result_check=true
-DROP TABLE iceberg_rest_${suite_uuid0}.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0};
+DROP TABLE ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0};
 
 -- query 13
 -- @skip_result_check=true
-DROP SCHEMA iceberg_rest_${suite_uuid0}.iceberg_rest_ref_db_${uuid0};
+DROP SCHEMA ice_rest.iceberg_rest_ref_db_${uuid0};

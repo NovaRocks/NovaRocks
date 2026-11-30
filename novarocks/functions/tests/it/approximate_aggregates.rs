@@ -131,7 +131,7 @@ fn approximate_aggregates_distinct_installed_overloads_share_state_formats() {
 use arrow_array::types::Float64Type;
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Float32Array, Float64Array, Int64Array, ListArray, MapArray,
-    StringArray,
+    StringArray, StringViewArray,
 };
 use arrow_schema::Field;
 use novarocks_functions::{
@@ -508,6 +508,58 @@ fn approximate_aggregates_frequency_uses_first_options_and_typed_map() {
             .unwrap()
             .values(),
         &[3]
+    );
+}
+
+#[test]
+fn approximate_aggregates_frequency_retains_varchar_view_keys() {
+    let binding = select(
+        "approx_most_frequent",
+        &[DataType::Int64, DataType::Utf8View, DataType::Int64],
+    );
+    assert_eq!(
+        binding.selected.overload.as_str(),
+        "builtin.aggregate/approx_most_frequent/varchar-v1"
+    );
+
+    let frequent = "arrow view key with a long payload";
+    let rare = "another arrow view key";
+    let inputs: &[ArrayRef] = &[
+        Arc::new(Int64Array::from(vec![2; 5])),
+        Arc::new(StringViewArray::from(vec![
+            Some(frequent),
+            None,
+            Some(rare),
+            Some(frequent),
+            Some("excluded"),
+        ])),
+        Arc::new(Int64Array::from(vec![10; 5])),
+    ];
+    let result = evaluate("approx_most_frequent", inputs, &[0, 1, 2, 3]).unwrap();
+    let result = result.as_any().downcast_ref::<MapArray>().unwrap();
+    assert_eq!(
+        result
+            .keys()
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        [Some(frequent), Some(rare)]
+    );
+    assert_eq!(
+        result
+            .values()
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .values(),
+        &[2, 1]
+    );
+    assert!(
+        evaluate("approx_most_frequent", inputs, &[1])
+            .unwrap()
+            .is_null(0)
     );
 }
 

@@ -19,7 +19,10 @@
 //! SQL NULL inputs produce a non-null empty string; no payload is read for NULL.
 //! Layout checks cover requested representability, not formal host memory grants.
 
+use super::string_case::{observe_view_work, view_write_failure};
+use super::string_measure::SelectedStrings;
 use super::string_substring::StringIntegerArray;
+use crate::selected_copy::ByteViewOutputCharge;
 use crate::{
     FunctionArgumentType, KernelEvaluationControl, KernelFailure, ScalarCallInput, SelectedValues,
     kernel_control::{internal, invalid},
@@ -29,6 +32,7 @@ use arrow_array::{Array, ArrayRef, StringArray};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
 use novarocks_type_contract::ValueLogicalType;
+use novarocks_value_arrays::{ByteLayout, access::ByteSource, build::ValueBuilder};
 use std::{alloc::Layout, sync::Arc};
 
 fn output_capacity(rows: usize, bytes: usize) -> Result<(), KernelFailure> {
@@ -82,9 +86,32 @@ fn split_part_span<'a>(
 ) -> Result<Option<&'a str>, KernelFailure> {
     crate::string_split_part_core::project(text, delimiter, index, &mut SelectedProjection { work })
 }
+fn record_row<'a>(
+    outcome: Result<Option<&'a str>, &'static str>,
+    ordinal: usize,
+    errors: &mut Vec<crate::RowDataError>,
+) -> Result<Option<&'a str>, KernelFailure> {
+    Ok(match outcome {
+        Ok(span) => span,
+        Err(message) => {
+            errors
+                .try_reserve(1)
+                .map_err(|_| KernelFailure::ResourceExhausted)?;
+            errors.push(crate::RowDataError::with_reason(
+                ordinal,
+                crate::DataFailureReason::Domain(
+                    novarocks_function_contract::kernel_failure::INVALID_FUNCTION_ARGUMENT,
+                ),
+                message,
+            ));
+            None
+        }
+    })
+}
 pub(super) fn evaluate_string_split_part<'a>(
     input: ScalarCallInput<'_, 'a>,
     control: &dyn KernelEvaluationControl,
+    host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     control.checkpoint(0)?;
     let mut work = EvaluationCheckpoints::new(control);
@@ -101,7 +128,7 @@ pub(super) fn evaluate_string_split_part<'a>(
                 return Err(invalid("split_part requires value arguments"));
             };
             let expected = if index < 2 {
-                ty.data_type() == &DataType::Utf8
+                matches!(ty.data_type(), DataType::Utf8 | DataType::Utf8View)
             } else {
                 matches!(ty.data_type(), DataType::Int32 | DataType::Int64)
             };
@@ -110,27 +137,26 @@ pub(super) fn evaluate_string_split_part<'a>(
                     "split_part differs from its exact installed argument profile",
                 ));
             }
+            if arguments[index].array().data_type() != ty.data_type() {
+                return Err(internal(
+                    "split_part selected carrier differs from its checked type",
+                ));
+            }
             work.step()?;
         }
         let target = input.contract().result_type();
         if target.logical_type() != ValueLogicalType::Physical
-            || target.data_type() != &DataType::Utf8
+            || !matches!(target.data_type(), DataType::Utf8 | DataType::Utf8View)
             || !target.nullable()
         {
             return Err(invalid(
                 "split_part differs from its exact installed result profile",
             ));
         }
-        let strings = arguments[0]
-            .array()
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .ok_or_else(|| internal("split_part selected source is not Utf8"))?;
-        let delimiters = arguments[1]
-            .array()
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .ok_or_else(|| internal("split_part selected delimiter is not Utf8"))?;
+        let strings = SelectedStrings::bind(arguments[0].array())
+            .map_err(|_| internal("split_part selected source is not Utf8"))?;
+        let delimiters = SelectedStrings::bind(arguments[1].array())
+            .map_err(|_| internal("split_part selected delimiter is not Utf8"))?;
         let indices = StringIntegerArray::read(arguments[2].array().as_ref())?;
         let trino = matches!(indices, StringIntegerArray::Bigint(_));
         let row_span = |ordinal,
@@ -180,6 +206,74 @@ pub(super) fn evaluate_string_split_part<'a>(
             }))
         };
         let selection = input.selection();
+        if target.data_type() == &DataType::Utf8View {
+            let source = arguments[0];
+            let source_layout = ByteLayout::from_data_type(source.array().data_type())
+                .ok_or_else(|| internal("split_part source has an invalid byte layout"))?;
+            let backing = ByteSource::parse(source.array(), source_layout, None)
+                .map_err(KernelFailure::from_domain)?;
+            let mut output = ValueBuilder::new(ByteLayout::Utf8View);
+            let charge = ByteViewOutputCharge::new(host)?;
+            let mut grow = |layout| charge.grow(layout);
+            let mut errors = Vec::new();
+            for (ordinal, batch_row) in selection.iter().enumerate() {
+                let span = record_row(
+                    row_span(ordinal, batch_row, &mut work)?,
+                    ordinal,
+                    &mut errors,
+                )?;
+                let mut observe = |units| observe_view_work(&mut work, units);
+                let Some(span) = span else {
+                    output
+                        .append_null(&mut grow, &mut observe)
+                        .map_err(view_write_failure)?;
+                    continue;
+                };
+                let row = source.value_row(ordinal, batch_row);
+                let region = if span.len() > 12 {
+                    backing
+                        .backing_region(row)
+                        .map_err(KernelFailure::from_domain)?
+                } else {
+                    None
+                };
+                if let Some(region) = region {
+                    let origin = strings.value(row);
+                    let start = (span.as_ptr() as usize)
+                        .checked_sub(origin.as_ptr() as usize)
+                        .and_then(|relative| region.offset.checked_add(relative))
+                        .ok_or_else(|| internal("split_part result exceeds its source address"))?;
+                    let end = start
+                        .checked_add(span.len())
+                        .ok_or_else(|| internal("split_part result exceeds its source extent"))?;
+                    let mut value = output.begin_row();
+                    value
+                        .write_string_region(
+                            region.buffer,
+                            start..end,
+                            span,
+                            &mut grow,
+                            &mut observe,
+                        )
+                        .map_err(view_write_failure)?;
+                    value
+                        .commit(&mut grow, &mut observe)
+                        .map_err(view_write_failure)?;
+                } else {
+                    output
+                        .append_str(span, &mut grow, &mut observe)
+                        .map_err(view_write_failure)?;
+                }
+            }
+            let array = charge.finish(output, &mut work)?;
+            return SelectedValues::try_new_observed(
+                selection,
+                target.data_type(),
+                array,
+                errors.into_boxed_slice(),
+                || work.step(),
+            );
+        }
         output_capacity(selection.len(), 0)?;
         let mut total = 0usize;
         for (ordinal, batch_row) in selection.iter().enumerate() {
@@ -206,22 +300,11 @@ pub(super) fn evaluate_string_split_part<'a>(
         let mut has_null = false;
         let mut errors = Vec::new();
         for (ordinal, batch_row) in selection.iter().enumerate() {
-            let span = match row_span(ordinal, batch_row, &mut work)? {
-                Ok(span) => span,
-                Err(message) => {
-                    errors
-                        .try_reserve(1)
-                        .map_err(|_| KernelFailure::ResourceExhausted)?;
-                    errors.push(crate::RowDataError::with_reason(
-                        ordinal,
-                        crate::DataFailureReason::Domain(
-                            novarocks_function_contract::kernel_failure::INVALID_FUNCTION_ARGUMENT,
-                        ),
-                        message,
-                    ));
-                    None
-                }
-            };
+            let span = record_row(
+                row_span(ordinal, batch_row, &mut work)?,
+                ordinal,
+                &mut errors,
+            )?;
             if let Some(validity) = &mut validity {
                 validity.append(span.is_some());
                 has_null |= span.is_none();

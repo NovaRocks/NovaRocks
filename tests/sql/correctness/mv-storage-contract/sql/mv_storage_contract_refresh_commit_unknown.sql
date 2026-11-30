@@ -12,25 +12,24 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG mvunknown_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.endpoint" = '${oss_endpoint}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
 
 -- query 2
 -- @skip_result_check=true
-CREATE SCHEMA mvunknown_${uuid0}.ns_${uuid0};
+CREATE SCHEMA ice_rest.ns_${uuid0};
 
 -- query 3
 -- @skip_result_check=true
-CREATE TABLE mvunknown_${uuid0}.ns_${uuid0}.fact (k VARCHAR, v BIGINT) WITH (format_version = 3);
+CREATE TABLE ice_rest.ns_${uuid0}.fact (k VARCHAR, v BIGINT) WITH (format_version = 3);
 
 -- query 4
 -- @skip_result_check=true
-INSERT INTO mvunknown_${uuid0}.ns_${uuid0}.fact VALUES ROW('east', 10), ROW('east', 10), ROW('west', 20);
+INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east', 10), ROW('east', 10), ROW('west', 20);
 
 -- query 5
 -- @skip_result_check=true
 -- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=0,slot-changes=0,table-commits=1
-USE mvunknown_${uuid0}.ns_${uuid0};
-CREATE MATERIALIZED VIEW target_mv WITH (refresh_policy = 'MANUAL') AS SELECT k, v FROM fact;
+USE ice_rest.ns_${uuid0};
+CREATE MATERIALIZED VIEW target_mv AS SELECT k, v FROM fact;
 
 -- query 6
 -- @skip_result_check=true
@@ -39,8 +38,8 @@ REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 7
 -- @skip_result_check=true
-INSERT INTO mvunknown_${uuid0}.ns_${uuid0}.fact VALUES ROW('east', 10), ROW('north', 30);
-SET SESSION "mvunknown_${uuid0}".incremental_refresh_enabled = false;
+INSERT INTO ice_rest.ns_${uuid0}.fact VALUES ROW('east', 10), ROW('north', 30);
+SET SESSION "ice_rest".incremental_refresh_enabled = false;
 
 -- query 8
 -- @retry_count=1
@@ -59,24 +58,25 @@ SELECT 1;
 
 -- query 10
 -- @skip_result_check=true
--- @result_rows_where=Property=UnsettledEffects
+-- @result_rows_where=name=target_mv
 -- @result_rows_count=1
--- @result_rows_expect=Value=0
--- @result_not_contains=AWAITING_EFFECT_SETTLEMENT
-CALL novarocks_mv_management_status('mvunknown_${uuid0}', 'ns_${uuid0}', 'target_mv');
+-- @result_rows_expect=data_eligibility=SERVABLE
+SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'target_mv';
 
 -- query 11
 -- @skip_result_check=true
-RESET SESSION "mvunknown_${uuid0}".incremental_refresh_enabled;
+RESET SESSION "ice_rest".incremental_refresh_enabled;
 REFRESH MATERIALIZED VIEW target_mv;
 
 -- query 12
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=3,slot-changes=0,table-commits=4,full-refreshes=2,metadata-only-last=true,logical-rows=5,total-records=5,source=fact
--- @result_rows_where=Property=UnsettledEffects
+-- @mv_rest_document_graph=ns_${uuid0}.target_mv,publications=2,slot-changes=0,table-commits=3,full-refreshes=2,full-refresh-last=true,logical-rows=5,total-records=5,source=fact
+-- @result_rows_where=name=target_mv
 -- @result_rows_count=1
--- @result_rows_expect=Value=0
-CALL novarocks_mv_management_status('mvunknown_${uuid0}', 'ns_${uuid0}', 'target_mv');
+-- @result_rows_expect=data_eligibility=SERVABLE
+SELECT name, data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
+WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'target_mv';
 
 -- query 13
 SELECT k, v FROM target_mv ORDER BY k, v;
@@ -84,8 +84,7 @@ SELECT k, v FROM target_mv ORDER BY k, v;
 -- query 14
 -- @cleanup=true
 -- @skip_result_check=true
-RESET SESSION "mvunknown_${uuid0}".incremental_refresh_enabled;
+RESET SESSION "ice_rest".incremental_refresh_enabled;
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.target_mv;
-DROP TABLE IF EXISTS mvunknown_${uuid0}.ns_${uuid0}.fact;
-DROP SCHEMA IF EXISTS mvunknown_${uuid0}.ns_${uuid0};
-DROP CATALOG IF EXISTS mvunknown_${uuid0};
+DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.fact;
+DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};

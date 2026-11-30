@@ -75,6 +75,7 @@ pub(in crate::planner::distributed::build) fn policy() -> novarocks_functions::C
 pub(in crate::planner::distributed::build) fn nullable_bounded_character(
     kind: novarocks_type_contract::CharacterKind,
     length: u32,
+    carrier: DataType,
 ) -> ValueType {
     use novarocks_type_contract::{
         CharacterType, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
@@ -88,7 +89,7 @@ pub(in crate::planner::distributed::build) fn nullable_bounded_character(
         storage.clone(),
     )
     .unwrap();
-    let layout = ValueLayout::try_new(&DataType::Utf8, storage).unwrap();
+    let layout = ValueLayout::try_new(&carrier, storage).unwrap();
     ValueType::try_from_value(value, layout).unwrap()
 }
 pub(in crate::planner::distributed::build) fn text(text: &str) -> TypedExpr {
@@ -780,7 +781,11 @@ fn scalar_emission_elides_strict_lower_for_typed_and_cast_null() {
         kind: ExprKind::Literal(LiteralValue::Null),
         value_type: ValueType::new(DataType::Null, true),
     };
-    let target = nullable_bounded_character(novarocks_type_contract::CharacterKind::Char, 0);
+    let target = nullable_bounded_character(
+        novarocks_type_contract::CharacterKind::Char,
+        0,
+        DataType::Utf8,
+    );
     let typed = TypedExpr {
         kind: null.kind.clone(),
         value_type: target,

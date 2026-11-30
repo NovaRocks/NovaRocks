@@ -29,7 +29,7 @@ use super::terminal_observation_tests::{
 use super::{NativeRootResultSession, RootProducerPool};
 use arrow::array::{
     Array, ArrayRef, BinaryArray, Decimal256Array, DictionaryArray, Int32Array, Int64Array,
-    RecordBatch, StringArray,
+    RecordBatch, StringArray, StringViewArray,
 };
 use arrow::datatypes::{DataType, Field, Int32Type, Schema};
 use arrow_buffer::i256;
@@ -497,6 +497,55 @@ async fn client_dictionary_repeated_occurrences_and_null_have_independent_exact_
 }
 
 #[tokio::test]
+async fn client_view_keeps_original_alias_and_terminal_ack_lifetimes() {
+    let fixture = Fixture::new(client(1));
+    let external: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("a\"\n中文 beyond inline"),
+        None,
+    ]));
+    let origin = Arc::downgrade(&external);
+    let mut submitted = Some(
+        novarocks_execution::runtime::task::io::RootResultInput::new(
+            owned_chunk(Arc::clone(&external)),
+            input(&fixture.session).await,
+        ),
+    );
+    fixture.session.submit_input(&mut submitted).unwrap();
+    assert!(submitted.is_none());
+    fixture.session.finish_input().unwrap();
+    await_whole_exit(&fixture.session).await;
+    assert!(origin.upgrade().is_some());
+    drop(external);
+    assert!(origin.upgrade().is_none());
+
+    let data = read(&fixture.channel, Some(1), 0).await;
+    let RootReadOutcome::Data(payload) = &data.reply().outcome else {
+        panic!("expected retained Data");
+    };
+    let alias = payload.body().clone();
+    let expected = [r#"["a\"\n中文 beyond inline"]"#, "[null]"]
+        .iter()
+        .flat_map(|row| {
+            (row.len() as u32)
+                .to_le_bytes()
+                .into_iter()
+                .chain(row.bytes())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(alias.as_ref(), expected);
+    drop(data);
+    assert_end(&read(&fixture.channel, Some(2), 1).await, 2, 2);
+    assert_eq!(fixture.channel.snapshot().consumed_through, 1);
+    let ack = read(&fixture.channel, None, 2).await;
+    assert!(matches!(ack.reply().outcome, RootReadOutcome::AckOnly));
+    assert_eq!(fixture.channel.snapshot().consumed_through, 2);
+    assert_eq!(alias.as_ref(), expected);
+    drop(ack);
+    drop(alias);
+    shutdown(&fixture.pool).await;
+}
+
+#[tokio::test]
 async fn count_only_accepts_decimal256_without_client_cell_rendering() {
     let fixture = Fixture::new(FrozenRootOutput::CountOnly);
     // Decimal256 is deliberately unavailable for ClientRows presentation;
@@ -529,6 +578,28 @@ async fn count_only_accepts_decimal256_without_client_cell_rendering() {
     assert_eq!(fixture.channel.snapshot().consumed_through, 0);
     assert_end(&read(&fixture.channel, Some(1), 0).await, 1, 3);
     assert_end(&read(&fixture.channel, Some(1), 0).await, 1, 3);
+    shutdown(&fixture.pool).await;
+}
+
+#[tokio::test]
+async fn count_only_accepts_a_view_without_rendering_cells() {
+    let fixture = Fixture::new(FrozenRootOutput::CountOnly);
+    let array: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("one non-inline value"),
+        None,
+    ]));
+    let mut submitted = Some(
+        novarocks_execution::runtime::task::io::RootResultInput::new(
+            owned_chunk(array),
+            input(&fixture.session).await,
+        ),
+    );
+    fixture.session.submit_input(&mut submitted).unwrap();
+    assert!(submitted.is_none());
+    fixture.session.finish_input().unwrap();
+    await_whole_exit(&fixture.session).await;
+    assert_eq!(fixture.channel.snapshot().data_positions, 0);
+    assert_end(&read(&fixture.channel, Some(1), 0).await, 1, 2);
     shutdown(&fixture.pool).await;
 }
 
@@ -780,6 +851,57 @@ async fn ordinary_upstream_output_beyond_the_input_allowance_fails_after_pull() 
     drop(input(&fixture.session).await);
     assert_eq!(fixture.channel.snapshot().produced_through, 0);
     assert_eq!(fixture.channel.snapshot().data_positions, 0);
+    shutdown(&fixture.pool).await;
+}
+
+#[tokio::test]
+async fn sliced_view_with_oversized_unreferenced_backing_stays_in_the_original_input_slot() {
+    use arrow::array::make_view;
+    use arrow::buffer::{Buffer, ScalarBuffer};
+
+    let fixture = Fixture::new(client(1));
+    let payload = b"one short non-inline value";
+    let mut oversized = Vec::<u8>::with_capacity(97 << 20);
+    oversized.extend_from_slice(payload);
+    let array = StringViewArray::try_new(
+        ScalarBuffer::from(vec![make_view(payload, 0, 0), make_view(b"x", 0, 0)]),
+        Arc::from(vec![Buffer::from_vec(oversized)]),
+        None,
+    )
+    .unwrap();
+    let alias: ArrayRef = Arc::new(array.slice(1, 1));
+    drop(array);
+    let origin = Arc::downgrade(&alias);
+    let mut submitted = Some(
+        novarocks_execution::runtime::task::io::RootResultInput::new(
+            owned_chunk(Arc::clone(&alias)),
+            input(&fixture.session).await,
+        ),
+    );
+    let generation = submitted.as_ref().unwrap().permit().generation();
+    let error = fixture.session.submit_input(&mut submitted).unwrap_err();
+    assert_original_root_storage_cause(
+        &error,
+        novarocks_execution::exec::chunk::RootArrayStorageError::CapacityExceeded,
+    );
+    let returned = submitted.take().expect("refusal leaves the original input");
+    assert_eq!(returned.permit().generation(), generation);
+    assert!(Arc::ptr_eq(
+        returned.chunk().record_batch().column(0),
+        &alias
+    ));
+    assert_eq!(
+        fixture.session.producer_state(),
+        RootProducerState::Accepting
+    );
+    assert_eq!(fixture.channel.snapshot().produced_through, 0);
+    let (chunk, permit) = returned.into_cleanup_parts();
+    drop(chunk);
+    drop(permit);
+    drop(input(&fixture.session).await);
+    assert!(origin.upgrade().is_some());
+    drop(alias);
+    assert!(origin.upgrade().is_none());
     shutdown(&fixture.pool).await;
 }
 
@@ -2011,6 +2133,65 @@ async fn scalar_nested_list_record_is_published_whole() {
         ]))
     );
     shutdown(&fixture.pool).await;
+}
+
+#[tokio::test]
+async fn scalar_nested_view_and_dictionary_keep_nulls_and_original_wire_shape() {
+    use arrow::array::ListArray;
+    use arrow::buffer::OffsetBuffer;
+
+    let text = "long UTF-8 beyond inline é";
+    let view: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some(text),
+        None,
+        None,
+        Some(text),
+    ]));
+    let dictionary: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![Some(1), None, Some(0), Some(1)]),
+            Arc::new(StringArray::from(vec![None, Some(text)])),
+        )
+        .unwrap(),
+    );
+    for values in [view, dictionary] {
+        let (output, schema) = scalar(ScalarField {
+            nullable: true,
+            value_type: ScalarValueType::List(Box::new(ScalarField {
+                nullable: true,
+                value_type: ScalarValueType::String,
+            })),
+        });
+        let fixture = Fixture::new(output);
+        let item = owned_field("item", values.data_type().clone(), true);
+        let list = ListArray::try_new(
+            Arc::clone(item.field()),
+            OffsetBuffer::from_lengths([4]),
+            values,
+            None,
+        )
+        .unwrap();
+
+        let mut submitted = Some(
+            novarocks_execution::runtime::task::io::RootResultInput::new(
+                owned_nested_chunk(Arc::new(list), vec![item]),
+                input(&fixture.session).await,
+            ),
+        );
+        fixture.session.submit_input(&mut submitted).unwrap();
+        assert!(submitted.is_none());
+        fixture.session.finish_input().unwrap();
+        assert_eq!(
+            scalar_record(&fixture, &schema, 1).await,
+            ScalarRecord::Value(ScalarValue::List(vec![
+                ScalarValue::String(text.into()),
+                ScalarValue::Null,
+                ScalarValue::Null,
+                ScalarValue::String(text.into()),
+            ]))
+        );
+        shutdown(&fixture.pool).await;
+    }
 }
 
 #[tokio::test]

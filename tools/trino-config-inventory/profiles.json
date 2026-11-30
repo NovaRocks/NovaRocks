@@ -1,0 +1,169 @@
+[
+  {
+    "domain": "server",
+    "id": "server-coordinator",
+    "properties": {
+      "discovery.uri": "http://127.0.0.1:8080",
+      "http-server.http.port": "8080"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "catalog.management": "static",
+      "coordinator": "true",
+      "http-server.authentication.type": "INSECURE"
+    }
+  },
+  {
+    "domain": "server",
+    "id": "server-coordinator-dynamic",
+    "properties": {
+      "discovery.uri": "http://127.0.0.1:8080",
+      "http-server.http.port": "8080"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "catalog.management": "dynamic",
+      "coordinator": "true",
+      "http-server.authentication.type": "INSECURE"
+    }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-rest-coordinator",
+    "properties": {
+      "iceberg.rest-catalog.uri": "http://127.0.0.1:1"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "fs.s3.enabled": "false",
+      "iceberg.catalog.type": "rest"
+    }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-rest-s3-coordinator",
+    "properties": {
+      "iceberg.rest-catalog.uri": "http://127.0.0.1:1",
+      "s3.region": "us-east-1"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "fs.s3.enabled": "true",
+      "iceberg.catalog.type": "rest"
+    }
+  },
+  {
+    "domain": "server",
+    "id": "server-worker",
+    "properties": {
+      "discovery.uri": "http://127.0.0.1:8080",
+      "http-server.http.port": "8080"
+    },
+    "role": "worker",
+    "selectors": {
+      "catalog.management": "static",
+      "coordinator": "false",
+      "http-server.authentication.type": "INSECURE"
+    }
+  },
+  {
+    "domain": "server",
+    "id": "server-worker-dynamic",
+    "properties": {
+      "discovery.uri": "http://127.0.0.1:8080",
+      "http-server.http.port": "8080"
+    },
+    "role": "worker",
+    "selectors": {
+      "catalog.management": "dynamic",
+      "coordinator": "false",
+      "http-server.authentication.type": "INSECURE"
+    }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-rest-worker",
+    "properties": {
+      "iceberg.rest-catalog.uri": "http://127.0.0.1:1"
+    },
+    "role": "worker",
+    "selectors": {
+      "fs.s3.enabled": "false",
+      "iceberg.catalog.type": "rest"
+    }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-rest-s3-worker",
+    "properties": {
+      "iceberg.rest-catalog.uri": "http://127.0.0.1:1",
+      "s3.region": "us-east-1"
+    },
+    "role": "worker",
+    "selectors": {
+      "fs.s3.enabled": "true",
+      "iceberg.catalog.type": "rest"
+    }
+  },
+  {
+    "domain": "server",
+    "id": "server-coordinator-password",
+    "plugin_files": {
+      "password-authenticator.properties": {
+        "password-authenticator.name": "file"
+      }
+    },
+    "properties": {
+      "discovery.uri": "http://127.0.0.1:8080",
+      "http-server.http.port": "8080",
+      "password-authenticator.config-files": "/inventory-input/password-authenticator.properties"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "catalog.management": "static",
+      "coordinator": "true",
+      "http-server.authentication.type": "PASSWORD"
+    }
+  },
+  {
+    "domain": "server",
+    "id": "server-coordinator-web-form",
+    "plugin_files": {
+      "password-authenticator.properties": {
+        "password-authenticator.name": "file"
+      }
+    },
+    "properties": {
+      "discovery.uri": "http://127.0.0.1:8080",
+      "http-server.http.port": "8080",
+      "password-authenticator.config-files": "/inventory-input/password-authenticator.properties"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "catalog.management": "static",
+      "coordinator": "true",
+      "http-server.authentication.type": "INSECURE",
+      "web-ui.authentication.type": "form"
+    }
+  },
+  {
+    "domain": "server",
+    "id": "server-worker-password",
+    "plugin_files": {
+      "password-authenticator.properties": {
+        "password-authenticator.name": "file"
+      }
+    },
+    "properties": {
+      "discovery.uri": "http://127.0.0.1:8080",
+      "http-server.http.port": "8080",
+      "password-authenticator.config-files": "/inventory-input/password-authenticator.properties"
+    },
+    "role": "worker",
+    "selectors": {
+      "catalog.management": "static",
+      "coordinator": "false",
+      "http-server.authentication.type": "PASSWORD"
+    }
+  }
+]

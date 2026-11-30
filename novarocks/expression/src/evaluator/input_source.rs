@@ -24,6 +24,7 @@ use crate::{EvaluationInput, InputColumnProjection, InputSourceStorage, InputSto
 #[derive(Clone, Copy)]
 pub(super) struct FrameInput<'a> {
     input: EvaluationInput<'a>,
+    shared: Option<&'a super::input::EvaluationBatch<'a>>,
     #[cfg(test)]
     observer: Option<&'a SlotSourceObserver>,
 }
@@ -32,9 +33,23 @@ impl<'a> FrameInput<'a> {
     pub(super) fn new(input: EvaluationInput<'a>) -> Self {
         Self {
             input,
+            shared: None,
             #[cfg(test)]
             observer: None,
         }
+    }
+
+    pub(super) fn shared(batch: &'a super::input::EvaluationBatch<'a>) -> Self {
+        Self {
+            input: batch.input,
+            shared: Some(batch),
+            #[cfg(test)]
+            observer: None,
+        }
+    }
+
+    pub(super) fn shared_structure(self) -> Option<&'a super::input::EvaluationBatch<'a>> {
+        self.shared
     }
 
     #[cfg(test)]
@@ -44,6 +59,7 @@ impl<'a> FrameInput<'a> {
     {
         FrameInput {
             input: self.input,
+            shared: self.shared,
             observer: Some(observer),
         }
     }

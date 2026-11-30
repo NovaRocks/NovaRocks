@@ -32,7 +32,7 @@ use novarocks_query_application::admitted_query_context::RequestContext;
 use novarocks_query_application::api::{CommandContext, CommandError, CommandErrorKind};
 use novarocks_query_application::protocol_delivery::QuerySessionOutput as StatementResult;
 use novarocks_query_application::sql::PreparedMaintenanceCall;
-use novarocks_spi::connector::{DdlPropertyChange, DdlPropertyValue, MvStorageObservationPort};
+use novarocks_spi::connector::{DdlPropertyChange, DdlPropertyValue};
 
 use super::FrontendMvProductAdapter;
 use std::sync::Arc;
@@ -42,33 +42,14 @@ pub struct MvCommandExecutor {
     execution_services: Option<crate::query::mv_action::MvExecutionServices>,
     ports: IcebergMvCorePorts,
     refresh_service: Arc<FrontendMvProductAdapter>,
-    /// The one process-local owner of management continuation. Absent only on
-    /// a composition with no management authority at all, where the management
-    /// procedures have nothing to report and say so.
-    continuation: Option<Arc<novarocks_mv_application::management::ManagementContinuationService>>,
-    /// Where an operator's declaration is recorded. Absent means the
-    /// declaration commands refuse: an unrecorded declaration must not act.
-    management_audit: Option<Arc<dyn novarocks_mv_application::management::ManagementAuditSink>>,
 }
 
 impl MvCommandExecutor {
-    pub fn new(
-        ports: IcebergMvCorePorts,
-        refresh_service: Arc<FrontendMvProductAdapter>,
-        _storage_observation: Arc<dyn MvStorageObservationPort>,
-        continuation: Option<
-            Arc<novarocks_mv_application::management::ManagementContinuationService>,
-        >,
-        management_audit: Option<
-            Arc<dyn novarocks_mv_application::management::ManagementAuditSink>,
-        >,
-    ) -> Self {
+    pub fn new(ports: IcebergMvCorePorts, refresh_service: Arc<FrontendMvProductAdapter>) -> Self {
         Self {
             execution_services: None,
             ports,
             refresh_service,
-            continuation,
-            management_audit,
         }
     }
 
@@ -124,29 +105,64 @@ impl MvCommandExecutor {
         )
     }
 
-    /// Prepare the explicit rebuild domain operation for the caller that owns
-    /// authorization. The SQL REFRESH path only constructs ordinary refreshes.
-    #[expect(
-        dead_code,
-        reason = "The governed explicit rebuild operation is wired to its caller in RWM-10d."
-    )]
-    pub fn prepare_explicit_rebuild(
+    pub(crate) fn prepare_trino_execute(
         &self,
-        target: novarocks_sql::planning::mv::SqlMvTarget,
+        source: &str,
+        execute: &novarocks_parser::ast::TrinoMaterializedViewExecute,
         context: &RequestContext,
         command_context: &CommandContext,
+        control: &novarocks_sql::compiler::SqlCompileControl,
     ) -> Result<
         Box<dyn novarocks_query_application::session_control::GovernedStatementAction>,
         CommandError,
     > {
+        use novarocks_query_application::sql::table_procedure::{
+            TableProcedureKind, bind_materialized_view_execute,
+        };
+        let (_, target) = trino::resolve_trino_target(
+            &execute.table.name,
+            context.session().current_catalog(),
+            context.session().current_database(),
+        )
+        .map_err(crate::query::procedure_command_error)?;
+        let planning = crate::connector::metadata_binding_typed(
+            self.ports.connector_control(),
+            &target.catalog,
+        )
+        .map_err(|error| {
+            CommandError::from_failure_cause(novarocks_failure_contract::SharedFailureCause::new(
+                error,
+            ))
+        })?;
+        let procedure = bind_materialized_view_execute(
+            source,
+            execute,
+            &planning.binding().descriptor().provider_id,
+            &target.catalog,
+            control,
+        )
+        .map_err(crate::query::procedure_command_error)?;
+        assert_eq!(procedure, TableProcedureKind::Rebuild);
+        let presentation = context.session().presentation().copied().ok_or_else(|| {
+            CommandError::new(
+                CommandErrorKind::Rejected,
+                "MV EXECUTE requires an explicit client presentation",
+            )
+        })?;
+        let statement = MvRefreshRequest {
+            name_parts: vec![target.namespace.clone(), target.table.clone()],
+            mode: crate::mv::domain::application::MvRefreshRequestMode::ExplicitRebuild,
+        };
         self.prepare_command_request(
             crate::query::mv_action::MvCommandRequest::Refresh {
-                statement: MvRefreshRequest {
-                    name_parts: vec![target.database.clone(), target.name.clone()],
-                    mode: crate::mv::domain::application::MvRefreshRequestMode::ExplicitRebuild,
+                statement,
+                requested: novarocks_sql::planning::mv::SqlMvTarget {
+                    catalog: Some(target.catalog),
+                    database: target.namespace,
+                    name: target.table,
                 },
-                requested: target,
                 session_properties: Arc::clone(context.session().property_inputs()),
+                procedure_presentation: Some(presentation),
             },
             context,
             command_context,
@@ -191,6 +207,7 @@ impl MvCommandExecutor {
                     name: target.table,
                 },
                 session_properties: Arc::clone(context.session().property_inputs()),
+                procedure_presentation: None,
             },
             context,
             command_context,
@@ -346,13 +363,10 @@ impl MvCommandExecutor {
         )
     }
 
-    pub(crate) fn owns_typed_call(name: &novarocks_parser::ast::ObjectName) -> bool {
-        if crate::mv::domain::management_call::owned_procedure(name).is_some() {
-            return true;
-        }
+    pub(crate) fn owns_typed_call(_name: &novarocks_parser::ast::ObjectName) -> bool {
         #[cfg(novarocks_dev_controls)]
         {
-            name.parts.last().is_some_and(|part| {
+            _name.parts.last().is_some_and(|part| {
                 part.value
                     .eq_ignore_ascii_case(crate::mv::domain::document_expiry::PROCEDURE)
                     || part
@@ -364,42 +378,18 @@ impl MvCommandExecutor {
         false
     }
 
-    /// Executes the MV management procedures and the test-only stateless
-    /// rebuild from prepared procedure arguments. Other procedures remain a
-    /// route miss.
     pub fn try_execute_typed_call(
         &self,
         statement: &PreparedMaintenanceCall,
         current_database: &str,
-        session_principal: &str,
         connector_context: &novarocks_spi::connector::ConnectorRequestContext,
     ) -> Result<Option<StatementResult>, String> {
-        if let Some(result) = crate::mv::domain::management_call::try_execute_management_call(
-            self.continuation.as_ref(),
-            self.management_audit.as_ref(),
-            self,
-            session_principal,
-            statement,
-        )? {
-            return Ok(Some(result));
-        }
         #[cfg(novarocks_dev_controls)]
         if let Some(result) = crate::mv::domain::document_expiry::try_execute_document_expiry(
             &self.ports,
             statement,
             current_database,
             connector_context,
-            &|catalog, target, operation_id, context| {
-                crate::mv::domain::staged_create::install_admitted_current_projection(
-                    self.ports.management_entrance()?.as_ref(),
-                    self.ports.readiness().as_ref(),
-                    self.ports.connector_control(),
-                    catalog,
-                    target,
-                    operation_id,
-                    context,
-                )
-            },
             &|catalog, target, operation_id, context| {
                 crate::mv::domain::staged_create::install_configured_current_projection(
                     self.ports.management_entrance()?.as_ref(),
@@ -425,7 +415,7 @@ impl MvCommandExecutor {
         );
         #[cfg(not(novarocks_dev_controls))]
         {
-            let _ = (current_database, connector_context);
+            let _ = (statement, current_database, connector_context);
             Ok(None)
         }
     }
@@ -521,45 +511,36 @@ fn alter_command_for_target(
     statement: MvAlterStatement,
 ) -> Result<crate::query::mv_action::MvCommandRequest, CommandError> {
     use crate::query::mv_action::{MvCommandRequest, MvControlRequest};
-    let fields = match &statement.action {
-        MvAlterAction::Storage { owner, properties }
-        | MvAlterAction::RefreshAndStorage {
-            owner, properties, ..
-        } => {
-            let mut partitioning = properties
-                .iter()
-                .enumerate()
-                .filter(|(_, (name, _))| name.as_ref() == "partitioning");
-            if let Some((partitioning_index, (_, change))) = partitioning.next() {
-                if partitioning.next().is_some() {
-                    return Err(CommandError::new(
-                        CommandErrorKind::Invalid,
-                        "Duplicate evaluated MV partitioning property",
-                    ));
-                }
-                let value = match change {
-                    DdlPropertyChange::Set(value) | DdlPropertyChange::Reset(value) => value,
-                };
-                if !matches!(value, DdlPropertyValue::ArrayVarchar(_)) {
-                    return Err(CommandError::new(
-                        CommandErrorKind::Invalid,
-                        "Evaluated MV partitioning must be array(varchar)",
-                    ));
-                }
-                Some(MvRepartitionFields {
-                    owner: owner.clone(),
-                    properties: Arc::clone(properties),
-                    partitioning_index,
-                    configuration: match &statement.action {
-                        MvAlterAction::RefreshAndStorage { changes, .. } => Some(changes.clone()),
-                        _ => None,
-                    },
-                })
-            } else {
-                None
+    let MvAlterAction::Storage { owner, properties } = &statement.action;
+    let fields = {
+        let mut partitioning = properties
+            .iter()
+            .enumerate()
+            .filter(|(_, (name, _))| name.as_ref() == "partitioning");
+        if let Some((partitioning_index, (_, change))) = partitioning.next() {
+            if partitioning.next().is_some() {
+                return Err(CommandError::new(
+                    CommandErrorKind::Invalid,
+                    "Duplicate evaluated MV partitioning property",
+                ));
             }
+            let value = match change {
+                DdlPropertyChange::Set(value) | DdlPropertyChange::Reset(value) => value,
+            };
+            if !matches!(value, DdlPropertyValue::ArrayVarchar(_)) {
+                return Err(CommandError::new(
+                    CommandErrorKind::Invalid,
+                    "Evaluated MV partitioning must be array(varchar)",
+                ));
+            }
+            Some(MvRepartitionFields {
+                owner: owner.clone(),
+                properties: Arc::clone(properties),
+                partitioning_index,
+            })
+        } else {
+            None
         }
-        _ => None,
     };
     Ok(if let Some(fields) = fields {
         MvCommandRequest::Repartition {
@@ -596,247 +577,9 @@ fn refresh_explain_level(
     Ok(crate::query::compiler::explain_detail_mode(detail).0)
 }
 
-/// Readmit a target this process has admitted an operator's declaration for.
-///
-/// The provider observation happens here because the adapter owns the exact
-/// connector generation; the declaration that permits it was already spent by
-/// the management service.
-impl crate::mv::domain::management_call::MvManagementOperations for MvCommandExecutor {
-    fn readmit(
-        &self,
-        target: &crate::mv::domain::management_call::ManagementCallTarget,
-        previous_incarnation: novarocks_mv_application::management::ProcessIncarnation,
-        permits: Vec<novarocks_mv_application::management::ReadmissionPermit>,
-    ) -> Result<(), String> {
-        let entrance = self.ports.management_entrance()?;
-        let instance_id = novarocks_spi::connector::ConnectorInstanceId::parse(&target.catalog)
-            .map_err(|error| format!("parse the readmitted MV catalog identity: {error}"))?;
-        let lease = novarocks_spi::connector::ConnectorControlResolver::acquire_current(
-            self.ports.connector_control(),
-            &instance_id,
-        )
-        .map_err(|error| format!("acquire the readmitted MV catalog generation: {error}"))?;
-        let catalog = lease
-            .binding()
-            .catalog_handle()
-            .map_err(|error| format!("bind the readmitted MV catalog generation: {error}"))?
-            .clone();
-        let product_target = novarocks_mv_application::product::MvTarget::from_parts(
-            Some(target.catalog.as_str()),
-            &target.database,
-            &target.name,
-        );
-        crate::mv::domain::staged_create::readmit_declared_target(
-            entrance.as_ref(),
-            self.ports.readiness().as_ref(),
-            self.ports.connector_control(),
-            catalog,
-            product_target,
-            uuid::Uuid::now_v7(),
-            previous_incarnation,
-            permits,
-            // The old writer's effects are settled by declaration, not by this
-            // process; observe under a scope that cannot be mistaken for part
-            // of one of them.
-            crate::connector::connector_request_context(
-                None,
-                novarocks_spi::connector::ConnectorStopOwner::new().view(),
-            )?
-            .after_external_effect(),
-        )
-    }
-    /// Hand one target's ownership to another deployment.
-    ///
-    /// The observation the marker is replaced against has to come from the
-    /// exact connector generation this adapter holds, which is why the whole
-    /// handover runs here rather than in the management service: the service
-    /// owns whether the statement may act, not what the target currently says.
-    fn hand_over(
-        &self,
-        target: &crate::mv::domain::management_call::ManagementCallTarget,
-        new_owner: novarocks_mv_application::management::DeploymentOwner,
-    ) -> Result<crate::mv::domain::management_handover::MvOwnerHandoverOutcome, String> {
-        let entrance = self.ports.management_entrance()?;
-        let table = target.connector_table()?;
-        let context = crate::connector::connector_request_context(
-            None,
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
-        )?
-        .after_external_effect();
-        let outcome = crate::mv::domain::management_handover::hand_over_managed_target(
-            entrance.as_ref(),
-            self.ports.connector_control(),
-            target,
-            &table,
-            &new_owner,
-            context.clone(),
-        )?;
-        let planning = crate::connector::acquire_metadata_planning_pin(
-            self.ports.connector_control(),
-            &target.catalog,
-        )?;
-        let catalog = planning
-            .binding()
-            .catalog_handle()
-            .map_err(|e| e.to_string())?
-            .clone();
-        let product_target = novarocks_mv_application::product::MvTarget::from_parts(
-            Some(&target.catalog),
-            &target.database,
-            &target.name,
-        );
-        if new_owner == *entrance.owner()
-            && entrance.management_phase(&table)
-                != novarocks_mv_application::management::MvManagementPhase::NotObserved
-        {
-            crate::mv::domain::staged_create::install_configured_current_projection(
-                entrance.as_ref(),
-                self.ports.readiness().as_ref(),
-                self.ports.connector_control(),
-                catalog,
-                product_target,
-                uuid::Uuid::now_v7(),
-                context.after_external_effect(),
-            )?;
-        } else {
-            crate::mv::domain::lake_rebuild::rebuild_one_lake_package_if_missing_verified(
-                self.ports.readiness().as_ref(),
-                self.ports.connector_control(),
-                catalog,
-                product_target,
-                context.after_external_effect(),
-            )?;
-        }
-        Ok(outcome)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_mv_application::engine_properties::MvRefreshPropertyChanges;
-
-    #[test]
-    fn evaluated_mv_storage_and_partitioning_take_their_original_distinct_commands() {
-        use crate::query::mv_action::{MvCommandRequest, MvControlRequest};
-        use novarocks_spi::connector::{
-            ConnectorInstanceId, ConnectorProviderBindingKey, ProviderBindingEpoch,
-        };
-
-        let owner = ConnectorProviderBindingKey {
-            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
-            incarnation: ProviderBindingEpoch::new(),
-        };
-        let storage = (
-            Arc::from("extra_properties"),
-            DdlPropertyChange::Set(DdlPropertyValue::MapVarcharVarchar(vec![(
-                "read.split.target-size".into(),
-                Some("16777216".into()),
-            )])),
-        );
-        let partitioning = (
-            Arc::from("partitioning"),
-            DdlPropertyChange::Set(DdlPropertyValue::ArrayVarchar(vec![Some(
-                "bucket(id, 16)".into(),
-            )])),
-        );
-        let target = novarocks_sql::planning::mv::SqlMvTarget {
-            catalog: Some("ice".into()),
-            database: "db".into(),
-            name: "t".into(),
-        };
-        let route = |properties: Vec<_>| {
-            alter_command_for_target(
-                target.clone(),
-                MvAlterStatement {
-                    name_parts: vec!["t".into()],
-                    action: MvAlterAction::Storage {
-                        owner: owner.clone(),
-                        properties: properties.into(),
-                    },
-                },
-            )
-        };
-        let MvCommandRequest::Control(MvControlRequest::Alter { statement, .. }) =
-            route(vec![storage.clone()]).ok().unwrap()
-        else {
-            panic!("storage properties use the original metadata control");
-        };
-        let MvAlterAction::Storage {
-            properties,
-            owner: actual,
-        } = statement.action
-        else {
-            panic!("the typed property must reach the control request");
-        };
-        assert_eq!(properties.as_ref(), std::slice::from_ref(&storage));
-        assert_eq!(actual, owner);
-        let MvCommandRequest::Repartition { fields, .. } =
-            route(vec![partitioning.clone()]).ok().unwrap()
-        else {
-            panic!("partitioning must retain the managed data publication");
-        };
-        let MvRepartitionFields {
-            properties,
-            partitioning_index,
-            configuration,
-            owner: actual,
-        } = fields;
-        assert_eq!(properties.as_ref(), std::slice::from_ref(&partitioning));
-        assert_eq!(partitioning_index, 0);
-        assert!(configuration.is_none());
-        assert_eq!(actual, owner);
-        let empty = (
-            Arc::from("partitioning"),
-            DdlPropertyChange::Reset(DdlPropertyValue::ArrayVarchar(vec![])),
-        );
-        let MvCommandRequest::Repartition {
-            fields:
-                MvRepartitionFields {
-                    properties,
-                    partitioning_index,
-                    ..
-                },
-            ..
-        } = route(vec![empty.clone()]).ok().unwrap()
-        else {
-            panic!("an explicit empty default still selects managed repartition");
-        };
-        assert_eq!(properties.as_ref(), std::slice::from_ref(&empty));
-        assert_eq!(partitioning_index, 0);
-
-        let properties: Arc<[(Arc<str>, DdlPropertyChange)]> = vec![storage, partitioning].into();
-        let changes = MvRefreshPropertyChanges::set_paused(true);
-        let MvCommandRequest::Repartition {
-            fields:
-                MvRepartitionFields {
-                    properties: retained,
-                    partitioning_index,
-                    configuration: Some(configuration),
-                    owner: actual,
-                },
-            ..
-        } = alter_command_for_target(
-            target,
-            MvAlterStatement {
-                name_parts: vec!["t".into()],
-                action: MvAlterAction::RefreshAndStorage {
-                    changes: changes.clone(),
-                    owner: owner.clone(),
-                    properties: Arc::clone(&properties),
-                },
-            },
-        )
-        .ok()
-        .unwrap()
-        else {
-            panic!("combined properties must remain on one data publication");
-        };
-        assert!(Arc::ptr_eq(&retained, &properties));
-        assert_eq!(partitioning_index, 1);
-        assert_eq!(configuration, changes);
-        assert_eq!(actual, owner);
-    }
 
     #[test]
     fn explain_refresh_uses_the_frozen_session_detail() {

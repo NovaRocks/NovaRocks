@@ -114,12 +114,12 @@ test "$raw_before" = "$(shasum -a 256 "$test_root/reclassify/sql/s.results.jsonl
 cat >"$test_root/sql-runner" <<'RUNNER'
 #!/usr/bin/env bash
 [ "$1" = --list-suites ] && [ "$2" = --suite ] && [ "$3" = all ] || exit 2
-printf '%s\n' analytic decimal iceberg-mv-scheduler mv-rewrite runtime-filter-distributed sql-reject subquery
+printf '%s\n' analytic decimal materialized-view mv-rewrite runtime-filter-distributed sql-reject subquery
 RUNNER
 chmod +x "$test_root/sql-runner"
 ci_bound_binary() { printf '%s\n' "$test_root/sql-runner"; }
 defaults="$(ci_tier_suites full "$REPO_ROOT")"
-for name in decimal iceberg-mv-scheduler mv-rewrite runtime-filter-distributed sql-reject subquery; do
+for name in decimal materialized-view mv-rewrite runtime-filter-distributed sql-reject subquery; do
   grep -Fx "$name" <<<"$defaults" >/dev/null
 done
 
@@ -199,7 +199,7 @@ python3() {
   command python3 "$@"
 }
 for mode in default collect-all; do
-  for failure in success stop runtime source incomplete early-failure; do
+  for failure in success stop external-stop runtime source incomplete early-failure; do
     CI_RUN_DIR="$test_root/cleanup-$mode-$failure"; mkdir -p "$CI_RUN_DIR"
     CI_SUMMARY="$CI_RUN_DIR/summary.md"
     ci_init_summary_state
@@ -210,8 +210,14 @@ for mode in default collect-all; do
     ci_render_summary "PASS"
     export FAKE_STOP_EXIT=0 FAKE_RUNTIME_EXIT=0 FAKE_SOURCE_EXIT=0 FAKE_COLLECTION_WRITE_FAILURE=false
     expected=0; entry=0
+    CI_EXTERNAL_PREPARED=""
     case "$failure" in
       stop) FAKE_STOP_EXIT=7; expected=1 ;;
+      external-stop)
+        FAKE_STOP_EXIT=7; expected=1
+        CI_EXTERNAL_PREPARED="$CI_RUN_DIR/external/prepared.json"
+        mkdir -p "${CI_EXTERNAL_PREPARED%/*}"
+        ;;
       runtime) FAKE_RUNTIME_EXIT=9; expected=1 ;;
       source) FAKE_SOURCE_EXIT=11; expected=1 ;;
       incomplete) CI_RUN_REACHED_END=false; expected=1 ;;
@@ -234,16 +240,41 @@ value=json.load(open(sys.argv[1]));failure=sys.argv[2];code=int(sys.argv[3])
 assert value['collection_complete']==(code==0)
 assert value['exit_handler_status']==code
 assert value['run_reached_end']==(failure not in ('incomplete','early-failure'))
-assert value['cleanup']['server_stop_exit']==(7 if failure=='stop' else 0)
-assert value['cleanup']['runtime_cleanup_exit']==(9 if failure=='runtime' else 0)
+assert value['cleanup']['server_stop_exit']==(7 if failure in ('stop','external-stop') else 0)
+assert value['cleanup']['runtime_cleanup_exit']==(None if failure=='external-stop' else (9 if failure=='runtime' else 0))
 assert value['cleanup']['source_end_exit']==(11 if failure=='source' else 0)
-assert value['cleanup']['runtime_cleanup_attempted'] is True
+assert value['cleanup']['runtime_cleanup_attempted']==(failure!='external-stop')
 assert value['summary_write_exit']==0
 assert value['invocation_exit']=='caller-must-observe'
 CLEANUP
     fi
     grep -F "| run terminal and cleanup facts (source=$FAKE_SOURCE_EXIT stop=$FAKE_STOP_EXIT runtime=$FAKE_RUNTIME_EXIT) | $status |" "$CI_SUMMARY" >/dev/null
   done
+done
+# The external owner must settle before finalizing the runner's invocation.
+for exits in "0 0 0" "0 7 7" "3 7 3"; do
+  IFS=" " read -r runner_exit stop_exit expected <<<"$exits"
+  logs="$test_root/recorded-external-$runner_exit-$stop_exit"
+  mkdir "$logs"
+  code=0
+  (
+    ci_invocation_start() { printf '%s\n' "$logs/case.started.json"; }
+    ci_run_logged() { printf 'raw runner output\n' >"$1"; return "$runner_exit"; }
+    ci_stop_external_sql_fixture() {
+      printf '%s\n' "$stop_exit" >"$logs/stop"
+      return "$stop_exit"
+    }
+    ci_invocation_finish() {
+      [ -f "$logs/stop" ] && [ "$2" -eq "$expected" ] || return 99
+      printf '%s\n' "$2" >"$logs/final"
+    }
+    ci_run_recorded_external_sql "$logs/payload.log" sample '{}' true
+  ) || code=$?
+  [ "$code" -eq "$expected" ]
+  [ "$(cat "$logs/final")" -eq "$expected" ]
+  if [ "$stop_exit" -ne 0 ]; then
+    grep -F "cleanup failed with status $stop_exit (runner exit $runner_exit)" "$logs/payload.log"
+  fi
 done
 # Failing the extra collector record is not a successful invocation either.
 CI_RUN_DIR="$test_root/cleanup-record-failure"; mkdir -p "$CI_RUN_DIR"

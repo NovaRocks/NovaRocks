@@ -279,60 +279,72 @@ impl RequiredConstantInterpreter {
                 prepared.value_type().value_type().kind(),
                 novarocks_type_contract::ValueKind::Map { .. }
             );
-        let mut indices_scope = resources.factory.begin_scope()?;
-        indices_scope.request_layout(
-            std::alloc::Layout::array::<u64>(1)
-                .map_err(|_| CompileControlError::ResourceExhausted)?,
-        )?;
-        indices_scope.request_layout(
-            novarocks_type_contract::owned_resources::layout::arc_layout(
-                std::alloc::Layout::new::<UInt64Array>(),
+        // Arrow take can alias variadic view buffers. Publish the single
+        // selected text row through the independently owned view author.
+        let owns_utf8_view = *array.data_type() == DataType::Utf8View;
+        let array = if owns_utf8_view {
+            let allocator: Arc<dyn AggregateStateAllocator> = resources.allocator.clone();
+            novarocks_functions::selected_copy::copy_single_utf8_view_in(
+                array,
+                &allocator,
+                &kernel_control,
             )
-            .map_err(|cause| {
-                CompileControlError::Source(novarocks_failure_contract::SharedFailureCause::new(
-                    cause,
-                ))
-            })?,
-        )?;
-        indices_scope
-            .with_creation(|creation| {
-                novarocks_functions::selected_copy::preflight_uint64_indices_construction(
-                    creation,
+            .map_err(SqlConstantEvaluationError::outer_domain)?
+        } else {
+            let mut indices_scope = resources.factory.begin_scope()?;
+            indices_scope.request_layout(
+                std::alloc::Layout::array::<u64>(1)
+                    .map_err(|_| CompileControlError::ResourceExhausted)?,
+            )?;
+            indices_scope.request_layout(
+                novarocks_type_contract::owned_resources::layout::arc_layout(
+                    std::alloc::Layout::new::<UInt64Array>(),
+                )
+                .map_err(|cause| {
+                    CompileControlError::Source(
+                        novarocks_failure_contract::SharedFailureCause::new(cause),
+                    )
+                })?,
+            )?;
+            indices_scope
+                .with_creation(|creation| {
+                    novarocks_functions::selected_copy::preflight_uint64_indices_construction(
+                        creation,
+                        &kernel_control,
+                    )
+                })
+                .map_err(copy_construction_error)?;
+            let mut index_values = Vec::new();
+            index_values
+                .try_reserve_exact(1)
+                .map_err(|_| CompileControlError::ResourceExhausted)?;
+            index_values.push(0_u64);
+            let indices = novarocks_functions::selected_copy::CopyIndices::UInt64(Arc::new(
+                UInt64Array::new(index_values.into(), None),
+            ));
+            let source_storage = (
+                resources.operation_storage(),
+                indices_scope.storage_lifetime(),
+            );
+            let copied = if retains_source {
+                novarocks_functions::selected_copy::take_copy_in(
+                    array,
+                    indices,
+                    source_storage,
+                    resources.allocator.clone(),
                     &kernel_control,
                 )
-            })
-            .map_err(copy_construction_error)?;
-        let mut index_values = Vec::new();
-        index_values
-            .try_reserve_exact(1)
-            .map_err(|_| CompileControlError::ResourceExhausted)?;
-        index_values.push(0_u64);
-        let indices = novarocks_functions::selected_copy::CopyIndices::UInt64(Arc::new(
-            UInt64Array::new(index_values.into(), None),
-        ));
-        let source_storage = (
-            resources.operation_storage(),
-            indices_scope.storage_lifetime(),
-        );
-        let copied = if retains_source {
-            novarocks_functions::selected_copy::take_copy_in(
-                array,
-                indices,
-                source_storage,
-                resources.allocator.clone(),
-                &kernel_control,
-            )
-        } else {
-            novarocks_functions::selected_copy::take_flat_owned_copy_in(
-                array,
-                indices,
-                source_storage,
-                resources.allocator.clone(),
-                &kernel_control,
-            )
+            } else {
+                novarocks_functions::selected_copy::take_flat_owned_copy_in(
+                    array,
+                    indices,
+                    source_storage,
+                    resources.allocator.clone(),
+                    &kernel_control,
+                )
+            };
+            copied.map_err(copy_operation_error)?.into_values()
         };
-        let array = copied.map_err(copy_operation_error)?.into_values();
-        drop(indices_scope);
         let mut storage = resources.factory.begin_scope()?;
         // Fund the new field header and its owned name under the result scope.
         const OUTPUT_NAME: &str = "value";
@@ -370,9 +382,9 @@ impl RequiredConstantInterpreter {
                 },
             )
             .map_err(constant_creation_error)?;
-        if retains_source {
-            // Bound the actual complete Arrow subtree before to_data creates
-            // its metadata. Payload is already held by the original take.
+        if retains_source || owns_utf8_view {
+            // Bound the actual subtree and any variadic buffer table before
+            // to_data creates its metadata. The copy already holds payload.
             let metadata = novarocks_functions::source_metadata_bytes_observed(
                 array.as_ref(),
                 &mut |boundary| {

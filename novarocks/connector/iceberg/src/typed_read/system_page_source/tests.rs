@@ -234,14 +234,14 @@ fn files_freezes_the_twenty_seven_public_columns_in_order() {
     );
     for (name, ty, nullable) in [
         ("content", DataType::Int32, false),
-        ("file_path", DataType::Utf8, false),
+        ("file_path", DataType::Utf8View, false),
         ("record_count", DataType::Int64, false),
         (
             "column_sizes",
             map_type(DataType::Int32, DataType::Int64),
             true,
         ),
-        ("key_metadata", DataType::Binary, true),
+        ("key_metadata", DataType::BinaryView, true),
         ("split_offsets", list_type(DataType::Int64), true),
         ("equality_ids", list_type(DataType::Int32), true),
         ("sort_order_id", DataType::Int32, true),
@@ -249,9 +249,9 @@ fn files_freezes_the_twenty_seven_public_columns_in_order() {
         ("added_snapshot_id", DataType::Int64, true),
         ("file_sequence_number", DataType::Int64, true),
         ("data_sequence_number", DataType::Int64, true),
-        ("referenced_data_file", DataType::Utf8, true),
+        ("referenced_data_file", DataType::Utf8View, true),
         ("pos", DataType::Int64, true),
-        ("manifest_location", DataType::Utf8, false),
+        ("manifest_location", DataType::Utf8View, false),
         ("first_row_id", DataType::Int64, true),
         ("content_offset", DataType::Int64, true),
         ("content_size_in_bytes", DataType::Int64, true),
@@ -278,7 +278,7 @@ fn files_bounds_are_nullable_typed_rows_keyed_by_field_id() {
         assert_eq!(fields[0].name(), "1");
         assert_eq!(fields[0].data_type(), &DataType::Int64);
         assert_eq!(fields[1].name(), "2");
-        assert_eq!(fields[1].data_type(), &DataType::Utf8);
+        assert_eq!(fields[1].data_type(), &DataType::Utf8View);
         assert!(fields.iter().all(|member| member.is_nullable()));
         assert!(field.is_nullable());
     }
@@ -341,7 +341,7 @@ fn entries_freezes_the_nested_data_file_and_readable_metrics_shape() {
         let field = fields.iter().find(|field| field.name() == name).unwrap();
         assert_eq!(
             field.data_type(),
-            &map_type(DataType::Int32, DataType::Utf8)
+            &map_type(DataType::Int32, DataType::Utf8View)
         );
         assert!(field.is_nullable());
     }
@@ -394,7 +394,7 @@ fn snapshots_history_refs_and_manifests_freeze_their_exact_shapes() {
             .field_with_name("summary")
             .expect("summary")
             .data_type(),
-        &map_type(DataType::Utf8, DataType::Utf8)
+        &map_type(DataType::Utf8View, DataType::Utf8View)
     );
 
     let history =
@@ -431,8 +431,8 @@ fn snapshots_history_refs_and_manifests_freeze_their_exact_shapes() {
             .map(|field| (field.name().clone(), field.data_type().clone()))
             .collect::<Vec<_>>(),
         vec![
-            ("name".to_string(), DataType::Utf8),
-            ("type".to_string(), DataType::Utf8),
+            ("name".to_string(), DataType::Utf8View),
+            ("type".to_string(), DataType::Utf8View),
             ("snapshot_id".to_string(), DataType::Int64),
             ("max_reference_age_in_ms".to_string(), DataType::Int64),
             ("min_snapshots_to_keep".to_string(), DataType::Int32),
@@ -450,7 +450,7 @@ fn snapshots_history_refs_and_manifests_freeze_their_exact_shapes() {
             .collect::<Vec<_>>(),
         vec![
             ("content".to_string(), DataType::Int32),
-            ("path".to_string(), DataType::Utf8),
+            ("path".to_string(), DataType::Utf8View),
             ("length".to_string(), DataType::Int64),
             ("partition_spec_id".to_string(), DataType::Int32),
             ("added_snapshot_id".to_string(), DataType::Int64),
@@ -567,7 +567,7 @@ fn partition_value_slots_preserve_same_name_case_and_generated_name_collisions()
             let column = partition
                 .column(slot)
                 .as_any()
-                .downcast_ref::<StringArray>()
+                .downcast_ref::<StringViewArray>()
                 .unwrap();
             let expected = (0..4)
                 .map(|row| (row == slot).then(|| format!("value-{slot}")))
@@ -601,7 +601,7 @@ fn partition_field_ids_keep_renamed_values_in_one_canonical_slot() {
     let row_type = unified.arrow_type().unwrap();
     assert_eq!(
         row_type,
-        DataType::Struct(vec![Arc::new(Field::new("region", DataType::Utf8, true))].into())
+        DataType::Struct(vec![Arc::new(Field::new("region", DataType::Utf8View, true))].into())
     );
     let data = |id| {
         DataFileBuilder::default()
@@ -622,7 +622,7 @@ fn partition_field_ids_keep_renamed_values_in_one_canonical_slot() {
     let values = rows
         .column(0)
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<StringViewArray>()
         .unwrap();
     assert_eq!(
         values.iter().collect::<Vec<_>>(),
@@ -1085,7 +1085,7 @@ fn all_columns(schema: &SchemaRef) -> Vec<IcebergColumnHandle> {
 fn string_column(columns: &[ArrayRef], index: usize) -> Vec<Option<String>> {
     let array = columns[index]
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<StringViewArray>()
         .expect("string column");
     (0..array.len())
         .map(|row| (!array.is_null(row)).then(|| array.value(row).to_string()))
@@ -1181,7 +1181,7 @@ fn snapshots_reports_a_zoned_commit_time_and_a_summary_map() {
     let keys = entries
         .column(0)
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<StringViewArray>()
         .expect("keys");
     assert_eq!(keys.value(0), "added-data-files");
 }
@@ -1427,7 +1427,7 @@ fn manifests_reads_only_metadata_and_v2_or_v3_list_with_all_six_counts() {
             .column_by_name("lower_bound")
             .unwrap()
             .as_any()
-            .downcast_ref::<StringArray>()
+            .downcast_ref::<StringViewArray>()
             .expect("lower bound");
         assert_eq!(lower.value(0), "east");
     }
@@ -1517,7 +1517,7 @@ fn entries_reads_each_manifest_once_and_keeps_deleted_rows() {
                 .column_by_name("file_path")
                 .unwrap()
                 .as_any()
-                .downcast_ref::<StringArray>()
+                .downcast_ref::<StringViewArray>()
                 .unwrap();
             paths.extend((0..values.len()).map(|i| values.value(i).to_owned()));
         }
@@ -1629,7 +1629,7 @@ fn files_skips_deleted_entries_while_entries_keeps_them() {
         .column_by_name("file_path")
         .unwrap()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<StringViewArray>()
         .unwrap();
     assert_eq!(paths.value(2), "data/c.parquet");
 
@@ -1699,7 +1699,7 @@ fn files_streams_one_manifest_split_with_typed_public_bounds() {
     let region = partition
         .column(0)
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<StringViewArray>()
         .expect("region");
     assert_eq!(region.value(0), "east");
 
@@ -2066,8 +2066,14 @@ fn renamed_partition_has_one_type_across_alias_provider_frozen_split_and_be() {
         serde_json::to_vec(&warehouse.metadata).unwrap(),
     )
     .unwrap();
-    let expected =
-        DataType::Struct(vec![Arc::new(Field::new("renamed_region", DataType::Utf8, true))].into());
+    let expected = DataType::Struct(
+        vec![Arc::new(Field::new(
+            "renamed_region",
+            DataType::Utf8View,
+            true,
+        ))]
+        .into(),
+    );
     assert_eq!(
         partition_row_type_with_metadata(&warehouse.metadata).unwrap(),
         Some(expected.clone())
@@ -2116,7 +2122,7 @@ fn renamed_partition_has_one_type_across_alias_provider_frozen_split_and_be() {
         partition
             .column(0)
             .as_any()
-            .downcast_ref::<StringArray>()
+            .downcast_ref::<StringViewArray>()
             .unwrap()
             .value(0),
         "east"
@@ -2175,7 +2181,7 @@ fn assert_historical_manifest_summary(
             fields
                 .column(2)
                 .as_any()
-                .downcast_ref::<StringArray>()
+                .downcast_ref::<StringViewArray>()
                 .unwrap()
                 .value(0),
             expected

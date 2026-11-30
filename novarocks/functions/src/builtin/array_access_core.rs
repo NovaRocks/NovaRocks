@@ -22,9 +22,10 @@ use super::{
     map_lookup_core::row_index,
 };
 use crate::{KernelFailure, RowDataError};
-use arrow_array::builder::StringBuilder;
+use arrow_array::builder::{StringBuilder, StringViewBuilder};
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Int32Array, Int64Array, ListArray, StringArray, UInt32Array,
+    Array, ArrayRef, BooleanArray, Int32Array, Int64Array, ListArray, StringArray, StringViewArray,
+    UInt32Array,
 };
 use arrow_schema::DataType;
 use arrow_select::take::take;
@@ -300,6 +301,31 @@ pub fn maybe_unquote_wrapped_utf8_observed<E>(
     array: ArrayRef,
     observer: &mut dyn FnMut(CollectionObservation) -> Result<(), E>,
 ) -> Result<ArrayRef, AccessFailure<E>> {
+    if array.data_type() == &DataType::Utf8View {
+        let values = array
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .ok_or_else(|| {
+                AccessFailure::Operation(contract("failed to downcast to StringViewArray"))
+            })?;
+        observe(observer, CollectionObservation::OpaqueBoundary)?;
+        let mut builder = StringViewBuilder::new();
+        observe(observer, CollectionObservation::OpaqueBoundary)?;
+        for value in values.iter() {
+            observe(observer, CollectionObservation::Step)?;
+            observe(observer, CollectionObservation::OpaqueBoundary)?;
+            if let Some(value) = value {
+                builder.append_value(simple_unquoted(value));
+            } else {
+                builder.append_null();
+            }
+            observe(observer, CollectionObservation::OpaqueBoundary)?;
+        }
+        observe(observer, CollectionObservation::OpaqueBoundary)?;
+        let result = std::sync::Arc::new(builder.finish()) as ArrayRef;
+        observe(observer, CollectionObservation::OpaqueBoundary)?;
+        return Ok(result);
+    }
     if array.data_type() != &DataType::Utf8 {
         return Ok(array);
     }
@@ -318,22 +344,23 @@ pub fn maybe_unquote_wrapped_utf8_observed<E>(
             observe(observer, CollectionObservation::OpaqueBoundary)?;
             continue;
         }
-        let value = arr.value(row);
-        if value.len() >= 2 && value.starts_with('\"') && value.ends_with('\"') {
-            let inner = &value[1..value.len() - 1];
-            if !inner.contains('\"') && !inner.contains('\\') {
-                builder.append_value(inner);
-                observe(observer, CollectionObservation::OpaqueBoundary)?;
-                continue;
-            }
-        }
-        builder.append_value(value);
+        builder.append_value(simple_unquoted(arr.value(row)));
         observe(observer, CollectionObservation::OpaqueBoundary)?;
     }
     observe(observer, CollectionObservation::OpaqueBoundary)?;
     let result = std::sync::Arc::new(builder.finish()) as ArrayRef;
     observe(observer, CollectionObservation::OpaqueBoundary)?;
     Ok(result)
+}
+
+fn simple_unquoted(value: &str) -> &str {
+    if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+        let inner = &value[1..value.len() - 1];
+        if !inner.contains('"') && !inner.contains('\\') {
+            return inner;
+        }
+    }
+    value
 }
 
 #[derive(Debug)]

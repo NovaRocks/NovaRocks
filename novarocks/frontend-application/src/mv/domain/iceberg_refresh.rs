@@ -79,7 +79,6 @@ use crate::mv::domain::storage_observation::{
 use novarocks_catalog_application::CatalogApplicationPort;
 use novarocks_mv_application::persistence::codec::{ApplyKeyKind, BindingOccurrence};
 use novarocks_mv_application::persistence::definition::CreateMvDefinitionRequest;
-use novarocks_mv_application::persistence::definition::MvDesiredRefreshPolicy;
 use novarocks_mv_application::persistence::dependency::CreateMvDependencyRequest;
 use novarocks_mv_application::persistence::exact_revision::restore_exact_query_revision;
 use novarocks_mv_application::persistence::keyed_documents::StoredKeyedMvProjection;
@@ -94,7 +93,7 @@ use novarocks_spi::connector::MvStorageObservationPort;
 use novarocks_spi::connector::{
     CONNECTOR_MV_APPLY_KEY_COLUMN_PROPERTY as APPLY_KEY_COLUMN_PROPERTY,
     CONNECTOR_MV_HIDDEN_COLUMNS_PROPERTY as HIDDEN_COLUMNS_PROPERTY, ConnectorControlRegistry,
-    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorTableObjectId, DdlPropertyValue,
+    ConnectorProviderBindingKey, ConnectorTableObjectId, DdlPropertyValue,
 };
 #[cfg(test)]
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
@@ -285,15 +284,36 @@ impl IcebergMvCreatePlan {
             .then(|| self.create_persistence_facts.outputs())
     }
 
-    pub(crate) fn staged_write_fields(
+    pub(crate) fn validate_staged_columns(
         &self,
-        handle: &novarocks_spi::connector::ConnectorStagedTableHandle,
-    ) -> Result<Vec<novarocks_spi::connector::ConnectorWriteFieldRequest>, MvApplicationError> {
-        staged_target_write_fields_from_handle(
-            handle,
-            &self.columns,
-            self.stateless_output_declarations(),
-        )
+        target: &novarocks_spi::connector::ConnectorPreparedCreateDocumentTarget,
+    ) -> Result<(), MvApplicationError> {
+        let invalid = |message: &'static str| {
+            MvApplicationError::new(MvApplicationErrorKind::InvalidRequest, message)
+        };
+        if target.fields().len() != self.columns.len() {
+            return Err(invalid("MV staged target declaration arity changed"));
+        }
+        let outputs = self.stateless_output_declarations();
+        for (ordinal, (field, declaration)) in target.fields().iter().zip(&self.columns).enumerate()
+        {
+            if field.request_ordinal() as usize != ordinal
+                || field.name() != declaration.name
+                || field.nullable() != declaration.nullable
+            {
+                return Err(invalid("MV staged target declaration changed"));
+            }
+            if let Some(outputs) = outputs
+                && !outputs.get(ordinal).is_some_and(|output| {
+                    output.output_ordinal() as usize == ordinal
+                        && output.name() == field.name()
+                        && output.nullable() == field.nullable()
+                })
+            {
+                return Err(invalid("MV analyzed output declaration changed"));
+            }
+        }
+        Ok(())
     }
 
     /// Same pure document seed; no stage or Provider permission is created.
@@ -534,92 +554,13 @@ pub(crate) fn stateless_mv_runtime_layout()
     .expect("empty aggregate layout is a valid stateless MV carrier")
 }
 
-fn create_declaration_error(message: String) -> MvApplicationError {
-    MvApplicationError::new(MvApplicationErrorKind::InvalidRequest, message)
-}
-
-fn staged_target_write_fields_from_handle(
-    handle: &novarocks_spi::connector::ConnectorStagedTableHandle,
-    columns: &[TableColumnDef],
-    output_declarations: Option<&[novarocks_sql::planning::mv::SqlMvPersistenceOutputFacts]>,
-) -> Result<Vec<novarocks_spi::connector::ConnectorWriteFieldRequest>, MvApplicationError> {
-    let prepared = handle.document_target().ok_or_else(|| {
-        create_declaration_error(
-            "staged MV CREATE target carries no prepared document binding".to_string(),
-        )
-    })?;
-    if prepared.fields().len() != columns.len() {
-        return Err(create_declaration_error(
-            "MV staged target declaration arity changed".to_string(),
-        ));
-    }
-    prepared
-        .fields()
-        .iter()
-        .enumerate()
-        .map(|(ordinal, field)| {
-            let declaration = columns
-                .get(field.request_ordinal() as usize)
-                .ok_or_else(|| {
-                    create_declaration_error(
-                        "MV staged target request ordinal is absent".to_string(),
-                    )
-                })?;
-            if field.request_ordinal() as usize != ordinal
-                || field.name() != declaration.name
-                || field.nullable() != declaration.nullable
-            {
-                return Err(create_declaration_error(
-                    "MV staged target declaration changed".to_string(),
-                ));
-            }
-            let value_type = if let Some(outputs) = output_declarations {
-                let output = outputs
-                    .get(ordinal)
-                    .filter(|output| {
-                        output.output_ordinal() as usize == ordinal
-                            && output.name() == field.name()
-                            && output.nullable() == field.nullable()
-                    })
-                    .ok_or_else(|| {
-                        create_declaration_error("MV analyzed output declaration changed".into())
-                    })?;
-                output.function_value_type().clone()
-            } else {
-                let data_type =
-                    novarocks_sql::literal::sql_type_to_arrow_type(&declaration.data_type)
-                        .map_err(create_declaration_error)?;
-                let binding = novarocks_types::execution_value_type_from_declaration(
-                    &declaration.data_type,
-                    &data_type,
-                    declaration.nullable,
-                    novarocks_type_contract::ValueTypeStorageLifetime::pure(),
-                )
-                .map_err(|error| create_declaration_error(error.to_string()))?;
-                novarocks_type_contract::FunctionValueType::try_from_typed_binding(binding)
-                    .map_err(|error| create_declaration_error(error.to_string()))?
-            };
-            novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
-                arrow::datatypes::Field::new(
-                    field.name(),
-                    value_type.data_type().clone(),
-                    field.nullable(),
-                ),
-                value_type,
-            )
-            .map_err(|error| create_declaration_error(error.to_string()))
-        })
-        .collect()
-}
-
 /// Project the CREATE-time refresh configuration into its canonical document.
 ///
-/// C is an independent document: it carries only the desired refresh policy
-/// and never a publication or schema fact.
+/// C carries the optional maximum staleness independently of computation and publication.
 fn create_configuration_document(
     refresh: &novarocks_mv_application::repository::InitialMvRefreshConfiguration,
 ) -> Result<novarocks_mv_application::persistence::codec::ConfigurationDocument, String> {
-    use novarocks_mv_application::persistence::codec::{ConfigurationDocument, RefreshPolicy};
+    use novarocks_mv_application::persistence::codec::ConfigurationDocument;
 
     fn non_negative(value: Option<i64>, what: &str) -> Result<Option<u64>, String> {
         value
@@ -631,13 +572,6 @@ fn create_configuration_document(
     }
 
     Ok(ConfigurationDocument {
-        refresh_policy: match refresh.policy {
-            MvDesiredRefreshPolicy::Manual => RefreshPolicy::Manual,
-            MvDesiredRefreshPolicy::AsyncOnChange => RefreshPolicy::AsyncOnChange,
-            MvDesiredRefreshPolicy::AsyncInterval => RefreshPolicy::AsyncInterval,
-        },
-        paused: refresh.paused,
-        refresh_interval_ms: non_negative(refresh.interval_ms, "refresh interval")?,
         max_staleness_ms: non_negative(refresh.max_staleness_ms, "max staleness")?,
     })
 }
@@ -867,27 +801,7 @@ fn create_apply_key_source_property(apply_key: &ApplyKeyContract) -> &'static st
         .table_property_value()
 }
 
-pub(crate) fn configuration_document(
-    desired: novarocks_mv_application::persistence::semantic::MvRefreshDesiredConfiguration,
-) -> Result<novarocks_mv_application::persistence::codec::ConfigurationDocument, String> {
-    use novarocks_mv_application::persistence::codec::{ConfigurationDocument, RefreshPolicy};
-    let positive = |value: Option<i64>, field: &str| {
-        value
-            .map(|v| u64::try_from(v).map_err(|_| format!("MV {field} must not be negative")))
-            .transpose()
-    };
-    Ok(ConfigurationDocument {
-        refresh_policy: match desired.policy {
-            MvDesiredRefreshPolicy::Manual => RefreshPolicy::Manual,
-            MvDesiredRefreshPolicy::AsyncOnChange => RefreshPolicy::AsyncOnChange,
-            MvDesiredRefreshPolicy::AsyncInterval => RefreshPolicy::AsyncInterval,
-        },
-        paused: desired.paused,
-        refresh_interval_ms: positive(desired.interval_ms, "refresh interval")?,
-        max_staleness_ms: positive(desired.max_staleness_ms, "maximum staleness")?,
-    })
-}
-
+#[cfg(test)]
 pub(crate) fn configuration_effect_disposition(
     resolved: &crate::connector::mutation::ResolvedCatalogMutation,
 ) -> novarocks_mv_application::management::EffectDisposition {
@@ -1053,76 +967,6 @@ fn observed_base<'a>(
             base_ref.fqn()
         )
     })
-}
-
-/// The state an Iceberg MV target restore reads, named explicitly rather than
-/// reached through aggregate engine state.
-///
-/// Same shape and motive as the lake rebuild's context: two inputs, both already
-/// reachable from a frontend composition, so restoring targets stops requiring
-/// the engine.
-pub struct MvTargetRestoreContext<'a> {
-    pub connector_control: &'a dyn novarocks_spi::connector::ConnectorControlRegistry,
-    pub readiness: &'a MvReadinessPort,
-}
-
-pub(crate) fn register_iceberg_mv_target_in_catalog(
-    connector_control: &dyn novarocks_spi::connector::ConnectorControlRegistry,
-    target: &IcebergMvTarget,
-) -> Result<(), String> {
-    // SQLX-2 keeps provider tables out of the process-wide planner catalog.
-    // Every subsequent query resolves this target through its own admitted
-    // binding store. Confirm the catalog's exact generation is published;
-    // provider commits own their cache invalidation. Registering or mutating a
-    // concrete Core catalog entry here would create a second runtime owner.
-    let instance_id = ConnectorInstanceId::parse(&target.catalog)
-        .map_err(|error| format!("parse MV target connector identity: {error}"))?;
-    novarocks_spi::connector::ConnectorControlResolver::acquire_current(
-        connector_control,
-        &instance_id,
-    )
-    .map_err(|error| format!("acquire MV target connector generation: {error}"))?;
-    Ok(())
-}
-
-pub fn restore_iceberg_mv_targets(ctx: &MvTargetRestoreContext<'_>) -> Result<(), String> {
-    // Restore every MV this process holds a projection for, not only the ones
-    // it may manage. A projection rebuilt from the lake is a query candidate
-    // immediately and stays closed to management until its readmission
-    // completes; consuming the management-ready inventory here would leave a
-    // restarted process unable to confirm the generation of its own MVs until
-    // an operator intervened.
-    let projections = match ctx
-        .readiness
-        .candidate_reader()
-        .list_candidate_definitions()
-    {
-        Ok(projections) => projections,
-        Err(error) => {
-            tracing::warn!(
-                error = %error,
-                "skipping Iceberg MV target restore because the Accelerator is unavailable"
-            );
-            return Ok(());
-        }
-    };
-    for projection in projections {
-        let source = projection.facts.source_revision();
-        let target = IcebergMvTarget {
-            catalog: source.target.instance_id.as_str().to_string(),
-            namespace: source.target.namespace.to_string(),
-            table: source.target.table.to_string(),
-        };
-        if let Err(error) = register_iceberg_mv_target_in_catalog(ctx.connector_control, &target) {
-            tracing::warn!(
-                mv_id = projection.mv_id,
-                target = %format!("{}.{}.{}", target.catalog, target.namespace, target.table),
-                error = %error,
-                "skipping failed Iceberg MV target registration during startup restore"
-            );
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

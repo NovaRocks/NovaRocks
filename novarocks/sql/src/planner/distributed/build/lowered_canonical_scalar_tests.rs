@@ -368,7 +368,11 @@ fn canonical_scalar_cv_and_real_sql_preserve_source_and_elide_static_null() {
     let ExprKind::FunctionCall { args, .. } = &expression.kind else {
         panic!("analyzed LOWER call");
     };
-    let expected = nullable_bounded_character(novarocks_type_contract::CharacterKind::Char, 0);
+    let expected = nullable_bounded_character(
+        novarocks_type_contract::CharacterKind::Char,
+        0,
+        DataType::Utf8View,
+    );
     assert_eq!(args[0].value_type, expected);
     let output = expression.value_type.clone();
     assert_static_null_root(&authored(expression), &output);

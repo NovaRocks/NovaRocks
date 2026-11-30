@@ -24,22 +24,21 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE CATALOG pir8_mv_cut_${uuid0} USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '${iceberg_rest_uri}', "warehouse" = '${iceberg_rest_warehouse}', "aws.s3.endpoint" = '${oss_endpoint}', "credential.object-store-metadata.consumer-role" = 'frontend', "credential.object-store-metadata.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-metadata.name" = '${iceberg_object_store_metadata_credential_name}', "credential.object-store-metadata.generation" = '${iceberg_object_store_credential_generation}', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = '${iceberg_object_store_credential_mode}', "credential.object-store-data.name" = '${iceberg_object_store_data_credential_name}', "credential.object-store-data.generation" = '${iceberg_object_store_credential_generation}', "aws.s3.region" = '${oss_region}', "aws.s3.enable_path_style_access" = '${oss_path_style}');
-CREATE SCHEMA pir8_mv_cut_${uuid0}.ns_${uuid0};
-CREATE TABLE pir8_mv_cut_${uuid0}.ns_${uuid0}.orders (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.orders (
   k1 INT,
   v2 BIGINT,
   unused_payload VARCHAR
 ) WITH (format_version = 3);
-INSERT INTO pir8_mv_cut_${uuid0}.ns_${uuid0}.orders
+INSERT INTO ice_rest.ns_${uuid0}.orders
 SELECT -id, 0, to_hex(sha256(to_utf8(CAST(id AS VARCHAR))))
 FROM TABLE(sequence(1, 4096)) AS cold(id);
-INSERT INTO pir8_mv_cut_${uuid0}.ns_${uuid0}.orders (k1, v2) VALUES
+INSERT INTO ice_rest.ns_${uuid0}.orders (k1, v2) VALUES
   ROW(1, 10),
   ROW(1, 20),
   ROW(2, 40),
   ROW(3, 5);
-USE pir8_mv_cut_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW pir8_pf_mv_${uuid0} AS SELECT k1, v2 FROM orders WHERE v2 > 0;
 
 -- query 2
@@ -50,8 +49,8 @@ REFRESH MATERIALIZED VIEW pir8_pf_mv_${uuid0};
 -- query 3
 -- Create both delete and insert deltas before inspecting refresh-time shape.
 -- @skip_result_check=true
-DELETE FROM pir8_mv_cut_${uuid0}.ns_${uuid0}.orders WHERE k1 = 2;
-INSERT INTO pir8_mv_cut_${uuid0}.ns_${uuid0}.orders (k1, v2) VALUES ROW(4, 7);
+DELETE FROM ice_rest.ns_${uuid0}.orders WHERE k1 = 2;
+INSERT INTO ice_rest.ns_${uuid0}.orders (k1, v2) VALUES ROW(4, 7);
 
 -- query 4
 -- @skip_result_check=true
@@ -73,8 +72,7 @@ SELECT 'pir8_mv_refresh_shape_ok' AS status;
 -- query 6
 -- @cleanup=true
 -- @skip_result_check=true
-USE pir8_mv_cut_${uuid0}.ns_${uuid0};
+USE ice_rest.ns_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.pir8_pf_mv_${uuid0};
-DROP TABLE IF EXISTS pir8_mv_cut_${uuid0}.ns_${uuid0}.orders ;
-DROP SCHEMA IF EXISTS pir8_mv_cut_${uuid0}.ns_${uuid0};
-DROP CATALOG IF EXISTS pir8_mv_cut_${uuid0};
+DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.orders ;
+DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};

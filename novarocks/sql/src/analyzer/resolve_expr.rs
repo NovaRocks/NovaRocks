@@ -1259,11 +1259,14 @@ impl<'a> super::AnalyzerContext<'a> {
             if is_strict_null_value_type(&expr.value_type) {
                 self.cast_to_value_type(
                     expr,
-                    FunctionValueType::new(DataType::Utf8, true),
+                    FunctionValueType::new(DataType::Utf8View, true),
                     syntax.span(),
                 )
             } else if expr.value_type.logical_type() == ValueLogicalType::Physical
-                && expr.value_type.data_type() == &DataType::Utf8
+                && matches!(
+                    expr.value_type.data_type(),
+                    DataType::Utf8 | DataType::Utf8View
+                )
             {
                 Ok(expr)
             } else {
@@ -1274,7 +1277,7 @@ impl<'a> super::AnalyzerContext<'a> {
             }
         };
         let mut expr_typed = operand(value)?;
-        let varchar = FunctionValueType::new(DataType::Utf8, false);
+        let varchar = FunctionValueType::new(DataType::Utf8View, false);
         if let ValueKind::BoundedCharacter(character) = expr_typed.value_type.value_type().kind()
             && character.kind() == CharacterKind::Char
         {
@@ -2385,7 +2388,8 @@ impl<'a> super::AnalyzerContext<'a> {
         }
 
         if name == "listagg" && args_typed.len() == 5 {
-            if args_typed[0].value_type.data_type() != &DataType::Utf8
+            let text = args_typed[0].value_type.data_type().clone();
+            if !matches!(text, DataType::Utf8 | DataType::Utf8View)
                 || args_typed[0].value_type.logical_type()
                     != novarocks_type_contract::ValueLogicalType::Physical
             {
@@ -2395,9 +2399,9 @@ impl<'a> super::AnalyzerContext<'a> {
                 ));
             }
             for (index, expected) in [
-                (1, DataType::Utf8),
+                (1, text.clone()),
                 (2, DataType::Boolean),
-                (3, DataType::Utf8),
+                (3, text),
                 (4, DataType::Boolean),
             ] {
                 if args_typed[index].value_type.data_type() == &DataType::Null {
@@ -4496,7 +4500,7 @@ mod tests {
             ("SELECT 1.20", DataType::Decimal128(3, 2)),
             ("SELECT DECIMAL '001.200'", DataType::Decimal128(4, 3)),
             ("SELECT 1e0", DataType::Float64),
-            ("SELECT X'00ff'", DataType::Binary),
+            ("SELECT X'00ff'", DataType::BinaryView),
             ("SELECT DATE '2024-01-02'", DataType::Date32),
             (
                 "SELECT TIMESTAMP '2024-01-02 03:04:05.123456'",
@@ -4606,7 +4610,7 @@ mod tests {
         };
         assert_eq!(
             expression.value_type,
-            novarocks_type_contract::FunctionValueType::new(DataType::Utf8, false)
+            novarocks_type_contract::FunctionValueType::new(DataType::Utf8View, false)
         );
         assert_eq!(
             binding.selected.argument_types[0],
@@ -5371,12 +5375,12 @@ mod tests {
             (
                 "NORMALIZE('é')",
                 "\"normalize\"('é', 'NFC')",
-                DataType::Utf8,
+                DataType::Utf8View,
             ),
             (
                 "NORMALIZE('é', NFD)",
                 "\"normalize\"('é', 'NFD')",
-                DataType::Utf8,
+                DataType::Utf8View,
             ),
         ] {
             let selected = |source| {
@@ -6639,7 +6643,7 @@ mod tests {
                 );
                 assert_eq!(
                     operand.value_type.data_type().clone(),
-                    DataType::Utf8,
+                    DataType::Utf8View,
                     "{sql}"
                 );
                 // Explicit CAST declares a nullable result; literal labels
@@ -6649,7 +6653,7 @@ mod tests {
             let ExprKind::Cast {
                 expr: original,
                 cast_mode: Some(novarocks_type_contract::TrinoCastMode::Explicit),
-                target: DataType::Utf8,
+                target: DataType::Utf8View,
                 ..
             } = &operands[0].kind
             else {
@@ -7286,10 +7290,13 @@ mod tests {
     fn sql_decimal_type_producer_freezes_standard_cast_before_explicit_string_output() {
         use crate::analysis::ExprKind;
         let expression = analyze_projection_expr("SELECT CAST(CAST('100000000000000000000000000000000000.00' AS DECIMAL(38,2)) AS VARCHAR)").unwrap();
-        assert_eq!(expression.value_type.data_type().clone(), DataType::Utf8);
+        assert_eq!(
+            expression.value_type.data_type().clone(),
+            DataType::Utf8View
+        );
         let ExprKind::Cast {
             expr: decimal,
-            target: DataType::Utf8,
+            target: DataType::Utf8View,
             ..
         } = &expression.kind
         else {
@@ -7626,7 +7633,7 @@ mod tests {
         };
         assert_eq!(name, expected_name);
         assert_eq!(args.len(), expected_arity);
-        assert_eq!(args[0].value_type.data_type().clone(), DataType::Utf8);
+        assert_eq!(args[0].value_type.data_type().clone(), DataType::Utf8View);
         for arg in &args[1..] {
             assert_eq!(arg.value_type.data_type(), &DataType::Int64);
         }
@@ -7878,7 +7885,7 @@ mod tests {
         ] {
             assert_eq!(
                 analyze_projection_expr(sql).unwrap().value_type.data_type(),
-                &DataType::Utf8
+                &DataType::Utf8View
             );
         }
     }
@@ -8521,7 +8528,10 @@ mod tests {
     #[test]
     fn concat_without_an_array_retains_string_binding() {
         let expression = analyze_projection_expr("select concat('a','b')").expect("string concat");
-        assert_eq!(expression.value_type.data_type().clone(), DataType::Utf8);
+        assert_eq!(
+            expression.value_type.data_type().clone(),
+            DataType::Utf8View
+        );
         assert!(matches!(expression.kind, ExprKind::FunctionCall { name, .. } if name == "concat"));
     }
 

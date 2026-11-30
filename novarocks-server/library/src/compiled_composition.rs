@@ -122,7 +122,7 @@ pub(crate) struct PureCatalogExclusion {
 
 /// Compare the process declarations against the execution contributions
 /// before opening either role. The seal owns the checked dispatcher.
-// Design: ADR-0282 (docs/adr/ADR-0282-checked-function-installations-own-execution-admission.md)
+// Design: ADR-0285 (docs/adr/ADR-0285-checked-function-installations-own-execution-admission.md)
 pub(crate) fn seal_pure_catalog(
     metadata: &EngineFunctionCatalog,
 ) -> anyhow::Result<PureCatalogSeal> {
