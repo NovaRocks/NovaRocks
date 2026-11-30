@@ -383,6 +383,15 @@ fn aggregate_maintenance_checks_extremum_retraction_before_accepting_a_better_va
 #[test]
 fn aggregate_maintenance_signed_zero_witnesses_preserve_visible_bits() {
     let input = Arc::new(Float32Array::from(vec![-0.0, 0.0, 3.0])) as ArrayRef;
+    let reversed = Arc::new(Float32Array::from(vec![0.0, -0.0])) as ArrayRef;
+    let real_bits = |array: &ArrayRef, row| {
+        array
+            .as_any()
+            .downcast_ref::<Float32Array>()
+            .unwrap()
+            .value(row)
+            .to_bits()
+    };
     for name in ["min", "max"] {
         let bound = contract(
             name,
@@ -397,6 +406,8 @@ fn aggregate_maintenance_signed_zero_witnesses_preserve_visible_bits() {
             )
         );
         let initial = evaluate(name, &[input.clone()], &[0, 1]).unwrap();
+        let opposite_order = evaluate(name, &[reversed.clone()], &[0, 1]).unwrap();
+        assert_eq!(real_bits(&opposite_order, 0), 0x0000_0000);
         let mut mixture = bound.extremum_delta().unwrap();
         mixture.add(value(&input, 0), 1, &Control).unwrap();
         mixture.add(value(&input, 1), 1, &Control).unwrap();
@@ -406,15 +417,7 @@ fn aggregate_maintenance_signed_zero_witnesses_preserve_visible_bits() {
                 .unwrap(),
             AggregateMaintenanceUpdate::NeedsRecompute
         ));
-        assert_eq!(
-            initial
-                .as_any()
-                .downcast_ref::<Float32Array>()
-                .unwrap()
-                .value(0)
-                .to_bits(),
-            0x8000_0000
-        );
+        assert_eq!(real_bits(&initial, 0), 0x8000_0000);
         for removed in [0, 1] {
             let mut delta = bound.extremum_delta().unwrap();
             delta.add(value(&input, removed), -1, &Control).unwrap();
@@ -429,15 +432,7 @@ fn aggregate_maintenance_signed_zero_witnesses_preserve_visible_bits() {
             ));
             let result = evaluate(name, &[input.clone()], &[1 - removed]).unwrap();
             let expected = if removed == 0 { 0 } else { 0x8000_0000 };
-            assert_eq!(
-                result
-                    .as_any()
-                    .downcast_ref::<Float32Array>()
-                    .unwrap()
-                    .value(0)
-                    .to_bits(),
-                expected
-            );
+            assert_eq!(real_bits(&result, 0), expected);
         }
         let mut swap_representative = bound.extremum_delta().unwrap();
         swap_representative
@@ -456,7 +451,33 @@ fn aggregate_maintenance_signed_zero_witnesses_preserve_visible_bits() {
         else {
             panic!("known new representative after the only old representative was withdrawn");
         };
-        assert_eq!(new.value.unwrap().row(), 1);
+        let replacement = new.value.unwrap();
+        let ordinary = evaluate(name, &[input.clone()], &[1]).unwrap();
+        assert_eq!(real_bits(&ordinary, 0), 0x0000_0000);
+        assert_eq!(
+            real_bits(replacement.array(), replacement.row()),
+            real_bits(&ordinary, 0)
+        );
+        assert_ne!(
+            real_bits(replacement.array(), replacement.row()),
+            real_bits(&initial, 0)
+        );
+        assert_eq!((new.multiplicity, new.non_nulls), (1, 1));
+
+        let mut uniform_zero = bound.extremum_delta().unwrap();
+        uniform_zero.add(value(&input, 0), 2, &Control).unwrap();
+        let AggregateMaintenanceUpdate::Ready(new) = uniform_zero
+            .apply(AggregateExtremumState::empty(), 0, 2, &Control)
+            .unwrap()
+        else {
+            panic!("two newly observed equal witnesses carry the same REAL representation");
+        };
+        let representative = new.value.unwrap();
+        assert_eq!(
+            real_bits(representative.array(), representative.row()),
+            0x8000_0000
+        );
+        assert_eq!((new.multiplicity, new.non_nulls), (2, 2));
 
         let mut identical_witness = bound.extremum_delta().unwrap();
         identical_witness

@@ -24,6 +24,7 @@ enum ConformanceCase {
     PresentScope,
     Avg,
     Extrema,
+    FloatingExtremaRefusal,
     Hll(hll_conformance::Overload),
 }
 
@@ -59,6 +60,10 @@ impl AggregateConformance {
         Self::new(ConformanceCase::Extrema)
     }
 
+    pub(in crate::scenarios::mv_recovery) fn floating_extrema_refusal() -> Self {
+        Self::new(ConformanceCase::FloatingExtremaRefusal)
+    }
+
     pub(in crate::scenarios::mv_recovery) fn hll_default() -> Self {
         Self::new(ConformanceCase::Hll(hll_conformance::Overload::Default))
     }
@@ -91,6 +96,9 @@ impl Scenario for AggregateConformance {
             }
             ConformanceCase::Avg => "mv/private-aggregate-conformance/bigint-avg",
             ConformanceCase::Extrema => "mv/private-aggregate-conformance/integral-extrema",
+            ConformanceCase::FloatingExtremaRefusal => {
+                "mv/private-aggregate-conformance/floating-extrema-refusal"
+            }
             ConformanceCase::Hll(overload) => overload.scenario(),
         }
     }
@@ -163,6 +171,9 @@ impl Scenario for AggregateConformance {
             ConformanceCase::Avg => avg_conformance::verify(context, conn, rest, &proxy, objects),
             ConformanceCase::Extrema => {
                 scoped_extrema::verify(context, conn, rest, &proxy, objects)
+            }
+            ConformanceCase::FloatingExtremaRefusal => {
+                floating_extrema_refusal::verify(context, conn, rest, &proxy)
             }
             ConformanceCase::Hll(overload) => {
                 hll_conformance::verify(context, conn, rest, &proxy, objects, overload)

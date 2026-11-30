@@ -184,6 +184,13 @@ fn bind_target_query_read(
             },
         )?
         .into_resolved_table();
+        // The direct state scan and the content writer both consume the
+        // provider observation of the same fixed original target.
+        let frozen_snapshot_materializations = frozen_snapshot_id
+            .filter(|_| retain_original_source)
+            .map(|snapshot| (snapshot, target_read))
+            .into_iter()
+            .collect();
         Ok(QueryTableBinding {
             resolved,
             statistics_pin: None,
@@ -191,12 +198,12 @@ fn bind_target_query_read(
                 crate::catalog_application::query_bindings::QueryTableBindingAdmission::Exact(
                     planning_pin,
                 ),
-            source_metadata: None,
+            source_metadata: retain_original_source.then(|| metadata.clone()),
             scan_materialization: Some(mv_target_read.full.clone()),
             mv_target_read: Some(mv_target_read),
             write_target_admission: None,
             frozen_cohort_read: None,
-            frozen_snapshot_materializations: BTreeMap::new(),
+            frozen_snapshot_materializations,
             prepared_source_reads: BTreeMap::new(),
         })
     })

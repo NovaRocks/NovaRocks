@@ -407,6 +407,14 @@ fn verify_aggregate_partition_isolation(
         mv_text_lines(&conn.execute("EXPLAIN REFRESH MATERIALIZED VIEW isolated_groups")?)?;
     let crossing =
         mv_text_lines(&conn.execute("EXPLAIN REFRESH MATERIALIZED VIEW crossing_groups")?)?;
+    fs::write(
+        context
+            .scenario_root()
+            .join("aggregate-partition-isolation.json"),
+        serde_json::to_vec_pretty(
+            &serde_json::json!({ "isolated": isolation, "crossing": crossing }),
+        )?,
+    )?;
     ensure!(
         isolation
             .iter()
@@ -430,14 +438,6 @@ fn verify_aggregate_partition_isolation(
         "SELECT region, store, COUNT(*), SUM(amount) FROM partition_orders GROUP BY region, store ORDER BY region, store")?.rows);
     ensure!(conn.execute("SELECT * FROM crossing_groups ORDER BY store")?.rows == conn.execute(
         "SELECT store, COUNT(*), SUM(amount) FROM partition_orders GROUP BY store ORDER BY store")?.rows);
-    fs::write(
-        context
-            .scenario_root()
-            .join("aggregate-partition-isolation.json"),
-        serde_json::to_vec_pretty(
-            &serde_json::json!({ "isolated": isolation, "crossing": crossing }),
-        )?,
-    )?;
     for sql in [
         "DROP MATERIALIZED VIEW isolated_groups",
         "DROP MATERIALIZED VIEW crossing_groups",

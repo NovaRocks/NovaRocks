@@ -136,7 +136,10 @@ pub(crate) async fn prepare_aggregate_partition_replace(
             let proof = isolation.fields.iter().find(|proof| {
                 proof.field.field_ordinal() == field.ordinal
                     && proof.field.field_name() == field.name
-                    && proof.value_type.data_type() == &arrow::datatypes::DataType::Utf8
+                    && matches!(
+                        proof.value_type.value_type().kind(),
+                        novarocks_type_contract::ValueKind::String
+                    )
             })?;
             ordinals.push(proof.group_ordinal as usize);
             Some(ConnectorExactSourcePartitionField {

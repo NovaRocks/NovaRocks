@@ -7159,6 +7159,7 @@ mod prepared_source_relation_tests {
     #[test]
     fn private_state_reads_keep_fixed_for_current_historical_and_signed_endpoints() {
         use crate::iceberg::spec::{SnapshotReference, SnapshotRetention};
+        use crate::typed_read::IcebergRuntimeRelation;
         use crate::typed_read::runtime::IcebergReadProjection;
         use arrow::datatypes::DataType;
 

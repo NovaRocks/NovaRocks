@@ -59,6 +59,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(private_aggregate::AggregateConformance::present_scope()),
         Box::new(private_aggregate::AggregateConformance::avg()),
         Box::new(private_aggregate::AggregateConformance::extrema()),
+        Box::new(private_aggregate::AggregateConformance::floating_extrema_refusal()),
         Box::new(private_aggregate::AggregateConformance::hll_default()),
         Box::new(private_aggregate::AggregateConformance::hll_explicit()),
         Box::new(private_aggregate::AggregateConformance::hll_explicit_p14()),
