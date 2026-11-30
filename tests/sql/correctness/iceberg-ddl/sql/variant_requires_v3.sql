@@ -19,17 +19,17 @@
 -- The legacy case name is retained so the existing targeted selection stays valid.
 -- query 1
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=Iceberg Variant writes are not supported
+-- @expect_error=[query.execution.unsupported] Iceberg Variant writes are not supported
 CREATE TABLE ${case_db}.variant_default_v2 (id INT,v VARIANT);
 
 -- query 2
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=Iceberg Variant writes are not supported
+-- @expect_error=[query.execution.unsupported] Iceberg Variant writes are not supported
 CREATE TABLE ${case_db}.variant_explicit_v2 (id INT,v VARIANT) WITH (format_version = 2);
 
 -- query 3
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=Iceberg Variant writes are not supported
+-- @expect_error=[query.execution.unsupported] Iceberg Variant writes are not supported
 CREATE TABLE ${case_db}.variant_explicit_v3 (id INT,v VARIANT) WITH (format_version = 3);
 
 -- query 4
@@ -38,24 +38,27 @@ CREATE TABLE ${case_db}.variant_alter_v2 (id INT) WITH (format_version = 2);
 CREATE TABLE ${case_db}.variant_alter_v3 (id INT,s ROW(x INT)) WITH (format_version = 3);
 
 -- query 5
--- The Provider also checks new definitions for IF NOT EXISTS.
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=Iceberg Variant writes are not supported
+-- IF NOT EXISTS keeps the original table definition.
+-- @skip_result_check=true
+-- @result_contains=variant_alter_v3
+-- @result_not_contains=VARIANT
+-- @result_not_contains=v variant
 CREATE TABLE IF NOT EXISTS ${case_db}.variant_alter_v3 (id INT,v VARIANT) WITH (format_version = 3);
+SHOW CREATE TABLE ${case_db}.variant_alter_v3;
 
 -- query 6
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=Iceberg Variant writes are not supported
+-- @expect_error=Unsupported: Iceberg Variant writes are not supported
 ALTER TABLE ${case_db}.variant_alter_v2 ADD COLUMN v VARIANT;
 
 -- query 7
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=Iceberg Variant writes are not supported
+-- @expect_error=Unsupported: Iceberg Variant writes are not supported
 ALTER TABLE ${case_db}.variant_alter_v3 ADD COLUMN v VARIANT;
 
 -- query 8
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=Iceberg Variant writes are not supported
+-- @expect_error=Unsupported: Iceberg Variant writes are not supported
 ALTER TABLE ${case_db}.variant_alter_v3 ADD COLUMN s.v VARIANT;
 
 -- query 9
@@ -66,7 +69,7 @@ ALTER TABLE ${case_db}.variant_alter_v3 ALTER COLUMN id SET DATA TYPE VARIANT;
 -- query 10
 -- The Provider rejects a new Variant field before partition-source validation.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=Iceberg Variant writes are not supported
+-- @expect_error=[query.execution.unsupported] Iceberg Variant writes are not supported
 CREATE TABLE ${case_db}.variant_partition_rejected (id INT,v VARIANT) WITH (partitioning = ARRAY['v'], format_version = 3);
 
 -- query 11

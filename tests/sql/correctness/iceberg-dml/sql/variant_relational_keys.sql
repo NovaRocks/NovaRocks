@@ -116,7 +116,7 @@ WITH occurrence_keys AS (
   CROSS JOIN UNNEST(sequence(1, 32)) AS items(n)
   WHERE id = 3
 )
-SELECT count(*) AS independent_groups FROM (SELECT v FROM occurrence_keys GROUP BY v);
+SELECT count(*) AS independent_groups FROM (SELECT v FROM occurrence_keys GROUP BY v) AS grouped;
 
 -- query 9
 -- @skip_result_check=true
@@ -130,7 +130,7 @@ EXPLAIN ANALYZE VERBOSE WITH occurrence_keys AS (
   CROSS JOIN UNNEST(sequence(1, 32)) AS items(n)
   WHERE id = 3
 )
-SELECT count(*) AS independent_groups FROM (SELECT v FROM occurrence_keys GROUP BY v);
+SELECT count(*) AS independent_groups FROM (SELECT v FROM occurrence_keys GROUP BY v) AS grouped;
 
 -- query 10
 WITH source AS (
