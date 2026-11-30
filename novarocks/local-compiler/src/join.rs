@@ -1036,6 +1036,7 @@ fn lower_core_with_creation<H, F: novarocks_type_contract::ValueSchemaCreationFa
             columns.push((*value, ty.clone()));
         }
         if columns.len() != planned.canonical_types.len() {
+            // The probe may already carry marks from earlier joins.
             let mark = node
                 .output
                 .columns
@@ -1043,7 +1044,7 @@ fn lower_core_with_creation<H, F: novarocks_type_contract::ValueSchemaCreationFa
                 .find(|value| {
                     matches!(
                         fragment.values()[value].origin,
-                        ValueOrigin::JoinMark { .. }
+                        ValueOrigin::JoinMark { node: owner } if owner == node.id
                     )
                 })
                 .ok_or(FragmentCompileError::Invalid(
