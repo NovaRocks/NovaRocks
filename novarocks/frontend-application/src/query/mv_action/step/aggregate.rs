@@ -249,17 +249,7 @@ impl AggregatePhase {
                     };
                     let basis = self.prefix_basis.as_ref().expect("original prefix basis");
                     let counts = verified.into_counts_for(basis)?;
-                    tracing::info!(
-                        result_snapshot = basis.result_snapshot,
-                        state_from = basis.window.from,
-                        state_to = basis.window.to,
-                        requested = counts.requested(),
-                        matched = counts.matched(),
-                        insufficient_keys = counts.insufficient_keys(),
-                        "{}",
-                        novarocks_failpoint::observation_marker::MV_AGGREGATE_PREFIX_VERIFIED,
-                    );
-                    verify_aggregate_withdrawals("the leading state window", Some(counts))?;
+                    verify_aggregate_prefix(basis, Some(counts))?;
                     self.phase = Phase::Activate;
                 }
                 Phase::Activate => {
@@ -410,6 +400,25 @@ impl AggregatePhase {
             }
         }
     }
+}
+
+pub(super) fn verify_aggregate_prefix(
+    basis: &AggregatePrefixBasis,
+    counts: Option<novarocks_result_contract::DeleteVerificationCounts>,
+) -> Result<(), QueryServiceError> {
+    if let Some(counts) = counts {
+        tracing::info!(
+            result_snapshot = basis.result_snapshot,
+            state_from = basis.window.from,
+            state_to = basis.window.to,
+            requested = counts.requested(),
+            matched = counts.matched(),
+            insufficient_keys = counts.insufficient_keys(),
+            "{}",
+            novarocks_failpoint::observation_marker::MV_AGGREGATE_PREFIX_VERIFIED,
+        );
+    }
+    verify_aggregate_withdrawals("the leading state window", counts)
 }
 
 pub(super) fn verify_aggregate_withdrawals(

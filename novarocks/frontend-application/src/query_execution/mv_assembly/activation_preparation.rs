@@ -102,7 +102,7 @@ pub(crate) async fn prepare_analysis(
             );
             validate_target(&input.target, &input.planning, &target_identity)?;
             let (target, mode) = match prepared.kind {
-                AggregateDeltaKind::Result { stored, schema } => (
+                AggregateDeltaKind::Result { stored, schema, .. } => (
                     super::query_local_bindings::bind_private_aggregate_content_target(
                         &bindings,
                         &input.target,

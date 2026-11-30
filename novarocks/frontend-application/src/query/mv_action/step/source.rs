@@ -50,7 +50,8 @@ use crate::query_execution::{
         iceberg_activation::begin_metadata_only_connector_write_session_async_in,
         refresh_artifact::PreparedMvMetadataOnlyWrite,
         refresh_handoff::{
-            MvRefreshPreparationRequest, PreparedMvRefreshWork, PreparedMvRefreshWrite,
+            AggregateResultVerification, MvRefreshPreparationRequest, PreparedMvRefreshWork,
+            PreparedMvRefreshWrite,
         },
         refresh_preparation::{
             async_original::{MvRefreshPreparationOriginal, MvRefreshPreparationOutput},
@@ -172,7 +173,7 @@ struct Body {
     )>,
     prefix_preparation: Option<AggregatePrefixPreparation>,
     prefix_assembly: Option<PreparedAggregatePrefixAssembly>,
-    require_aggregate_verification: bool,
+    aggregate_result_verification: Option<AggregateResultVerification>,
     metadata: Option<PreparedMvMetadataOnlyWrite>,
     admitted: Option<Arc<AdmittedMvDataPublication>>,
     intent: Option<MvRefreshPublicationIntent>,
@@ -347,7 +348,7 @@ impl StepSource {
                 state_create: None,
                 prefix_preparation: None,
                 prefix_assembly: None,
-                require_aggregate_verification: false,
+                aggregate_result_verification: None,
                 metadata: None,
                 admitted: None,
                 intent: None,
@@ -570,13 +571,16 @@ impl StepSource {
             .is_some())
     }
 
-    pub(super) fn requires_aggregate_verification(&self) -> Result<bool, QueryServiceError> {
+    pub(super) fn aggregate_result_verification(
+        &self,
+    ) -> Result<Option<AggregateResultVerification>, QueryServiceError> {
         Ok(self
             .loan()?
             .body
             .as_ref()
             .unwrap()
-            .require_aggregate_verification)
+            .aggregate_result_verification
+            .clone())
     }
 
     pub(super) fn take_prefix_in(
@@ -1369,7 +1373,7 @@ impl Body {
         };
         match *work {
             PreparedMvRefreshWork::DataProducing { write, admitted } => {
-                self.require_aggregate_verification = write.requires_aggregate_verification();
+                self.aggregate_result_verification = write.aggregate_result_verification();
                 self.intent = Some(write.publication_intent().clone());
                 self.data = Some(write);
                 self.admitted = Some(Arc::new(admitted));

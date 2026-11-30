@@ -291,7 +291,9 @@ pub(super) fn verify(
         .objects
         .iter()
         .filter(|event| {
-            event.operation == S3Operation::Get && source_paths.contains(&event.object_path)
+            source_paths
+                .iter()
+                .any(|location| event.requested_get_for(location))
         })
         .collect();
     ensure!(
@@ -502,11 +504,12 @@ fn verify_physical_scope(
         .lines()
         .map(str::trim)
         .filter_map(|line| line.strip_prefix("MV_PARTITION_SOURCE_FILE "))
-        .map(|path| {
-            let (_, object) = path
-                .split_once("://")
-                .context("manifest data file lacks an object URI")?;
-            Ok(format!("/{object}"))
+        .map(|location| {
+            ensure!(
+                location.starts_with("s3://"),
+                "manifest data file has no S3 location: {location}"
+            );
+            Ok(location.to_owned())
         })
         .collect::<Result<BTreeSet<_>>>()?;
     fs::write(

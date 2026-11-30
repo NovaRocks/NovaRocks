@@ -912,14 +912,23 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                             "MV Native reported its independent deletion verification"
                         );
                     }
-                    match source.requires_aggregate_verification() {
-                        Ok(false) => {}
-                        Ok(true) => {
+                    use crate::query_execution::mv_assembly::refresh_handoff::AggregateResultVerification;
+                    match source.aggregate_result_verification() {
+                        Ok(None) => {}
+                        Ok(Some(verification)) => {
                             let result = if native.verified_coverage() {
-                                aggregate::verify_aggregate_withdrawals(
-                                    "the result table",
-                                    native.delete_verification(),
-                                )
+                                let counts = native.delete_verification();
+                                match verification {
+                                    AggregateResultVerification::ResultTable => {
+                                        aggregate::verify_aggregate_withdrawals(
+                                            "the result table",
+                                            counts,
+                                        )
+                                    }
+                                    AggregateResultVerification::LeadingPrefix(basis) => {
+                                        aggregate::verify_aggregate_prefix(&basis, counts)
+                                    }
+                                }
                             } else {
                                 Err(service(
                                     "Aggregate MV result computation has incomplete split coverage",

@@ -1382,6 +1382,7 @@ pub(crate) async fn prepare_aggregate_result(
     context: &ConnectorRequestContext,
 ) -> Result<PreparedMvRefreshWork, PreparationError> {
     use crate::query_execution::mv_assembly::{
+        aggregate_prefix::AggregatePrefixBasis,
         aggregate_state_write::{
             capture_private_aggregate_state_input, prepare_aggregate_delta_write,
             prepare_aggregate_full_write,
@@ -1389,7 +1390,7 @@ pub(crate) async fn prepare_aggregate_result(
         refresh_handoff::AggregateDeltaKind,
     };
     use novarocks_mv_application::aggregate_refresh::{
-        AggregateResultPublication, AggregateStateWrite,
+        AggregateResultPublication, AggregateStateWindow, AggregateStateWrite,
     };
     let private = &prepared.plan;
     if prepared.repartition.is_some() && committed_state.is_none() {
@@ -1475,6 +1476,14 @@ pub(crate) async fn prepare_aggregate_result(
     };
     let query = private.candidate.canonical_query();
     let write = if let Some(from) = from {
+        let prefix = AggregatePrefixBasis::for_state_continuation(
+            prepared,
+            AggregateStateWindow {
+                from,
+                to: state_snapshot,
+            },
+            &intent,
+        )?;
         let artifact =
             prepare_private_aggregate_result_window(query, &table, from, state_snapshot, layout)?;
         prepare_aggregate_delta_write(
@@ -1486,6 +1495,7 @@ pub(crate) async fn prepare_aggregate_result(
             AggregateDeltaKind::Result {
                 stored: Box::new(private.result.clone()),
                 schema: private.result_schema.clone(),
+                prefix,
             },
             &table.namespace,
         )?

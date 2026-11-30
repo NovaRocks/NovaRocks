@@ -20,7 +20,9 @@
 use std::sync::Arc;
 
 use novarocks_mv_application::{
-    aggregate_refresh::AggregateStateWindow, persistence::identity::DocumentRevision,
+    aggregate_refresh::{AggregateResultPublication, AggregateStateWindow, AggregateStateWrite},
+    persistence::identity::DocumentRevision,
+    publication::MvRefreshPublicationIntent,
 };
 use novarocks_query_application::{
     admitted_query_context::QueryResultCapacityBinding,
@@ -117,6 +119,47 @@ impl AggregatePrefixBasis {
         private: &PreparedPrivateAggregateRefresh,
         window: AggregateStateWindow,
     ) -> Result<Self, MvApplicationError> {
+        if private.plan.effects.verify_before_state_write != Some(window) {
+            return Err(contract_error(
+                "Aggregate prefix is not the planned pre-write check",
+            ));
+        }
+        Self::for_exact_window(private, window)
+    }
+
+    /// The final S apply is also the prefix check when this refresh plans no T write.
+    pub(crate) fn for_state_continuation(
+        private: &PreparedPrivateAggregateRefresh,
+        window: AggregateStateWindow,
+        intent: &MvRefreshPublicationIntent,
+    ) -> Result<Option<Self>, MvApplicationError> {
+        if private.plan.write != AggregateStateWrite::None {
+            return Ok(None);
+        }
+        if private.plan.effects.publication
+            != (AggregateResultPublication::ApplyChanges {
+                from_state_snapshot: window.from,
+            })
+        {
+            return Err(contract_error(
+                "Aggregate continuation has a foreign state window",
+            ));
+        }
+        let basis = Self::for_exact_window(private, window)?;
+        if intent.target_object_id() != &basis.result_storage
+            || intent.expected_target_snapshot_id() != Some(basis.result_snapshot)
+        {
+            return Err(contract_error(
+                "Aggregate continuation has a foreign S publication intent",
+            ));
+        }
+        Ok(Some(basis))
+    }
+
+    fn for_exact_window(
+        private: &PreparedPrivateAggregateRefresh,
+        window: AggregateStateWindow,
+    ) -> Result<Self, MvApplicationError> {
         let plan = &private.plan;
         let facts = &plan.result.facts;
         let result_snapshot = plan
@@ -130,7 +173,6 @@ impl AggregatePrefixBasis {
         })?;
         if facts.publication().and_then(|p| p.state_snapshot) != Some(window.from)
             || plan.baseline.head != Some(window.to)
-            || plan.effects.verify_before_state_write != Some(window)
         {
             return Err(contract_error(
                 "Aggregate prefix differs from the planned publication and state snapshots",
