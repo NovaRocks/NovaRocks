@@ -15,6 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod avg_conformance;
+mod conformance;
+
+pub(super) use conformance::AggregateConformance;
+mod distinct_all_null;
+mod distinct_fixture;
+mod distinct_present;
+mod scoped_extrema;
+
 use super::*;
 use crate::scenarios::mv_uea7_documents::wire::{RECORD, ROOT, Version, proto_fields, record};
 use novarocks_cluster_harness::s3_write_fault::{S3Operation, S3WriteEvent};

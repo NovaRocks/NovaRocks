@@ -22,6 +22,7 @@
 //! flight per task. Every admitted task — including one that receives no work
 //! at all — is told no-more-splits so it can finish.
 
+use crate::query_execution::attempt_initialization::{AuthorizedEmptyScope, ScopeCoverKey};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
@@ -148,6 +149,13 @@ pub(crate) enum SplitAssignmentDriverError {
     /// The driver was closed; a caller must not keep assigning.
     Closed,
     DeliveryInProgress,
+    ScopeCoverageMismatch {
+        scan: ScanNodeKey,
+    },
+    DeferredOpen {
+        scan: ScanNodeKey,
+        cause: crate::query_execution::contract::DistributedQueryError,
+    },
     /// One original source's close author projected this fact before retiring
     /// its raw error/panic payload on the original protected job.
     SourceClose {
@@ -192,6 +200,13 @@ pub(crate) enum SplitAssignmentDriverError {
 impl fmt::Display for SplitAssignmentDriverError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ScopeCoverageMismatch { scan } => write!(
+                formatter,
+                "empty scope proof does not match the required gate for {scan}"
+            ),
+            Self::DeferredOpen { scan, cause } => {
+                write!(formatter, "opening split source at {scan}: {cause}")
+            }
             Self::SourceEnumeration { scan, detail, .. } => write!(
                 formatter,
                 "enumerating split source at {scan}: {}",
@@ -236,7 +251,14 @@ impl fmt::Display for SplitAssignmentDriverError {
     }
 }
 
-impl std::error::Error for SplitAssignmentDriverError {}
+impl std::error::Error for SplitAssignmentDriverError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::DeferredOpen { cause, .. } => Some(cause),
+            _ => None,
+        }
+    }
+}
 
 impl SplitAssignmentDriverError {
     pub(crate) fn execution_failure(
@@ -246,6 +268,7 @@ impl SplitAssignmentDriverError {
             ExecutionFailureInput, ExecutionFailureSite,
         };
         match self {
+            Self::DeferredOpen { cause, .. } => Some(cause.clone().into_execution_failure_input()),
             Self::SourceClose { fact, detail, .. }
             | Self::SourceEnumeration { fact, detail, .. } => Some(ExecutionFailureInput::new(
                 *fact,
@@ -298,9 +321,33 @@ impl EnumerationReceipt {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum CompletedSplitCoverage {
+    Provider(Arc<EnumerationReceipt>),
+    EmptyScope(AuthorizedEmptyScope),
+}
+
+#[cfg(test)]
+impl CompletedSplitCoverage {
+    pub(crate) fn provider_pruning(&self) -> Option<&SplitPruningLedger> {
+        match self {
+            Self::Provider(receipt) => Some(receipt.pruning()),
+            Self::EmptyScope(_) => None,
+        }
+    }
+
+    pub(crate) fn authorized_empty_scope(&self) -> Option<&AuthorizedEmptyScope> {
+        match self {
+            Self::EmptyScope(proof) => Some(proof),
+            Self::Provider(_) => None,
+        }
+    }
+}
+
 pub(crate) struct SplitEnumerationReceipts {
     execution: QueryExecutionId,
-    scans: Mutex<BTreeMap<ScanNodeKey, Option<Arc<EnumerationReceipt>>>>,
+    scans: Mutex<BTreeMap<ScanNodeKey, Option<CompletedSplitCoverage>>>,
+    required_scope: Option<ScopeCoverKey>,
 }
 
 impl SplitEnumerationReceipts {
@@ -311,10 +358,29 @@ impl SplitEnumerationReceipts {
         Self {
             execution,
             scans: Mutex::new(scans.map(|scan| (scan, None)).collect()),
+            required_scope: None,
         }
     }
 
-    fn record(&self, receipt: EnumerationReceipt) {
+    pub(crate) fn with_required_scope(
+        mut self,
+        scope: Option<ScopeCoverKey>,
+    ) -> Result<Self, &'static str> {
+        if let Some(cover) = &scope
+            && (cover.execution() != self.execution
+                || !self
+                    .scans
+                    .get_mut()
+                    .expect("original coverage roster")
+                    .contains_key(&cover.scan()))
+        {
+            return Err("required scope cover is not part of the original scan roster");
+        }
+        self.required_scope = scope;
+        Ok(self)
+    }
+
+    fn record_provider(&self, receipt: EnumerationReceipt) {
         assert_eq!(
             self.execution, receipt.execution,
             "receipt belongs to the original attempt"
@@ -330,22 +396,37 @@ impl SplitEnumerationReceipts {
                 "MV scan accounted for pruned files at natural end"
             );
         }
+        let scan = receipt.scan();
+        self.record(scan, CompletedSplitCoverage::Provider(Arc::new(receipt)));
+    }
+
+    fn record_empty_scope(
+        &self,
+        proof: AuthorizedEmptyScope,
+    ) -> Result<(), SplitAssignmentDriverError> {
+        let scan = proof.cover().scan();
+        if self.required_scope.as_ref() != Some(proof.cover()) {
+            return Err(SplitAssignmentDriverError::ScopeCoverageMismatch { scan });
+        }
+        self.record(scan, CompletedSplitCoverage::EmptyScope(proof));
+        Ok(())
+    }
+
+    fn record(&self, scan: ScanNodeKey, receipt: CompletedSplitCoverage) {
         let mut scans = self
             .scans
             .lock()
             .expect("original split enumeration coverage");
-        let slot = scans
-            .get_mut(&receipt.scan)
-            .expect("receipt scan was frozen");
+        let slot = scans.get_mut(&scan).expect("receipt scan was frozen");
         assert!(slot.is_none(), "one enumeration receipt per scan");
-        *slot = Some(Arc::new(receipt));
+        *slot = Some(receipt);
     }
 
-    /// Capture all original receipts only for this exact execution.
+    /// Capture only complete file inventory or the required gate's independent empty proof.
     pub(crate) fn complete(
         &self,
         execution: QueryExecutionId,
-    ) -> Option<Vec<Arc<EnumerationReceipt>>> {
+    ) -> Option<Vec<CompletedSplitCoverage>> {
         if self.execution != execution {
             return None;
         }
@@ -355,8 +436,16 @@ impl SplitEnumerationReceipts {
             .values()
             .map(|receipt| {
                 receipt
-                    .clone()
-                    .filter(|receipt| receipt.pruning.complete_file_inventory())
+                    .as_ref()
+                    .filter(|receipt| match receipt {
+                        CompletedSplitCoverage::Provider(receipt) => {
+                            receipt.pruning().complete_file_inventory()
+                        }
+                        CompletedSplitCoverage::EmptyScope(proof) => {
+                            self.required_scope.as_ref() == Some(proof.cover())
+                        }
+                    })
+                    .cloned()
             })
             .collect()
     }
@@ -390,10 +479,15 @@ struct PendingTaskUpdate {
     next_attempt_at: Option<Instant>,
 }
 
+enum PendingCoverage {
+    Provider(Box<SplitPruningLedger>),
+    EmptyScope(AuthorizedEmptyScope),
+}
+
 struct PendingBatchDelivery {
     scan: ScanNodeKey,
     no_more_splits: bool,
-    natural_end: Option<Box<SplitPruningLedger>>,
+    coverage: Option<PendingCoverage>,
     all_recipients_accepted: bool,
     recipients: VecDeque<(AssignmentTarget, Vec<Split>)>,
     current: Option<PendingTaskUpdate>,
@@ -417,6 +511,7 @@ pub(crate) struct SplitAssignmentDriver {
     stop: SplitAssignmentStop,
     delivery: Option<PendingBatchDelivery>,
     receipts: Option<Arc<SplitEnumerationReceipts>>,
+    required_scope: Option<ScopeCoverKey>,
 }
 
 impl SplitAssignmentDriver {
@@ -460,6 +555,7 @@ impl SplitAssignmentDriver {
             stop,
             delivery: None,
             receipts: None,
+            required_scope: None,
         }
     }
 
@@ -573,6 +669,38 @@ impl SplitAssignmentDriver {
         Ok(placement)
     }
 
+    pub(crate) fn install_deferred_encoder(
+        &mut self,
+        cover: ScopeCoverKey,
+        encoder: Arc<dyn ConnectorReadWireEncoder>,
+    ) {
+        let scan = cover.scan();
+        assert_eq!(cover.execution(), self.execution_id);
+        assert!(self.tasks.get(&scan).is_some_and(|tasks| !tasks.is_empty()));
+        assert!(self.encoders.insert(scan, encoder).is_none());
+        assert!(self.required_scope.replace(cover).is_none());
+    }
+
+    /// Scope EOF completes task delivery without provider file-enumeration evidence.
+    pub(crate) fn start_proven_empty_scope_delivery(
+        &mut self,
+        proof: AuthorizedEmptyScope,
+    ) -> Result<(), SplitAssignmentDriverError> {
+        let scan = proof.cover().scan();
+        if self.required_scope.as_ref() != Some(proof.cover()) {
+            return Err(SplitAssignmentDriverError::ScopeCoverageMismatch { scan });
+        }
+        if self.tasks.get(&scan).is_none_or(Vec::is_empty) {
+            return Err(SplitAssignmentDriverError::NoAdmittedTask { scan });
+        }
+        self.start_delivery_with_terminal(
+            scan,
+            BTreeMap::new(),
+            true,
+            Some(PendingCoverage::EmptyScope(proof)),
+        )
+    }
+
     /// Starts one scan's delivery without waiting for an acknowledgement.
     pub(crate) fn start_delivery(
         &mut self,
@@ -580,17 +708,27 @@ impl SplitAssignmentDriver {
         placement: BTreeMap<AssignmentTarget, Vec<Split>>,
         enumeration: SplitEnumeration,
     ) -> Result<(), SplitAssignmentDriverError> {
+        let no_more_splits = !matches!(enumeration, SplitEnumeration::More);
+        let natural_end = match enumeration {
+            SplitEnumeration::NaturalEnd(pruning) => Some(PendingCoverage::Provider(pruning)),
+            SplitEnumeration::Closed | SplitEnumeration::More => None,
+        };
+        self.start_delivery_with_terminal(scan, placement, no_more_splits, natural_end)
+    }
+
+    fn start_delivery_with_terminal(
+        &mut self,
+        scan: ScanNodeKey,
+        placement: BTreeMap<AssignmentTarget, Vec<Split>>,
+        no_more_splits: bool,
+        coverage: Option<PendingCoverage>,
+    ) -> Result<(), SplitAssignmentDriverError> {
         if self.closed {
             return Err(SplitAssignmentDriverError::Closed);
         }
         if self.delivery.is_some() {
             return Err(SplitAssignmentDriverError::DeliveryInProgress);
         }
-        let no_more_splits = !matches!(enumeration, SplitEnumeration::More);
-        let natural_end = match enumeration {
-            SplitEnumeration::NaturalEnd(pruning) => Some(pruning),
-            SplitEnumeration::Closed | SplitEnumeration::More => None,
-        };
         // A task that received nothing still has to hear the terminal marker,
         // otherwise its scan would block forever waiting for work that will
         // never arrive.
@@ -604,7 +742,7 @@ impl SplitAssignmentDriver {
         self.delivery = Some(PendingBatchDelivery {
             scan,
             no_more_splits,
-            natural_end,
+            coverage,
             all_recipients_accepted: true,
             recipients: recipients.into_iter().collect(),
             current: None,
@@ -836,14 +974,19 @@ impl SplitAssignmentDriver {
         {
             source.finished = true;
             if delivery.all_recipients_accepted
-                && let Some(pruning) = delivery.natural_end
+                && let Some(coverage) = delivery.coverage
                 && let Some(receipts) = &self.receipts
             {
-                receipts.record(EnumerationReceipt {
-                    execution: self.execution_id,
-                    scan: delivery.scan,
-                    pruning,
-                });
+                match coverage {
+                    PendingCoverage::Provider(pruning) => {
+                        receipts.record_provider(EnumerationReceipt {
+                            execution: self.execution_id,
+                            scan: delivery.scan,
+                            pruning,
+                        })
+                    }
+                    PendingCoverage::EmptyScope(proof) => receipts.record_empty_scope(proof)?,
+                }
             }
         }
         Ok(true)

@@ -4000,6 +4000,7 @@ pub fn contribute_builtin_functions(
     }
     super::mv_numeric_owner::register(builder)?;
     super::mv_extremum_owner::register(builder)?;
+    super::mv_sketch_owner::register(builder)?;
     for definition in super::approximate_owner::definitions()? {
         builder.register(definition)?;
     }

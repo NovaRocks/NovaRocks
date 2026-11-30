@@ -218,6 +218,28 @@ async fn explain_original_inner(
                 "Aggregate partition replacement scan bytes: {partition}"
             ));
         }
+        if let Some((kind, estimate)) = state.scoped_repair_estimate {
+            let family = kind.explain_family();
+            lines.extend([
+                format!(
+                    "Aggregate scoped {family} To scan bytes: {:?}",
+                    estimate.to_read_bytes
+                ),
+                format!(
+                    "Aggregate scoped {family} To basis: {:?}",
+                    estimate.to_basis
+                ),
+                format!(
+                    "Aggregate scoped {family} total scan bytes: {:?}",
+                    estimate.total_read_bytes
+                ),
+            ]);
+            if let Some(reason) = estimate.exclusion {
+                lines.push(format!(
+                    "Aggregate scoped {family} candidate excluded: {reason:?}"
+                ));
+            }
+        }
         return Ok(lines);
     }
     let can_incrementally_refresh =

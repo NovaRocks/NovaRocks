@@ -27,6 +27,7 @@ mod markers;
 mod recovery_record;
 mod retirement_record;
 
+pub(crate) use aggregate_state::preflight_aggregate_state_layout;
 pub use aggregate_state::{
     decode_aggregate_state_layout, decode_aggregate_state_payload, encode_aggregate_state_layout,
     encode_aggregate_state_payload,

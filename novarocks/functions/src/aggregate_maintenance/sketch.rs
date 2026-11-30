@@ -60,6 +60,7 @@ pub struct AggregateSketchResult {
 
 /// Immutable selected hash recipe. Prepare it once per exact call and share
 /// the prepared profile with every group state.
+#[derive(Clone, Debug)]
 pub struct AggregateSketchProgram {
     contract: AggregateMaintenanceContract,
     profile: Option<(ApproxProfile, u8)>,
@@ -102,6 +103,35 @@ impl AggregateMaintenanceContract {
 }
 
 impl AggregateSketchProgram {
+    /// Maximum bytes of one durable Trino sketch for this original selected
+    /// domain and precision. This is a payload bound, not a memory grant.
+    pub fn maximum_trino_payload_bytes(&self) -> Option<usize> {
+        let (profile, precision) = self.profile.as_ref()?;
+        profile.maximum_encoded_bytes(*precision)
+    }
+
+    pub(crate) fn estimate_encoded(
+        &self,
+        payload: &[u8],
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<i64, AggregateMaintenanceError> {
+        let Some((profile, precision)) = &self.profile else {
+            return Err(
+                invalid("borrowed sketch finalization requires Trino approx_distinct").into(),
+            );
+        };
+        super::observed(control, |work| {
+            profile
+                .estimate_encoded(
+                    payload,
+                    self.contract.0.arity as u8,
+                    *precision,
+                    &mut ScalarWork::new(Some(work)),
+                )
+                .map_err(trino_state_failure)
+        })
+    }
+
     pub fn create_state(
         &self,
         allocator: Arc<dyn AggregateStateAllocator>,
@@ -213,13 +243,15 @@ impl AggregateSketchState {
                     state,
                     arity,
                     precision,
-                } => profile.merge_state(
-                    state,
-                    encoded,
-                    *arity,
-                    *precision,
-                    &mut ScalarWork::new(Some(work)),
-                )?,
+                } => profile
+                    .merge_state(
+                        state,
+                        encoded,
+                        *arity,
+                        *precision,
+                        &mut ScalarWork::new(Some(work)),
+                    )
+                    .map_err(trino_state_failure)?,
                 Sketch::Legacy(state) => {
                     verify_legacy_encoding(encoded, work)?;
                     legacy::merge_hll_bytes_with_failure(
@@ -243,6 +275,84 @@ impl AggregateSketchState {
         result
     }
 
+    pub(crate) fn retained_bytes(&self) -> usize {
+        match &self.sketch {
+            Sketch::Trino { state, .. } => state.retained_bytes(),
+            Sketch::Legacy(state) => {
+                state.allocator.metadata_bytes()
+                    + state
+                        .registers
+                        .as_ref()
+                        .map_or(0, |_| legacy::HLL_REGISTERS_COUNT)
+            }
+        }
+    }
+
+    pub(crate) fn append_encoded(
+        &self,
+        output: &mut BinaryResultBuilder,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), AggregateMaintenanceError> {
+        if self.failed {
+            return Err(KernelFailure::InstanceFailed.into());
+        }
+        if self.needs_recompute {
+            return Err(invalid("MV sketch contains an unresolved retraction").into());
+        }
+        super::observed(control, |work| self.encode_into(output, work))
+    }
+
+    pub(crate) fn append_signed_insertions(
+        &self,
+        output: &mut BinaryResultBuilder,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<bool, AggregateMaintenanceError> {
+        if self.failed {
+            return Err(KernelFailure::InstanceFailed.into());
+        }
+        super::observed(control, |work| self.encode_into(output, work))?;
+        Ok(self.needs_recompute)
+    }
+
+    pub(crate) fn merge_signed_insertions(
+        &mut self,
+        bytes: &[u8],
+        needs_recompute: bool,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), AggregateMaintenanceError> {
+        self.merge_insertions(bytes, control)?;
+        self.needs_recompute |= needs_recompute;
+        Ok(())
+    }
+
+    fn encode_into(
+        &self,
+        output: &mut BinaryResultBuilder,
+        work: &mut crate::EvaluationCheckpoints<'_>,
+    ) -> Result<(), AggregateMaintenanceError> {
+        match &self.sketch {
+            Sketch::Trino {
+                profile,
+                state,
+                arity,
+                precision,
+            } => {
+                profile.encode_state(
+                    state,
+                    *arity,
+                    *precision,
+                    output,
+                    &mut ScalarWork::new(Some(work)),
+                )?;
+            }
+            Sketch::Legacy(state) => {
+                let payload = legacy::serialize_hll_state(state, &mut HllWork::new(Some(work)))?;
+                output.append_value(payload.as_deref().unwrap_or(&[crate::hll::HLL_DATA_EMPTY]))?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn finish(
         self,
         control: &dyn KernelEvaluationControl,
@@ -255,24 +365,13 @@ impl AggregateSketchState {
                 return Ok(AggregateMaintenanceUpdate::NeedsRecompute);
             }
             let mut builder = BinaryResultBuilder::new();
+            self.encode_into(&mut builder, work)?;
             let estimate = match &self.sketch {
-                Sketch::Trino {
-                    profile,
-                    state,
-                    arity,
-                    precision,
-                } => {
-                    let mut work = ScalarWork::new(Some(work));
-                    profile.encode_state(state, *arity, *precision, &mut builder, &mut work)?;
-                    profile.estimate_state(state, &mut work)?
+                Sketch::Trino { profile, state, .. } => {
+                    profile.estimate_state(state, &mut ScalarWork::new(Some(work)))?
                 }
                 Sketch::Legacy(state) => {
-                    let mut work = HllWork::new(Some(work));
-                    let payload = legacy::serialize_hll_state(state, &mut work)?;
-                    builder.append_value(
-                        payload.as_deref().unwrap_or(&[crate::hll::HLL_DATA_EMPTY]),
-                    )?;
-                    legacy::estimate_cardinality(state, &mut work)?
+                    legacy::estimate_cardinality(state, &mut HllWork::new(Some(work)))?
                 }
             };
             Ok(AggregateMaintenanceUpdate::Ready(AggregateSketchResult {
@@ -280,6 +379,13 @@ impl AggregateSketchState {
                 estimate,
             }))
         })
+    }
+}
+
+fn trino_state_failure(error: KernelFailure) -> AggregateMaintenanceError {
+    match error {
+        KernelFailure::InvalidProgram(_) => AggregateStateInconsistency::IncompatibleSketch.into(),
+        other => other.into(),
     }
 }
 

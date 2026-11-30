@@ -27,7 +27,20 @@ use crate::{
     },
     kernel_control::invalid,
 };
-use novarocks_type_contract::TemporalType;
+use arrow_schema::DataType;
+use novarocks_type_contract::{FunctionValueType, TemporalType, ValueKind, ValueLogicalType};
+
+pub(crate) fn signed_extremum_integral_input(value: &FunctionValueType) -> bool {
+    value.logical_type() == ValueLogicalType::Physical
+        && matches!(
+            value.value_type().kind(),
+            ValueKind::Scalar(DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64)
+        )
+        && matches!(
+            value.data_type(),
+            DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
+        )
+}
 use std::cmp::Ordering;
 
 /// Borrowed rows stay in the original input or Iceberg state scan. The
@@ -98,9 +111,69 @@ impl AggregateMaintenanceContract {
             negative_edge: None,
         })
     }
+
+    /// Rehydrate only a selected fixed-integral receipt whose two lanes
+    /// were reduced from exactly cancelled contributions.
+    pub(crate) fn extremum_delta_from_integral_summary<'rows>(
+        &self,
+        positive: AggregateExtremumState<'rows>,
+        negative: AggregateExtremumState<'rows>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<AggregateExtremumDelta<'rows>, AggregateMaintenanceError> {
+        if !self.input().is_some_and(signed_extremum_integral_input) {
+            return Err(
+                invalid("signed extremum receipt lacks exact integral representatives").into(),
+            );
+        }
+        let mut delta = self.extremum_delta()?;
+        super::observed(control, |work| {
+            delta.positive_edge = delta.summary_edge(positive, work)?;
+            delta.negative_edge = delta.summary_edge(negative, work)?;
+            if let (Some(plus), Some(minus)) = (delta.positive_edge, delta.negative_edge)
+                && delta.compare(plus.candidate, minus.candidate, work)? == Ordering::Equal
+            {
+                return Err(AggregateStateInconsistency::InvalidExtremaWitness.into());
+            }
+            delta.inserted = positive.non_nulls;
+            delta.retracted = negative.non_nulls;
+            Ok(delta)
+        })
+    }
 }
 
 impl<'rows> AggregateExtremumDelta<'rows> {
+    fn summary_edge(
+        &self,
+        lane: AggregateExtremumState<'rows>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<Option<Edge<'rows>>, AggregateMaintenanceError> {
+        use AggregateStateInconsistency::InvalidExtremaWitness;
+        if !(0..=lane.non_nulls).contains(&lane.multiplicity)
+            || (lane.non_nulls == 0) != (lane.multiplicity == 0)
+            || (lane.non_nulls == 0) != lane.value.is_none()
+        {
+            return Err(InvalidExtremaWitness.into());
+        }
+        let Some(value) = lane.value else {
+            return Ok(None);
+        };
+        let Some(value) = self.contract.checked_input(Some(value))? else {
+            return Err(InvalidExtremaWitness.into());
+        };
+        let candidate = self.candidate(value, work)?;
+        if !matches!(
+            candidate.comparison,
+            ComparisonValue::Fixed(ExtremaValue::I64(_))
+        ) {
+            return Err(InvalidExtremaWitness.into());
+        }
+        Ok(Some(Edge {
+            candidate,
+            count: lane.multiplicity,
+            uniform_representation: true,
+        }))
+    }
+
     fn candidate(
         &self,
         value: AggregateMaintenanceValue<'rows>,

@@ -914,10 +914,12 @@ pub(super) fn for_module(
             "Uses externally prepared or shared provider state; an invocation-wide reset or immutability contract has not been established.",
         );
     }
-    if matches!(
-        module,
-        "uea4_range_reads" | "iceberg_delete_applicability" | "iceberg_delete_warm"
-    ) {
+    if name.starts_with("mv/private-aggregate-conformance/")
+        || matches!(
+            module,
+            "uea4_range_reads" | "iceberg_delete_applicability" | "iceberg_delete_warm"
+        )
+    {
         declaration.initial_state = Some("isolated");
         declaration.basis = Some(
             "Creates and verifies deterministic fixture data inside the scenario's private REST, object-store and Spark lifecycle before using it on 1FE+3BE.",

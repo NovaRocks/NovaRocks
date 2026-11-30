@@ -17,7 +17,12 @@
 
 use super::*;
 
+mod append_extrema;
 mod independent_operands;
+mod scoped_average_repair;
+mod scoped_distinct_repair;
+mod scoped_extrema_repair;
+mod scoped_sketch_repair;
 use crate::{
     analyze_error::AnalyzeError,
     catalog::{PlannerTableProvider, ResolvedAnalyzerTable},
@@ -39,6 +44,7 @@ impl Catalog {
         let columns = match table {
             "fact" => vec![
                 field("k", DataType::Int64, true),
+                field("integer_key", DataType::Int32, true),
                 field("value", DataType::Int64, true),
                 field("flag", DataType::Boolean, true),
                 field("precise", DataType::Decimal128(10, 2), false),
@@ -184,7 +190,7 @@ fn private_aggregate_complete_boolean_and_bounded_decimal_average_keep_original_
     );
     assert_eq!(
         private_aggregate_plan_availability(&query, &layout),
-        SqlMvPrivateAggregatePlanAvailability::Complete,
+        SqlMvPrivateAggregatePlanAvailability::CompleteAndIncremental,
     );
     let catalog = SqlPlannerTableSnapshot::new(&catalog);
     let artifact = prepare_private_aggregate_state_build(
@@ -609,4 +615,139 @@ fn check_join_delta_windows(sql: &str) {
         assert_eq!(scans, expected);
         optimize(analyzed);
     }
+}
+
+#[test]
+fn private_append_sketch_checks_one_exact_window_and_keeps_original_hidden_routes() {
+    use super::super::{
+        SqlMvPrivateAggregateSourceWindow, analyze_private_aggregate_state_append_only_sketch,
+    };
+    use novarocks_spi::connector::{
+        ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
+        ConnectorChangeWindowPartitionImpact, ConnectorChangeWindowVolume,
+    };
+    let (query, catalog, layout) =
+        fixture_with_sql("SELECT k, approx_distinct(value) AS n FROM ice.db.fact GROUP BY k");
+    assert!(private_aggregate_append_only_sketch_available(
+        &query, &layout
+    ));
+    assert!(!private_aggregate_plan_availability(&query, &layout).can_apply_incremental());
+    let (other, _, other_layout) = fixture_with_sql(
+        "SELECT integer_key, approx_distinct(value) AS n FROM ice.db.fact GROUP BY integer_key",
+    );
+    assert!(!private_aggregate_append_only_sketch_available(
+        &other,
+        &other_layout
+    ));
+    let (other, _, other_layout) = fixture_with_sql(
+        "SELECT k, approx_distinct(value) AS n, count(*) AS size FROM ice.db.fact GROUP BY k",
+    );
+    assert!(!private_aggregate_append_only_sketch_available(
+        &other,
+        &other_layout
+    ));
+
+    let make_artifact = || {
+        prepare_private_aggregate_state_build(
+            &query,
+            &SqlMvSnapshotPin::default().with_captured_sources(),
+            &layout,
+            Some("ice"),
+            "db",
+        )
+        .unwrap()
+    };
+    let target = state_target(&catalog);
+    let catalog = SqlPlannerTableSnapshot::new(&catalog);
+    let source = SqlMvPrivateAggregateSourceWindow {
+        occurrence: crate::compiler::SqlMvRelationOccurrenceId::new(9),
+        table: TableIdentity::new("ice", "db", "fact"),
+        qualifier: "fact".into(),
+        from_snapshot: 42,
+        to_snapshot: 43,
+        has_delta: true,
+        equivalent_context_from: None,
+    };
+    let unknown_negative = ConnectorChangeWindowFacts::Difference {
+        negative_weight: ConnectorChangeWindowNegativeWeight::Possible,
+        partition_impact: ConnectorChangeWindowPartitionImpact::Unavailable,
+        volume: ConnectorChangeWindowVolume {
+            source_event_rows_upper_bound: 10,
+            source_data_file_bytes: 100,
+        },
+    };
+    assert!(matches!(
+        analyze_private_aggregate_state_append_only_sketch(
+            make_artifact(),
+            &source,
+            &unknown_negative,
+            &target,
+            Vec::new(),
+            context(&catalog),
+        ),
+        Err(SqlCompileError::InvalidRequest(_)),
+    ));
+    let private = PrivateAggregateComputation::AppendOnlySketch {
+        layout: layout.clone(),
+        source: StateWindow {
+            table: source.table,
+            from: 42,
+            to: 43,
+        },
+        occurrence: source.occurrence,
+        target,
+    };
+    let mut analyzed = super::super::analyze_private_aggregate_producer(
+        make_artifact().physical,
+        private,
+        context(&catalog),
+    )
+    .unwrap();
+    let plan = analyzed.logical_plan_mut_for_mv_partition_sources();
+    let mut checked_signs = 0;
+    let mut merged = 0;
+    let mut delta = 0;
+    let mut windows = Vec::new();
+    let mut nodes = vec![&*plan];
+    while let Some(node) = nodes.pop() {
+        match &node.kind {
+            LogicalPlanKind::Scan(scan) => {
+                let ScanSource::Sql(bound) = &scan.table.source;
+                if let SqlScanKind::Delta {
+                    from_snapshot_id,
+                    to_snapshot_id,
+                } = bound.kind
+                {
+                    windows.push((bound.mv_occurrence, from_snapshot_id, to_snapshot_id));
+                }
+            }
+            LogicalPlanKind::Aggregate(aggregate) => {
+                delta += aggregate
+                    .aggregates
+                    .iter()
+                    .filter(|call| call.name == "__mv_trino_hll_delta")
+                    .count();
+            }
+            LogicalPlanKind::Project(project) => {
+                for item in &project.items {
+                    if let ExprKind::FunctionCall { binding, .. } = &item.expr.kind {
+                        match (item.output_name.as_str(), binding.function_id.as_str()) {
+                            ("_mv_delta_sign", "builtin.scalar/__mv_group_count_apply/v1") => {
+                                checked_signs += 1;
+                            }
+                            (_, "builtin.scalar/__mv_trino_hll_append_apply/v1") => {
+                                merged += 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        nodes.extend(&node.children);
+    }
+    assert_eq!(windows, [(Some(source.occurrence), 42, 43)]);
+    assert_eq!((checked_signs, delta, merged), (1, 1, 1));
+    optimize(analyzed);
 }

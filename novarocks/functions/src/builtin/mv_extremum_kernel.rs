@@ -29,6 +29,10 @@ use novarocks_type_contract::{CompilePhase, PureCompileControl};
 use novarocks_value_arrays::ByteLayout;
 use std::{alloc::Layout, cmp::Ordering, sync::Arc};
 
+#[path = "mv_extremum_signed_kernel.rs"]
+mod signed;
+pub(crate) use signed::{SignedExtremumApplyKernel, SignedExtremumDeltaKernel};
+
 #[derive(Debug)]
 pub(crate) struct MvExtremumBuildKernel {
     pub(super) contract: Arc<AggregateCallContract>,

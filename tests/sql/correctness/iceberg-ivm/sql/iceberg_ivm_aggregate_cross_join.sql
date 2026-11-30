@@ -69,11 +69,7 @@ INSERT INTO ice_rest.ns_${uuid0}.amounts VALUES
 
 -- query 6
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=UNION
--- @explain_contains=IcebergVersionTable
--- @explain_contains=sum_state_signed
--- @explain_contains=IcebergMvTargetState
+-- @explain_contains=MV refresh: NoChange
 REFRESH MATERIALIZED VIEW xjoin_mv_${uuid0};
 
 -- query 7
@@ -94,11 +90,7 @@ DELETE FROM ice_rest.ns_${uuid0}.regions WHERE id = 2;
 
 -- query 10
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=UNION
--- @explain_contains=IcebergVersionTable
--- @explain_contains=sum_state_signed
--- @explain_contains=IcebergMvTargetState
+-- @explain_contains=MV refresh: NoChange
 REFRESH MATERIALIZED VIEW xjoin_mv_${uuid0};
 
 -- query 11

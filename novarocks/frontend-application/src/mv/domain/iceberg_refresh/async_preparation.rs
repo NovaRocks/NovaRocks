@@ -28,7 +28,10 @@ use novarocks_spi::connector::{
 };
 #[path = "private_aggregate_refresh.rs"]
 pub(crate) mod private_aggregate_refresh;
-use private_aggregate_refresh::{PrivateAggregateRefreshRequest, plan_private_aggregate_refresh};
+use private_aggregate_refresh::{
+    AggregateScopedRepairEstimate, AggregateScopedRepairKind, PreparedAggregateScopedRepair,
+    PreparedAppendOnlyAggregate, PrivateAggregateRefreshRequest, plan_private_aggregate_refresh,
+};
 
 /// Borrowed facts from the same retained refresh generation.
 pub(crate) struct RefreshPlanningFacts<'a> {
@@ -88,6 +91,10 @@ pub(crate) struct PlannedPrivateAggregateRefresh {
     pub(crate) partition_scan_bytes: Option<u128>,
     pub(crate) join_windows:
         Option<Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>>,
+    pub(crate) scoped_repair: Option<PreparedAggregateScopedRepair>,
+    pub(crate) append_only: Option<PreparedAppendOnlyAggregate>,
+    pub(crate) scoped_repair_estimate:
+        Option<(AggregateScopedRepairKind, AggregateScopedRepairEstimate)>,
 }
 
 impl PlannedPrivateAggregateRefresh {
@@ -103,7 +110,12 @@ impl PlannedPrivateAggregateRefresh {
                 AggregateStateWrite::Incremental if self.partition_replace.is_some() => {
                     "PartitionReplace"
                 }
-                AggregateStateWrite::Incremental => "AggregateIncremental",
+                AggregateStateWrite::Incremental => self
+                    .scoped_repair
+                    .as_ref()
+                    .map_or("AggregateIncremental", |repair| {
+                        repair.kind.strategy_label()
+                    }),
                 AggregateStateWrite::Complete | AggregateStateWrite::ExplicitRebuild => {
                     "FullReplace"
                 }

@@ -23,10 +23,11 @@ use super::mv_uea7::{
 };
 use super::mv_uea7::{mv_public_error, mv_text_lines};
 use super::mv_uea7_documents::load_metadata;
-use crate::actors::sql::SqlSession;
+use crate::actors::sql::{SqlSession, StatementFailure};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
+use novarocks_cluster_harness::recording_rest_catalog::RestTransportFailure;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
 use serde_json::Value;
 use std::fs;
@@ -129,7 +130,7 @@ impl Scenario for MvStorageContract {
             "create managed MV namespace",
             &format!("CREATE SCHEMA {CATALOG}.{NAMESPACE}"),
         )?;
-        execute(
+        if let Err(original_failure) = execute(
             context,
             &mut conn,
             "create row-lineage source table",
@@ -137,7 +138,19 @@ impl Scenario for MvStorageContract {
                 "CREATE TABLE {CATALOG}.{NAMESPACE}.orders (k1 INT, v2 BIGINT) \
                  WITH (format_version = 3)"
             ),
-        )?;
+        ) {
+            let unknown = original_failure
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<StatementFailure>())
+                .and_then(|failure| mv_public_error(failure).ok())
+                .is_some_and(|error| error.message.contains("[CommitUnknown]"));
+            return match self.observe_source_create_failure(context, &rest_uri, unknown) {
+                Ok(()) => Err(original_failure),
+                Err(diagnostic) => Err(original_failure.context(format!(
+                    "could not retain source CREATE fixture observation: {diagnostic:#}"
+                ))),
+            };
+        }
         execute(
             context,
             &mut conn,
@@ -479,6 +492,34 @@ fn verify_empty_aggregate_results(
 }
 
 impl MvStorageContract {
+    fn observe_source_create_failure(
+        &self,
+        context: &ScenarioContext,
+        rest: &str,
+        commit_unknown: bool,
+    ) -> Result<()> {
+        let forwarding = self
+            .fixture
+            .lock()
+            .ok()
+            .and_then(|fixture| fixture.as_ref()?.recorded_forwarding().ok());
+        let lookup = if commit_unknown {
+            observe_original_orders(context, rest)
+        } else {
+            serde_json::json!({"state": "not_requested"})
+        };
+        fs::write(
+            context
+                .scenario_root()
+                .join("source-create-rest-failure.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "rest_forwarding": forwarding,
+                "original_table_lookup": lookup,
+            }))?,
+        )?;
+        Ok(())
+    }
+
     fn recorded_table_commits(&self) -> Result<usize> {
         let fixture = self
             .fixture
@@ -495,6 +536,36 @@ impl MvStorageContract {
                 r.method == "POST" && r.path_and_query.split('?').next() == Some(target.as_str())
             })
             .count())
+    }
+}
+
+/// Observe the exact owned table at one point in time. A missing response or
+/// a 404 cannot resolve an in-flight CREATE, and no original mutation is retried.
+fn observe_original_orders(context: &ScenarioContext, rest: &str) -> Value {
+    let Ok(remaining) = context.remaining("observe the exact original CREATE target") else {
+        return serde_json::json!({"state": "out_of_time"});
+    };
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(remaining.min(Duration::from_secs(3)))
+        .build();
+    let Ok(client) = client else {
+        return serde_json::json!({"state": "client_unavailable"});
+    };
+    let started = Instant::now();
+    let response = client
+        .get(format!(
+            "{}/v1/namespaces/{NAMESPACE}/tables/orders",
+            rest.trim_end_matches('/')
+        ))
+        .send();
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    match response {
+        Ok(response) => serde_json::json!({"state": "observed_status",
+            "status": response.status().as_u16(), "elapsed_ms": elapsed_ms}),
+        Err(error) => serde_json::json!({"state": "transport_failure",
+            "failure": RestTransportFailure::classify(&error), "elapsed_ms": elapsed_ms}),
     }
 }
 

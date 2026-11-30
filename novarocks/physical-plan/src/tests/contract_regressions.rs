@@ -842,6 +842,122 @@ pub(super) fn scan_lineage_filter(
     (fragment, filter, scan_values.get(1).copied())
 }
 
+#[test]
+fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
+    use crate::validation::{ValidationContext, validate_fragment_runtime_filter_cuts};
+
+    let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let (fragment, mut filter, _) = scan_lineage_filter(true, true, false, false, &mut constants);
+    let mut parts = fragment.into_parts();
+    let producer = &mut filter.producers[0];
+    let join = parts.nodes.get_mut(&producer.endpoint.node).unwrap();
+    let NodeKind::HashJoin {
+        kind,
+        condition,
+        distribution,
+        ..
+    } = &mut join.kind
+    else {
+        unreachable!();
+    };
+    *kind = JoinKind::LeftSemi;
+    *distribution = JoinDistribution::Singleton;
+    for key in condition.keys_mut() {
+        key.null_safe = true;
+    }
+    let probe = join.inputs[0];
+    let scan = parts
+        .nodes
+        .get_mut(&filter.consumers[0].endpoint.node)
+        .unwrap();
+    let NodeKind::Scan { relation, .. } = &mut scan.kind else {
+        unreachable!()
+    };
+    let Relation::Metadata(metadata) = relation.as_ref() else {
+        unreachable!()
+    };
+    let mut read = metadata.read.clone();
+    read.relation = ConnectorReadRelationPayload::new(
+        ConnectorReadRelationKind::Table,
+        encoded(&read.binding, ConnectorCodecCategory::ReadTable, 1),
+        encoded(&read.binding, ConnectorCodecCategory::ReadView, 2),
+    );
+    *relation = Box::new(Relation::Data(crate::DataRelation {
+        read,
+        selection_digest: metadata.selection_digest,
+        schema: metadata.schema.clone(),
+        predicate_guarantees: metadata.predicate_guarantees.clone(),
+        provided_properties: metadata.provided_properties.clone(),
+    }));
+    producer.target = RuntimeFilterProducerTarget::JoinBuildPresence;
+    producer.endpoint.values = Box::default();
+    let witness = producer.witness;
+    filter.domain = RuntimeFilterDomain::Membership {
+        ty: ty(DataType::Boolean, false),
+        null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
+    };
+    filter.equality_witnesses = Box::default();
+    let all_of = RuntimeFilterCoverage {
+        nodes: Box::new([
+            RuntimeFilterCoverageNode::Witness(witness),
+            RuntimeFilterCoverageNode::AllOf {
+                children: Box::new([0]),
+            },
+        ]),
+        root: 1,
+    };
+    filter.availability_coverage = all_of.clone();
+    filter.terminal_coverage = all_of;
+    filter.consumers[0].endpoint.values = Box::default();
+    filter.consumers[0].target =
+        RuntimeFilterConsumerTarget::RequiredScopeScan { producer: witness };
+    filter.consumers[0].activation = RuntimeFilterConsumerActivation::BlockingSnapshot;
+    let fragment: Fragment = parts.into();
+    let diagnostics = |fragment: &Fragment, filter: &RuntimeFilter| {
+        let mut errors = ValidationContext::new();
+        validate_fragment_runtime_filter_cuts(
+            fragment,
+            &local_runtime_filter_cuts(fragment, filter),
+            "scope",
+            &mut errors,
+        );
+        errors.into_vec()
+    };
+    assert!(diagnostics(&fragment, &filter).is_empty());
+
+    let mut field_filter = filter.clone();
+    field_filter.consumers[0].endpoint.values = Box::new([fragment.nodes()
+        [&filter.consumers[0].endpoint.node]
+        .output
+        .columns[0]]);
+    assert!(!diagnostics(&fragment, &field_filter).is_empty());
+    let mut optional = filter.clone();
+    optional.consumers[0].activation =
+        RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
+            late_apply: LateApplyGranularity::Batch,
+        };
+    assert!(!diagnostics(&fragment, &optional).is_empty());
+
+    let mut shared = fragment.into_parts();
+    let join = shared
+        .nodes
+        .get_mut(&filter.producers[0].endpoint.node)
+        .unwrap();
+    join.inputs[1] = probe;
+    let shared: Fragment = shared.into();
+    assert!(!diagnostics(&shared, &filter).is_empty());
+    let mut graph = crate::wait_graph::WaitGraph::build(
+        &std::collections::BTreeMap::from([(shared.id(), shared)]),
+        &std::collections::BTreeMap::new(),
+        std::slice::from_ref(&filter),
+    )
+    .unwrap();
+    assert!(matches!(
+        graph.resolve(),
+        Err(crate::wait_graph::WaitGraphError::UnresolvableFilterConsumer(_))
+    ));
+}
+
 fn assert_runtime_filter_plan_accepted(
     fragment: Fragment,
     filter: RuntimeFilter,
@@ -1577,7 +1693,8 @@ fn runtime_filter_consumer_requires_a_producer_for_its_exact_equality_witness() 
         RuntimeFilterConsumerTarget::JoinProbeKey { equality }
         | RuntimeFilterConsumerTarget::ScanField { equality, .. } => *equality = second.id,
         RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
-        | RuntimeFilterConsumerTarget::ContentDemandScanField { .. } => {
+        | RuntimeFilterConsumerTarget::ContentDemandScanField { .. }
+        | RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => {
             panic!("null-safe join fixture must use a join equality target")
         }
     }

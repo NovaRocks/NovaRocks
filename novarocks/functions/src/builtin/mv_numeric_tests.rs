@@ -52,6 +52,14 @@ fn sealed() -> PureEngineFunctionCatalog {
         ("bool_or", FunctionKind::Aggregate),
         ("min", FunctionKind::Aggregate),
         ("max", FunctionKind::Aggregate),
+        ("approx_distinct", FunctionKind::Aggregate),
+        ("__mv_trino_hll_build", FunctionKind::Aggregate),
+        ("__mv_trino_hll_delta", FunctionKind::Aggregate),
+        ("__mv_trino_hll_union", FunctionKind::Aggregate),
+        ("__mv_trino_hll_append_apply", FunctionKind::Scalar),
+        ("__mv_trino_hll_signed_apply", FunctionKind::Scalar),
+        ("__mv_trino_hll_require_binary", FunctionKind::Scalar),
+        ("__mv_trino_hll_finish", FunctionKind::Scalar),
         ("__mv_count_state", FunctionKind::Aggregate),
         ("__mv_sum_state", FunctionKind::Aggregate),
         ("__mv_sum_finish", FunctionKind::Scalar),
@@ -59,6 +67,7 @@ fn sealed() -> PureEngineFunctionCatalog {
         ("__mv_sum_apply", FunctionKind::Scalar),
         ("__mv_group_count_apply", FunctionKind::Scalar),
         ("__mv_count_apply", FunctionKind::Scalar),
+        ("__mv_distinct_repair_receipt", FunctionKind::Scalar),
         ("__mv_min_state", FunctionKind::Aggregate),
         ("__mv_max_state", FunctionKind::Aggregate),
         ("__mv_avg_decimal_state", FunctionKind::Aggregate),
@@ -364,9 +373,21 @@ fn run_scalar(
     policy: DecimalOverflowPolicy,
     lanes: &[ArrayRef],
 ) -> Result<ArrayRef, KernelFailure> {
+    let selected = route
+        .bind(catalog.metadata(), request(arguments), &Control)
+        .unwrap();
+    run_scalar_bound(catalog, selected, arguments, policy, lanes)
+}
+
+fn run_scalar_bound(
+    catalog: &PureEngineFunctionCatalog,
+    selected: ResolvedFunctionBinding,
+    arguments: &[FunctionArgument],
+    policy: DecimalOverflowPolicy,
+    lanes: &[ArrayRef],
+) -> Result<ArrayRef, KernelFailure> {
     use novarocks_type_contract::{EvaluationDemand, EvaluationRegionId, ExpressionEffectContext};
     let request = request(arguments);
-    let selected = route.bind(catalog.metadata(), request, &Control).unwrap();
     let layout = Arc::new(selected.selected);
     let context = ExpressionEffectContext {
         use_id: ExpressionUseId::new(9),
@@ -1126,4 +1147,770 @@ fn mv_extrema_complete_builder_keeps_byte_view_witness_and_empty_shape() {
             0
         );
     }
+}
+
+#[test]
+fn mv_distinct_repair_kernel_distinguishes_global_initial_and_repaired_rows() {
+    use novarocks_failure_contract::{FailureClass, FailureProjection};
+
+    let catalog = sealed();
+    let arguments = [
+        value(DataType::Boolean, false),
+        value(DataType::Int64, false),
+        value(DataType::Int64, false),
+        value(DataType::Int64, true),
+        value(DataType::Int64, true),
+        value(DataType::Int64, true),
+        value(DataType::Int64, true),
+        value(DataType::Int64, true),
+    ];
+    let run = |global, counts: [Option<i64>; 7]| {
+        let mut lanes: Vec<ArrayRef> = vec![Arc::new(BooleanArray::from(vec![global]))];
+        lanes.extend(counts.into_iter().map(single_count));
+        run_scalar(
+            &catalog,
+            MvNumericKernel::DistinctRepairReceipt,
+            &arguments,
+            DecimalOverflowPolicy::ReportError,
+            &lanes,
+        )
+        .map(|output| {
+            output
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .iter()
+                .next()
+                .unwrap()
+        })
+    };
+    assert_eq!(
+        run(true, [Some(0), Some(1), None, None, None, Some(0), Some(0)]),
+        Ok(None),
+    );
+    assert_eq!(
+        run(
+            true,
+            [
+                Some(1),
+                Some(1),
+                Some(0),
+                Some(1),
+                Some(1),
+                Some(0),
+                Some(0)
+            ]
+        ),
+        Ok(Some(0)),
+    );
+    assert_eq!(
+        run(
+            false,
+            [Some(1), Some(0), Some(0), Some(1), Some(1), None, None]
+        ),
+        Ok(Some(0)),
+    );
+    assert_eq!(
+        run(
+            false,
+            [Some(1), Some(0), Some(3), Some(2), Some(0), None, None]
+        ),
+        Ok(Some(2)),
+    );
+    for counts in [
+        [Some(1), Some(0), Some(3), Some(2), Some(1), None, None],
+        [
+            Some(1),
+            Some(1),
+            Some(3),
+            Some(2),
+            Some(1),
+            Some(2),
+            Some(1),
+        ],
+        [
+            Some(1),
+            Some(2),
+            Some(3),
+            Some(2),
+            Some(1),
+            Some(3),
+            Some(1),
+        ],
+    ] {
+        assert_eq!(
+            run(false, counts).unwrap_err().failure_fact().class(),
+            FailureClass::Data,
+        );
+    }
+}
+
+#[test]
+fn mv_repair_rows_receipt_prepares_without_an_ordinary_aggregate() {
+    use novarocks_failure_contract::{FailureClass, FailureProjection};
+
+    let catalog = sealed();
+    let arguments = [
+        value(DataType::Boolean, false),
+        value(DataType::Int64, false),
+        value(DataType::Int64, false),
+        value(DataType::Int64, true),
+        value(DataType::Int64, true),
+        value(DataType::Int64, true),
+    ];
+    let run = |global, counts: [Option<i64>; 5]| {
+        let mut lanes: Vec<ArrayRef> = vec![Arc::new(BooleanArray::from(vec![global]))];
+        lanes.extend(counts.into_iter().map(single_count));
+        run_scalar(
+            &catalog,
+            MvNumericKernel::RepairRowsReceipt,
+            &arguments,
+            DecimalOverflowPolicy::ReportError,
+            &lanes,
+        )
+        .map(|output| {
+            output
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .iter()
+                .next()
+                .unwrap()
+        })
+    };
+    assert_eq!(
+        run(false, [Some(1), Some(1), Some(3), Some(1), Some(3)]),
+        Ok(Some(1))
+    );
+    assert_eq!(
+        run(false, [Some(1), Some(0), Some(3), Some(0), None]),
+        Ok(Some(0))
+    );
+    assert_eq!(run(true, [Some(0), Some(1), None, None, Some(0)]), Ok(None));
+    let error = run(false, [Some(1), Some(0), Some(3), Some(1), None]).unwrap_err();
+    assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
+    assert_eq!(
+        error.failure_fact().reason(),
+        crate::aggregate_maintenance::MV_AGGREGATE_STATE_INCONSISTENT
+    );
+}
+
+#[test]
+fn mv_trino_hll_selected_state_matches_ordinary_across_exchange_and_cold_finalize() {
+    use arrow_array::{BinaryArray, new_null_array};
+    let catalog = sealed();
+    let policy = DecimalOverflowPolicy::ReportError;
+    let arguments = [value(DataType::Int64, true)];
+    let ordinary = catalog
+        .metadata()
+        .resolve_bound_user(
+            "approx_distinct",
+            FunctionKind::Aggregate,
+            request(&arguments),
+            &Control,
+        )
+        .unwrap();
+    let maintenance =
+        AggregateMaintenanceContract::for_binding(&ordinary, false, policy, None).unwrap();
+    let ordinary = prepare_aggregate(&catalog, ordinary, &arguments, AggregateKernelPhase::Single);
+    let select = |kernel: MvSketchKernel, args: &[FunctionArgument]| {
+        kernel
+            .bind(
+                catalog.metadata(),
+                &maintenance,
+                request(args),
+                policy,
+                &Control,
+            )
+            .unwrap()
+    };
+    let builder = |phase| {
+        prepare_aggregate(
+            &catalog,
+            select(MvSketchKernel::TrinoBuild, &arguments),
+            &arguments,
+            phase,
+        )
+    };
+    let single = builder(AggregateKernelPhase::Single);
+    let partial = builder(AggregateKernelPhase::Partial);
+    let final_stage = builder(AggregateKernelPhase::Final);
+    let read_args = [value(DataType::Binary, false), value(DataType::Int64, true)];
+    let union = prepare_aggregate(
+        &catalog,
+        select(MvSketchKernel::TrinoUnion, &read_args),
+        &read_args,
+        AggregateKernelPhase::Single,
+    );
+    let input = Arc::new(Int64Array::from_iter(
+        [None].into_iter().chain((1..=8192).map(Some)),
+    )) as ArrayRef;
+    for (offset, size) in [(0, 0), (0, 1), (0, 4096), (4096, 4097)] {
+        let slice = input.slice(offset, size);
+        let expected = run_build(&ordinary, &[slice.clone()], size);
+        let single_payload = run_build(&single, &[slice.clone()], size);
+        let split = size.min(32);
+        let left = run_build(&partial, &[slice.slice(0, split)], split);
+        let right = run_build(&partial, &[slice.slice(split, size - split)], size - split);
+        let pair = Arc::new(BinaryArray::from_vec(vec![
+            left.as_any()
+                .downcast_ref::<BinaryArray>()
+                .unwrap()
+                .value(0),
+            right
+                .as_any()
+                .downcast_ref::<BinaryArray>()
+                .unwrap()
+                .value(0),
+        ])) as ArrayRef;
+        let distributed = run_merge(&final_stage, &pair);
+        let united = run_build(&union, &[pair, new_null_array(&DataType::Int64, 2)], 2);
+        let payload_of = |array: &ArrayRef| {
+            array
+                .as_any()
+                .downcast_ref::<BinaryArray>()
+                .unwrap()
+                .value(0)
+                .to_vec()
+        };
+        assert_eq!(payload_of(&distributed), payload_of(&single_payload));
+        assert_eq!(payload_of(&united), payload_of(&single_payload));
+        let finish = |payload| {
+            run_scalar_bound(
+                &catalog,
+                select(MvSketchKernel::TrinoFinish, &read_args),
+                &read_args,
+                policy,
+                &[payload, new_null_array(&DataType::Int64, 1)],
+            )
+        };
+        let estimate = finish(distributed).unwrap();
+        assert_eq!(
+            estimate
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .value(0),
+            expected
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .value(0),
+        );
+
+        let mut wrong_precision = payload_of(&united);
+        wrong_precision[3] = 10;
+        let corrupt = Arc::new(BinaryArray::from_vec(vec![wrong_precision.as_slice()])) as ArrayRef;
+        assert!(finish(corrupt).is_err());
+    }
+
+    assert!(matches!(
+        catalog.metadata().resolve_bound_user(
+            MvSketchKernel::TrinoBuild.name(),
+            FunctionKind::Aggregate,
+            request(&arguments),
+            &Control,
+        ),
+        Err(FunctionBindingError::HiddenFunction),
+    ));
+    let wrong_recipe = [
+        value(DataType::Binary, false),
+        value(DataType::Date32, true),
+    ];
+    assert!(
+        MvSketchKernel::TrinoFinish
+            .bind(
+                catalog.metadata(),
+                &maintenance,
+                request(&wrong_recipe),
+                policy,
+                &Control,
+            )
+            .is_err()
+    );
+    let dynamic_accuracy = [
+        value(DataType::Int64, true),
+        value(DataType::Float64, false),
+    ];
+    assert!(
+        MvSketchKernel::TrinoBuild
+            .bind(
+                catalog.metadata(),
+                &maintenance,
+                request(&dynamic_accuracy),
+                policy,
+                &Control,
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn mv_trino_hll_selected_explicit_accuracy_checks_original_precision_on_cold_read() {
+    use arrow_array::{BinaryArray, new_null_array};
+    let catalog = sealed();
+    let policy = DecimalOverflowPolicy::ReportError;
+    let accuracy_type = FunctionValueType::new(DataType::Float64, false);
+    let accuracy_value = Arc::new(Float64Array::from(vec![0.1])) as ArrayRef;
+    let pool = ConstantPool::try_new(
+        Arc::new(Field::new("accuracy", DataType::Float64, false)),
+        accuracy_type.clone(),
+        accuracy_value.to_data(),
+        ConstantPolicy {
+            max_rows: 1,
+            max_array_nodes: 1,
+            max_logical_elements: 1,
+            max_retained_buffer_bytes: 1024,
+            max_type_depth: 1,
+            max_type_nodes: 1,
+            max_dictionary_depth: 0,
+            max_metadata_bytes: 1024,
+            max_library_validation_work: 4 * 1024 * 1024,
+            max_library_validation_bytes: 4 * 1024 * 1024,
+        },
+        CompilePhase::FunctionSpecialization,
+        &Control,
+    )
+    .unwrap();
+    let accuracy = FunctionArgument::Value {
+        value_type: accuracy_type,
+        constant: Some(pool.value(0).unwrap()),
+    };
+    let arguments = [value(DataType::Int64, true), accuracy.clone()];
+    let ordinary = catalog
+        .metadata()
+        .resolve_bound_user(
+            "approx_distinct",
+            FunctionKind::Aggregate,
+            request(&arguments),
+            &Control,
+        )
+        .unwrap();
+    let maintenance =
+        AggregateMaintenanceContract::for_binding(&ordinary, false, policy, Some(&accuracy))
+            .unwrap();
+    let ordinary = prepare_aggregate(&catalog, ordinary, &arguments, AggregateKernelPhase::Single);
+    let hidden = MvSketchKernel::TrinoBuild
+        .bind(
+            catalog.metadata(),
+            &maintenance,
+            request(&arguments),
+            policy,
+            &Control,
+        )
+        .unwrap();
+    let build = prepare_aggregate(&catalog, hidden, &arguments, AggregateKernelPhase::Single);
+    let observed: Vec<i64> = (0..512).collect();
+    let input = Arc::new(Int64Array::from(observed.clone())) as ArrayRef;
+    let repeated_accuracy = Arc::new(Float64Array::from(vec![0.1; observed.len()])) as ArrayRef;
+    let source = [input, repeated_accuracy];
+    let payload = run_build(&build, &source, observed.len());
+    let expected = run_build(&ordinary, &source, observed.len());
+    let bytes = payload
+        .as_any()
+        .downcast_ref::<BinaryArray>()
+        .unwrap()
+        .value(0);
+    assert_eq!(&bytes[..5], &[b'N', b'H', 2, 7, 2]);
+    let args = [
+        value(DataType::Binary, false),
+        value(DataType::Int64, true),
+        accuracy,
+    ];
+    let finish = MvSketchKernel::TrinoFinish
+        .bind(
+            catalog.metadata(),
+            &maintenance,
+            request(&args),
+            policy,
+            &Control,
+        )
+        .unwrap();
+    let actual = run_scalar_bound(
+        &catalog,
+        finish,
+        &args,
+        policy,
+        &[payload, new_null_array(&DataType::Int64, 1), accuracy_value],
+    )
+    .unwrap();
+    assert_eq!(
+        actual
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(0),
+        expected
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(0),
+    );
+}
+
+#[test]
+fn mv_trino_hll_signed_delta_preserves_positive_bytes_and_flags_only_nonnull_retractions() {
+    use arrow_array::BinaryArray;
+    let catalog = sealed();
+    let policy = DecimalOverflowPolicy::ReportError;
+    let ordinary_args = [value(DataType::Int64, true)];
+    let bound = catalog
+        .metadata()
+        .resolve_bound_user(
+            "approx_distinct",
+            FunctionKind::Aggregate,
+            request(&ordinary_args),
+            &Control,
+        )
+        .unwrap();
+    let domain = AggregateMaintenanceContract::for_binding(&bound, false, policy, None).unwrap();
+    let extent = domain
+        .sketch_program(&Control)
+        .unwrap()
+        .maximum_trino_payload_bytes()
+        .unwrap();
+    assert!(extent > 1 << 11);
+    let weighted = [value(DataType::Int64, true), value(DataType::Int64, false)];
+    let delta = MvSketchKernel::TrinoDelta
+        .bind(
+            catalog.metadata(),
+            &domain,
+            request(&weighted),
+            policy,
+            &Control,
+        )
+        .unwrap();
+    let partial = prepare_aggregate(
+        &catalog,
+        delta.clone(),
+        &weighted,
+        AggregateKernelPhase::Partial,
+    );
+    let final_stage = prepare_aggregate(&catalog, delta, &weighted, AggregateKernelPhase::Final);
+    let values = |items| Arc::new(Int64Array::from(items)) as ArrayRef;
+    let weights = |items: Vec<i64>| Arc::new(Int64Array::from(items)) as ArrayRef;
+    let positive = run_build(
+        &partial,
+        &[
+            values(vec![Some(5), Some(13), None]),
+            weights(vec![2, 0, -1]),
+        ],
+        3,
+    );
+    let second = run_build(
+        &partial,
+        &[values(vec![Some(7), Some(-2)]), weights(vec![1, -1])],
+        2,
+    );
+    let first = positive.as_any().downcast_ref::<StructArray>().unwrap();
+    assert!(
+        !first
+            .column(1)
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .unwrap()
+            .value(0)
+    );
+    let partials = arrow_select::concat::concat(&[positive.as_ref(), second.as_ref()]).unwrap();
+    let deltas = run_merge(&final_stage, &partials);
+    let row = deltas.as_any().downcast_ref::<StructArray>().unwrap();
+    assert!(
+        row.column(1)
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .unwrap()
+            .value(0)
+    );
+    let actual = row
+        .column(0)
+        .as_any()
+        .downcast_ref::<BinaryArray>()
+        .unwrap()
+        .value(0);
+    assert!(actual.len() <= extent);
+
+    let build = MvSketchKernel::TrinoBuild
+        .bind(
+            catalog.metadata(),
+            &domain,
+            request(&ordinary_args),
+            policy,
+            &Control,
+        )
+        .unwrap();
+    let build = prepare_aggregate(
+        &catalog,
+        build,
+        &ordinary_args,
+        AggregateKernelPhase::Single,
+    );
+    let complete = run_build(&build, &[values(vec![Some(5), Some(7)])], 2);
+    let expected = complete.as_any().downcast_ref::<BinaryArray>().unwrap();
+    assert_eq!(actual, expected.value(0));
+}
+
+#[test]
+fn mv_trino_hll_append_reuses_frozen_union_and_refuses_retractions() {
+    use arrow_array::{BinaryArray, new_null_array};
+    use std::error::Error;
+
+    let catalog = sealed();
+    let policy = DecimalOverflowPolicy::ReportError;
+    let value_args = [value(DataType::Int64, true)];
+    let ordinary = catalog
+        .metadata()
+        .resolve_bound_user(
+            "approx_distinct",
+            FunctionKind::Aggregate,
+            request(&value_args),
+            &Control,
+        )
+        .unwrap();
+    let maintenance =
+        AggregateMaintenanceContract::for_binding(&ordinary, false, policy, None).unwrap();
+    let bind = |route: MvSketchKernel, args: &[FunctionArgument]| {
+        route
+            .bind(
+                catalog.metadata(),
+                &maintenance,
+                request(args),
+                policy,
+                &Control,
+            )
+            .unwrap()
+    };
+    let build = prepare_aggregate(
+        &catalog,
+        bind(MvSketchKernel::TrinoBuild, &value_args),
+        &value_args,
+        AggregateKernelPhase::Single,
+    );
+    let delta_args = [value(DataType::Int64, true), value(DataType::Int64, false)];
+    let delta = prepare_aggregate(
+        &catalog,
+        bind(MvSketchKernel::TrinoDelta, &delta_args),
+        &delta_args,
+        AggregateKernelPhase::Single,
+    );
+    let integers = |values: Vec<Option<i64>>| Arc::new(Int64Array::from(values)) as ArrayRef;
+    let prior = integers((0..200).map(Some).collect());
+    let inserted = integers((150..800).map(Some).collect());
+    let old = run_build(&build, &[prior], 200);
+    let positive = run_build(&delta, &[inserted, integers(vec![Some(1); 650])], 650);
+    let expected = run_build(&build, &[integers((0..800).map(Some).collect())], 800);
+    let append_args = [
+        value(DataType::Binary, true),
+        value(positive.data_type().clone(), false),
+        value(DataType::Int64, true),
+        value(DataType::Int64, false),
+        value(DataType::Int64, true),
+    ];
+    let run = |old, receipt, rows, retracted| {
+        run_scalar_bound(
+            &catalog,
+            bind(MvSketchKernel::TrinoAppendApply, &append_args),
+            &append_args,
+            policy,
+            &[
+                old,
+                receipt,
+                integers(vec![rows]),
+                integers(vec![Some(retracted)]),
+                new_null_array(&DataType::Int64, 1),
+            ],
+        )
+    };
+    let bytes = |array: &ArrayRef| {
+        array
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .unwrap()
+            .value(0)
+            .to_vec()
+    };
+    let actual = run(old.clone(), positive.clone(), Some(200), 0).unwrap();
+    assert_eq!(bytes(&actual), bytes(&expected));
+    let fresh = run(
+        new_null_array(&DataType::Binary, 1),
+        positive.clone(),
+        None,
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        bytes(&fresh),
+        bytes(
+            positive
+                .as_any()
+                .downcast_ref::<StructArray>()
+                .unwrap()
+                .column(0)
+        ),
+    );
+    assert!(run(old.clone(), positive.clone(), None, 0).is_err());
+    assert!(
+        run(
+            new_null_array(&DataType::Binary, 1),
+            positive.clone(),
+            Some(200),
+            0
+        )
+        .is_err()
+    );
+    let error = run(old.clone(), positive, Some(200), 1).unwrap_err();
+    assert!(matches!(
+        error
+            .source()
+            .and_then(Error::source)
+            .and_then(|cause| cause.downcast_ref()),
+        Some(AggregateStateInconsistency::UnexpectedSketchRetraction)
+    ));
+
+    let repair = run_build(
+        &delta,
+        &[integers(vec![Some(5)]), integers(vec![Some(-1)])],
+        1,
+    );
+    let error = run(old, repair, Some(200), 0).unwrap_err();
+    assert!(matches!(
+        error
+            .source()
+            .and_then(Error::source)
+            .and_then(|cause| cause.downcast_ref()),
+        Some(AggregateStateInconsistency::UnexpectedSketchRetraction)
+    ));
+}
+
+#[test]
+fn mv_trino_hll_signed_apply_checks_the_old_payload_before_authorizing_repair() {
+    use arrow_array::{BinaryArray, new_null_array};
+    let catalog = sealed();
+    let policy = DecimalOverflowPolicy::ReportError;
+    let value_args = [value(DataType::Int64, true)];
+    let ordinary = catalog
+        .metadata()
+        .resolve_bound_user(
+            "approx_distinct",
+            FunctionKind::Aggregate,
+            request(&value_args),
+            &Control,
+        )
+        .unwrap();
+    let contract =
+        AggregateMaintenanceContract::for_binding(&ordinary, false, policy, None).unwrap();
+    let select = |route: MvSketchKernel, args: &[FunctionArgument]| {
+        route
+            .bind(
+                catalog.metadata(),
+                &contract,
+                request(args),
+                policy,
+                &Control,
+            )
+            .unwrap()
+    };
+    let build = prepare_aggregate(
+        &catalog,
+        select(MvSketchKernel::TrinoBuild, &value_args),
+        &value_args,
+        AggregateKernelPhase::Single,
+    );
+    let delta_args = [value(DataType::Int64, true), value(DataType::Int64, false)];
+    let delta = prepare_aggregate(
+        &catalog,
+        select(MvSketchKernel::TrinoDelta, &delta_args),
+        &delta_args,
+        AggregateKernelPhase::Single,
+    );
+    let ints = |values: Vec<Option<i64>>| Arc::new(Int64Array::from(values)) as ArrayRef;
+    let old = run_build(&build, &[ints(vec![Some(1), Some(2)])], 2);
+    let empty = run_build(&build, &[ints(vec![None])], 1);
+    let removed = run_build(&delta, &[ints(vec![Some(1)]), ints(vec![Some(-1)])], 1);
+    let null_removed = run_build(&delta, &[ints(vec![None]), ints(vec![Some(-1)])], 1);
+    let signed_args = [
+        value(DataType::Binary, true),
+        value(removed.data_type().clone(), false),
+        value(DataType::Int64, true),
+        value(DataType::Int64, false),
+        value(DataType::Int64, false),
+        value(DataType::Int64, true),
+    ];
+    let signed = |old, delta, prior_rows, removed_rows, next_rows| {
+        run_scalar_bound(
+            &catalog,
+            select(MvSketchKernel::TrinoSignedApply, &signed_args),
+            &signed_args,
+            policy,
+            &[
+                old,
+                delta,
+                ints(vec![prior_rows]),
+                ints(vec![Some(removed_rows)]),
+                ints(vec![Some(next_rows)]),
+                new_null_array(&DataType::Int64, 1),
+            ],
+        )
+    };
+    let assert_receipt = |receipt: ArrayRef, expected: bool| {
+        let lanes = receipt.as_any().downcast_ref::<StructArray>().unwrap();
+        assert_eq!(
+            lanes
+                .column(1)
+                .as_any()
+                .downcast_ref::<BooleanArray>()
+                .unwrap()
+                .value(0),
+            expected,
+        );
+        let bytes = lanes
+            .column(0)
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .unwrap();
+        assert_eq!(
+            bytes.value(0),
+            empty
+                .as_any()
+                .downcast_ref::<BinaryArray>()
+                .unwrap()
+                .value(0)
+        );
+    };
+    assert_receipt(
+        signed(old.clone(), removed.clone(), Some(2), 1, 1).unwrap(),
+        true,
+    );
+    assert_receipt(
+        signed(empty.clone(), null_removed.clone(), Some(1), 1, 0).unwrap(),
+        false,
+    );
+    assert!(signed(old.clone(), null_removed, Some(2), 2, 0).is_err());
+    assert!(signed(old.clone(), removed.clone(), Some(2), 3, 0).is_err());
+    assert!(signed(old, removed.clone(), Some(2), 0, 2).is_err());
+    assert!(
+        signed(
+            new_null_array(&DataType::Binary, 1),
+            removed.clone(),
+            None,
+            1,
+            0
+        )
+        .is_err()
+    );
+    let corrupt = Arc::new(BinaryArray::from_vec(vec![b"broken".as_slice()])) as ArrayRef;
+    assert!(signed(corrupt.clone(), removed, Some(2), 1, 1).is_err());
+
+    let output_args = [value(DataType::Binary, true), value(DataType::Int64, true)];
+    let checked = |bytes| {
+        run_scalar_bound(
+            &catalog,
+            select(MvSketchKernel::TrinoRequireBinary, &output_args),
+            &output_args,
+            policy,
+            &[bytes, new_null_array(&DataType::Int64, 1)],
+        )
+    };
+    assert!(checked(empty).is_ok());
+    assert!(checked(corrupt).is_err());
+    assert!(checked(new_null_array(&DataType::Binary, 1)).is_err());
 }

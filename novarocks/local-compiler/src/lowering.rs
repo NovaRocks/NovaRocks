@@ -1171,6 +1171,7 @@ fn lower_with_creation<
                 crate::creation::borrow_scope(&mut temporary),
                 factory,
                 filters.producers,
+                filters.build_presence,
                 filters.consumers,
                 work.control(),
                 creation,

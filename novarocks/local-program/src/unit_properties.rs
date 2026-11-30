@@ -99,6 +99,7 @@ fn graph(
                     condition,
                     runtime_filters: filters,
                     runtime_filter_consumers: vec![],
+                    runtime_filter_build_presence: None,
                 },
                 layout.clone(),
             ),

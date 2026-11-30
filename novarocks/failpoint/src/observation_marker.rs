@@ -131,6 +131,7 @@ marker_registry! {
     MV_AGGREGATE_STATE_ADJUDICATED => ("NOVAROCKS_MV_AGGREGATE_STATE_ADJUDICATED", MaterializedView, Unconditional, ["publication_id", "asserted_parent", "candidate_snapshot", "observed_main", "conclusion"]),
     MV_AGGREGATE_PREFIX_VERIFIED => ("NOVAROCKS_MV_AGGREGATE_PREFIX_VERIFIED", MaterializedView, Unconditional, ["result_snapshot", "state_from", "state_to", "requested", "matched", "insufficient_keys"]),
     MV_AGGREGATE_REFRESH_PLANNED => ("NOVAROCKS_MV_AGGREGATE_REFRESH_PLANNED", MaterializedView, Unconditional, ["catalog", "namespace", "table", "publication_id", "strategy", "result_snapshot", "state_snapshot", "delta_bytes", "complete_bytes", "partition_bytes"]),
+    MV_AGGREGATE_SCOPE_RESOLVED => ("NOVAROCKS_MV_AGGREGATE_SCOPE_RESOLVED", MaterializedView, Unconditional, ["execution_id", "task", "channel", "present"]),
     MV_SCAN_PRUNING_COVERAGE => ("NOVAROCKS_MV_SCAN_PRUNING_COVERAGE", MaterializedView, Unconditional, ["execution_id", "scan", "basis", "files", "identity_digest"]),
     MV_CONTENT_TARGET_ENUMERATION_CLOSED => ("NOVAROCKS_MV_CONTENT_TARGET_ENUMERATION_CLOSED", MaterializedView, FaultInjection, ["execution_id", "scan", "token"]),
     MV_CONTENT_APPLY_INSERT_DROPPED => ("NOVAROCKS_MV_CONTENT_APPLY_INSERT_DROPPED", MaterializedView, FaultInjection, ["execution_id", "driver_id", "task_key", "token"]),

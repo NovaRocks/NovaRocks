@@ -17,8 +17,12 @@
 
 //! Frontend refresh-lifecycle handoff assembled from Core SQL facts.
 
+use crate::mv::domain::iceberg_refresh::async_preparation::private_aggregate_refresh::{
+    AggregateScopedRepairKind, AppendOnlyAggregateKind, PreparedAggregateRepairToSlice,
+};
 use novarocks_mv_application::product::MvRefreshAttemptIdentity;
 use novarocks_spi::connector::{ConnectorProviderBindingKey, ConnectorWriteOperationId};
+use std::sync::Arc;
 
 use super::refresh_artifact::{
     MvIncrementalWriteRequest, PreparedMvFirstRefreshWrite, PreparedMvIncrementalWrite,
@@ -115,6 +119,17 @@ pub(crate) enum AggregateStateDeltaSource {
         to: i64,
     },
     Join(Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>),
+    ScopedRepair {
+        window: novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow,
+        sliced_to: Option<Arc<PreparedAggregateRepairToSlice>>,
+        kind: AggregateScopedRepairKind,
+        facts: novarocks_spi::connector::ConnectorChangeWindowFacts,
+    },
+    AppendOnly {
+        window: novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow,
+        facts: novarocks_spi::connector::ConnectorChangeWindowFacts,
+        kind: AppendOnlyAggregateKind,
+    },
     Partition(super::partition_replace::PreparedAggregatePartitionReplace),
 }
 

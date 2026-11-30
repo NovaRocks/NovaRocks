@@ -50,7 +50,11 @@ pub use self::private_aggregate::join_delta_source::{
 pub use self::private_aggregate::{
     SqlMvPrivateAggregatePlanAvailability, prepare_private_aggregate_result_projection,
     prepare_private_aggregate_result_window, prepare_private_aggregate_state_build,
-    private_aggregate_plan_availability,
+    private_aggregate_append_only_extrema_available,
+    private_aggregate_append_only_sketch_available, private_aggregate_distinct_repair_available,
+    private_aggregate_distinct_repair_operand_column, private_aggregate_plan_availability,
+    private_aggregate_scoped_bigint_average_operand_column,
+    private_aggregate_scoped_extrema_available, private_aggregate_scoped_sketch_available,
 };
 pub use self::sql_shape::{SqlMvSnapshotPin, SqlMvSnapshotPinOccurrence};
 use self::sql_shape::{
@@ -448,6 +452,381 @@ pub fn analyze_private_aggregate_state_incremental(
     analyze_mv_preweighted_content_change_stream(analyzed, state_target, routes, &control)
 }
 
+/// Compute fixed-head T events with exact integral extremum witnesses from a
+/// provider-qualified insert-only source window.
+pub fn analyze_private_aggregate_state_append_only_extrema(
+    artifact: SqlMvFirstRefreshArtifact,
+    source: &SqlMvPrivateAggregateSourceWindow,
+    facts: &novarocks_spi::connector::ConnectorChangeWindowFacts,
+    state_target: &crate::compiler::SqlMvContentApplyTarget,
+    routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
+    context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+) -> Result<SqlMvIncrementalRefreshAnalyzed, crate::compiler::SqlCompileError> {
+    analyze_private_aggregate_state_append_only(
+        artifact,
+        source,
+        facts,
+        state_target,
+        routes,
+        context,
+        AppendOnlyFamily::Extrema,
+    )
+}
+
+/// Compute fixed-head T events with the original durable Trino sketch from a
+/// provider-qualified insert-only source window.
+pub fn analyze_private_aggregate_state_append_only_sketch(
+    artifact: SqlMvFirstRefreshArtifact,
+    source: &SqlMvPrivateAggregateSourceWindow,
+    facts: &novarocks_spi::connector::ConnectorChangeWindowFacts,
+    state_target: &crate::compiler::SqlMvContentApplyTarget,
+    routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
+    context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+) -> Result<SqlMvIncrementalRefreshAnalyzed, crate::compiler::SqlCompileError> {
+    analyze_private_aggregate_state_append_only(
+        artifact,
+        source,
+        facts,
+        state_target,
+        routes,
+        context,
+        AppendOnlyFamily::Sketch,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum AppendOnlyFamily {
+    Extrema,
+    Sketch,
+}
+
+impl AppendOnlyFamily {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Extrema => "extrema",
+            Self::Sketch => "sketch",
+        }
+    }
+}
+
+fn analyze_private_aggregate_state_append_only(
+    artifact: SqlMvFirstRefreshArtifact,
+    source: &SqlMvPrivateAggregateSourceWindow,
+    facts: &novarocks_spi::connector::ConnectorChangeWindowFacts,
+    state_target: &crate::compiler::SqlMvContentApplyTarget,
+    routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
+    context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+    family: AppendOnlyFamily,
+) -> Result<SqlMvIncrementalRefreshAnalyzed, crate::compiler::SqlCompileError> {
+    use novarocks_spi::connector::{
+        ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
+    };
+    let SqlMvFirstRefreshArtifact {
+        physical,
+        private_aggregate,
+        partition_sources,
+        ..
+    } = artifact;
+    let Some(private_aggregate::PrivateAggregateComputation::Build { layout }) = private_aggregate
+    else {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(format!(
+            "append-only {} requires the original aggregate artifact",
+            family.name()
+        )));
+    };
+    if source.from_snapshot < 0
+        || source.to_snapshot < 0
+        || source.from_snapshot == source.to_snapshot
+        || !source.has_delta
+        || source.equivalent_context_from.is_some()
+        || partition_sources.is_some()
+        || (matches!(family, AppendOnlyFamily::Sketch)
+            && !private_aggregate::supports_append_sketch_layout(&layout))
+        || !matches!(
+            facts,
+            ConnectorChangeWindowFacts::Difference {
+                negative_weight: ConnectorChangeWindowNegativeWeight::Absent,
+                ..
+            }
+        )
+    {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(format!(
+            "append-only {} requires its exact provider window with no negative weights",
+            family.name()
+        )));
+    }
+    let window = private_aggregate::StateWindow {
+        table: source.table.clone(),
+        from: source.from_snapshot,
+        to: source.to_snapshot,
+    };
+    let private = match family {
+        AppendOnlyFamily::Extrema => {
+            private_aggregate::PrivateAggregateComputation::AppendOnlyExtrema {
+                layout,
+                source: window,
+                occurrence: source.occurrence,
+                target: state_target.clone(),
+            }
+        }
+        AppendOnlyFamily::Sketch => {
+            private_aggregate::PrivateAggregateComputation::AppendOnlySketch {
+                layout,
+                source: window,
+                occurrence: source.occurrence,
+                target: state_target.clone(),
+            }
+        }
+    };
+    let control = context.control.clone();
+    let analyzed = analyze_private_aggregate_producer(physical, private, context)?;
+    analyze_mv_preweighted_content_change_stream(analyzed, state_target, routes, &control)
+}
+
+/// Author a checked scoped repair from the original pinned aggregate.
+/// The caller supplies the provider-qualified source window and runs the
+/// finalized plan with its required scope feedback. A sliced To binding must
+/// cover every exact group possibly invalidated by the original signed window.
+pub fn analyze_private_aggregate_distinct_repair(
+    artifact: SqlMvFirstRefreshArtifact,
+    source: &SqlMvPrivateAggregateSourceWindow,
+    sliced_to: Option<&SqlMvPartitionSourceBinding>,
+    state_target: &crate::compiler::SqlMvContentApplyTarget,
+    routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
+    context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+) -> Result<SqlMvIncrementalRefreshAnalyzed, crate::compiler::SqlCompileError> {
+    let SqlMvFirstRefreshArtifact {
+        physical,
+        private_aggregate,
+        partition_sources,
+        ..
+    } = artifact;
+    let Some(private_aggregate::PrivateAggregateComputation::Build { layout }) = private_aggregate
+    else {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "Scoped repair needs the original private aggregate build".into(),
+        ));
+    };
+    if source.from_snapshot < 0
+        || source.to_snapshot < 0
+        || source.from_snapshot == source.to_snapshot
+        || !source.has_delta
+        || source.equivalent_context_from.is_some()
+        || partition_sources.is_some()
+    {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "Scoped repair needs two distinct pinned snapshots of its source".into(),
+        ));
+    }
+    let window = private_aggregate::StateWindow {
+        table: source.table.clone(),
+        from: source.from_snapshot,
+        to: source.to_snapshot,
+    };
+    let control = context.control.clone();
+    let mut analyzed = analyze_original_private_aggregate_input(physical, context)?;
+    let claim = analyzed.rewrite_private_distinct_repair(
+        &layout,
+        &window,
+        source.occurrence,
+        sliced_to,
+        state_target,
+        &control,
+    )?;
+    let mut result =
+        analyze_mv_preweighted_content_change_stream(analyzed, state_target, routes, &control)?;
+    result.required_repair_scope = Some(claim);
+    Ok(result)
+}
+
+/// Compute signed AVG events using the original aggregation on exactly R.
+/// The original signed source and any separately proven To slice must cover
+/// the same frozen occurrence and snapshots. No value is widened or rounded
+/// differently from the ordinary BIGINT AVG.
+pub fn analyze_private_aggregate_scoped_bigint_average(
+    artifact: SqlMvFirstRefreshArtifact,
+    source: &SqlMvPrivateAggregateSourceWindow,
+    sliced_to: Option<&SqlMvPartitionSourceBinding>,
+    state_target: &crate::compiler::SqlMvContentApplyTarget,
+    routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
+    context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+) -> Result<SqlMvIncrementalRefreshAnalyzed, crate::compiler::SqlCompileError> {
+    let SqlMvFirstRefreshArtifact {
+        physical,
+        private_aggregate,
+        partition_sources,
+        ..
+    } = artifact;
+    let Some(private_aggregate::PrivateAggregateComputation::Build { layout }) = private_aggregate
+    else {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "Scoped BIGINT AVG needs the original private aggregate build".into(),
+        ));
+    };
+    if source.from_snapshot < 0
+        || source.to_snapshot < 0
+        || source.from_snapshot == source.to_snapshot
+        || !source.has_delta
+        || source.equivalent_context_from.is_some()
+        || partition_sources.is_some()
+    {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "Scoped BIGINT AVG needs two distinct pinned snapshots of its source".into(),
+        ));
+    }
+    let window = private_aggregate::StateWindow {
+        table: source.table.clone(),
+        from: source.from_snapshot,
+        to: source.to_snapshot,
+    };
+    let control = context.control.clone();
+    let mut analyzed = analyze_original_private_aggregate_input(physical, context)?;
+    let claim = analyzed.rewrite_private_scoped_bigint_average(
+        &layout,
+        &window,
+        source.occurrence,
+        sliced_to,
+        state_target,
+        &control,
+    )?;
+    let mut result =
+        analyze_mv_preweighted_content_change_stream(analyzed, state_target, routes, &control)?;
+    result.required_repair_scope = Some(claim);
+    Ok(result)
+}
+
+/// Compute exact signed extremum events, repairing only exhausted witnesses.
+/// The caller supplies the Provider's original qualified Difference and
+/// any compatible To slice, and runs the required feedback during execution.
+pub fn analyze_private_aggregate_scoped_extrema(
+    artifact: SqlMvFirstRefreshArtifact,
+    source: &SqlMvPrivateAggregateSourceWindow,
+    facts: &novarocks_spi::connector::ConnectorChangeWindowFacts,
+    sliced_to: Option<&SqlMvPartitionSourceBinding>,
+    state_target: &crate::compiler::SqlMvContentApplyTarget,
+    routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
+    context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+) -> Result<SqlMvIncrementalRefreshAnalyzed, crate::compiler::SqlCompileError> {
+    use novarocks_spi::connector::{
+        ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
+    };
+    let SqlMvFirstRefreshArtifact {
+        physical,
+        private_aggregate,
+        partition_sources,
+        ..
+    } = artifact;
+    let Some(private_aggregate::PrivateAggregateComputation::Build { layout }) = private_aggregate
+    else {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "Scoped extrema needs its original aggregate build".into(),
+        ));
+    };
+    if source.from_snapshot < 0
+        || source.to_snapshot < 0
+        || source.from_snapshot == source.to_snapshot
+        || !source.has_delta
+        || source.equivalent_context_from.is_some()
+        || partition_sources.is_some()
+        || !matches!(
+            facts,
+            ConnectorChangeWindowFacts::Difference {
+                negative_weight: ConnectorChangeWindowNegativeWeight::Possible,
+                ..
+            }
+        )
+    {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "Scoped extrema needs its original pinned signed Difference".into(),
+        ));
+    }
+    let window = private_aggregate::StateWindow {
+        table: source.table.clone(),
+        from: source.from_snapshot,
+        to: source.to_snapshot,
+    };
+    let control = context.control.clone();
+    let mut analyzed = analyze_original_private_aggregate_input(physical, context)?;
+    let claim = analyzed.rewrite_private_scoped_extrema(
+        &layout,
+        &window,
+        source.occurrence,
+        sliced_to,
+        state_target,
+        &control,
+    )?;
+    let mut result =
+        analyze_mv_preweighted_content_change_stream(analyzed, state_target, routes, &control)?;
+    result.required_repair_scope = Some(claim);
+    Ok(result)
+}
+
+/// Compute exact signed HLL events, repairing groups with a net non-NULL
+/// retraction using the original complete sketch producer on the fixed To.
+pub fn analyze_private_aggregate_scoped_sketch(
+    artifact: SqlMvFirstRefreshArtifact,
+    source: &SqlMvPrivateAggregateSourceWindow,
+    facts: &novarocks_spi::connector::ConnectorChangeWindowFacts,
+    sliced_to: Option<&SqlMvPartitionSourceBinding>,
+    state_target: &crate::compiler::SqlMvContentApplyTarget,
+    routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
+    context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+) -> Result<SqlMvIncrementalRefreshAnalyzed, crate::compiler::SqlCompileError> {
+    use novarocks_spi::connector::{
+        ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
+    };
+    let SqlMvFirstRefreshArtifact {
+        physical,
+        private_aggregate,
+        partition_sources,
+        ..
+    } = artifact;
+    let Some(private_aggregate::PrivateAggregateComputation::Build { layout }) = private_aggregate
+    else {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "Scoped sketch needs its original aggregate build".into(),
+        ));
+    };
+    if source.from_snapshot < 0
+        || source.to_snapshot < 0
+        || source.from_snapshot == source.to_snapshot
+        || !source.has_delta
+        || source.equivalent_context_from.is_some()
+        || partition_sources.is_some()
+        || !private_aggregate::supports_append_sketch_layout(&layout)
+        || !matches!(
+            facts,
+            ConnectorChangeWindowFacts::Difference {
+                negative_weight: ConnectorChangeWindowNegativeWeight::Possible,
+                ..
+            }
+        )
+    {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "Scoped sketch needs its original pinned signed Difference".into(),
+        ));
+    }
+    let window = private_aggregate::StateWindow {
+        table: source.table.clone(),
+        from: source.from_snapshot,
+        to: source.to_snapshot,
+    };
+    let control = context.control.clone();
+    let mut analyzed = analyze_original_private_aggregate_input(physical, context)?;
+    let claim = analyzed.rewrite_private_scoped_sketch(
+        &layout,
+        &window,
+        source.occurrence,
+        sliced_to,
+        state_target,
+        &control,
+    )?;
+    let mut result =
+        analyze_mv_preweighted_content_change_stream(analyzed, state_target, routes, &control)?;
+    result.required_repair_scope = Some(claim);
+    Ok(result)
+}
+
 /// Compute fixed-head replacement events from the original two-occurrence
 /// inner or cross join and the exact signed source windows in definition order.
 pub fn analyze_private_aggregate_state_join_incremental(
@@ -539,6 +918,15 @@ fn analyze_private_aggregate_producer(
     context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
 ) -> Result<crate::compiler::SqlAnalyzedQuery, crate::compiler::SqlCompileError> {
     let control = context.control.clone();
+    let mut analyzed = analyze_original_private_aggregate_input(physical, context)?;
+    analyzed.rewrite_private_aggregate_state(private, &control)?;
+    Ok(analyzed)
+}
+
+fn analyze_original_private_aggregate_input(
+    physical: MvFirstRefreshPhysicalQuery,
+    context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+) -> Result<crate::compiler::SqlAnalyzedQuery, crate::compiler::SqlCompileError> {
     let request = crate::compiler::SqlAnalyzeRequest::new(
         crate::compiler::SqlStatementInput::parsed_query(physical.query),
         crate::compiler::SqlCompileIntent::Query,
@@ -557,9 +945,7 @@ fn analyze_private_aggregate_producer(
         context.control,
     )
     .with_analysis_purpose(QueryAnalysisPurpose::Ordinary);
-    let mut analyzed = crate::compiler::SqlCompiler::analyze(request)?.into_pending()?;
-    analyzed.rewrite_private_aggregate_state(private, &control)?;
-    Ok(analyzed)
+    crate::compiler::SqlCompiler::analyze(request)?.into_pending()
 }
 
 /// Compile an opaque first-refresh source directly into a sealed connector
@@ -575,6 +961,7 @@ pub fn analyze_mv_first_refresh_connector_write(
             window: Some(_),
             ..
         }) | Some(private_aggregate::PrivateAggregateComputation::Incremental { .. })
+            | Some(private_aggregate::PrivateAggregateComputation::AppendOnlySketch { .. })
             | Some(private_aggregate::PrivateAggregateComputation::JoinIncremental { .. })
             | Some(private_aggregate::PrivateAggregateComputation::PartitionReplace { .. })
     ) {
@@ -976,6 +1363,8 @@ pub struct SqlMvIncrementalRefreshAnalyzeContext<'a> {
 }
 
 pub struct SqlMvIncrementalRefreshAnalyzed {
+    required_repair_scope:
+        Option<crate::planner::physical::required_repair_scope::RequiredRepairScope>,
     analyzed: crate::compiler::SqlAnalyzedQuery,
     write_mode: SqlMvIncrementalWriteMode,
     routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
@@ -992,6 +1381,7 @@ pub fn analyze_mv_preweighted_content_change_stream(
     validate_join_incremental_routes(&routes)?;
     let analyzed = analyzed.into_mv_content_change_stream(target, control)?;
     Ok(SqlMvIncrementalRefreshAnalyzed {
+        required_repair_scope: None,
         analyzed,
         write_mode: SqlMvIncrementalWriteMode::RowDelta,
         routes,
@@ -1039,6 +1429,7 @@ pub fn analyze_mv_incremental_refresh_change_stream(
     );
     let analyzed = crate::compiler::SqlCompiler::analyze(request)?.into_pending()?;
     Ok(SqlMvIncrementalRefreshAnalyzed {
+        required_repair_scope: None,
         analyzed,
         write_mode: context.write_mode,
         routes: context.routes,
@@ -1053,6 +1444,11 @@ pub fn compile_final_mv_incremental_refresh_change_stream(
     shape: crate::planning::dml::DmlWritePlanShape,
     final_write: crate::planning::dml::DmlFinalWritePlanContext,
 ) -> Result<crate::planning::dml::DmlFinalChangeStreamPlan, crate::compiler::SqlCompileError> {
+    if analyzed.required_repair_scope.is_some() {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "Scoped repair requires staged native provider preparation".into(),
+        ));
+    }
     let constant_policy = analyzed.analyzed.constant_policy();
     let decimal_overflow_policy = analyzed.analyzed.decimal_overflow_policy();
     let compiled = crate::compiler::SqlCompiler::optimize(
@@ -1131,7 +1527,7 @@ pub fn begin_final_mv_incremental_refresh_change_stream(
         .len()
         .checked_sub(1)
         .ok_or_else(|| "incremental MV change-stream producer has no effect output".to_string())?;
-    crate::planning::dml::begin_final_change_stream_producer_with_effect_ordinal(
+    crate::planning::dml::begin_final_change_stream_producer_with_scope(
         producer,
         None,
         compiled.statistics.snapshot,
@@ -1145,6 +1541,7 @@ pub fn begin_final_mv_incremental_refresh_change_stream(
         novarocks_physical_plan::FragmentInputCompletion::MustDrain,
         decimal_overflow_policy,
         constant_policy,
+        analyzed.required_repair_scope,
         &control,
     )
 }

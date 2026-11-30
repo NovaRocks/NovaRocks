@@ -229,6 +229,7 @@ pub struct StaticFilterProducer {
     kind: FilterProducerKind,
     contract: StaticFilterContract,
     reduction: FilterReduction,
+    exact_true_build_input: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -860,7 +861,29 @@ impl StaticFilterProducer {
             kind,
             contract,
             reduction,
+            exact_true_build_input: false,
         })
+    }
+
+    /// The checked, keyless presence signal of an actual hash-join build input.
+    pub fn with_exact_true_build_input(mut self) -> Result<Self, StaticFilterError> {
+        if self.kind != FilterProducerKind::Membership
+            || !matches!(
+                &self.contract,
+                StaticFilterContract::Membership { canonical, value_type }
+                    if value_type.data_type() == &DataType::Boolean
+                        && !value_type.nullable()
+                        && canonical.null_semantics() == FilterNullSemantics::NullSafeEqual
+            )
+        {
+            return Err(StaticFilterError::KindContractMismatch);
+        }
+        self.exact_true_build_input = true;
+        Ok(self)
+    }
+
+    pub const fn is_exact_true_build_input(&self) -> bool {
+        self.exact_true_build_input
     }
 
     pub const fn binding_id(&self) -> u32 {

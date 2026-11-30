@@ -151,6 +151,33 @@ pub(crate) async fn prepare_analysis(
                         AggregateStateDeltaSource::Join(windows) => {
                             AggregateDeltaAnalysis::StateJoin(windows)
                         }
+                        AggregateStateDeltaSource::ScopedRepair {
+                            window,
+                            sliced_to,
+                            kind,
+                            facts,
+                        } => {
+                            let sliced_to = sliced_to
+                                .as_ref()
+                                .map(|slice| slice.register(&bindings, &window))
+                                .transpose()
+                                .map_err(|error| error.0)?;
+                            AggregateDeltaAnalysis::StateScopedRepair {
+                                window,
+                                sliced_to,
+                                kind,
+                                facts,
+                            }
+                        }
+                        AggregateStateDeltaSource::AppendOnly {
+                            window,
+                            facts,
+                            kind,
+                        } => AggregateDeltaAnalysis::StateAppendOnly {
+                            window,
+                            facts,
+                            kind,
+                        },
                     };
                     (target, mode)
                 }

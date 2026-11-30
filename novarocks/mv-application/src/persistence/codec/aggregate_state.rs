@@ -113,10 +113,14 @@ pub fn encode_aggregate_state_layout(
     })
 }
 
+pub(crate) fn preflight_aggregate_state_layout(bytes: &[u8]) -> Result<(), PersistenceCodecError> {
+    wire::preflight(bytes, wire::Schema::AggregateStateLayout)
+}
+
 pub fn decode_aggregate_state_layout(
     bytes: &[u8],
 ) -> Result<AggregateStateLayout, PersistenceCodecError> {
-    wire::preflight(bytes, wire::Schema::AggregateStateLayout)?;
+    preflight_aggregate_state_layout(bytes)?;
     let dto = proto::AggregateStateLayout::decode(bytes)
         .map_err(PersistenceCodecError::ProtobufDecode)?;
     require_format(
@@ -376,6 +380,8 @@ fn validate_layout(layout: &AggregateStateLayout) -> Result<(), PersistenceCodec
                     precision,
                     hash_identity,
                 } if AggregateStateEncoding::restore_sketch(precision, hash_identity).is_some()
+                    && (hash_identity != "trino-xxhash64-type-recipe-v2"
+                        || !component.field.nullable)
                     && matches!(
                         storage.nodes(),
                         [IcebergSourceTypeNode::Primitive(

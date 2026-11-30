@@ -11,7 +11,8 @@ use novarocks_execution::runtime_filter::{
     LogicalVersion, ProducerSequence, RuntimeFilterContribution as EncodedContribution,
     RuntimeFilterExecutionContract, RuntimeFilterProducerKind,
     contribution::{
-        OrderedTuple, RuntimeFilterContribution as TypedContribution, TopKSummary, ValueDomainDelta,
+        MembershipValues, OrderedTuple, RuntimeFilterContribution as TypedContribution,
+        TopKSummary, ValueDomainDelta,
     },
 };
 
@@ -32,6 +33,7 @@ pub enum BackendReductionApply {
 pub enum BackendReductionStateError {
     Install(BackendInstallPolicyError),
     ReplayConflict,
+    InvalidRequiredScopePresence,
     #[allow(
         dead_code,
         reason = "Retained for staged backend runtime-filter domain and materialization integration."
@@ -188,7 +190,7 @@ impl BackendReductionState {
         (BackendReductionApply, Option<BackendReducedLogicalSnapshot>),
         BackendReductionStateError,
     > {
-        let prepared = self.prepare(stream, sequence, encoded)?;
+        let prepared = self.prepare(stream, sequence, encoded, false)?;
         Ok(self.publish(prepared))
     }
 
@@ -197,11 +199,21 @@ impl BackendReductionState {
         stream: BackendProducerStreamIdentity,
         sequence: ProducerSequence,
         encoded: EncodedContribution,
+        required_scope_presence: bool,
     ) -> Result<PreparedReduction, BackendReductionStateError> {
         let decoded = self
             .policy
             .decode_contribution(&encoded)
             .map_err(BackendReductionStateError::Install)?;
+        if required_scope_presence
+            && (sequence.get() != 0
+                || !matches!(&decoded, TypedContribution::Membership(delta)
+                    if !delta.contains_null()
+                        && matches!(delta.values(), MembershipValues::Boolean(values)
+                            if values.len() == 1 && values.contains(&true))))
+        {
+            return Err(BackendReductionStateError::InvalidRequiredScopePresence);
+        }
         let digest = contribution_digest(&decoded);
         let mut next_replay = self.streams.get(&stream).cloned().unwrap_or_default();
         if let Some(outcome) = next_replay.admit(sequence, digest)? {
@@ -267,6 +279,19 @@ impl BackendReductionState {
         }
         prepared.replay = Some((stream, next_replay));
         Ok(prepared)
+    }
+
+    pub(super) fn validates_required_presence_close(
+        &self,
+        stream: BackendProducerStreamIdentity,
+        terminal: ProducerSequence,
+    ) -> bool {
+        let accepted = self.streams.get(&stream).and_then(|replay| replay.highest);
+        match terminal.get() {
+            0 => accepted.is_none(),
+            1 => accepted == Some(ProducerSequence::new(0)),
+            _ => false,
+        }
     }
 
     pub(super) fn publish(

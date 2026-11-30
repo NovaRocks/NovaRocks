@@ -32,11 +32,15 @@ use novarocks_spi::connector::read_stack::SplitSourceProfile;
 use crate::native::data_runtime::FrontendDataRuntime;
 use crate::query_execution::artifact::FragmentId;
 use crate::query_execution::artifact::{PreparedDistributedQuery, ValidatedFragmentSchedule};
+use crate::query_execution::attempt_initialization::{
+    DeferredRoundSplitSource, DeferredSourceProgress, ScopeCoverKey,
+};
 use crate::query_execution::split_assignment::{
     AssignmentTarget, RoundSplitAssignment, RoundSplitAssignmentStop, RoundSplitEnumeration,
     RoundSplitEnumerationResult, RoundSplitSource, ScanNodeKey, SplitAssignmentDriverError,
     SupervisedSplitSource, TaskUpdateTransport,
 };
+use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
 use crate::task_execution::blocking_io::{
     ConnectorBlockingIoBacking, ConnectorBlockingIoResponsibility, ConnectorBlockingIoSupervisor,
     ConnectorOperationJob as ConnectorBlockingIoJob, ConnectorSourceCloseResult,
@@ -311,8 +315,8 @@ impl RoundSplitSourceRecipe {
 /// Everything one round needs to start assigning splits, built before the
 /// prepared artifacts are consumed by staging.
 ///
-/// It already owns open connector split sources. The original Ready/active
-/// owner must borrow close_in if staging or Start fails before the round starts;
+/// It owns open connector split sources and the original access of a covered
+/// source. The Ready owner borrows close_in if staging or Start fails;
 /// dropping the plan is neither cleanup dispatch nor a successful exit proof.
 pub(crate) struct RoundSplitAssignmentPlan {
     targets: BTreeMap<ScanNodeKey, Vec<AssignmentTarget>>,
@@ -321,6 +325,12 @@ pub(crate) struct RoundSplitAssignmentPlan {
     initial_dynamic_filter_wait_cap: std::time::Duration,
     blocking_io: ConnectorBlockingIoSupervisor,
     receipts: Option<Arc<super::split_assignment::SplitEnumerationReceipts>>,
+    deferred: Option<DeferredSourceSlot>,
+}
+
+struct DeferredSourceSlot {
+    source: Box<DeferredRoundSplitSource>,
+    feedback: Arc<RuntimeFilterFeedbackState>,
 }
 
 /// Sources opened while one round is still being assembled.
@@ -331,6 +341,7 @@ pub(crate) struct RoundSplitAssignmentPlan {
 /// Connector's enumeration state.
 pub(crate) struct OpenRoundSplitSources {
     sources: Vec<RoundSplitSource>,
+    deferred: Option<Box<DeferredRoundSplitSource>>,
     blocking_io: ConnectorBlockingIoSupervisor,
 }
 
@@ -341,6 +352,7 @@ impl OpenRoundSplitSources {
     ) -> Self {
         Self {
             sources: Vec::with_capacity(capacity),
+            deferred: None,
             blocking_io,
         }
     }
@@ -349,16 +361,35 @@ impl OpenRoundSplitSources {
         self.sources.push(source);
     }
 
-    pub(crate) fn scans(&self) -> impl Iterator<Item = ScanNodeKey> + '_ {
-        self.sources.iter().map(|source| source.scan)
+    pub(crate) fn push_deferred(&mut self, source: Box<DeferredRoundSplitSource>) {
+        assert!(self.deferred.is_none(), "one covered scan in this attempt");
+        self.deferred = Some(source);
     }
 
-    pub(crate) fn take_sources(&mut self) -> Vec<RoundSplitSource> {
-        std::mem::take(&mut self.sources)
+    pub(crate) fn scans(&self) -> impl Iterator<Item = ScanNodeKey> + '_ {
+        self.sources
+            .iter()
+            .map(|source| source.scan)
+            .chain(self.deferred.iter().map(|source| source.scan()))
+    }
+
+    pub(crate) fn scope_cover(&self) -> Option<&ScopeCoverKey> {
+        self.deferred.as_ref().map(|source| source.cover())
+    }
+
+    pub(crate) fn take_sources(
+        &mut self,
+    ) -> (Vec<RoundSplitSource>, Option<Box<DeferredRoundSplitSource>>) {
+        (std::mem::take(&mut self.sources), self.deferred.take())
     }
 
     pub(crate) fn close_in(&mut self, job: &mut Option<ConnectorBlockingIoJob<()>>) {
-        start_source_close_in(&self.blocking_io, &mut self.sources, job);
+        start_source_close_in(
+            &self.blocking_io,
+            &mut self.sources,
+            self.deferred.take(),
+            job,
+        );
     }
 }
 
@@ -371,6 +402,7 @@ impl Drop for OpenRoundSplitSources {
 
 struct SourceCloseInput {
     sources: Vec<RoundSplitSource>,
+    deferred_unopened: Option<Box<DeferredRoundSplitSource>>,
 }
 fn close_source_input(
     input: &mut SourceCloseInput,
@@ -384,33 +416,43 @@ fn close_source_input(
     // Source/encoder/feedback backing exits only on the actual worker after
     // every original typed error is already in the same stable primary slot.
     input.sources.clear();
+    drop(input.deferred_unopened.take());
     Some(())
 }
 
 fn start_source_close_in(
     blocking_io: &ConnectorBlockingIoSupervisor,
     sources: &mut Vec<RoundSplitSource>,
+    deferred_unopened: Option<Box<DeferredRoundSplitSource>>,
     job: &mut Option<ConnectorBlockingIoJob<()>>,
 ) {
     assert!(job.is_none(), "source close has one original receipt");
-    if sources.is_empty() {
+    if sources.is_empty() && deferred_unopened.is_none() {
         return;
     }
     let pins = sources
         .iter()
         .filter_map(|source| source.source.join_pin())
+        .chain(
+            deferred_unopened
+                .iter()
+                .filter_map(|source| source.join_pin()),
+        )
         .collect();
     let sources = std::mem::take(sources);
     *job = Some(blocking_io.prepare_cpu_retirement(
         pins,
-        SourceCloseInput { sources },
+        SourceCloseInput {
+            sources,
+            deferred_unopened,
+        },
         close_source_input,
     ));
 }
 
 impl RoundSplitAssignmentPlan {
     pub(crate) fn has_sources(&self) -> bool {
-        !self.sources.is_empty()
+        !self.sources.is_empty() || self.deferred.is_some()
     }
 
     /// Everything but the delivery transport.
@@ -432,7 +474,17 @@ impl RoundSplitAssignmentPlan {
             initial_dynamic_filter_wait_cap,
             blocking_io,
             receipts: None,
+            deferred: None,
         }
+    }
+
+    pub(crate) fn with_deferred_source(
+        mut self,
+        source: Option<Box<DeferredRoundSplitSource>>,
+        feedback: Arc<RuntimeFilterFeedbackState>,
+    ) -> Self {
+        self.deferred = source.map(|source| DeferredSourceSlot { source, feedback });
+        self
     }
 
     pub(crate) fn with_enumeration_receipts(
@@ -444,7 +496,12 @@ impl RoundSplitAssignmentPlan {
     }
 
     pub(crate) fn close_in(&mut self, job: &mut Option<ConnectorBlockingIoJob<()>>) {
-        start_source_close_in(&self.blocking_io, &mut self.sources, job);
+        start_source_close_in(
+            &self.blocking_io,
+            &mut self.sources,
+            self.deferred.take().map(|slot| slot.source),
+            job,
+        );
     }
 
     /// The scans this plan opened a source for.
@@ -463,13 +520,31 @@ impl Drop for RoundSplitAssignmentPlan {
 
 #[derive(Default)]
 struct SplitUnresolved {
+    deferred_open: Option<Arc<DeferredOpenHealth>>,
     provider_close: Option<Arc<ConnectorError>>,
     enumeration: Option<Arc<crate::task_execution::blocking_io::ConnectorBlockingIoError>>,
     close: Option<Arc<crate::task_execution::blocking_io::ConnectorBlockingIoError>>,
 }
 
+#[derive(Debug)]
+struct DeferredOpenHealth(novarocks_query_application::api::StatementNativeHealthFailure);
+
+impl std::fmt::Display for DeferredOpenHealth {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.write_str(self.0.detail())
+    }
+}
+
+impl std::error::Error for DeferredOpenHealth {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.cause())
+    }
+}
+
 struct SplitAssignmentPump {
     assignment: Option<RoundSplitAssignment>,
+    deferred: Option<DeferredSourceSlot>,
+    deferred_unopened: Option<Box<DeferredRoundSplitSource>>,
     stop: RoundSplitAssignmentStop,
     data_runtime: FrontendDataRuntime,
     wake: Arc<dyn StatusIntakeWake>,
@@ -507,6 +582,7 @@ impl std::task::Wake for PumpWake {
 }
 struct CloseInput {
     assignment: RoundSplitAssignment,
+    deferred_unopened: Option<Box<DeferredRoundSplitSource>>,
     enumeration: Option<RoundSplitEnumerationResult>,
 }
 fn close_assignment(
@@ -518,6 +594,7 @@ fn close_assignment(
         .take()
         .map(|enumeration| input.assignment.adopt_enumeration(enumeration));
     let closed = input.assignment.close_with_profile_in(result);
+    drop(input.deferred_unopened.take());
     drop(unused);
     Some(closed)
 }
@@ -602,6 +679,83 @@ impl SplitAssignmentPump {
         ));
         self.enumeration_in_flight = true;
     }
+    fn poll_deferred(&mut self) -> usize {
+        use std::task::{Context, Poll};
+        let Some(deferred) = self.deferred.as_mut() else {
+            return 0;
+        };
+        let scan = deferred.source.scan();
+        if self.closing && !deferred.source.has_begun_provider_open() {
+            self.deferred_unopened = self.deferred.take().map(|slot| slot.source);
+            return 1;
+        }
+        if self
+            .unresolved
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner())
+            .deferred_open
+            .is_some()
+        {
+            // The exact in-flight owner stays installed after unresolved exit.
+            return 0;
+        }
+        if !self.closing
+            && (self.enumeration_in_flight
+                || self.enumeration_result.is_some()
+                || self.assignment.as_ref().unwrap().delivery_in_progress())
+        {
+            // Scope EOS uses the same single delivery lane as an enumerated batch.
+            return 0;
+        }
+        let wake = self.source_waker.clone();
+        let mut cx = Context::from_waker(&wake);
+        let progress = if self.closing {
+            deferred
+                .source
+                .poll_started_close(&mut cx, &deferred.feedback)
+        } else {
+            deferred.source.poll_live(&mut cx, &deferred.feedback)
+        };
+        let Poll::Ready(progress) = progress else {
+            return 0;
+        };
+        match progress {
+            DeferredSourceProgress::Empty(proof) => {
+                self.deferred_unopened = self.deferred.take().map(|slot| slot.source);
+                if let Err(error) = self
+                    .assignment
+                    .as_mut()
+                    .unwrap()
+                    .deliver_proven_empty_scope(proof)
+                {
+                    self.start_close(Some(error));
+                }
+            }
+            DeferredSourceProgress::Opened(source) => {
+                self.assignment
+                    .as_mut()
+                    .unwrap()
+                    .adopt_deferred_source(source);
+                self.deferred.take();
+            }
+            DeferredSourceProgress::Failed(cause) => {
+                self.deferred_unopened = self.deferred.take().map(|slot| slot.source);
+                self.start_close(Some(SplitAssignmentDriverError::DeferredOpen {
+                    scan,
+                    cause,
+                }));
+            }
+            DeferredSourceProgress::ExitUnproven(health) => {
+                self.unresolved
+                    .lock()
+                    .unwrap_or_else(|lock| lock.into_inner())
+                    .deferred_open = Some(Arc::new(DeferredOpenHealth(health)));
+                self.start_close(None);
+            }
+        }
+        1
+    }
+
     fn poll_calls(&mut self) -> usize {
         use std::future::Future;
         use std::task::{Context, Poll};
@@ -650,6 +804,7 @@ impl SplitAssignmentPump {
             }
         }
         if self.closing
+            && self.deferred.is_none()
             && !self.enumeration_in_flight
             && self.close_job.is_none()
             && let Some(assignment) = self.assignment.take()
@@ -662,8 +817,15 @@ impl SplitAssignmentPump {
             {
                 pins.push(pin);
             }
+            let deferred_unopened = self.deferred_unopened.take();
+            pins.extend(
+                deferred_unopened
+                    .iter()
+                    .filter_map(|source| source.join_pin()),
+            );
             let input = CloseInput {
                 assignment,
+                deferred_unopened,
                 enumeration: self.enumeration_result.take(),
             };
             self.close_job = Some(
@@ -763,7 +925,10 @@ impl SplitAssignmentPump {
 
 impl SplitAssignmentPump {
     fn advance(&mut self) -> Result<usize, TaskExecutionError> {
-        let changed = self.poll_calls();
+        if self.stop.is_stopped() && !self.closing {
+            self.start_close(None);
+        }
+        let changed = self.poll_deferred() + self.poll_calls();
         if self.closing {
             return Ok(changed);
         }
@@ -863,6 +1028,7 @@ impl SplitAssignmentPump {
                 self.arm_wake(retry_at);
                 Ok(0)
             }
+            Ok(RoundSplitEnumeration::Finished) if self.deferred.is_some() => Ok(changed),
             Ok(RoundSplitEnumeration::Finished) => {
                 self.start_close(None);
                 Ok(1 + self.poll_calls())
@@ -921,7 +1087,9 @@ impl SplitAssignmentPump {
                 .unresolved
                 .lock()
                 .unwrap_or_else(|lock| lock.into_inner());
-            if let Some(cause) = fault.enumeration.as_ref().or(fault.close.as_ref()) {
+            if let Some(cause) = &fault.deferred_open {
+                cause.clone()
+            } else if let Some(cause) = fault.enumeration.as_ref().or(fault.close.as_ref()) {
                 cause.clone()
             } else if !self.close_joined {
                 fault.provider_close.as_ref()?.clone()
@@ -1022,11 +1190,12 @@ impl SplitAssignmentSourceGuard {
         // Taken, not borrowed: the same source allocations move into this
         // component, so the plan Drop cannot close transferred originals.
         let sources = std::mem::take(&mut plan.sources);
+        let deferred = plan.deferred.take();
         let tasks = std::mem::take(&mut plan.targets);
-        if sources.is_empty() {
+        if sources.is_empty() && deferred.is_none() {
             return None;
         }
-        let assignment = RoundSplitAssignment::new(
+        let mut assignment = RoundSplitAssignment::new(
             execution_id,
             transport,
             tasks,
@@ -1035,11 +1204,19 @@ impl SplitAssignmentSourceGuard {
             plan.retry_policy,
             plan.initial_dynamic_filter_wait_cap,
         );
+        if let Some(deferred) = &deferred {
+            assignment.install_deferred_encoder(
+                deferred.source.cover().clone(),
+                deferred.source.encoder(),
+            );
+        }
         let stop = assignment.stop_handle();
         let failure = Arc::new(Mutex::new(None));
         let outcome = Arc::new(Mutex::new(None));
         *destination = Some(SplitAssignmentPump {
             assignment: Some(assignment),
+            deferred,
+            deferred_unopened: None,
             stop: stop.clone(),
             data_runtime,
             wake: Arc::clone(&wake),
@@ -1393,6 +1570,103 @@ mod tests {
             initial_wait_initialized: false,
             initial_wait_deadline: None,
             _backing: None,
+        }
+    }
+
+    #[test]
+    fn proven_empty_scope_completes_coverage_only_after_all_task_eofs() {
+        use crate::query_execution::attempt_initialization::{
+            AttemptScopePresence, AuthorizedEmptyScope, DeferredScopeBinding, ScopePresence,
+        };
+        use crate::query_execution::contract::DistributedQueryError;
+        struct NoPoll;
+        impl AttemptScopePresence for NoPoll {
+            fn poll_presence(
+                &self,
+                _: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Result<ScopePresence, DistributedQueryError>> {
+                panic!("delivery fixture does not poll the independently proven gate")
+            }
+        }
+        fn cover(
+            execution: QueryExecutionId,
+            scan: ScanNodeKey,
+        ) -> (ScopeCoverKey, AuthorizedEmptyScope) {
+            let mut proof = None;
+            let binding = DeferredScopeBinding::new(execution, scan, |issuer| {
+                proof = Some(issuer.authorize_empty());
+                Arc::new(NoPoll)
+            });
+            (binding.cover().clone(), proof.unwrap())
+        }
+        let execution =
+            QueryExecutionId::new(QueryId::new(17, 19), AttemptId::new(1).unwrap()).unwrap();
+        let scan = ScanNodeKey::new(FragmentId::from(1u32), 7);
+        for finished in [None, Some(1)] {
+            let (required, proof) = cover(execution, scan);
+            let receipts = Arc::new(
+                crate::query_execution::split_assignment::SplitEnumerationReceipts::new(
+                    execution,
+                    std::iter::once(scan),
+                )
+                .with_required_scope(Some(required.clone()))
+                .unwrap(),
+            );
+            let targets = (0..3)
+                .map(|backend_idx| AssignmentTarget {
+                    backend_idx,
+                    task_key: novarocks_types::UniqueId::new(17, 20 + backend_idx as i64),
+                })
+                .collect();
+            let transport = Arc::new(AcknowledgedSplitUpdates {
+                already_finished_backend: finished,
+                ..Default::default()
+            });
+            let mut round = RoundSplitAssignment::new(
+                execution,
+                transport.clone(),
+                BTreeMap::from([(scan, targets)]),
+                4,
+                Vec::new(),
+                TaskUpdateRetryPolicy::default(),
+                Duration::ZERO,
+            )
+            .with_enumeration_receipts(receipts.clone());
+            round.install_deferred_encoder(required.clone(), Arc::new(CleanupTestEncoder));
+            let (_, foreign) = cover(execution, scan);
+            assert_eq!(
+                round.deliver_proven_empty_scope(foreign),
+                Err(SplitAssignmentDriverError::ScopeCoverageMismatch { scan })
+            );
+            let newer =
+                QueryExecutionId::new(QueryId::new(17, 19), AttemptId::new(2).unwrap()).unwrap();
+            let (_, stale) = cover(newer, scan);
+            assert_eq!(
+                round.deliver_proven_empty_scope(stale),
+                Err(SplitAssignmentDriverError::ScopeCoverageMismatch { scan }),
+            );
+            assert!(transport.requests.lock().unwrap().is_empty());
+            round.deliver_proven_empty_scope(proof.clone()).unwrap();
+            assert!(receipts.complete(execution).is_none());
+            for _ in 0..24 {
+                if !round.delivery_in_progress() {
+                    break;
+                }
+                assert!(round.drive_delivery().unwrap());
+            }
+            assert!(!round.delivery_in_progress());
+            assert_eq!(
+                *transport.requests.lock().unwrap(),
+                vec![(0, 0, true, 0, 7), (1, 0, true, 0, 7), (2, 0, true, 0, 7),]
+            );
+            let completed = receipts.complete(execution);
+            if finished.is_none() {
+                let completed = completed.unwrap();
+                assert_eq!(completed.len(), 1);
+                assert_eq!(completed[0].authorized_empty_scope(), Some(&proof));
+            } else {
+                assert!(completed.is_none());
+            }
         }
     }
 

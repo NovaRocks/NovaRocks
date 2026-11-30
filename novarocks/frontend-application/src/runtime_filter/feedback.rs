@@ -1,17 +1,19 @@
 //! FE attempt-local admission state for terminal runtime-filter feedback.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use novarocks_execution::runtime_filter::contribution::MembershipValues;
 use novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain;
+use novarocks_execution_contract::task_execution::identity::TaskIdentity;
 use novarocks_proto_codec::lifecycle::QueryExecutionId;
 use novarocks_spi::connector::read_stack::{
     Bound, ConnectorReadColumnHandle, ConnectorReadDynamicFilterSnapshot, ConnectorValue, Domain,
     Range, TupleDomain, ValueSet,
 };
-use novarocks_types::{BackendProcessId, QueryId};
+use novarocks_types::{BackendProcessId, QueryId, UniqueId};
 
+use crate::query_execution::attempt_initialization::DeferredScopeBinding;
 use crate::query_execution::split_assignment::ScanNodeKey;
 
 use super::install_encoder::{
@@ -19,10 +21,14 @@ use super::install_encoder::{
     FrontendRuntimeFilterFeedbackWaitEligibility,
 };
 
+mod required_scope;
+use required_scope::{RequiredScopeFeedback, decode_presence};
+
 #[derive(Default)]
 struct FeedbackState {
     closed: bool,
     channels: BTreeMap<u32, ChannelState>,
+    pending_scope_observers: BTreeMap<(u32, ScanNodeKey), Arc<RequiredScopeFeedback>>,
 }
 
 struct ChannelState {
@@ -33,6 +39,10 @@ struct ChannelState {
     scan_bindings: BTreeSet<(ScanNodeKey, u32)>,
     wait_eligible: bool,
     content_demand: bool,
+    required_scope_scans: BTreeSet<ScanNodeKey>,
+    required_scope_observers: Vec<Arc<RequiredScopeFeedback>>,
+    required_scope_outcome: Option<bool>,
+    required_scope_task: Option<TaskIdentity>,
     /// Which authorized publishers reported that they will never produce a
     /// usable domain for this channel.
     ///
@@ -78,9 +88,38 @@ impl RuntimeFilterFeedbackState {
             execution_id,
             state: Mutex::new(FeedbackState {
                 closed: false,
-                channels: channel_states(declaration)?,
+                channels: channel_states(declaration, |_| None)?,
+                pending_scope_observers: BTreeMap::new(),
             }),
         })
+    }
+
+    /// Create the original attempt initializer's deferred source endpoint. The
+    /// final scheduling declaration must confirm the same channel and scan.
+    pub(crate) fn bind_required_scope(
+        &self,
+        channel_id: u32,
+        scan: ScanNodeKey,
+    ) -> Result<DeferredScopeBinding, String> {
+        let mut state = self.state.lock().expect("runtime filter feedback state");
+        let key = (channel_id, scan);
+        if state.closed || state.channels.contains_key(&channel_id) {
+            return Err("cannot bind an aggregate group scope after feedback setup".into());
+        }
+        let std::collections::btree_map::Entry::Vacant(entry) =
+            state.pending_scope_observers.entry(key)
+        else {
+            return Err("required aggregate group scope scan is already bound".into());
+        };
+        Ok(DeferredScopeBinding::new(
+            self.execution_id,
+            scan,
+            |issuer| {
+                let observer = Arc::new(RequiredScopeFeedback::new(issuer));
+                entry.insert(Arc::clone(&observer));
+                observer
+            },
+        ))
     }
 
     /// The declaration is installed before the attempt's readers and split
@@ -89,18 +128,58 @@ impl RuntimeFilterFeedbackState {
     pub(crate) fn configure(
         &self,
         declaration: FrontendRuntimeFilterFeedbackDeclaration,
+        resolve_task: impl FnMut(UniqueId) -> Option<TaskIdentity>,
     ) -> Result<(), String> {
         let mut state = self.state.lock().expect("runtime filter feedback state");
         if state.closed {
             return Err("cannot configure closed runtime filter feedback state".into());
         }
-        state.channels = channel_states(declaration)?;
+        if state
+            .channels
+            .values()
+            .any(|channel| !channel.required_scope_scans.is_empty())
+        {
+            return Err("cannot replace an installed required aggregate group scope".into());
+        }
+        let mut channels = channel_states(declaration, resolve_task)?;
+        let expected = channels
+            .iter()
+            .flat_map(|(id, channel)| {
+                channel
+                    .required_scope_scans
+                    .iter()
+                    .map(move |scan| (*id, *scan))
+            })
+            .collect::<BTreeSet<_>>();
+        if !expected.iter().eq(state.pending_scope_observers.keys()) {
+            return Err(
+                "required aggregate group scope declaration differs from prepared scans".into(),
+            );
+        }
+        for ((id, _), observer) in std::mem::take(&mut state.pending_scope_observers) {
+            channels
+                .get_mut(&id)
+                .expect("checked channel")
+                .required_scope_observers
+                .push(observer);
+        }
+        state.channels = channels;
         Ok(())
     }
 
     pub(crate) fn close(&self) {
         let mut state = self.state.lock().expect("runtime filter feedback state");
         state.closed = true;
+        let mut observers = std::mem::take(&mut state.pending_scope_observers)
+            .into_values()
+            .collect::<Vec<_>>();
+        for channel in state.channels.values_mut() {
+            observers.append(&mut channel.required_scope_observers);
+        }
+        drop(state);
+        for observer in observers {
+            observer.close();
+        }
     }
 
     /// Snapshot the currently admitted domains for one connector scan.  A
@@ -257,10 +336,28 @@ impl RuntimeFilterFeedbackState {
     /// declared publisher slot is found *by* it instead of being named on the
     /// wire and then checked against it. There is no way to claim another
     /// process's slot, because the claim never travels.
+    #[cfg(test)]
     pub(crate) fn admit_task_feedback(
         &self,
         feedback: &TaskRuntimeFilterFeedback,
         publisher_process: BackendProcessId,
+    ) -> Result<RuntimeFilterFeedbackAdmission, String> {
+        self.admit_feedback_from(feedback, publisher_process, None)
+    }
+
+    pub(crate) fn admit_task_feedback_from(
+        &self,
+        feedback: &TaskRuntimeFilterFeedback,
+        publisher: TaskIdentity,
+    ) -> Result<RuntimeFilterFeedbackAdmission, String> {
+        self.admit_feedback_from(feedback, publisher.backend_process_id(), Some(publisher))
+    }
+
+    fn admit_feedback_from(
+        &self,
+        feedback: &TaskRuntimeFilterFeedback,
+        publisher_process: BackendProcessId,
+        publisher: Option<TaskIdentity>,
     ) -> Result<RuntimeFilterFeedbackAdmission, String> {
         if feedback.query_id != self.execution_id.query_id() {
             return Ok(RuntimeFilterFeedbackAdmission::IgnoredRetiredAttempt);
@@ -271,6 +368,7 @@ impl RuntimeFilterFeedbackState {
                 deployment_epoch: feedback.deployment_epoch,
                 contract_digest: &feedback.contract_digest,
                 publisher_process,
+                publisher,
             },
             match &feedback.outcome {
                 TaskFeedbackOutcome::CanonicalDomain(encoded) => {
@@ -309,6 +407,39 @@ impl RuntimeFilterFeedbackState {
             .find(|slot| slot.backend_process_id == facts.publisher_process)
             .ok_or("runtime filter feedback publisher is not authorized")?
             .participant_id;
+        if let Some(expected) = channel.required_scope_task {
+            if facts.publisher != Some(expected) {
+                return Err(
+                    "required aggregate group scope publisher is not the original producer task"
+                        .into(),
+                );
+            }
+            let present = decode_presence(outcome, channel.max_encoded_domain_bytes)?;
+            if let Some(previous) = channel.required_scope_outcome {
+                return if previous == present {
+                    Ok(RuntimeFilterFeedbackAdmission::Applied)
+                } else {
+                    Err("required aggregate group scope changed its terminal outcome".into())
+                };
+            }
+            channel.required_scope_outcome = Some(present);
+            let query = self.execution_id.query_id();
+            let attempt = self.execution_id.attempt_id();
+            tracing::info!(
+                execution_id = %format_args!("{}:{}:{}", query.high(), query.low(), attempt.get()),
+                task = %expected,
+                channel = facts.channel_id,
+                present,
+                "{}",
+                novarocks_failpoint::observation_marker::MV_AGGREGATE_SCOPE_RESOLVED,
+            );
+            let observers = channel.required_scope_observers.clone();
+            drop(state);
+            for observer in observers {
+                observer.observe(present);
+            }
+            return Ok(RuntimeFilterFeedbackAdmission::Applied);
+        }
         match outcome {
             TerminalFeedback::CanonicalDomain(encoded) => {
                 RuntimeFilterFeedbackDomain::decode(
@@ -352,6 +483,7 @@ struct TerminalFeedbackFacts<'a> {
     deployment_epoch: u64,
     contract_digest: &'a [u8],
     publisher_process: BackendProcessId,
+    publisher: Option<TaskIdentity>,
 }
 
 /// What one publisher says is final for one channel.
@@ -446,28 +578,58 @@ impl TaskRuntimeFilterFeedback {
 
 fn channel_states(
     declaration: FrontendRuntimeFilterFeedbackDeclaration,
+    mut resolve_task: impl FnMut(UniqueId) -> Option<TaskIdentity>,
 ) -> Result<BTreeMap<u32, ChannelState>, String> {
     let mut channels = BTreeMap::new();
     for channel in declaration.channels() {
-        let Some(binding) = channel.scan_bindings().first() else {
-            return Err("runtime filter feedback declaration has no scan binding".into());
-        };
-        if channel
-            .scan_bindings()
-            .iter()
-            .any(|candidate| candidate.data_type != binding.data_type)
-        {
-            return Err(
-                "runtime filter feedback channel binds incompatible scan value types".into(),
-            );
+        let required_scope_task = channel
+            .required_scope_task_key
+            .map(|key| {
+                resolve_task(key)
+                    .ok_or("required aggregate group scope lacks its exact original producer task")
+            })
+            .transpose()?;
+        if required_scope_task.is_none() != channel.required_scope_scans.is_empty() {
+            return Err("required aggregate group scope publisher and scans disagree".into());
         }
+        let data_type = if channel.required_scope_scans.is_empty() {
+            let Some(binding) = channel.scan_bindings().first() else {
+                return Err("runtime filter feedback declaration has no scan binding".into());
+            };
+            if channel
+                .scan_bindings()
+                .iter()
+                .any(|candidate| candidate.data_type != binding.data_type)
+            {
+                return Err(
+                    "runtime filter feedback channel binds incompatible scan value types".into(),
+                );
+            }
+            binding.data_type.clone()
+        } else {
+            if !matches!(channel.publishers(), [slot] if required_scope_task
+                .is_some_and(|task| task.backend_process_id() == slot.backend_process_id))
+                || !channel.scan_bindings().is_empty()
+                || channel.content_demand
+                || !matches!(
+                    channel.wait_eligibility(),
+                    FrontendRuntimeFilterFeedbackWaitEligibility::Eligible
+                )
+            {
+                return Err(
+                    "required aggregate group scope feedback lacks exclusive producer coverage"
+                        .into(),
+                );
+            }
+            arrow::datatypes::DataType::Boolean
+        };
         channels.insert(
             channel.channel_id(),
             ChannelState {
                 contract_digest: channel.contract_digest(),
                 max_encoded_domain_bytes: usize::try_from(channel.max_encoded_domain_bytes())
                     .map_err(|_| "runtime filter feedback domain budget exceeds usize")?,
-                data_type: binding.data_type.clone(),
+                data_type,
                 publishers: channel
                     .publishers()
                     .iter()
@@ -489,6 +651,10 @@ fn channel_states(
                     FrontendRuntimeFilterFeedbackWaitEligibility::Eligible
                 ),
                 content_demand: channel.content_demand,
+                required_scope_scans: channel.required_scope_scans.clone(),
+                required_scope_observers: Vec::new(),
+                required_scope_outcome: None,
+                required_scope_task,
                 unavailable: BTreeSet::new(),
                 winner: None,
             },
@@ -669,7 +835,7 @@ mod tests {
     use arrow::datatypes::DataType;
     use novarocks_execution::runtime_filter::contribution::ValueDomainDelta;
     use novarocks_proto_codec::lifecycle::AttemptId;
-    use novarocks_types::{BackendProcessId, QueryId};
+    use novarocks_types::{BackendProcessId, QueryId, UniqueId};
 
     use super::super::install_encoder::{
         FrontendRuntimeFilterFeedbackChannel, FrontendRuntimeFilterFeedbackPublisherOwner,
@@ -702,9 +868,76 @@ mod tests {
                 data_type: DataType::Int64,
             }],
             content_demand: false,
+            required_scope_scans: BTreeSet::new(),
+            required_scope_task_key: None,
             wait_eligibility: FrontendRuntimeFilterFeedbackWaitEligibility::Eligible,
         }])
         .expect("valid declaration")
+    }
+
+    #[test]
+    fn required_scope_accepts_only_the_frozen_producer_and_never_changes_outcome() {
+        use novarocks_types::{StageId, TaskId};
+
+        let execution = execution_id();
+        let process = BackendProcessId::new_v7();
+        let stage = StageId::new(1).unwrap();
+        let original = TaskIdentity::new(execution, stage, TaskId::new(1).unwrap(), process);
+        let other = TaskIdentity::new(execution, stage, TaskId::new(2).unwrap(), process);
+        let scan = ScanNodeKey::new(2, 17);
+        let key = UniqueId::new(12, 34);
+        let mut channel = declaration(process).channels().next().unwrap().clone();
+        channel.scan_bindings.clear();
+        channel.required_scope_scans.insert(scan);
+        channel.required_scope_task_key = Some(key);
+        channel.publishers[0].owner = FrontendRuntimeFilterFeedbackPublisherOwner::DirectSource;
+
+        let state = RuntimeFilterFeedbackState::new(execution, Default::default()).unwrap();
+        let _original_binding = state.bind_required_scope(7, scan).unwrap();
+        let declaration = FrontendRuntimeFilterFeedbackDeclaration::new([channel]).unwrap();
+        state
+            .configure(declaration, |candidate| {
+                (candidate == key).then_some(original)
+            })
+            .unwrap();
+        let empty = boolean_presence(execution, []);
+        assert!(state.admit_task_feedback_from(&empty, other).is_err());
+        assert!(
+            state.state.lock().unwrap().channels[&7]
+                .required_scope_outcome
+                .is_none()
+        );
+
+        assert_eq!(
+            state.admit_task_feedback_from(&empty, original),
+            Ok(RuntimeFilterFeedbackAdmission::Applied)
+        );
+        assert_eq!(
+            state.admit_task_feedback_from(&empty, original),
+            Ok(RuntimeFilterFeedbackAdmission::Applied)
+        );
+        assert!(
+            state
+                .admit_task_feedback_from(&boolean_presence(execution, [true]), original)
+                .is_err()
+        );
+        assert_eq!(
+            state.state.lock().unwrap().channels[&7].required_scope_outcome,
+            Some(false)
+        );
+    }
+
+    fn boolean_presence(
+        execution: QueryExecutionId,
+        values: impl IntoIterator<Item = bool>,
+    ) -> TaskRuntimeFilterFeedback {
+        let encoded = RuntimeFilterFeedbackDomain::Exact(ValueDomainDelta::new(
+            MembershipValues::boolean(values),
+            false,
+        ))
+        .encode(64 * 1024)
+        .unwrap();
+        TaskRuntimeFilterFeedback::parse(&task_envelope(execution, 7, [9; 32], encoded)).unwrap()
     }
 
     fn exact(value: i64) -> Vec<u8> {
@@ -820,6 +1053,8 @@ mod tests {
                     data_type: DataType::Int64,
                 }],
                 content_demand: false,
+                required_scope_scans: BTreeSet::new(),
+                required_scope_task_key: None,
                 wait_eligibility: FrontendRuntimeFilterFeedbackWaitEligibility::Eligible,
             }])
             .expect("valid declaration");
@@ -1027,6 +1262,8 @@ mod tests {
                     data_type: DataType::Int64,
                 }],
                 content_demand: false,
+                required_scope_scans: BTreeSet::new(),
+                required_scope_task_key: None,
                 wait_eligibility: FrontendRuntimeFilterFeedbackWaitEligibility::Eligible,
             },
             FrontendRuntimeFilterFeedbackChannel {
@@ -1045,6 +1282,8 @@ mod tests {
                     data_type: DataType::Int64,
                 }],
                 content_demand: false,
+                required_scope_scans: BTreeSet::new(),
+                required_scope_task_key: None,
                 wait_eligibility: FrontendRuntimeFilterFeedbackWaitEligibility::Eligible,
             },
         ])

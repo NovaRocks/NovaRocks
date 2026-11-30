@@ -554,7 +554,12 @@ pub(super) fn project_aggregate_state_table_layout(
         }
     }
     let mut calls = Vec::with_capacity(selected_calls.len());
-    for (ordinal, (binding_signature, contract)) in selected_calls.into_iter().enumerate() {
+    for (ordinal, call) in selected_calls.into_iter().enumerate() {
+        let BoundMaintenanceCall {
+            binding_signature,
+            contract,
+            sketch_accuracy,
+        } = call;
         let first = state_columns.len();
         for (index, component) in contract.components().iter().enumerate() {
             state_columns.push(state_column(
@@ -567,6 +572,7 @@ pub(super) fn project_aggregate_state_table_layout(
             ordinary: contract.ordinary().clone(),
             columns: (first..state_columns.len()).collect(),
             contract,
+            sketch_accuracy,
         });
     }
     Ok(Some(SqlMvAggregateStateTableLayout {
@@ -584,10 +590,17 @@ pub(super) fn project_aggregate_state_table_layout(
     }))
 }
 
+#[derive(PartialEq)]
+struct BoundMaintenanceCall {
+    binding_signature: Vec<u8>,
+    contract: AggregateMaintenanceContract,
+    sketch_accuracy: Option<crate::planning::mv_aggregate_layout::SqlMvAggregateSketchAccuracy>,
+}
+
 fn bound_maintenance_calls(
     select: &crate::analysis::ResolvedSelect,
     overflow: DecimalOverflowPolicy,
-) -> Result<Vec<(Vec<u8>, AggregateMaintenanceContract)>, AnalyzeError> {
+) -> Result<Vec<BoundMaintenanceCall>, AnalyzeError> {
     let mut calls = Vec::new();
     let mut seen = BTreeSet::new();
     for expression in select
@@ -627,7 +640,24 @@ fn bound_maintenance_calls(
                 accuracy.as_ref(),
             )
             .map_err(|error| unsupported_private_state(error.to_string()))?;
-            calls.push((aggregate_binding_signature(binding)?, contract));
+            let sketch_accuracy = if binding.function_id.as_str()
+                == "builtin.aggregate/approx_distinct/v1"
+            {
+                match accuracy {
+                    Some(FunctionArgument::Value { value_type, constant: Some(value) }) => Some(
+                        crate::planning::mv_aggregate_layout::SqlMvAggregateSketchAccuracy::try_new(value_type, value)
+                            .map_err(unsupported_private_state)?,
+                    ),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            calls.push(BoundMaintenanceCall {
+                binding_signature: aggregate_binding_signature(binding)?,
+                contract,
+                sketch_accuracy,
+            });
             Ok(false)
         })?;
     }

@@ -53,7 +53,6 @@ use std::fmt;
 
 use arrow::datatypes::DataType;
 use novarocks_connector_contract::ConnectorWriteLayoutRecipeDraft;
-#[cfg(test)]
 use novarocks_physical_plan::ProviderReadOccurrenceId;
 use novarocks_spi::connector::read_stack::ConnectorReadRelationKind;
 use novarocks_spi::connector::write_stack::{
@@ -303,6 +302,30 @@ pub(crate) fn lower_final_change_stream_write_plan(
     constant_policy: novarocks_constant_contract::ConstantValidation,
     control: &dyn PureCompileControl,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
+    lower_final_change_stream_write_plan_with_scope(
+        plan,
+        version,
+        dop_domain,
+        input,
+        None,
+        functions,
+        sealed_functions,
+        constant_policy,
+        control,
+    )
+}
+
+pub(crate) fn lower_final_change_stream_write_plan_with_scope<'p>(
+    plan: &'p PhysicalPlanNode,
+    version: PlanVersionId,
+    dop_domain: PipelineDopDomain,
+    input: FinalChangeStreamWriteLowering<'_>,
+    required: Option<crate::planner::physical::required_repair_scope::ValidatedRepairScope<'p>>,
+    functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
+    sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    constant_policy: novarocks_constant_contract::ConstantValidation,
+    control: &'p dyn PureCompileControl,
+) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
     let FinalChangeStreamWriteLowering {
         input_completion,
         reads,
@@ -319,6 +342,7 @@ pub(crate) fn lower_final_change_stream_write_plan(
         constant_policy,
         control,
     )?;
+    visitor.required_repair = required.map(RequiredRepairEmission::new);
     visitor.input_completion = input_completion;
     dag.validate().map_err(invalid_write)?;
     if !matches!(plan.kind, PhysicalPlanKind::ChangeEventExpand(_)) {
@@ -494,6 +518,10 @@ fn drive_read_emission(
     visitor.finish_draft(result_port)
 }
 
+mod required_repair_emission;
+
+use required_repair_emission::RequiredRepairEmission;
+
 struct ContractLoweringVisitor<'a> {
     #[cfg(test)]
     original_emission_observer:
@@ -505,6 +533,7 @@ struct ContractLoweringVisitor<'a> {
     control: &'a dyn PureCompileControl,
     work: CompileCheckpoints<'a>,
     current_fragment: FragmentId,
+    required_repair: Option<RequiredRepairEmission<'a>>,
     delete_verification: Option<(FragmentId, novarocks_physical_plan::SummaryOutput)>,
     input_completion: novarocks_physical_plan::FragmentInputCompletion,
     next_fragment: u32,
@@ -1721,6 +1750,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             pending_aggregate_sequence_used: false,
             pending_topn_sequence: None,
             pending_topn_sequence_used: false,
+            required_repair: None,
             unstatable_runtime_filters: BTreeSet::new(),
             lambda_scope: Vec::new(),
             fragments: BTreeMap::from([(ROOT_FRAGMENT_ID, FragmentBuilder::new(ROOT_FRAGMENT_ID))]),
@@ -1783,6 +1813,17 @@ impl<'a> ContractLoweringVisitor<'a> {
                 };
                 attachments.insert((fragment, filter));
             }
+        }
+        if let Some(scope) = &mut self.required_repair {
+            let id = self
+                .runtime_filter_builds
+                .last_key_value()
+                .map(|(id, _)| id.checked_add(1))
+                .unwrap_or(Some(0))
+                .ok_or(ContractLoweringError::IdentitySpaceExhausted(
+                    "required scope feedback",
+                ))?;
+            scope.attach(runtime_filter_id(id)?, &mut attachments)?;
         }
         for (fragment, filter) in attachments {
             self.work.step()?;
@@ -2522,6 +2563,11 @@ impl<'a> ContractLoweringVisitor<'a> {
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
+        if let Some(scope) = &self.required_repair {
+            filters.push(scope.materialize(fragments)?);
+        }
+        // The shared wait graph can downgrade optional peers, while the
+        // required scope remains a fixed dependency.
         resolve_runtime_filter_activations_observed(
             &mut filters,
             fragments,
@@ -2544,7 +2590,12 @@ impl<'a> ContractLoweringVisitor<'a> {
         plan: &PhysicalPlanNode,
     ) -> Result<LoweredNode, ContractLoweringError> {
         self.work.step()?;
-        if self.input_completion == novarocks_physical_plan::FragmentInputCompletion::MustDrain {
+        if self.input_completion == novarocks_physical_plan::FragmentInputCompletion::MustDrain
+            && !self
+                .required_repair
+                .as_ref()
+                .is_some_and(|scope| scope.owns_cte_input(&plan.kind))
+        {
             check_maintenance_input(&plan.kind)?;
         }
         let lowered = match &plan.kind {
@@ -3507,6 +3558,9 @@ impl<'a> ContractLoweringVisitor<'a> {
         }
 
         let node = self.fragment_mut().reserve_node_id()?;
+        if let Some(scope) = &mut self.required_repair {
+            scope.visit_scan(plan, scan_occurrence, (self.current_fragment, node))?;
+        }
         let mut output = Vec::with_capacity(plan.output_columns.len());
         let mut columns = BTreeMap::new();
         let mut provider_outputs = Vec::with_capacity(contract.schema.len());
@@ -6210,6 +6264,22 @@ impl<'a> ContractLoweringVisitor<'a> {
         };
 
         let node = self.fragment_mut().reserve_node_id()?;
+        if let Some(scope) = &mut self.required_repair
+            && scope.visit_join(plan, (self.current_fragment, node))?
+        {
+            let placement = novarocks_physical_plan::StagePlacementPolicy::Singleton;
+            if self
+                .write_stage_placements
+                .get(&self.current_fragment)
+                .is_some_and(|previous| previous != &placement)
+            {
+                return Err(invalid_write(
+                    "Required scope producer has a conflicting placement".into(),
+                ));
+            }
+            self.write_stage_placements
+                .insert(self.current_fragment, placement);
+        }
         let mut keys = Vec::with_capacity(join.condition.keys().len());
         let scope_conditions = join.condition.scope_keys().map_or(&[][..], Vec::as_slice);
         let mut scope_keys = Vec::with_capacity(scope_conditions.len());

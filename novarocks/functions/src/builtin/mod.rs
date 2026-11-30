@@ -299,3 +299,6 @@ pub(crate) mod mv_numeric_owner;
 
 mod mv_extremum_kernel;
 pub(crate) mod mv_extremum_owner;
+pub(crate) mod mv_extremum_signed_owner;
+mod mv_sketch_kernel;
+pub(crate) mod mv_sketch_owner;

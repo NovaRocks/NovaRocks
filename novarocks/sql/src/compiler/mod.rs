@@ -1540,6 +1540,123 @@ impl SqlAnalyzedQuery {
         Ok(())
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn rewrite_private_distinct_repair(
+        &mut self,
+        layout: &crate::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout,
+        source: &crate::mv_refresh::first_refresh::private_aggregate::StateWindow,
+        occurrence: SqlMvRelationOccurrenceId,
+        sliced_to: Option<&crate::mv_refresh::first_refresh::SqlMvPartitionSourceBinding>,
+        target: &SqlMvContentApplyTarget,
+        control: &SqlCompileControl,
+    ) -> Result<crate::planner::physical::required_repair_scope::RequiredRepairScope, SqlCompileError>
+    {
+        let (plan, claim) =
+            crate::mv_refresh::first_refresh::private_aggregate::rewrite_distinct_repair_candidate(
+                &self.logical_plan,
+                layout,
+                source,
+                occurrence,
+                sliced_to,
+                target,
+                &mut self.factory,
+                &self.sealed_functions,
+                self.decimal_overflow_policy,
+                self.constant_policy,
+                control,
+            )?;
+        self.root_semantics = Self::generated_root_semantics(&plan)?;
+        self.logical_plan = plan;
+        Ok(claim)
+    }
+
+    pub(crate) fn rewrite_private_scoped_extrema(
+        &mut self,
+        layout: &crate::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout,
+        source: &crate::mv_refresh::first_refresh::private_aggregate::StateWindow,
+        occurrence: SqlMvRelationOccurrenceId,
+        sliced_to: Option<&crate::mv_refresh::first_refresh::SqlMvPartitionSourceBinding>,
+        target: &SqlMvContentApplyTarget,
+        control: &SqlCompileControl,
+    ) -> Result<crate::planner::physical::required_repair_scope::RequiredRepairScope, SqlCompileError>
+    {
+        let (plan, claim) =
+            crate::mv_refresh::first_refresh::private_aggregate::rewrite_extrema_repair_candidate(
+                &self.logical_plan,
+                layout,
+                source,
+                occurrence,
+                sliced_to,
+                target,
+                &mut self.factory,
+                &self.sealed_functions,
+                self.decimal_overflow_policy,
+                self.constant_policy,
+                control,
+            )?;
+        self.root_semantics = Self::generated_root_semantics(&plan)?;
+        self.logical_plan = plan;
+        Ok(claim)
+    }
+
+    pub(crate) fn rewrite_private_scoped_sketch(
+        &mut self,
+        layout: &crate::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout,
+        source: &crate::mv_refresh::first_refresh::private_aggregate::StateWindow,
+        occurrence: SqlMvRelationOccurrenceId,
+        sliced_to: Option<&crate::mv_refresh::first_refresh::SqlMvPartitionSourceBinding>,
+        target: &SqlMvContentApplyTarget,
+        control: &SqlCompileControl,
+    ) -> Result<crate::planner::physical::required_repair_scope::RequiredRepairScope, SqlCompileError>
+    {
+        let (plan, claim) =
+            crate::mv_refresh::first_refresh::private_aggregate::rewrite_sketch_repair_candidate(
+                &self.logical_plan,
+                layout,
+                source,
+                occurrence,
+                sliced_to,
+                target,
+                &mut self.factory,
+                &self.sealed_functions,
+                self.decimal_overflow_policy,
+                self.constant_policy,
+                control,
+            )?;
+        self.root_semantics = Self::generated_root_semantics(&plan)?;
+        self.logical_plan = plan;
+        Ok(claim)
+    }
+
+    pub(crate) fn rewrite_private_scoped_bigint_average(
+        &mut self,
+        layout: &crate::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout,
+        source: &crate::mv_refresh::first_refresh::private_aggregate::StateWindow,
+        occurrence: SqlMvRelationOccurrenceId,
+        sliced_to: Option<&crate::mv_refresh::first_refresh::SqlMvPartitionSourceBinding>,
+        target: &SqlMvContentApplyTarget,
+        control: &SqlCompileControl,
+    ) -> Result<crate::planner::physical::required_repair_scope::RequiredRepairScope, SqlCompileError>
+    {
+        let (plan, claim) =
+            crate::mv_refresh::first_refresh::private_aggregate::rewrite_bigint_average_repair_candidate(
+                &self.logical_plan,
+                layout,
+                source,
+                occurrence,
+                sliced_to,
+                target,
+                &mut self.factory,
+                &self.sealed_functions,
+                self.decimal_overflow_policy,
+                self.constant_policy,
+                control,
+            )?;
+        self.root_semantics = Self::generated_root_semantics(&plan)?;
+        self.logical_plan = plan;
+        Ok(claim)
+    }
+
     pub(crate) fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
         self.constant_policy
     }

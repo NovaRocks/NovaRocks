@@ -25,11 +25,21 @@ use crate::{
         payload::{AggregateCall, PlanFilterNode, PlanValuesNode},
     },
 };
+use novarocks_functions::MvSketchKernel;
 use novarocks_type_contract::OperatorFunction;
 use std::collections::hash_map::Entry;
 
+mod append_extrema;
 mod independent_operands;
+mod scoped_average_repair;
+mod scoped_distinct_repair;
+mod scoped_extrema_repair;
+mod scoped_sketch_repair;
+pub(super) use scoped_average_repair::admits_layout as admits_scoped_bigint_average_layout;
+pub(super) use scoped_distinct_repair::admits_layout as admits_scoped_distinct_layout;
+pub(super) use scoped_extrema_repair::admits_layout as admits_scoped_extrema_layout;
 
+use append_extrema::AppendExtremum;
 use independent_operands::{OperandBindings, ReducedOperands};
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
@@ -70,6 +80,10 @@ pub(super) fn admits_call(call: &SqlMvAggregateStateCall) -> bool {
             || SignedNumericCall::for_call(call).is_some())
 }
 
+pub(super) fn admits_append_extremum(call: &SqlMvAggregateStateCall) -> bool {
+    AppendExtremum::for_call(call).is_some()
+}
+
 fn is_boolean_call(call: &SqlMvAggregateStateCall) -> bool {
     matches!(
         call.ordinary.function.as_str(),
@@ -85,8 +99,24 @@ struct Author<'a> {
     control: &'a dyn PureCompileControl,
 }
 
+struct MatchedGroup {
+    plan: LogicalPlanNode,
+    old: Vec<OutputColumn>,
+    columns: Vec<OutputColumn>,
+    hash: OutputColumn,
+    relation: TypedExpr,
+}
+
 pub(super) enum SignedSource<'a> {
     Single(&'a StateWindow),
+    AppendOnlyExtrema {
+        window: &'a StateWindow,
+        occurrence: crate::compiler::SqlMvRelationOccurrenceId,
+    },
+    AppendOnlySketch {
+        window: &'a StateWindow,
+        occurrence: crate::compiler::SqlMvRelationOccurrenceId,
+    },
     Join(&'a [join_delta_source::SqlMvPrivateAggregateSourceWindow]),
 }
 
@@ -113,6 +143,145 @@ pub(super) fn rewrite(
         control,
     }
     .build(input, layout, source, target)
+}
+
+/// Candidate entry for a future exact scoped-write owner. This function
+/// returns a logical claim only and is not a refresh strategy admission.
+#[allow(dead_code)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The original request retains its independent planning owners"
+)]
+pub(super) fn rewrite_scoped_distinct_candidate(
+    input: &LogicalPlanNode,
+    layout: &SqlMvAggregateStateTableLayout,
+    source: &StateWindow,
+    occurrence: crate::compiler::SqlMvRelationOccurrenceId,
+    sliced_to: Option<&super::super::SqlMvPartitionSourceBinding>,
+    cte: crate::analysis::cte::CteId,
+    target: &SqlMvContentApplyTarget,
+    factory: &mut ColumnRefFactory,
+    installed: &PureEngineFunctionCatalog,
+    overflow: DecimalOverflowPolicy,
+    constants: novarocks_functions::ConstantValidation,
+    control: &dyn PureCompileControl,
+) -> Result<scoped_distinct_repair::ScopedRepairPlan, SqlCompileError> {
+    let mut author = Author {
+        factory,
+        installed,
+        overflow,
+        constants,
+        control,
+    };
+    scoped_distinct_repair::author_candidate(
+        &mut author,
+        input,
+        layout,
+        source,
+        occurrence,
+        sliced_to,
+        cte,
+        target,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Separate original definition, provider scope, and function owners"
+)]
+pub(super) fn rewrite_scoped_extrema_candidate(
+    input: &LogicalPlanNode,
+    layout: &SqlMvAggregateStateTableLayout,
+    source: &StateWindow,
+    occurrence: crate::compiler::SqlMvRelationOccurrenceId,
+    sliced_to: Option<&super::super::SqlMvPartitionSourceBinding>,
+    cte: crate::analysis::cte::CteId,
+    target: &SqlMvContentApplyTarget,
+    factory: &mut ColumnRefFactory,
+    installed: &PureEngineFunctionCatalog,
+    overflow: DecimalOverflowPolicy,
+    constants: novarocks_functions::ConstantValidation,
+    control: &dyn PureCompileControl,
+) -> Result<scoped_distinct_repair::ScopedRepairPlan, SqlCompileError> {
+    let mut author = Author {
+        factory,
+        installed,
+        overflow,
+        constants,
+        control,
+    };
+    let request = scoped_distinct_repair::RepairSourceRequest {
+        window: source,
+        occurrence,
+        sliced_to,
+    };
+    scoped_extrema_repair::author_candidate(&mut author, input, layout, request, cte, target)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Separate original definition, provider scope, and function owners"
+)]
+pub(super) fn rewrite_scoped_bigint_average_candidate(
+    input: &LogicalPlanNode,
+    layout: &SqlMvAggregateStateTableLayout,
+    source: &StateWindow,
+    occurrence: crate::compiler::SqlMvRelationOccurrenceId,
+    sliced_to: Option<&super::super::SqlMvPartitionSourceBinding>,
+    cte: crate::analysis::cte::CteId,
+    target: &SqlMvContentApplyTarget,
+    factory: &mut ColumnRefFactory,
+    installed: &PureEngineFunctionCatalog,
+    overflow: DecimalOverflowPolicy,
+    constants: novarocks_functions::ConstantValidation,
+    control: &dyn PureCompileControl,
+) -> Result<scoped_distinct_repair::ScopedRepairPlan, SqlCompileError> {
+    let mut author = Author {
+        factory,
+        installed,
+        overflow,
+        constants,
+        control,
+    };
+    let request = scoped_distinct_repair::RepairSourceRequest {
+        window: source,
+        occurrence,
+        sliced_to,
+    };
+    scoped_average_repair::author_candidate(&mut author, input, layout, request, cte, target)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The original request retains its independent planning owners"
+)]
+pub(super) fn rewrite_scoped_sketch_candidate(
+    input: &LogicalPlanNode,
+    layout: &SqlMvAggregateStateTableLayout,
+    source: &StateWindow,
+    occurrence: crate::compiler::SqlMvRelationOccurrenceId,
+    sliced_to: Option<&super::super::SqlMvPartitionSourceBinding>,
+    cte: crate::analysis::cte::CteId,
+    target: &SqlMvContentApplyTarget,
+    factory: &mut ColumnRefFactory,
+    installed: &PureEngineFunctionCatalog,
+    overflow: DecimalOverflowPolicy,
+    constants: novarocks_functions::ConstantValidation,
+    control: &dyn PureCompileControl,
+) -> Result<scoped_distinct_repair::ScopedRepairPlan, SqlCompileError> {
+    let mut author = Author {
+        factory,
+        installed,
+        overflow,
+        constants,
+        control,
+    };
+    let request = scoped_distinct_repair::RepairSourceRequest {
+        window: source,
+        occurrence,
+        sliced_to,
+    };
+    scoped_sketch_repair::author_candidate(&mut author, input, layout, request, cte, target)
 }
 
 fn int(value: i64) -> TypedExpr {
@@ -235,6 +404,28 @@ impl Author<'_> {
                 self.control,
             )
             .map_err(SqlCompileError::from)
+    }
+
+    fn sketch_kernel(
+        &self,
+        kernel: MvSketchKernel,
+        declared: &SqlMvAggregateStateCall,
+        args: &[TypedExpr],
+    ) -> Result<novarocks_functions::ResolvedFunctionBinding, SqlCompileError> {
+        let arguments = self.arguments(args)?;
+        sketch::bind(
+            kernel,
+            declared,
+            self.installed.metadata(),
+            FunctionBindingRequest {
+                arguments: &arguments,
+                logical_argument_count: arguments.len(),
+                expected_result_type: None,
+            },
+            self.overflow,
+            self.control,
+        )
+        .map_err(SqlCompileError::from)
     }
 
     fn typed_kernel(
@@ -361,6 +552,16 @@ impl Author<'_> {
         target: &SqlMvContentApplyTarget,
     ) -> Result<LogicalPlanNode, SqlCompileError> {
         let relation = relation(layout)?;
+        let append_only_extrema = matches!(&source, SignedSource::AppendOnlyExtrema { .. });
+        if append_only_extrema && !relation.calls.iter().any(admits_append_extremum) {
+            return Err(invalid(
+                "append-only state maintenance has no admitted extremum",
+            ));
+        }
+        let append_only_sketch = matches!(&source, SignedSource::AppendOnlySketch { .. });
+        if append_only_sketch && !sketch::supports_append_layout(layout) {
+            return Err(invalid("append-only sketch lost its exact bound layout"));
+        }
         let LogicalPlanKind::Project(outputs) = &input.kind else {
             return Err(invalid(
                 "private incremental state requires its original analyzed projection",
@@ -418,9 +619,12 @@ impl Author<'_> {
                 None,
             )
             .map_err(|cause| invalid(cause.to_string()))?;
-            if observed != declared.contract || !admits_call(declared) {
+            let admitted = admits_call(declared)
+                || (append_only_extrema && admits_append_extremum(declared))
+                || (append_only_sketch && sketch::supports(declared));
+            if observed != declared.contract || !admitted {
                 return Err(invalid(
-                    "private signed state has no identical numeric maintenance call",
+                    "private signed state has no identical admitted maintenance call",
                 ));
             }
             if let [argument] = arguments {
@@ -451,6 +655,13 @@ impl Author<'_> {
                 let action = bind_window(&mut raw, window, self.factory, false)?;
                 (raw, action)
             }
+            SignedSource::AppendOnlyExtrema { window, occurrence }
+            | SignedSource::AppendOnlySketch { window, occurrence } => {
+                let mut raw = raw.clone();
+                append_extrema::bind_exact_source(&mut raw, occurrence, self.control)?;
+                let action = bind_window(&mut raw, window, self.factory, false)?;
+                (raw, action)
+            }
             SignedSource::Join(windows) => {
                 join_delta_source::rewrite(raw.clone(), windows, self.factory, self.control)?
             }
@@ -466,7 +677,11 @@ impl Author<'_> {
                 )
             })
             .collect::<Vec<_>>();
-        let normalized = operands.normalized(self, raw, raw_fields, &action)?;
+        let normalized = if append_only_sketch {
+            operands.normalized_append_only(self, raw, raw_fields, &action)?
+        } else {
+            operands.normalized(self, raw, raw_fields, &action)?
+        };
         let ReducedOperands {
             plan: delta,
             keys,
@@ -475,82 +690,18 @@ impl Author<'_> {
             count_bounds,
             boolean_bounds,
             numeric_deltas,
+            extrema_deltas,
+            sketch_delta,
         } = normalized.reduce(self, &relation.calls, &operands.call_operands)?;
-        let hash_decl = &layout.state_columns[layout.group_hash_column];
-        let hash = self.output(&hash_decl.ddl.name, hash_decl.value_type.clone());
-        let mut delta_columns = crate::planner::plan_output_columns(&delta)?;
-        delta_columns.push(hash.clone());
-        let delta = LogicalPlanNode::new(
-            LogicalPlanKind::PersistentGroupingHash(
-                crate::optimizer::operator::PersistentGroupingHashOp {
-                    key_columns: keys.iter().map(|key| key.column_id).collect(),
-                    output_columns: delta_columns,
-                    algorithm: layout.hash,
-                },
-            ),
-            vec![delta],
-            None,
-        );
-        let old = read_fixed_state(self.factory, layout, target)?;
-        let old_columns = crate::planner::plan_output_columns(&old)?;
-        let current_relation = TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::Int(i64::from(relation.relation_id))),
-            value_type: layout.state_columns[layout.relation_id_column]
-                .value_type
-                .clone(),
-        };
-        let mut matches = self.operator(
-            OperatorFunction::Equal,
-            vec![
-                column(&old_columns[layout.group_hash_column]),
-                column(&hash),
-            ],
-        )?;
-        matches = and(
-            matches,
-            self.operator(
-                OperatorFunction::Equal,
-                vec![
-                    column(&old_columns[layout.relation_id_column]),
-                    current_relation.clone(),
-                ],
-            )?,
-        );
-        for (delta_key, key) in keys.iter().zip(&relation.group_keys) {
-            matches = and(
-                matches,
-                self.operator(
-                    OperatorFunction::Identical,
-                    vec![column(delta_key), column(&old_columns[key.column])],
-                )?,
-            );
-        }
-        let joined = LogicalPlanNode::new(
-            LogicalPlanKind::Join(LogicalJoinNode {
-                naa_author: None,
-                join_type: JoinKind::LeftOuter,
-                condition: Some(matches),
-            }),
-            vec![delta, old],
-            None,
-        );
-        let joined_columns = crate::planner::plan_output_columns(&joined)?;
-        let old = old_columns
-            .iter()
-            .map(|col| lookup(&joined_columns, col.column_id).cloned())
-            .collect::<Result<Vec<_>, _>>()?;
+        let MatchedGroup {
+            plan: joined,
+            old,
+            columns: joined_columns,
+            hash,
+            relation: current_relation,
+        } = self.match_old_group(delta, &keys, layout, target)?;
         let old_rows = column(&old[relation.row_count_column]);
-        let new_rows_args = vec![
-            old_rows.clone(),
-            self.coalesce(column(&plus))?,
-            self.coalesce(column(&minus))?,
-        ];
-        let new_rows = scalar(
-            self.typed_kernel(MvNumericKernel::GroupCountApply, &new_rows_args)?,
-            "__mv_group_count_apply",
-            new_rows_args,
-            self.overflow,
-        )?;
+        let new_rows = self.apply_group_rows(old_rows.clone(), &plus, &minus)?;
         let mut new: Vec<Option<TypedExpr>> = vec![None; layout.state_columns.len()];
         new[layout.relation_id_column] = Some(current_relation);
         new[layout.group_hash_column] = Some(column(&hash));
@@ -559,6 +710,7 @@ impl Author<'_> {
             new[group.column] = Some(column(key));
         }
         let mut updated_states = HashMap::new();
+        let mut updated_extrema = HashMap::new();
         let mut arguments = joined_columns
             .iter()
             .map(|col| ProjectItem {
@@ -628,6 +780,86 @@ impl Author<'_> {
                     for (index, slot) in declared.columns.iter().copied().enumerate() {
                         new[slot] = Some(complete_component(
                             &row,
+                            index,
+                            self.installed,
+                            self.overflow,
+                            self.constants,
+                            self.control,
+                        )?);
+                    }
+                }
+                sketch::TRINO_APPROX_DISTINCT if append_only_sketch => {
+                    let [slot] = declared.columns.as_slice() else {
+                        return Err(invalid("append-only sketch state has invalid lanes"));
+                    };
+                    let delta = sketch_delta.as_ref().ok_or_else(|| {
+                        invalid("append-only sketch lacks its exact signed delta")
+                    })?;
+                    let args = vec![
+                        column(&old[*slot]),
+                        column(delta),
+                        old_rows.clone(),
+                        self.coalesce(column(&minus))?,
+                        sketch::input_witness(declared)?,
+                    ];
+                    let kernel = MvSketchKernel::TrinoAppendApply;
+                    let expr = scalar(
+                        self.sketch_kernel(kernel, declared, &args)?,
+                        kernel.name(),
+                        args,
+                        self.overflow,
+                    )?;
+                    let merged = self.output(kernel.name(), expr.value_type.clone());
+                    arguments.push(ProjectItem {
+                        output_name: merged.name.clone(),
+                        output_column_id: merged.column_id,
+                        expr,
+                    });
+                    new[*slot] = Some(column(&merged));
+                }
+                "builtin.aggregate/min/v1" | "builtin.aggregate/max/v1" => {
+                    let family = AppendExtremum::for_call(declared)
+                        .ok_or_else(|| invalid("append-only state lost its exact extremum"))?;
+                    let [value, multiplicity, count] = declared.columns.as_slice() else {
+                        return Err(invalid("append-only extremum state has invalid lanes"));
+                    };
+                    let operand = operand
+                        .ok_or_else(|| invalid("append-only extremum lost its exact operand"))?;
+                    let key = (operand, family);
+                    let row = match updated_extrema.entry(key) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => {
+                            let delta = extrema_deltas.get(&key).ok_or_else(|| {
+                                invalid("append-only extremum lacks its signed delta")
+                            })?;
+                            let args = vec![
+                                column(&old[*value]),
+                                column(&old[*multiplicity]),
+                                column(&old[*count]),
+                                old_rows.clone(),
+                                column(delta),
+                                new_rows.clone(),
+                                self.coalesce(column(&minus))?,
+                            ];
+                            let kernel = family.apply();
+                            let expr = scalar(
+                                self.typed_extremum(kernel, &args)?,
+                                kernel.name(),
+                                args,
+                                self.overflow,
+                            )?;
+                            let row = self.output(kernel.name(), expr.value_type.clone());
+                            arguments.push(ProjectItem {
+                                output_name: row.name.clone(),
+                                output_column_id: row.column_id,
+                                expr,
+                            });
+                            entry.insert(row)
+                        }
+                    };
+                    for (index, slot) in declared.columns.iter().copied().enumerate() {
+                        new[slot] = Some(complete_component(
+                            row,
                             index,
                             self.installed,
                             self.overflow,
@@ -710,6 +942,105 @@ impl Author<'_> {
             None,
         );
         self.events(joined, layout, &old, new, old_rows, new_rows)
+    }
+
+    fn match_old_group(
+        &mut self,
+        delta: LogicalPlanNode,
+        keys: &[OutputColumn],
+        layout: &SqlMvAggregateStateTableLayout,
+        target: &SqlMvContentApplyTarget,
+    ) -> Result<MatchedGroup, SqlCompileError> {
+        let relation = relation(layout)?;
+        let hash_decl = &layout.state_columns[layout.group_hash_column];
+        let hash = self.output(&hash_decl.ddl.name, hash_decl.value_type.clone());
+        let mut delta_columns = crate::planner::plan_output_columns(&delta)?;
+        delta_columns.push(hash.clone());
+        let delta = LogicalPlanNode::new(
+            LogicalPlanKind::PersistentGroupingHash(
+                crate::optimizer::operator::PersistentGroupingHashOp {
+                    key_columns: keys.iter().map(|key| key.column_id).collect(),
+                    output_columns: delta_columns,
+                    algorithm: layout.hash,
+                },
+            ),
+            vec![delta],
+            None,
+        );
+        let old = read_fixed_state(self.factory, layout, target)?;
+        let old_columns = crate::planner::plan_output_columns(&old)?;
+        let current_relation = TypedExpr {
+            kind: ExprKind::Literal(LiteralValue::Int(i64::from(relation.relation_id))),
+            value_type: layout.state_columns[layout.relation_id_column]
+                .value_type
+                .clone(),
+        };
+        let mut matches = self.operator(
+            OperatorFunction::Equal,
+            vec![
+                column(&old_columns[layout.group_hash_column]),
+                column(&hash),
+            ],
+        )?;
+        matches = and(
+            matches,
+            self.operator(
+                OperatorFunction::Equal,
+                vec![
+                    column(&old_columns[layout.relation_id_column]),
+                    current_relation.clone(),
+                ],
+            )?,
+        );
+        for (delta_key, key) in keys.iter().zip(&relation.group_keys) {
+            matches = and(
+                matches,
+                self.operator(
+                    OperatorFunction::Identical,
+                    vec![column(delta_key), column(&old_columns[key.column])],
+                )?,
+            );
+        }
+        let joined = LogicalPlanNode::new(
+            LogicalPlanKind::Join(LogicalJoinNode {
+                naa_author: None,
+                join_type: JoinKind::LeftOuter,
+                condition: Some(matches),
+            }),
+            vec![delta, old],
+            None,
+        );
+        let joined_columns = crate::planner::plan_output_columns(&joined)?;
+        let old = old_columns
+            .iter()
+            .map(|col| lookup(&joined_columns, col.column_id).cloned())
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(MatchedGroup {
+            plan: joined,
+            old,
+            columns: joined_columns,
+            hash,
+            relation: current_relation,
+        })
+    }
+
+    fn apply_group_rows(
+        &self,
+        old_rows: TypedExpr,
+        plus: &OutputColumn,
+        minus: &OutputColumn,
+    ) -> Result<TypedExpr, SqlCompileError> {
+        let args = vec![
+            old_rows,
+            self.coalesce(column(plus))?,
+            self.coalesce(column(minus))?,
+        ];
+        scalar(
+            self.typed_kernel(MvNumericKernel::GroupCountApply, &args)?,
+            "__mv_group_count_apply",
+            args,
+            self.overflow,
+        )
     }
 
     fn events(

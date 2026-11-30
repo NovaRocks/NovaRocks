@@ -41,6 +41,29 @@ fn content_demand_keeps_its_zero_ordinal_and_exact_scan_lineage() {
     assert_eq!(decode_consumer_target(&wire, &mut work).unwrap(), consumer);
     work.flush().unwrap();
 }
+#[test]
+fn required_scope_wire_preserves_the_fieldless_targets() {
+    use prost::Message;
+    let producer = p::RuntimeFilterProducerTarget::JoinBuildPresence;
+    let bytes = encode_producer_target(&producer).encode_to_vec();
+    let restored = wire::RuntimeFilterProducerTarget::decode(bytes.as_slice()).unwrap();
+    assert_eq!(read_producer_target(&restored).unwrap(), producer);
+
+    let consumer = p::RuntimeFilterConsumerTarget::RequiredScopeScan {
+        producer: p::RuntimeFilterWitnessId::new(31),
+    };
+    let control = Control::default();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    let bytes = encode_consumer_target(&consumer, &mut work)
+        .unwrap()
+        .encode_to_vec();
+    let restored = wire::RuntimeFilterConsumerTarget::decode(bytes.as_slice()).unwrap();
+    assert_eq!(
+        decode_consumer_target(&restored, &mut work).unwrap(),
+        consumer
+    );
+    work.flush().unwrap();
+}
 const CAUSES: [CompileControlError; 3] = [
     CompileControlError::Cancelled,
     CompileControlError::DeadlineExceeded,

@@ -25,7 +25,9 @@
 use std::collections::HashSet;
 
 use arrow::datatypes::DataType;
-use novarocks_functions::{AggregateMaintenanceContract, PersistentAggregateContract};
+use novarocks_functions::{
+    AggregateMaintenanceContract, ConstantValue, PersistentAggregateContract,
+};
 use novarocks_type_contract::{FunctionValueType, PartitionHashAlgorithm};
 use novarocks_types::mv_aggregate_layout::{
     MvAggregateRuntimeKind, MvAggregateRuntimeLayout, MvAggregateStateColumn, MvAggregateStateRole,
@@ -92,7 +94,43 @@ pub struct SqlMvAggregateStateCall {
     pub binding_signature: Vec<u8>,
     pub ordinary: PersistentAggregateContract,
     pub contract: AggregateMaintenanceContract,
+    /// Rebound from the original definition. T persists resolved precision;
+    /// the cold author also retains the exact selected constant for preparation.
+    pub(crate) sketch_accuracy: Option<SqlMvAggregateSketchAccuracy>,
     pub columns: Vec<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SqlMvAggregateSketchAccuracy {
+    pub value_type: FunctionValueType,
+    pub value: ConstantValue,
+    bits: u64,
+}
+
+impl SqlMvAggregateSketchAccuracy {
+    pub(crate) fn try_new(
+        value_type: FunctionValueType,
+        value: ConstantValue,
+    ) -> Result<Self, String> {
+        if value_type.data_type() != &DataType::Float64 {
+            return Err("private sketch accuracy is not DOUBLE".into());
+        }
+        let bits = value
+            .try_f64_bits()
+            .map_err(|cause| cause.to_string())?
+            .ok_or_else(|| "private sketch accuracy is unexpectedly NULL".to_string())?;
+        Ok(Self {
+            value_type,
+            value,
+            bits,
+        })
+    }
+}
+
+impl PartialEq for SqlMvAggregateSketchAccuracy {
+    fn eq(&self, other: &Self) -> bool {
+        self.value_type == other.value_type && self.bits == other.bits
+    }
 }
 
 /// One target-table column emitted by the aggregate MV physical-layout builder.

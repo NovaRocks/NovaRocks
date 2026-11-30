@@ -312,7 +312,8 @@ impl WaitGraph {
                 let node = plan.node(operator)?;
                 let input = match (&producer.target, &node.kind) {
                     (
-                        RuntimeFilterProducerTarget::JoinBuildKey { .. },
+                        RuntimeFilterProducerTarget::JoinBuildKey { .. }
+                        | RuntimeFilterProducerTarget::JoinBuildPresence,
                         NodeKind::HashJoin { build_side, .. },
                     ) => build_side.input_ordinal() as usize,
                     (
@@ -369,6 +370,7 @@ impl WaitGraph {
                 if matches!(
                     consumer.target,
                     RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
+                        | RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
                 ) {
                     graph.non_downgradable.insert(consumer_ref);
                 }

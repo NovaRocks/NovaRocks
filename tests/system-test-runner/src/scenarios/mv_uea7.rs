@@ -235,6 +235,16 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
             .requests()
     }
 
+    pub(super) fn recorded_forwarding(
+        &self,
+    ) -> Result<Vec<novarocks_cluster_harness::recording_rest_catalog::RecordedRestForwarding>>
+    {
+        self.recording
+            .as_ref()
+            .context("managed MV fixture has no request recorder")?
+            .forwarding_observations()
+    }
+
     pub(super) fn create_catalog_sql(&self) -> &str {
         self.dynamic_catalog_sql
             .as_deref()

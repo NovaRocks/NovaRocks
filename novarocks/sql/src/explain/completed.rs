@@ -2273,6 +2273,9 @@ fn runtime_filter_producer_target(
         novarocks_physical_plan::RuntimeFilterProducerTarget::JoinBuildKey { equality } => {
             format!("JoinBuildKey(equality={})", equality.get())
         }
+        novarocks_physical_plan::RuntimeFilterProducerTarget::JoinBuildPresence => {
+            "JoinBuildPresence".to_string()
+        }
         novarocks_physical_plan::RuntimeFilterProducerTarget::ContentDemand { content_ordinal } => {
             format!("ContentDemand(content_ordinal={content_ordinal})")
         }
@@ -2304,6 +2307,11 @@ impl fmt::Display for RuntimeFilterConsumerTargetDisplay<'_> {
         match self.0 {
             novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey { equality } => {
                 write!(formatter, "JoinProbeKey(equality={})", equality.get())
+            }
+            novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan {
+                producer,
+            } => {
+                write!(formatter, "RequiredScopeScan(producer={})", producer.get())
             }
             novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField {
                 equality,

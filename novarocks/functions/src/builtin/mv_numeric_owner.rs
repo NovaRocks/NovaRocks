@@ -40,11 +40,14 @@ pub enum MvNumericKernel {
     SumApply,
     GroupCountApply,
     CountApply,
+    DistinctRepairReceipt,
+    RepairRowsReceipt,
     AvgDecimalState,
     AvgDecimalFinalize,
     AvgDecimalDelta,
     AvgDecimalApply,
     AvgBigintProve,
+    AvgBigintPrevious,
     BoolAndState,
     BoolOrState,
     BoolAndFinalize,
@@ -62,11 +65,14 @@ impl MvNumericKernel {
             Self::SumApply => "builtin.scalar/__mv_sum_apply/v1",
             Self::GroupCountApply => "builtin.scalar/__mv_group_count_apply/v1",
             Self::CountApply => "builtin.scalar/__mv_count_apply/v1",
+            Self::DistinctRepairReceipt => "builtin.scalar/__mv_distinct_repair_receipt/v1",
+            Self::RepairRowsReceipt => "builtin.scalar/__mv_repair_rows_receipt/v1",
             Self::AvgDecimalState => "builtin.aggregate/__mv_avg_decimal_state/v1",
             Self::AvgDecimalFinalize => "builtin.scalar/__mv_avg_decimal_finish/v1",
             Self::AvgDecimalDelta => "builtin.aggregate/__mv_avg_decimal_delta/v1",
             Self::AvgDecimalApply => "builtin.scalar/__mv_avg_decimal_apply/v1",
             Self::AvgBigintProve => "builtin.scalar/__mv_avg_bigint_prove/v1",
+            Self::AvgBigintPrevious => "builtin.scalar/__mv_avg_bigint_previous/v1",
             Self::BoolAndState => "builtin.aggregate/__mv_bool_and_state/v1",
             Self::BoolOrState => "builtin.aggregate/__mv_bool_or_state/v1",
             Self::BoolAndFinalize => "builtin.scalar/__mv_bool_and_finish/v1",
@@ -84,11 +90,14 @@ impl MvNumericKernel {
             Self::SumApply => "builtin.scalar/__mv_sum_apply/derived-v1",
             Self::GroupCountApply => "builtin.scalar/__mv_group_count_apply/derived-v1",
             Self::CountApply => "builtin.scalar/__mv_count_apply/derived-v1",
+            Self::DistinctRepairReceipt => "builtin.scalar/__mv_distinct_repair_receipt/derived-v1",
+            Self::RepairRowsReceipt => "builtin.scalar/__mv_repair_rows_receipt/derived-v1",
             Self::AvgDecimalState => "builtin.aggregate/__mv_avg_decimal_state/derived-v1",
             Self::AvgDecimalFinalize => "builtin.scalar/__mv_avg_decimal_finish/derived-v1",
             Self::AvgDecimalDelta => "builtin.aggregate/__mv_avg_decimal_delta/derived-v1",
             Self::AvgDecimalApply => "builtin.scalar/__mv_avg_decimal_apply/derived-v1",
             Self::AvgBigintProve => "builtin.scalar/__mv_avg_bigint_prove/derived-v1",
+            Self::AvgBigintPrevious => "builtin.scalar/__mv_avg_bigint_previous/derived-v1",
             Self::BoolAndState => "builtin.aggregate/__mv_bool_and_state/derived-v1",
             Self::BoolOrState => "builtin.aggregate/__mv_bool_or_state/derived-v1",
             Self::BoolAndFinalize => "builtin.scalar/__mv_bool_and_finish/derived-v1",
@@ -125,7 +134,7 @@ impl MvNumericKernel {
         )
     }
 
-    fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::CountState => "__mv_count_state",
             Self::SumState => "__mv_sum_state",
@@ -134,11 +143,14 @@ impl MvNumericKernel {
             Self::SumApply => "__mv_sum_apply",
             Self::GroupCountApply => "__mv_group_count_apply",
             Self::CountApply => "__mv_count_apply",
+            Self::DistinctRepairReceipt => "__mv_distinct_repair_receipt",
+            Self::RepairRowsReceipt => "__mv_repair_rows_receipt",
             Self::AvgDecimalState => "__mv_avg_decimal_state",
             Self::AvgDecimalFinalize => "__mv_avg_decimal_finish",
             Self::AvgDecimalDelta => "__mv_avg_decimal_delta",
             Self::AvgDecimalApply => "__mv_avg_decimal_apply",
             Self::AvgBigintProve => "__mv_avg_bigint_prove",
+            Self::AvgBigintPrevious => "__mv_avg_bigint_previous",
             Self::BoolAndState => "__mv_bool_and_state",
             Self::BoolOrState => "__mv_bool_or_state",
             Self::BoolAndFinalize => "__mv_bool_and_finish",
@@ -190,9 +202,13 @@ impl MvNumericKernel {
                 "builtin.aggregate/bool_or/derived-v1",
                 "novarocks/bool_or/state-v1",
             ),
-            Self::GroupCountApply | Self::CountApply | Self::BoolApply | Self::AvgBigintProve => {
-                return None;
-            }
+            Self::GroupCountApply
+            | Self::CountApply
+            | Self::DistinctRepairReceipt
+            | Self::RepairRowsReceipt
+            | Self::BoolApply
+            | Self::AvgBigintProve
+            | Self::AvgBigintPrevious => return None,
         };
         Some(PersistentAggregateContract {
             function: FunctionId::try_new(function).expect("static ordinary MV identity"),
@@ -203,7 +219,7 @@ impl MvNumericKernel {
     }
 }
 
-const MV_KERNELS: [MvNumericKernel; 17] = [
+const MV_KERNELS: [MvNumericKernel; 20] = [
     MvNumericKernel::CountState,
     MvNumericKernel::SumState,
     MvNumericKernel::SumFinalize,
@@ -211,11 +227,14 @@ const MV_KERNELS: [MvNumericKernel; 17] = [
     MvNumericKernel::SumApply,
     MvNumericKernel::GroupCountApply,
     MvNumericKernel::CountApply,
+    MvNumericKernel::DistinctRepairReceipt,
+    MvNumericKernel::RepairRowsReceipt,
     MvNumericKernel::AvgDecimalState,
     MvNumericKernel::AvgDecimalFinalize,
     MvNumericKernel::AvgDecimalDelta,
     MvNumericKernel::AvgDecimalApply,
     MvNumericKernel::AvgBigintProve,
+    MvNumericKernel::AvgBigintPrevious,
     MvNumericKernel::BoolAndState,
     MvNumericKernel::BoolOrState,
     MvNumericKernel::BoolAndFinalize,
@@ -420,6 +439,14 @@ impl MvNumericOwner {
                 "(old count, old rows, insertions, retractions, new rows)",
                 "bigint",
             ),
+            MvNumericKernel::DistinctRepairReceipt => (
+                "(global, touched and repaired counts, expected rows, previous value, repair demand, repair rows and value)",
+                "nullable bigint",
+            ),
+            MvNumericKernel::RepairRowsReceipt => (
+                "(global, touched and repaired counts, expected rows, repair demand, repair rows)",
+                "nullable bigint selection",
+            ),
             MvNumericKernel::AvgDecimalState => (
                 "(exact decimal AVG input)->row",
                 "row(_sum fixed-binary(32), _non_nulls i64)",
@@ -439,6 +466,10 @@ impl MvNumericOwner {
             MvNumericKernel::AvgBigintProve => (
                 "(original BIGINT AVG double,nonnull count i64,absolute sum decimal(38,0))->double",
                 "reproducible original BIGINT AVG result",
+            ),
+            MvNumericKernel::AvgBigintPrevious => (
+                "(global flag, old group rows, ordinary BIGINT AVG value)",
+                "checked nullable double from the old group",
             ),
             MvNumericKernel::BoolAndState | MvNumericKernel::BoolOrState => {
                 ("(boolean)->row", "row(_true_count i64, _false_count i64)")
@@ -606,6 +637,15 @@ impl MvNumericOwner {
                 }
                 Ok(RequestShape::FinalizeBoolean)
             }
+            (MvNumericKernel::AvgBigintPrevious, 3) => {
+                if !required_physical(raw(0)?, &DataType::Boolean)
+                    || !physical(raw(1)?, &DataType::Int64, true)
+                    || !physical(raw(2)?, &DataType::Float64, true)
+                {
+                    return Err(missing());
+                }
+                Ok(RequestShape::BigintAverageValue)
+            }
             (MvNumericKernel::AvgBigintProve, 3) => {
                 if !physical(raw(0)?, &DataType::Float64, true)
                     || !required_physical(raw(1)?, &DataType::Int64)
@@ -613,7 +653,7 @@ impl MvNumericOwner {
                 {
                     return Err(missing());
                 }
-                Ok(RequestShape::ProveBigintAverage)
+                Ok(RequestShape::BigintAverageValue)
             }
             (MvNumericKernel::SumApply | MvNumericKernel::AvgDecimalApply, 8) => {
                 let witness = raw(7)?;
@@ -651,6 +691,18 @@ impl MvNumericOwner {
                     }
                 }
                 Ok(RequestShape::ApplyCount)
+            }
+            (MvNumericKernel::DistinctRepairReceipt, 8)
+            | (MvNumericKernel::RepairRowsReceipt, 6) => {
+                if !required_physical(raw(0)?, &DataType::Boolean) {
+                    return Err(missing());
+                }
+                for ordinal in 1..request.arguments.len() {
+                    if !physical(raw(ordinal)?, &DataType::Int64, ordinal >= 3) {
+                        return Err(missing());
+                    }
+                }
+                Ok(RequestShape::RepairReceipt)
             }
             (MvNumericKernel::BoolApply, 8) => {
                 for ordinal in 0..8 {
@@ -762,8 +814,9 @@ impl MvNumericOwner {
             ),
             RequestShape::ApplySum { sum, .. } => (&input.request.arguments[7..], sum_result(sum)?),
             RequestShape::ApplyCount
+            | RequestShape::RepairReceipt
             | RequestShape::ApplyBoolean(_)
-            | RequestShape::ProveBigintAverage => {
+            | RequestShape::BigintAverageValue => {
                 return Err(invalid(
                     "MV scalar route does not read an aggregate maintenance state",
                 ));
@@ -804,12 +857,13 @@ enum RequestShape<'request, 'owner> {
     },
     Finalize(SumInput),
     FinalizeBoolean,
-    ProveBigintAverage,
+    BigintAverageValue,
     ApplySum {
         sum: SumInput,
         layout: &'owner Shape,
     },
     ApplyCount,
+    RepairReceipt,
     ApplyBoolean(&'owner Shape),
 }
 
@@ -878,12 +932,15 @@ impl FunctionBindingResolver for MvNumericOwner {
                 RequestShape::FinalizeBoolean => {
                     (FunctionValueType::new(DataType::Boolean, true), None)
                 }
-                RequestShape::ProveBigintAverage => {
+                RequestShape::BigintAverageValue => {
                     (FunctionValueType::new(DataType::Float64, true), None)
                 }
                 RequestShape::ApplySum { layout, .. } => (layout.result.clone(), None),
                 RequestShape::ApplyBoolean(layout) => (layout.result.clone(), None),
                 RequestShape::ApplyCount => (self.ordinary_count_result.clone(), None),
+                RequestShape::RepairReceipt => {
+                    (FunctionValueType::new(DataType::Int64, true), None)
+                }
             };
             work.flush()?;
             let argument_types = request
@@ -979,7 +1036,7 @@ impl FunctionBindingResolver for MvNumericOwner {
                         && result.nullable()
                 }
                 (RequestShape::FinalizeBoolean, None) => physical(result, &DataType::Boolean, true),
-                (RequestShape::ProveBigintAverage, None) => {
+                (RequestShape::BigintAverageValue, None) => {
                     physical(result, &DataType::Float64, true)
                 }
                 (
@@ -990,6 +1047,7 @@ impl FunctionBindingResolver for MvNumericOwner {
                         work.step().map_err(Into::into)
                     })?,
                 (RequestShape::ApplyCount, None) => required_physical(result, &DataType::Int64),
+                (RequestShape::RepairReceipt, None) => physical(result, &DataType::Int64, true),
                 _ => false,
             };
             work.step()?;
@@ -1146,8 +1204,11 @@ impl PureScalarImplementation for MvNumericOwner {
             let maintenance = match self.family {
                 MvNumericKernel::GroupCountApply
                 | MvNumericKernel::CountApply
+                | MvNumericKernel::DistinctRepairReceipt
+                | MvNumericKernel::RepairRowsReceipt
                 | MvNumericKernel::BoolApply
-                | MvNumericKernel::AvgBigintProve => None,
+                | MvNumericKernel::AvgBigintProve
+                | MvNumericKernel::AvgBigintPrevious => None,
                 _ => Some(self.maintenance(input, checked.catalog(), control)?),
             };
             Ok(Arc::new(MvNumericScalarKernel {

@@ -103,8 +103,9 @@ impl SplitAssignmentExecutor {
         data_runtime: FrontendDataRuntime,
     ) -> Option<Arc<Self>> {
         let sources = std::mem::take(&mut plan.sources);
+        let deferred = plan.deferred.take();
         let tasks = std::mem::take(&mut plan.targets);
-        if sources.is_empty() {
+        if sources.is_empty() && deferred.is_none() {
             return None;
         }
         let assignment = RoundSplitAssignment::new(
@@ -116,10 +117,16 @@ impl SplitAssignmentExecutor {
             plan.retry_policy,
             plan.initial_dynamic_filter_wait_cap,
         );
-        let assignment = match plan.receipts.take() {
+        let mut assignment = match plan.receipts.take() {
             Some(receipts) => assignment.with_enumeration_receipts(receipts),
             None => assignment,
         };
+        if let Some(deferred) = &deferred {
+            assignment.install_deferred_encoder(
+                deferred.source.cover().clone(),
+                deferred.source.encoder(),
+            );
+        }
         let stop = assignment.stop_handle();
         let failure = Arc::new(Mutex::new(None));
         let outcome = Arc::new(Mutex::new(None));
@@ -128,6 +135,8 @@ impl SplitAssignmentExecutor {
         let wake: Arc<dyn StatusIntakeWake> = Arc::new(ExecutorWake(changed.clone()));
         let pump = SplitAssignmentPump {
             assignment: Some(assignment),
+            deferred,
+            deferred_unopened: None,
             stop: stop.clone(),
             data_runtime,
             wake: wake.clone(),
@@ -187,6 +196,18 @@ impl SplitAssignmentExecutor {
     }
 
     #[cfg(test)]
+    pub(crate) fn deferred_metadata_preparation(&self) -> Option<bool> {
+        let original = self.pump.lock().expect("original split executor record");
+        let pump = original.as_ref()?;
+        let deferred = pump
+            .deferred
+            .as_ref()
+            .map(|slot| slot.source.as_ref())
+            .or(pump.deferred_unopened.as_deref())?;
+        Some(deferred.has_metadata_preparation())
+    }
+
+    #[cfg(test)]
     pub(crate) fn profile_source(&self) -> SplitAssignmentProfileSource {
         SplitAssignmentProfileSource {
             outcome: Arc::downgrade(&self.outcome),
@@ -212,7 +233,9 @@ impl SplitAssignmentExecutor {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let cause: Arc<dyn std::error::Error + Send + Sync> =
-            if let Some(cause) = faults.enumeration.as_ref().or(faults.close.as_ref()) {
+            if let Some(cause) = &faults.deferred_open {
+                cause.clone()
+            } else if let Some(cause) = faults.enumeration.as_ref().or(faults.close.as_ref()) {
                 cause.clone()
             } else if !close_joined {
                 faults.provider_close.as_ref()?.clone()

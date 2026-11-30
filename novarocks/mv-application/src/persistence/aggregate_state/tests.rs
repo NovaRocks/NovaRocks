@@ -331,8 +331,28 @@ fn latest_and_history_keep_their_exact_layouts_and_endpoint_vectors() {
     assert!(encode_aggregate_state_payload(&incremental_record).is_err());
 }
 
+fn assert_accelerator_keeps_layout(
+    observed: crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
+) {
+    use crate::persistence::keyed_documents::{MvKeyedDocumentProjection, StoredKeyedMvProjection};
+    use crate::state_store_repository::{
+        codec::{decode_keyed_projection, encode_keyed_projection},
+        key::projection_by_id_key,
+    };
+    let projection = StoredKeyedMvProjection {
+        mv_id: 7,
+        facts: MvKeyedDocumentProjection::try_from_current(observed).unwrap(),
+    };
+    let key = projection_by_id_key(projection.mv_id).unwrap();
+    let operation = Uuid::now_v7();
+    let value = encode_keyed_projection(operation, &projection).unwrap();
+    let decoded = decode_keyed_projection(&key, &value).unwrap();
+    assert_eq!(decoded.operation_id, operation);
+    assert_eq!(decoded.value, projection);
+}
+
 #[test]
-fn cold_result_reads_root_and_history_with_own_state_identity_and_layout() {
+fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_layout() {
     let (catalog, mut view) = keyed_view_fixture(None, false);
     let storage_uuid = Uuid::from_bytes([3; 16]);
     view.object_id = object(storage_uuid);
@@ -414,6 +434,7 @@ fn cold_result_reads_root_and_history_with_own_state_identity_and_layout() {
         cold.versions.decode_aggregate_layout().unwrap(),
         Some(layout(3))
     );
+    assert_accelerator_keeps_layout(cold);
 
     let make_publication = |versions: &crate::persistence::keyed_documents::MvKeyedVersions,
                             state_snapshot| {
@@ -475,6 +496,7 @@ fn cold_result_reads_root_and_history_with_own_state_identity_and_layout() {
         cold.root_aggregate_state_binding().unwrap(),
         Some(new_binding.clone())
     );
+    assert_accelerator_keeps_layout(cold);
     assert_eq!(
         named_drop_identity(&view, catalog).unwrap().aggregate_state,
         Some(new_binding.clone())

@@ -20,6 +20,9 @@
 
 use super::refresh_preparation::io_gate::{contract_error, provider_error};
 use crate::mv::domain::application::MvApplicationError;
+use crate::mv::domain::iceberg_refresh::async_preparation::private_aggregate_refresh::{
+    AggregateScopedRepairKind, AppendOnlyAggregateKind,
+};
 use crate::query_execution::{
     mv_native_write::{PreparedMvNativeWriteAssembly, PreparedMvNativeWriteParts},
     package_freeze::CompiledPackageCarrier,
@@ -113,6 +116,17 @@ pub(crate) enum AggregateDeltaAnalysis {
         to: i64,
     },
     StateJoin(Vec<SqlMvPrivateAggregateSourceWindow>),
+    StateScopedRepair {
+        window: SqlMvPrivateAggregateSourceWindow,
+        sliced_to: Option<SqlMvPartitionSourceBinding>,
+        kind: AggregateScopedRepairKind,
+        facts: novarocks_spi::connector::ConnectorChangeWindowFacts,
+    },
+    StateAppendOnly {
+        window: SqlMvPrivateAggregateSourceWindow,
+        facts: novarocks_spi::connector::ConnectorChangeWindowFacts,
+        kind: AppendOnlyAggregateKind,
+    },
     StatePartition {
         source_slices: Vec<SqlMvPartitionSourceBinding>,
         group_key_ordinals: Vec<usize>,
@@ -176,6 +190,71 @@ impl MvWriteAnalysisInput {
                             source, &windows, &target, routes, context,
                         )?
                     }
+                    AggregateDeltaAnalysis::StateScopedRepair {
+                        window,
+                        sliced_to,
+                        kind,
+                        facts,
+                    } => match kind {
+                        AggregateScopedRepairKind::Distinct => {
+                            analyze_private_aggregate_distinct_repair(
+                                source,
+                                &window,
+                                sliced_to.as_ref(),
+                                &target,
+                                routes,
+                                context,
+                            )
+                        }
+                        AggregateScopedRepairKind::IntegralExtrema => {
+                            analyze_private_aggregate_scoped_extrema(
+                                source,
+                                &window,
+                                &facts,
+                                sliced_to.as_ref(),
+                                &target,
+                                routes,
+                                context,
+                            )
+                        }
+                        AggregateScopedRepairKind::BigintAverage => {
+                            analyze_private_aggregate_scoped_bigint_average(
+                                source,
+                                &window,
+                                sliced_to.as_ref(),
+                                &target,
+                                routes,
+                                context,
+                            )
+                        }
+                        AggregateScopedRepairKind::Sketch => {
+                            analyze_private_aggregate_scoped_sketch(
+                                source,
+                                &window,
+                                &facts,
+                                sliced_to.as_ref(),
+                                &target,
+                                routes,
+                                context,
+                            )
+                        }
+                    }?,
+                    AggregateDeltaAnalysis::StateAppendOnly {
+                        window,
+                        facts,
+                        kind,
+                    } => match kind {
+                        AppendOnlyAggregateKind::Extrema => {
+                            analyze_private_aggregate_state_append_only_extrema(
+                                source, &window, &facts, &target, routes, context,
+                            )
+                        }
+                        AppendOnlyAggregateKind::Sketch => {
+                            analyze_private_aggregate_state_append_only_sketch(
+                                source, &window, &facts, &target, routes, context,
+                            )
+                        }
+                    }?,
                     AggregateDeltaAnalysis::StatePartition {
                         source_slices,
                         group_key_ordinals,

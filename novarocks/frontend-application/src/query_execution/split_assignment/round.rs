@@ -170,6 +170,26 @@ impl RoundSplitAssignment {
         self
     }
 
+    pub(crate) fn install_deferred_encoder(
+        &mut self,
+        cover: crate::query_execution::attempt_initialization::ScopeCoverKey,
+        encoder: Arc<dyn ConnectorReadWireEncoder>,
+    ) {
+        self.driver.install_deferred_encoder(cover, encoder);
+    }
+
+    pub(crate) fn adopt_deferred_source(&mut self, source: RoundSplitSource) {
+        // Existing indices remain stable while another scan is enumerating.
+        self.sources.push(Some(source));
+    }
+
+    pub(crate) fn deliver_proven_empty_scope(
+        &mut self,
+        proof: crate::query_execution::attempt_initialization::AuthorizedEmptyScope,
+    ) -> Result<(), SplitAssignmentDriverError> {
+        self.driver.start_proven_empty_scope_delivery(proof)
+    }
+
     /// A handle that closes this round's assignment from another thread.
     ///
     /// Cancellation reaches the coordinator on the statement thread while the
@@ -763,6 +783,8 @@ mod tests {
                         }],
                         wait_eligibility: FrontendRuntimeFilterFeedbackWaitEligibility::Eligible,
                         content_demand: true,
+                        required_scope_scans: std::collections::BTreeSet::new(),
+                        required_scope_task_key: None,
                     },
                 ])
                 .unwrap(),

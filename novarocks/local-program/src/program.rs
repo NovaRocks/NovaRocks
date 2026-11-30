@@ -705,6 +705,7 @@ pub enum ProgramNodeKind {
         condition: ProgramJoinCondition,
         runtime_filters: Vec<FilterProducerAtExpr>,
         runtime_filter_consumers: Vec<FilterConsumerAtJoinKey>,
+        runtime_filter_build_presence: Option<StaticFilterProducer>,
     },
     NestedLoopJoin {
         left: ProgramNodeId,
@@ -2151,8 +2152,12 @@ fn node_filter_ids(
         ProgramNodeKind::Join {
             runtime_filters,
             runtime_filter_consumers,
+            runtime_filter_build_presence,
             ..
         } => {
+            if let Some(producer) = runtime_filter_build_presence {
+                add(producer.binding_id())?;
+            }
             for filter in runtime_filter_consumers {
                 add(filter.consumer.binding_id())?;
             }
@@ -2605,6 +2610,7 @@ fn validate_shape(
             condition,
             runtime_filters,
             runtime_filter_consumers,
+            runtime_filter_build_presence,
             ..
         } => {
             if *join_type == JoinType::LeftMark {
@@ -2636,7 +2642,15 @@ fn validate_shape(
                 && !matches!(join_type, JoinType::Inner | JoinType::LeftSemi))
                 || matches!(join_type, JoinType::NullAwareLeftAnti | JoinType::LeftMark)
                     != condition.is_null_aware()
-                || (condition.is_null_aware() && keys.is_empty());
+                || (condition.is_null_aware() && keys.is_empty())
+                || runtime_filter_build_presence
+                    .as_ref()
+                    .is_some_and(|presence| {
+                        *join_type != JoinType::LeftSemi
+                            || condition.is_null_aware()
+                            || keys.is_empty()
+                            || !presence.is_exact_true_build_input()
+                    });
             work.step()?;
             if bad {
                 return Err(LocalProgramError::InvalidNodeShape.into());
@@ -2649,7 +2663,8 @@ fn validate_shape(
                 }
             }
             for filter in runtime_filters {
-                let bad = keys.get(filter.key_ordinal).map(|key| key.build) != Some(filter.expr_id);
+                let bad = filter.producer.is_exact_true_build_input()
+                    || keys.get(filter.key_ordinal).map(|key| key.build) != Some(filter.expr_id);
                 work.step()?;
                 if bad {
                     return Err(LocalProgramError::InvalidNodeShape.into());

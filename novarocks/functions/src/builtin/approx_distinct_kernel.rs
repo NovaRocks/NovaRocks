@@ -181,6 +181,16 @@ pub(crate) struct ApproxDistinctState {
     value: State,
 }
 
+impl ApproxDistinctState {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.allocator.metadata_bytes()
+            + match &self.value {
+                State::Hash(Some(sketch)) => sketch.retained_bytes(),
+                _ => 0,
+            }
+    }
+}
+
 impl ApproxProfile {
     pub(crate) fn create_state(
         &self,
@@ -247,15 +257,7 @@ impl ApproxProfile {
                 }
             }
             (State::Boolean(bits), ApproxProfile::Boolean) => {
-                let [b'N', b'B', 2, actual_arity, actual_precision, value] = payload else {
-                    return Err(invalid("approx_distinct BOOLEAN state format mismatch"));
-                };
-                if *actual_arity != arity || *actual_precision != precision || *value > 3 {
-                    return Err(invalid(
-                        "approx_distinct BOOLEAN state is invalid for this call",
-                    ));
-                }
-                *bits |= *value;
+                *bits |= decode_boolean_state(payload, arity, precision)?;
                 Ok(())
             }
             (State::Hash(current), ApproxProfile::Hash(profile)) => current
@@ -304,6 +306,39 @@ impl ApproxProfile {
         Ok(())
     }
 
+    pub(crate) fn maximum_encoded_bytes(&self, precision: u8) -> Option<usize> {
+        match self {
+            Self::Unknown => Some(5),
+            Self::Boolean => Some(6),
+            Self::Hash(profile) => {
+                sketch::maximum_encoded_bytes(precision, profile.transport_profile().len())
+            }
+        }
+    }
+
+    pub(crate) fn estimate_encoded(
+        &self,
+        payload: &[u8],
+        arity: u8,
+        precision: u8,
+        work: &mut ScalarWork<'_, '_>,
+    ) -> Result<i64, KernelFailure> {
+        match self {
+            Self::Unknown if payload == [b'N', b'U', 2, arity, precision] => Ok(0),
+            Self::Unknown => Err(invalid("approx_distinct UNKNOWN state format mismatch")),
+            Self::Boolean => Ok(i64::from(
+                decode_boolean_state(payload, arity, precision)?.count_ones(),
+            )),
+            Self::Hash(profile) => sketch::estimate_encoded(
+                payload,
+                arity,
+                precision,
+                profile.transport_profile(),
+                work,
+            ),
+        }
+    }
+
     pub(crate) fn estimate_state(
         &self,
         state: &ApproxDistinctState,
@@ -322,6 +357,18 @@ impl ApproxProfile {
             }
         })
     }
+}
+
+fn decode_boolean_state(payload: &[u8], arity: u8, precision: u8) -> Result<u8, KernelFailure> {
+    let [b'N', b'B', 2, actual_arity, actual_precision, value] = payload else {
+        return Err(invalid("approx_distinct BOOLEAN state format mismatch"));
+    };
+    if *actual_arity != arity || *actual_precision != precision || *value > 3 {
+        return Err(invalid(
+            "approx_distinct BOOLEAN state is invalid for this call",
+        ));
+    }
+    Ok(*value)
 }
 
 #[derive(Debug)]
@@ -467,11 +514,7 @@ impl PreparedAggregateKernel for ApproxDistinctKernel {
     }
 
     fn retained_bytes(&self, state: &Self::State) -> usize {
-        state.allocator.metadata_bytes()
-            + match &state.value {
-                State::Hash(Some(sketch)) => sketch.retained_bytes(),
-                _ => 0,
-            }
+        state.retained_bytes()
     }
 
     fn prepare_update<'a>(

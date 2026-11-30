@@ -318,6 +318,25 @@ impl BackendRoutingShard {
         self.local_participant_id
     }
 
+    pub(super) fn is_exclusive_local_producer(
+        &self,
+        channel_id: RuntimeFilterChannelId,
+        binding_id: RuntimeFilterBindingId,
+        task_key: UniqueId,
+    ) -> bool {
+        self.channels.get(&channel_id).is_some_and(|channel| {
+            channel.local_roles.len() == 1
+                && channel
+                    .local_roles
+                    .contains(&BackendRouteRole::Producer(binding_id))
+                && channel.inbound_edges.is_empty()
+                && channel.outbound_edges.is_empty()
+                && channel.producer_participants.len() == 1
+                && channel.producer_participants.get(&(binding_id, task_key))
+                    == Some(&self.local_participant_id)
+        })
+    }
+
     pub fn route_producer(
         &self,
         channel_id: RuntimeFilterChannelId,

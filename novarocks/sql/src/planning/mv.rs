@@ -2757,6 +2757,19 @@ type AggregateSelectOutputs = (
 pub fn classify_aggregate_select_outputs(
     select: &Select,
 ) -> Result<AggregateSelectOutputs, String> {
+    classify_aggregate_select_outputs_internal(select, false)
+}
+
+pub(crate) fn classify_private_aggregate_select_outputs(
+    select: &Select,
+) -> Result<AggregateSelectOutputs, String> {
+    classify_aggregate_select_outputs_internal(select, true)
+}
+
+fn classify_aggregate_select_outputs_internal(
+    select: &Select,
+    allow_trino_sketch: bool,
+) -> Result<AggregateSelectOutputs, String> {
     let group_by_exprs = aggregate_group_by_exprs(&select.group_by)?;
     for expr in &group_by_exprs {
         reject_unsupported_expr(expr).map_err(aggregate_expr_error)?;
@@ -2790,7 +2803,7 @@ pub fn classify_aggregate_select_outputs(
             continue;
         }
 
-        let aggregate = classify_aggregate_call(expr, output_name)?;
+        let aggregate = classify_aggregate_call(expr, output_name, allow_trino_sketch)?;
         let aggregate_index = aggregates.len();
         aggregates.push(aggregate);
         visible_outputs.push(VisibleAggregateOutput::Aggregate(aggregate_index));
@@ -3041,7 +3054,11 @@ fn projection_expr_and_output_name(item: &SelectItem) -> Result<(&Expr, String),
     }
 }
 
-fn classify_aggregate_call(expr: &Expr, output_name: String) -> Result<AggregateCallShape, String> {
+fn classify_aggregate_call(
+    expr: &Expr,
+    output_name: String,
+    allow_trino_sketch: bool,
+) -> Result<AggregateCallShape, String> {
     let Expr::FunctionCall(function) = expr else {
         return Err(
             "incremental aggregate MV scalar projection must be a GROUP BY key or aggregate call"
@@ -3088,6 +3105,15 @@ fn classify_aggregate_call(expr: &Expr, output_name: String) -> Result<Aggregate
             AggregateFunctionKind::ApproxCountDistinct,
             classify_approx_count_distinct_input(args)?,
         ),
+        "approx_distinct" if allow_trino_sketch && (1..=2).contains(&args.len()) => {
+            if let Some(accuracy) = args.get(1) {
+                reject_unsupported_expr(accuracy).map_err(aggregate_expr_error)?;
+            }
+            (
+                AggregateFunctionKind::ApproxCountDistinct,
+                classify_approx_count_distinct_input(&args[..1])?,
+            )
+        }
         "sum" => (AggregateFunctionKind::Sum, classify_sum_input(args)?),
         "avg" => (AggregateFunctionKind::Avg, classify_avg_input(args)?),
         "min" => (AggregateFunctionKind::Min, classify_min_max_input(args)?),

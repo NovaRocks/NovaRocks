@@ -58,6 +58,13 @@ use novarocks_type_contract::{
 use novarocks_types::naming::TableIdentity;
 use std::collections::{HashMap, HashSet};
 
+#[path = "private_aggregate/sketch.rs"]
+mod sketch;
+
+pub(super) fn supports_append_sketch_layout(layout: &SqlMvAggregateStateTableLayout) -> bool {
+    sketch::supports_append_layout(layout)
+}
+
 const OPERAND: &str = "_mv_operand_";
 const GROUP_ROWS: &str = "_mv_group_rows";
 
@@ -69,6 +76,18 @@ pub(crate) enum PrivateAggregateComputation {
         layout: SqlMvAggregateStateTableLayout,
         source: StateWindow,
         target: crate::compiler::SqlMvContentApplyTarget,
+    },
+    AppendOnlyExtrema {
+        layout: SqlMvAggregateStateTableLayout,
+        source: StateWindow,
+        occurrence: crate::compiler::SqlMvRelationOccurrenceId,
+        target: SqlMvContentApplyTarget,
+    },
+    AppendOnlySketch {
+        layout: SqlMvAggregateStateTableLayout,
+        source: StateWindow,
+        occurrence: crate::compiler::SqlMvRelationOccurrenceId,
+        target: SqlMvContentApplyTarget,
     },
     JoinIncremental {
         layout: SqlMvAggregateStateTableLayout,
@@ -136,7 +155,8 @@ pub fn private_aggregate_plan_availability(
     {
         return Unsupported;
     }
-    let Ok((keys, calls, visible)) = crate::planning::mv::classify_aggregate_select_outputs(select)
+    let Ok((keys, calls, visible)) =
+        crate::planning::mv::classify_private_aggregate_select_outputs(select)
     else {
         return Unsupported;
     };
@@ -160,7 +180,9 @@ pub fn private_aggregate_plan_availability(
                         | (AggregateFunctionKind::Min, "builtin.aggregate/min/v1")
                         | (AggregateFunctionKind::Max, "builtin.aggregate/max/v1")
                 ) || (raw.function == AggregateFunctionKind::CountDistinct
-                    && stores_original_result(bound)))
+                    && stores_original_result(bound))
+                    || (raw.function == AggregateFunctionKind::ApproxCountDistinct
+                        && sketch::supports(bound)))
         })
     {
         return Unsupported;
@@ -195,6 +217,91 @@ pub fn private_aggregate_plan_availability(
     }
 }
 
+/// Check the narrow executable COUNT(DISTINCT BIGINT) repair shape. The
+/// application separately proves and binds the exact source and T endpoints.
+pub fn private_aggregate_distinct_repair_available(
+    query: &ast::Query,
+    layout: &SqlMvAggregateStateTableLayout,
+) -> bool {
+    private_aggregate_distinct_repair_operand_column(query, layout).is_some()
+}
+
+/// Return the direct operand of the exact repair shape. A name at this
+/// boundary still needs the original resolved source field identity.
+pub fn private_aggregate_distinct_repair_operand_column(
+    query: &ast::Query,
+    layout: &SqlMvAggregateStateTableLayout,
+) -> Option<ast::Ident> {
+    if !private_aggregate_plan_availability(query, layout).can_build_complete()
+        || !incremental::admits_scoped_distinct_layout(layout)
+    {
+        return None;
+    }
+    let ast::SetExpr::Select(select) = query.body.as_ref() else {
+        return None;
+    };
+    let (source, _) = crate::planning::mv::plain_table(select.from.as_ref()?)?;
+    if source.query_period.is_some() || source.branch.is_some() || select.selection.is_some() {
+        return None;
+    }
+    let (groups, calls, _) = crate::planning::mv::classify_aggregate_select_outputs(select).ok()?;
+    let [call] = calls.as_slice() else {
+        return None;
+    };
+    if call.function != crate::mv_refresh::AggregateFunctionKind::CountDistinct
+        || groups
+            .iter()
+            .any(|group| !matches!(group.expr, ast::Expr::Identifier(_)))
+    {
+        return None;
+    }
+    let crate::planning::mv::AggregateInput::Expr(operand) = &call.input else {
+        return None;
+    };
+    match operand.as_ref() {
+        ast::Expr::Identifier(identifier) => Some(identifier.clone()),
+        _ => None,
+    }
+}
+
+/// Return the direct input field of one reproducible ordinary BIGINT AVG.
+/// The refresh application establishes the exact provider field separately.
+pub fn private_aggregate_scoped_bigint_average_operand_column(
+    query: &ast::Query,
+    layout: &SqlMvAggregateStateTableLayout,
+) -> Option<ast::Ident> {
+    if !private_aggregate_plan_availability(query, layout).can_build_complete()
+        || !incremental::admits_scoped_bigint_average_layout(layout)
+    {
+        return None;
+    }
+    let ast::SetExpr::Select(select) = query.body.as_ref() else {
+        return None;
+    };
+    let (source, _) = crate::planning::mv::plain_table(select.from.as_ref()?)?;
+    if source.query_period.is_some() || source.branch.is_some() || select.selection.is_some() {
+        return None;
+    }
+    let (groups, calls, _) = crate::planning::mv::classify_aggregate_select_outputs(select).ok()?;
+    let [call] = calls.as_slice() else {
+        return None;
+    };
+    if call.function != crate::mv_refresh::AggregateFunctionKind::Avg
+        || groups
+            .iter()
+            .any(|group| !matches!(group.expr, ast::Expr::Identifier(_)))
+    {
+        return None;
+    }
+    let crate::planning::mv::AggregateInput::Expr(operand) = &call.input else {
+        return None;
+    };
+    match operand.as_ref() {
+        ast::Expr::Identifier(identifier) => Some(identifier.clone()),
+        _ => None,
+    }
+}
+
 fn has_exact_incremental_operands(
     calls: &[crate::planning::mv::AggregateCallShape],
     bound: &[SqlMvAggregateStateCall],
@@ -208,6 +315,118 @@ fn has_exact_incremental_operands(
                 AggregateInput::Star => bound.contract.input().is_none(),
                 AggregateInput::Expr(_) => bound.contract.input().is_some(),
             })
+}
+
+/// Check the executable signed extrema repair shape for a single source.
+/// The application separately establishes the exact source window and cost.
+pub fn private_aggregate_scoped_extrema_available(
+    query: &ast::Query,
+    layout: &SqlMvAggregateStateTableLayout,
+) -> bool {
+    if !private_aggregate_plan_availability(query, layout).can_build_complete()
+        || !incremental::admits_scoped_extrema_layout(layout)
+    {
+        return false;
+    }
+    let ast::SetExpr::Select(select) = query.body.as_ref() else {
+        return false;
+    };
+    let plain = select
+        .from
+        .as_ref()
+        .and_then(crate::planning::mv::plain_table);
+    let Ok((groups, calls, _)) = crate::planning::mv::classify_aggregate_select_outputs(select)
+    else {
+        return false;
+    };
+    plain.is_some_and(|(table, _)| table.query_period.is_none() && table.branch.is_none())
+        && select.selection.is_none()
+        && groups
+            .iter()
+            .all(|group| matches!(group.expr, ast::Expr::Identifier(_)))
+        && calls.iter().all(|call| {
+            matches!(
+                call.function,
+                crate::mv_refresh::AggregateFunctionKind::Min
+                    | crate::mv_refresh::AggregateFunctionKind::Max
+            ) && matches!(&call.input, crate::planning::mv::AggregateInput::Expr(operand)
+                    if matches!(operand.as_ref(), ast::Expr::Identifier(_)))
+        })
+}
+
+/// Private integral extrema can share the signed producer after the
+/// application proves an insert-only window bound to the original source.
+pub fn private_aggregate_append_only_extrema_available(
+    query: &ast::Query,
+    layout: &SqlMvAggregateStateTableLayout,
+) -> bool {
+    if !private_aggregate_plan_availability(query, layout).can_build_complete() {
+        return false;
+    }
+    let (ast::SetExpr::Select(select), [relation]) =
+        (query.body.as_ref(), layout.relations.as_slice())
+    else {
+        return false;
+    };
+    let plain = select
+        .from
+        .as_ref()
+        .and_then(crate::planning::mv::plain_table);
+    let Ok((_, calls, _)) = crate::planning::mv::classify_aggregate_select_outputs(select) else {
+        return false;
+    };
+    plain.is_some_and(|(table, _)| table.query_period.is_none() && table.branch.is_none())
+        && has_exact_incremental_operands(&calls, &relation.calls)
+        && relation
+            .calls
+            .iter()
+            .any(incremental::admits_append_extremum)
+        && relation
+            .calls
+            .iter()
+            .all(|call| incremental::admits_call(call) || incremental::admits_append_extremum(call))
+}
+
+/// One directly grouped BIGINT Trino sketch, eligible only for a separately
+/// certified insert-only window.
+pub fn private_aggregate_append_only_sketch_available(
+    query: &ast::Query,
+    layout: &SqlMvAggregateStateTableLayout,
+) -> bool {
+    use crate::planning::mv::AggregateInput;
+    if !private_aggregate_plan_availability(query, layout).can_build_complete()
+        || !sketch::supports_append_layout(layout)
+    {
+        return false;
+    }
+    let ast::SetExpr::Select(select) = query.body.as_ref() else {
+        return false;
+    };
+    let plain = select
+        .from
+        .as_ref()
+        .and_then(crate::planning::mv::plain_table);
+    let Ok((groups, calls, _)) =
+        crate::planning::mv::classify_private_aggregate_select_outputs(select)
+    else {
+        return false;
+    };
+    select.selection.is_none()
+        && plain.is_some_and(|(table, _)| table.query_period.is_none() && table.branch.is_none())
+        && matches!(groups.as_slice(), [group] if matches!(group.expr, ast::Expr::Identifier(_)))
+        && matches!(calls.as_slice(), [call]
+            if call.function == crate::mv_refresh::AggregateFunctionKind::ApproxCountDistinct
+                && matches!(&call.input, AggregateInput::Expr(operand)
+                    if matches!(operand.as_ref(), ast::Expr::Identifier(_))))
+}
+
+/// The exact signed default HLL path shares the append author’s shape but
+/// consumes a provider-qualified Difference where negative rows are possible.
+pub fn private_aggregate_scoped_sketch_available(
+    query: &ast::Query,
+    layout: &SqlMvAggregateStateTableLayout,
+) -> bool {
+    private_aggregate_append_only_sketch_available(query, layout)
 }
 
 fn stores_original_result(call: &SqlMvAggregateStateCall) -> bool {
@@ -252,7 +471,7 @@ pub fn prepare_private_aggregate_state_build(
         return Err("aggregate state build requires a supported bound SELECT shape".into());
     };
     let (keys, aggregates, visible) =
-        crate::planning::mv::classify_aggregate_select_outputs(select)?;
+        crate::planning::mv::classify_private_aggregate_select_outputs(select)?;
     let relation = relation(layout).map_err(|error| error.to_string())?;
     if keys.len() != relation.group_keys.len() || aggregates.len() != relation.calls.len() {
         return Err("aggregate state build differs from its bound private layout".into());
@@ -335,7 +554,8 @@ fn prepare_private_aggregate_result(
     let ast::SetExpr::Select(select) = query.body.as_ref() else {
         return Err("aggregate result projection requires a supported bound SELECT shape".into());
     };
-    let (_, _, visible_outputs) = crate::planning::mv::classify_aggregate_select_outputs(select)?;
+    let (_, _, visible_outputs) =
+        crate::planning::mv::classify_private_aggregate_select_outputs(select)?;
     let exact_name = build::object_name(
         [
             &state_table.catalog,
@@ -402,6 +622,44 @@ pub(crate) fn rewrite(
             constants,
             control,
         ),
+        PrivateAggregateComputation::AppendOnlyExtrema {
+            layout,
+            source,
+            occurrence,
+            target,
+        } => incremental::rewrite(
+            input,
+            &layout,
+            incremental::SignedSource::AppendOnlyExtrema {
+                window: &source,
+                occurrence,
+            },
+            &target,
+            factory,
+            installed,
+            overflow,
+            constants,
+            control,
+        ),
+        PrivateAggregateComputation::AppendOnlySketch {
+            layout,
+            source,
+            occurrence,
+            target,
+        } => incremental::rewrite(
+            input,
+            &layout,
+            incremental::SignedSource::AppendOnlySketch {
+                window: &source,
+                occurrence,
+            },
+            &target,
+            factory,
+            installed,
+            overflow,
+            constants,
+            control,
+        ),
         PrivateAggregateComputation::JoinIncremental {
             layout,
             windows,
@@ -442,6 +700,132 @@ pub(crate) fn rewrite(
             Ok(result)
         }
     }
+}
+
+#[allow(dead_code)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The original request retains independent planning owners"
+)]
+pub(crate) fn rewrite_distinct_repair_candidate(
+    input: &LogicalPlanNode,
+    layout: &SqlMvAggregateStateTableLayout,
+    source: &StateWindow,
+    occurrence: crate::compiler::SqlMvRelationOccurrenceId,
+    sliced_to: Option<&super::SqlMvPartitionSourceBinding>,
+    target: &SqlMvContentApplyTarget,
+    factory: &mut ColumnRefFactory,
+    installed: &PureEngineFunctionCatalog,
+    overflow: DecimalOverflowPolicy,
+    constants: novarocks_functions::ConstantValidation,
+    control: &dyn PureCompileControl,
+) -> Result<
+    (
+        LogicalPlanNode,
+        crate::planner::physical::required_repair_scope::RequiredRepairScope,
+    ),
+    SqlCompileError,
+> {
+    // The narrow author admits exactly one plain scan with unary Filter/Project
+    // ancestry, so no original CTE occupies its sole generated identity.
+    let candidate = incremental::rewrite_scoped_distinct_candidate(
+        input, layout, source, occurrence, sliced_to, 0, target, factory, installed, overflow,
+        constants, control,
+    )?;
+    Ok((candidate.plan, candidate.required_scope))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "SQL authoring retains its exact definition, scope and function facts"
+)]
+pub(crate) fn rewrite_extrema_repair_candidate(
+    input: &LogicalPlanNode,
+    layout: &SqlMvAggregateStateTableLayout,
+    source: &StateWindow,
+    occurrence: crate::compiler::SqlMvRelationOccurrenceId,
+    sliced_to: Option<&super::SqlMvPartitionSourceBinding>,
+    target: &SqlMvContentApplyTarget,
+    factory: &mut ColumnRefFactory,
+    installed: &PureEngineFunctionCatalog,
+    overflow: DecimalOverflowPolicy,
+    constants: novarocks_functions::ConstantValidation,
+    control: &dyn PureCompileControl,
+) -> Result<
+    (
+        LogicalPlanNode,
+        crate::planner::physical::required_repair_scope::RequiredRepairScope,
+    ),
+    SqlCompileError,
+> {
+    // The single original scan and its projections have no prior CTE.
+    let candidate = incremental::rewrite_scoped_extrema_candidate(
+        input, layout, source, occurrence, sliced_to, 0, target, factory, installed, overflow,
+        constants, control,
+    )?;
+    Ok((candidate.plan, candidate.required_scope))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "SQL authoring retains its exact definition, scope and function facts"
+)]
+pub(crate) fn rewrite_bigint_average_repair_candidate(
+    input: &LogicalPlanNode,
+    layout: &SqlMvAggregateStateTableLayout,
+    source: &StateWindow,
+    occurrence: crate::compiler::SqlMvRelationOccurrenceId,
+    sliced_to: Option<&super::SqlMvPartitionSourceBinding>,
+    target: &SqlMvContentApplyTarget,
+    factory: &mut ColumnRefFactory,
+    installed: &PureEngineFunctionCatalog,
+    overflow: DecimalOverflowPolicy,
+    constants: novarocks_functions::ConstantValidation,
+    control: &dyn PureCompileControl,
+) -> Result<
+    (
+        LogicalPlanNode,
+        crate::planner::physical::required_repair_scope::RequiredRepairScope,
+    ),
+    SqlCompileError,
+> {
+    // The single original scan and its projections have no prior CTE.
+    let candidate = incremental::rewrite_scoped_bigint_average_candidate(
+        input, layout, source, occurrence, sliced_to, 0, target, factory, installed, overflow,
+        constants, control,
+    )?;
+    Ok((candidate.plan, candidate.required_scope))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "SQL authoring retains its exact definition, scope and function facts"
+)]
+pub(crate) fn rewrite_sketch_repair_candidate(
+    input: &LogicalPlanNode,
+    layout: &SqlMvAggregateStateTableLayout,
+    source: &StateWindow,
+    occurrence: crate::compiler::SqlMvRelationOccurrenceId,
+    sliced_to: Option<&super::SqlMvPartitionSourceBinding>,
+    target: &SqlMvContentApplyTarget,
+    factory: &mut ColumnRefFactory,
+    installed: &PureEngineFunctionCatalog,
+    overflow: DecimalOverflowPolicy,
+    constants: novarocks_functions::ConstantValidation,
+    control: &dyn PureCompileControl,
+) -> Result<
+    (
+        LogicalPlanNode,
+        crate::planner::physical::required_repair_scope::RequiredRepairScope,
+    ),
+    SqlCompileError,
+> {
+    // The single original scan and its projections have no prior CTE.
+    let candidate = incremental::rewrite_scoped_sketch_candidate(
+        input, layout, source, occurrence, sliced_to, 0, target, factory, installed, overflow,
+        constants, control,
+    )?;
+    Ok((candidate.plan, candidate.required_scope))
 }
 
 fn bind_result_window(
@@ -810,6 +1194,18 @@ fn project_result(
                             overflow,
                             control,
                         )?,
+                        name if name == sketch::TRINO_APPROX_DISTINCT => {
+                            let [slot] = call.columns.as_slice() else {
+                                return Err(invalid("private sketch has a different state width"));
+                            };
+                            sketch::finish(
+                                call,
+                                column(&storage[*slot]),
+                                installed,
+                                overflow,
+                                control,
+                            )?
+                        }
                         "builtin.aggregate/min/v1" | "builtin.aggregate/max/v1" => {
                             let [slot, ..] = call.columns.as_slice() else {
                                 return Err(invalid("private extremum has no value component"));
@@ -995,11 +1391,16 @@ fn build_state(
                 "private state build requires an admitted direct aggregation",
             ));
         }
+        let accuracy = if sketch::supports(call) {
+            sketch::verify_original_accuracy(call, arguments)?
+        } else {
+            None
+        };
         let observed = novarocks_functions::AggregateMaintenanceContract::for_binding(
             binding.resolved(),
             original.distinct,
             overflow,
-            None,
+            accuracy.as_ref(),
         )
         .map_err(|error| invalid(error.to_string()))?;
         if observed != call.contract || !can_build_call(call) {
@@ -1044,8 +1445,12 @@ fn build_state(
             | "builtin.aggregate/bool_and/v1"
             | "builtin.aggregate/bool_or/v1"
             | "builtin.aggregate/min/v1"
-            | "builtin.aggregate/max/v1") => {
-                let arguments = arguments.to_vec();
+            | "builtin.aggregate/max/v1"
+            | sketch::TRINO_APPROX_DISTINCT) => {
+                let mut arguments = arguments.to_vec();
+                if let Some(accuracy) = &call.sketch_accuracy {
+                    arguments[1] = sketch::accuracy_expression(accuracy);
+                }
                 let projected_arguments = (0..arguments.len())
                     .map(|ordinal| original.source.projected_argument(ordinal))
                     .collect();
@@ -1080,6 +1485,17 @@ fn build_state(
                     "builtin.aggregate/max/v1" => (
                         "__mv_max_state",
                         MvExtremumKernel::MaxState.bind(catalogue, request, control),
+                    ),
+                    sketch::TRINO_APPROX_DISTINCT => (
+                        novarocks_functions::MvSketchKernel::TrinoBuild.name(),
+                        sketch::bind(
+                            novarocks_functions::MvSketchKernel::TrinoBuild,
+                            call,
+                            catalogue,
+                            request,
+                            overflow,
+                            control,
+                        ),
                     ),
                     _ => unreachable!("matched exact state builder"),
                 };
@@ -1175,6 +1591,13 @@ fn emit_components(
     constants: novarocks_functions::ConstantValidation,
     control: &dyn PureCompileControl,
 ) -> Result<(), SqlCompileError> {
+    if sketch::supports(call) {
+        let [slot] = call.columns.as_slice() else {
+            return Err(invalid("private sketch has a different state width"));
+        };
+        outputs[*slot] = Some(column(row));
+        return Ok(());
+    }
     for (index, slot) in call.columns.iter().copied().enumerate() {
         outputs[slot] = Some(complete_component(
             row, index, installed, overflow, constants, control,

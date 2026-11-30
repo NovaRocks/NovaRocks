@@ -36,6 +36,7 @@ mod numeric;
 mod recompute;
 pub use recompute::AggregateRecomputeDelta;
 mod sketch;
+pub(crate) use extrema::signed_extremum_integral_input;
 pub use extrema::{AggregateExtremumDelta, AggregateExtremumState};
 pub use numeric::{
     AggregateNumericDelta, AggregateNumericResult, AggregateNumericState, ExactSumI128V1,
@@ -637,7 +638,10 @@ pub enum AggregateStateInconsistency {
     OrdinaryAverageSumOutOfRange,
     InvalidAverageEvidence,
     InvalidExtremaWitness,
+    UnexpectedExtremumRetraction { rows: i64, non_nulls: i64 },
+    UnexpectedExtremumRepair,
     RetractionBetterThanExtremum,
+    UnexpectedSketchRetraction,
     IncompatibleSketch,
 }
 
@@ -683,8 +687,18 @@ impl fmt::Display for AggregateStateInconsistency {
             Self::InvalidAverageEvidence => {
                 f.write_str("ordinary BIGINT AVG value contradicts its contribution evidence")
             }
+            Self::UnexpectedExtremumRetraction { rows, non_nulls } => write!(
+                f,
+                "append-only extremum received retractions: group rows {rows}, non-NULL inputs {non_nulls}",
+            ),
+            Self::UnexpectedExtremumRepair => {
+                f.write_str("append-only extremum could not prove its updated witness")
+            }
             Self::InvalidExtremaWitness => {
                 f.write_str("aggregate extremum witness contradicts its non-NULL group count")
+            }
+            Self::UnexpectedSketchRetraction => {
+                f.write_str("append-only sketch received retractions")
             }
             Self::IncompatibleSketch => {
                 f.write_str("aggregate state uses a foreign sketch encoding")

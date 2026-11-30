@@ -1414,6 +1414,7 @@ message RuntimeFilterProducerTarget {
     uint32 join_build_equality_id = 1;
     RuntimeFilterAggregateTopNKey aggregate_topn_key = 2;
     uint32 content_demand_ordinal = 3;
+    novarocks.physical_control_v2.Empty join_build_presence = 4;
   }
 }
 message RuntimeFilterAggregateTopNKey {
@@ -1453,6 +1454,7 @@ message RuntimeFilterConsumerTarget {
     RuntimeFilterScanField scan_field = 2;
     RuntimeFilterAggregateTopNScanField aggregate_topn_scan_field = 3;
     RuntimeFilterContentDemandScanField content_demand_scan_field = 4;
+    uint32 required_scope_scan_witness_id = 5;
   }
 }
 message RuntimeFilterScanField {

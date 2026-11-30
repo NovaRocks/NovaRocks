@@ -146,6 +146,7 @@ pub use arithmetic::*;
 pub use binding::*;
 pub use builtin::mv_extremum_owner::MvExtremumKernel;
 pub use builtin::mv_numeric_owner::MvNumericKernel;
+pub use builtin::mv_sketch_owner::MvSketchKernel;
 pub use call_contract::*;
 pub use cast::*;
 pub use comparison::*;

@@ -33,6 +33,12 @@ use std::{fmt::Display, sync::Arc};
 pub enum MvExtremumKernel {
     MinState,
     MaxState,
+    MinDelta,
+    MaxDelta,
+    MinApply,
+    MaxApply,
+    MinAppendApply,
+    MaxAppendApply,
 }
 
 impl MvExtremumKernel {
@@ -40,6 +46,12 @@ impl MvExtremumKernel {
         match self {
             Self::MinState => "builtin.aggregate/__mv_min_state/v1",
             Self::MaxState => "builtin.aggregate/__mv_max_state/v1",
+            Self::MinDelta => "builtin.aggregate/__mv_min_delta/v1",
+            Self::MaxDelta => "builtin.aggregate/__mv_max_delta/v1",
+            Self::MinApply => "builtin.scalar/__mv_min_apply/v1",
+            Self::MaxApply => "builtin.scalar/__mv_max_apply/v1",
+            Self::MinAppendApply => "builtin.scalar/__mv_min_append_apply/v1",
+            Self::MaxAppendApply => "builtin.scalar/__mv_max_append_apply/v1",
         }
     }
 
@@ -47,7 +59,39 @@ impl MvExtremumKernel {
         match self {
             Self::MinState => "builtin.aggregate/__mv_min_state/derived-v1",
             Self::MaxState => "builtin.aggregate/__mv_max_state/derived-v1",
+            Self::MinDelta => "builtin.aggregate/__mv_min_delta/derived-v1",
+            Self::MaxDelta => "builtin.aggregate/__mv_max_delta/derived-v1",
+            Self::MinApply => "builtin.scalar/__mv_min_apply/derived-v1",
+            Self::MaxApply => "builtin.scalar/__mv_max_apply/derived-v1",
+            Self::MinAppendApply => "builtin.scalar/__mv_min_append_apply/derived-v1",
+            Self::MaxAppendApply => "builtin.scalar/__mv_max_append_apply/derived-v1",
         }
+    }
+
+    pub const fn kind(self) -> FunctionKind {
+        match self {
+            Self::MinApply | Self::MaxApply | Self::MinAppendApply | Self::MaxAppendApply => {
+                FunctionKind::Scalar
+            }
+            _ => FunctionKind::Aggregate,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::MinState => "__mv_min_state",
+            Self::MaxState => "__mv_max_state",
+            Self::MinDelta => "__mv_min_delta",
+            Self::MaxDelta => "__mv_max_delta",
+            Self::MinApply => "__mv_min_apply",
+            Self::MaxApply => "__mv_max_apply",
+            Self::MinAppendApply => "__mv_min_append_apply",
+            Self::MaxAppendApply => "__mv_max_append_apply",
+        }
+    }
+
+    pub fn supports_signed_input(value: &FunctionValueType) -> bool {
+        crate::aggregate_maintenance::signed_extremum_integral_input(value)
     }
 
     pub fn bind(
@@ -58,7 +102,7 @@ impl MvExtremumKernel {
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         catalog.resolve_bound_trusted_at_overload(
             &FunctionId::try_new(self.function_id()).expect("static MV extremum identity"),
-            FunctionKind::Aggregate,
+            self.kind(),
             &FunctionOverloadId::try_new(self.overload_id()).expect("static MV extremum overload"),
             request,
             control,
@@ -77,13 +121,18 @@ impl MvExtremumKernel {
                 "max",
                 "novarocks/mv/max-build-exchange-v1",
             ),
+            _ => unreachable!("signed extrema use their own exact binding owner"),
         }
     }
 
-    fn operation(self) -> ExtremaOperation {
+    pub(super) fn operation(self) -> ExtremaOperation {
         match self {
-            Self::MinState => ExtremaOperation::Min,
-            Self::MaxState => ExtremaOperation::Max,
+            Self::MinState | Self::MinDelta | Self::MinApply | Self::MinAppendApply => {
+                ExtremaOperation::Min
+            }
+            Self::MaxState | Self::MaxDelta | Self::MaxApply | Self::MaxAppendApply => {
+                ExtremaOperation::Max
+            }
         }
     }
 }
@@ -101,7 +150,7 @@ pub(super) fn register(
         .map_err(|error| registration_error(&error))?;
         builder.register(definition)?;
     }
-    Ok(())
+    super::mv_extremum_signed_owner::register(builder)
 }
 
 fn registration_error(error: &dyn Display) -> FunctionCatalogError {

@@ -5,9 +5,10 @@ pub(crate) use crate::query_execution::attempt_runtime_filter_facts::FrontendRun
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
+use crate::query_execution::split_assignment::ScanNodeKey;
 use arrow::datatypes::DataType;
 use novarocks_proto_models::{filter, novarocks as service};
-use novarocks_types::BackendProcessId;
+use novarocks_types::{BackendProcessId, UniqueId};
 
 use super::model::{FrontendRuntimeFilterDeployment, FrontendRuntimeFilterParticipant};
 
@@ -68,6 +69,8 @@ pub(crate) struct FrontendRuntimeFilterFeedbackChannel {
     pub(crate) scan_bindings: Vec<FrontendRuntimeFilterFeedbackScanBinding>,
     pub(crate) wait_eligibility: FrontendRuntimeFilterFeedbackWaitEligibility,
     pub(crate) content_demand: bool,
+    pub(crate) required_scope_scans: BTreeSet<ScanNodeKey>,
+    pub(crate) required_scope_task_key: Option<UniqueId>,
 }
 
 impl FrontendRuntimeFilterFeedbackChannel {

@@ -18,7 +18,7 @@
 //! Event-driven initialization of one exact distributed attempt.
 //!
 //! The initializer owns the immutable logical artifacts while it reacquires
-//! attempt access and opens split sources. Each synchronous Connector call is
+//! attempt access and opens eager split sources. Each synchronous Connector call is
 //! one supervised process job, with no second capacity wait after query
 //! admission. Only
 //! [`AttemptReady`] can hand the artifacts,
@@ -32,7 +32,9 @@ use crate::query_execution::artifact::FragmentId;
 use novarocks_execution_contract::failure::SharedFailureCause;
 use novarocks_proto_codec::lifecycle::QueryExecutionId;
 use novarocks_spi::connector::read_stack::ConnectorReadBinding;
-use novarocks_spi::connector::{ConnectorError, ConnectorRequestContext, ConnectorRequestScope};
+use novarocks_spi::connector::{
+    ConnectorError, ConnectorOperationControl, ConnectorRequestContext, ConnectorRequestScope,
+};
 
 use crate::native::data_runtime::FrontendDataRuntime;
 use crate::query_execution::artifact::{PreparedDistributedQuery, ValidatedFragmentSchedule};
@@ -41,6 +43,7 @@ use crate::query_execution::contract::{DistributedQueryError, DistributedQueryEr
 use crate::query_execution::lifecycle_plan::{
     AttemptCredentialLeaseCollector, QueryCredentialLeases,
 };
+use crate::query_execution::split_assignment::{RoundSplitSource, ScanNodeKey};
 use crate::query_execution::split_assignment_round::{
     OpenRoundSplitSources, OpenedRoundSplitSource, RoundSplitAssignmentPlan,
     RoundSplitSourceRecipe, assignment_targets,
@@ -443,6 +446,7 @@ struct ProductionInitializationState {
     schedule: Option<ValidatedFragmentSchedule>,
     scan_keys: Vec<(FragmentId, i32)>,
     next_scan: usize,
+    deferred_scope: Option<DeferredScopeBinding>,
     enumeration_coverage: bool,
     #[cfg(novarocks_dev_controls)]
     early_close: Option<crate::query_execution::split_assignment::ContentTargetEarlyClose>,
@@ -463,6 +467,7 @@ struct ProductionInitializationState {
 struct ProductionSourceRecipe {
     admission: ConnectorBlockingIoAdmission,
     source: RoundSplitSourceRecipe,
+    deferred_scope: Option<DeferredScopeBinding>,
     session: novarocks_spi::connector::read_stack::ConnectorSession,
     connector_context: ConnectorRequestContext,
     metadata_preparation:
@@ -478,6 +483,220 @@ impl crate::wake::StatusIntakeWake for SourcePreparationWake {
     fn wake(&self) {
         self.0.wake();
     }
+}
+
+/// A proof-bearing endpoint installed by the original scheduled Scope author.
+/// Empty is legal only after every exact producer's clean, empty terminal report.
+/// The implementation must register the original waker before reading its state.
+pub(crate) trait AttemptScopePresence: Send + Sync {
+    fn poll_presence(
+        &self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<ScopePresence, DistributedQueryError>>;
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum ScopePresence {
+    Present,
+    Empty(AuthorizedEmptyScope),
+}
+
+#[derive(Debug)]
+struct OriginalScopeCover {
+    execution: QueryExecutionId,
+    scan: ScanNodeKey,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ScopeCoverKey(Arc<OriginalScopeCover>);
+
+impl PartialEq for ScopeCoverKey {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ScopeCoverKey {}
+
+impl ScopeCoverKey {
+    pub(crate) fn execution(&self) -> QueryExecutionId {
+        self.0.execution
+    }
+    pub(crate) fn scan(&self) -> ScanNodeKey {
+        self.0.scan
+    }
+}
+
+/// Only the original required gate holds this mint. Its final all-producer
+/// reducer consumes it after validating every producer's clean empty EOF.
+#[must_use]
+pub(crate) struct ScopeEmptyIssuer(ScopeCoverKey);
+
+impl ScopeEmptyIssuer {
+    #[allow(dead_code, reason = "The original presence author consumes the mint.")]
+    pub(crate) fn authorize_empty(self) -> AuthorizedEmptyScope {
+        AuthorizedEmptyScope(self.0)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct AuthorizedEmptyScope(ScopeCoverKey);
+
+impl AuthorizedEmptyScope {
+    pub(crate) fn cover(&self) -> &ScopeCoverKey {
+        &self.0
+    }
+}
+
+pub(crate) struct DeferredScopeBinding {
+    cover: ScopeCoverKey,
+    presence: Arc<dyn AttemptScopePresence>,
+}
+
+impl DeferredScopeBinding {
+    #[allow(
+        dead_code,
+        reason = "The original physical cover author binds the presence port."
+    )]
+    pub(crate) fn new(
+        execution: QueryExecutionId,
+        scan: ScanNodeKey,
+        bind_presence: impl FnOnce(ScopeEmptyIssuer) -> Arc<dyn AttemptScopePresence>,
+    ) -> Self {
+        let cover = ScopeCoverKey(Arc::new(OriginalScopeCover { execution, scan }));
+        let presence = bind_presence(ScopeEmptyIssuer(cover.clone()));
+        Self { cover, presence }
+    }
+
+    pub(crate) fn cover(&self) -> &ScopeCoverKey {
+        &self.cover
+    }
+}
+
+pub(crate) struct DeferredRoundSplitSource {
+    binding: DeferredScopeBinding,
+    original: ProductionSourceOpening,
+    outcome: Option<AttemptSourceOpenOutcome<OpenedRoundSplitSource>>,
+}
+
+pub(crate) enum DeferredSourceProgress {
+    Empty(AuthorizedEmptyScope),
+    Opened(RoundSplitSource),
+    Failed(DistributedQueryError),
+    ExitUnproven(StatementNativeHealthFailure),
+}
+
+impl DeferredRoundSplitSource {
+    pub(crate) fn scan(&self) -> ScanNodeKey {
+        self.binding.cover().scan()
+    }
+
+    pub(crate) fn cover(&self) -> &ScopeCoverKey {
+        self.binding.cover()
+    }
+
+    pub(crate) fn encoder(&self) -> Arc<dyn novarocks_spi::connector::ConnectorReadWireEncoder> {
+        self.original
+            .capabilities
+            .as_ref()
+            .expect("original access before Start")
+            .encoder()
+    }
+
+    pub(crate) fn join_pin(
+        &self,
+    ) -> Option<crate::task_execution::blocking_io::ConnectorBlockingIoJoinPin> {
+        self.original
+            .responsibility
+            .as_ref()
+            .map(ConnectorBlockingIoResponsibility::join_pin)
+    }
+
+    pub(crate) fn has_begun_provider_open(&self) -> bool {
+        self.original.open_started
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_metadata_preparation(&self) -> bool {
+        self.original.preparation.is_some()
+    }
+
+    fn poll_original_open(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        feedback: &Arc<RuntimeFilterFeedbackState>,
+    ) -> std::task::Poll<DeferredSourceProgress> {
+        use std::task::Poll;
+        std::task::ready!(self.original.poll_in(cx, &mut self.outcome));
+        if let Some(health) = self.original.raw_health.clone() {
+            return Poll::Ready(DeferredSourceProgress::ExitUnproven(health));
+        }
+        let progress = match self
+            .outcome
+            .take()
+            .expect("original completed open outcome")
+        {
+            Ok(Ok(opened)) => DeferredSourceProgress::Opened(
+                opened.opened.into_round_source(Arc::clone(feedback)),
+            ),
+            Ok(Err(error)) => DeferredSourceProgress::Failed(error),
+            Err(error) => DeferredSourceProgress::ExitUnproven(
+                StatementNativeHealthFailure::actual_exit_unproven(
+                    "deferred split source-open worker exit is unproven",
+                    error.health_cause(),
+                ),
+            ),
+        };
+        Poll::Ready(progress)
+    }
+
+    pub(crate) fn poll_live(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        feedback: &Arc<RuntimeFilterFeedbackState>,
+    ) -> std::task::Poll<DeferredSourceProgress> {
+        use std::task::Poll;
+        if !self.has_begun_provider_open() {
+            let context = &self
+                .original
+                .recipe
+                .as_ref()
+                .unwrap()
+                .recipe
+                .connector_context;
+            if let Err(error) = context.original_operation_control().check_active() {
+                return Poll::Ready(DeferredSourceProgress::Failed(failed_connector(error)));
+            }
+            match std::task::ready!(self.binding.presence.poll_presence(cx)) {
+                Ok(ScopePresence::Present) => {}
+                Ok(ScopePresence::Empty(proof)) if proof.cover() == self.cover() => {
+                    return Poll::Ready(DeferredSourceProgress::Empty(proof));
+                }
+                Ok(ScopePresence::Empty(_)) => {
+                    return Poll::Ready(DeferredSourceProgress::Failed(failed(
+                        "empty scope proof belongs to another gate or scan",
+                    )));
+                }
+                Err(error) => return Poll::Ready(DeferredSourceProgress::Failed(error)),
+            }
+        }
+        self.poll_original_open(cx, feedback)
+    }
+
+    /// The close caller tests has_begun_provider_open before entering this method.
+    pub(crate) fn poll_started_close(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        feedback: &Arc<RuntimeFilterFeedbackState>,
+    ) -> std::task::Poll<DeferredSourceProgress> {
+        assert!(self.has_begun_provider_open());
+        self.poll_original_open(cx, feedback)
+    }
+}
+
+enum InitializedProductionSource {
+    Opened(OpenedRoundSplitSource),
+    Deferred(Box<DeferredRoundSplitSource>),
 }
 
 struct ProductionSourceOpening {
@@ -499,6 +718,7 @@ struct ProductionSourceOpening {
         >,
     >,
     poisoned: bool,
+    open_started: bool,
 }
 fn poll_original_preparation<T>(
     future: &mut Option<futures::future::BoxFuture<'static, T>>,
@@ -645,6 +865,54 @@ impl ProductionSourceOpening {
         observed
     }
 
+    fn poll_admission(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), DistributedQueryError>> {
+        use std::task::Poll;
+        if self.responsibility.is_none() {
+            let owner = std::task::ready!(
+                self.recipe
+                    .as_mut()
+                    .unwrap()
+                    .recipe
+                    .admission
+                    .poll_ready(cx)
+            )
+            .map_err(|error| failed(error.to_string()))?;
+            self.responsibility = Some(owner);
+        }
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_access(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), ConnectorError>> {
+        use std::task::Poll;
+        if self.capabilities.is_some() {
+            return Poll::Ready(Ok(()));
+        }
+        if self.access_future.is_none() && self.access_result.is_none() {
+            let recipe = &self.recipe.as_ref().unwrap().recipe;
+            self.poisoned = true;
+            let access = recipe.source.begin_access(&recipe.connector_context);
+            self.poisoned = false;
+            match access {
+                Ok(future) => self.access_future = Some(future),
+                Err(error) => self.access_result = Some(Err(error)),
+            }
+        }
+        std::task::ready!(poll_original_preparation(
+            &mut self.access_future,
+            &mut self.access_result,
+            &mut self.poisoned,
+            cx,
+        ));
+        self.capabilities = Some(self.access_result.take().unwrap()?);
+        Poll::Ready(Ok(()))
+    }
+
     fn poll_in(
         &mut self,
         cx: &mut std::task::Context<'_>,
@@ -659,53 +927,24 @@ impl ProductionSourceOpening {
             "poisoned original source opening retains its actual state"
         );
         self.preparation_wake.0.register(cx.waker());
-        if self.responsibility.is_none() {
-            match self
-                .recipe
-                .as_mut()
-                .unwrap()
-                .recipe
-                .admission
-                .poll_ready(cx)
-            {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(error)) => {
-                    *outcome = Some(Ok(Err(failed(error.to_string()))));
-                    return Poll::Ready(());
-                }
-                Poll::Ready(Ok(owner)) => self.responsibility = Some(owner),
-            }
+        if let Err(error) = std::task::ready!(self.poll_admission(cx)) {
+            *outcome = Some(Ok(Err(error)));
+            return Poll::Ready(());
         }
         if self.open_result.is_none() {
             if let Err(error) = std::task::ready!(self.poll_select_metadata_preparation(cx)) {
                 self.open_result = Some(Err(error));
             }
         }
-        if self.capabilities.is_none() && self.open_result.is_none() {
-            if self.access_future.is_none() && self.access_result.is_none() {
-                let recipe = &self.recipe.as_ref().unwrap().recipe;
-                self.poisoned = true;
-                let access = recipe.source.begin_access(&recipe.connector_context);
-                self.poisoned = false;
-                match access {
-                    Ok(future) => self.access_future = Some(future),
-                    Err(error) => self.access_result = Some(Err(error)),
-                }
-            }
-            std::task::ready!(poll_original_preparation(
-                &mut self.access_future,
-                &mut self.access_result,
-                &mut self.poisoned,
-                cx,
-            ));
-            match self.access_result.take().unwrap() {
-                Ok(capabilities) => self.capabilities = Some(capabilities),
-                Err(error) => self.open_result = Some(Err(error)),
+        if self.open_result.is_none() {
+            if let Err(error) = std::task::ready!(self.poll_access(cx)) {
+                self.open_result = Some(Err(error));
             }
         }
         if self.open_future.is_none() && self.open_result.is_none() {
             let recipe = &self.recipe.as_ref().unwrap().recipe;
             self.poisoned = true;
+            self.open_started = true;
             let future = recipe.source.begin_split_open(
                 &recipe.session,
                 self.capabilities.as_ref().unwrap(),
@@ -754,8 +993,8 @@ impl ProductionSourceOpening {
 impl SerialAttemptInitialization for ProductionInitializationState {
     type Ready = AttemptReady;
     type Recipe = ProductionSourceRecipe;
-    type Opened = OpenedRoundSplitSource;
-    type Opening = ProductionSourceOpening;
+    type Opened = InitializedProductionSource;
+    type Opening = Option<ProductionSourceOpening>;
 
     fn execution_id(&self) -> QueryExecutionId {
         self.execution_id
@@ -809,6 +1048,9 @@ impl SerialAttemptInitialization for ProductionInitializationState {
                 )
                 .map_err(|error| failed(error.to_string()))?,
                 source,
+                deferred_scope: self.deferred_scope.take_if(|binding| {
+                    binding.cover().scan() == ScanNodeKey::new(fragment_id, plan_node_id)
+                }),
                 session: self.session.as_ref().unwrap().clone(),
                 // Every source belongs to this same admitted attempt. Preserve
                 // its request scope so provider-private capability caches can
@@ -827,7 +1069,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
         recipe: AttemptSourceRecipe<Self::Recipe>,
         _: &ConnectorBlockingIoSupervisor,
     ) -> Self::Opening {
-        ProductionSourceOpening {
+        Some(ProductionSourceOpening {
             recipe: Some(recipe),
             responsibility: None,
             access_future: None,
@@ -840,7 +1082,8 @@ impl SerialAttemptInitialization for ProductionInitializationState {
             open_future: None,
             open_result: None,
             poisoned: false,
-        }
+            open_started: false,
+        })
     }
     fn poll_open_in(
         opening: &mut Self::Opening,
@@ -852,22 +1095,70 @@ impl SerialAttemptInitialization for ProductionInitializationState {
             >,
         >,
     ) -> std::task::Poll<()> {
-        opening.poll_in(cx, outcome)
+        use std::task::Poll;
+        let original = opening.as_mut().expect("source opening before its handoff");
+        if original
+            .recipe
+            .as_ref()
+            .unwrap()
+            .recipe
+            .deferred_scope
+            .is_some()
+        {
+            if let Err(error) = std::task::ready!(original.poll_admission(cx)) {
+                *outcome = Some(Ok(Err(error)));
+                return Poll::Ready(());
+            }
+            if let Err(error) = std::task::ready!(original.poll_access(cx)) {
+                *outcome = Some(Ok(Err(failed_connector(error))));
+                return Poll::Ready(());
+            }
+            let recipe = original.recipe.as_mut().unwrap();
+            let identity = recipe.identity.clone();
+            let binding = recipe.recipe.deferred_scope.take().unwrap();
+            *outcome = Some(Ok(Ok(OpenedAttemptSource {
+                identity,
+                opened: InitializedProductionSource::Deferred(Box::new(DeferredRoundSplitSource {
+                    binding,
+                    original: opening.take().unwrap(),
+                    outcome: None,
+                })),
+            })));
+            return Poll::Ready(());
+        }
+        let mut ready = None;
+        std::task::ready!(original.poll_in(cx, &mut ready));
+        *outcome = ready.map(|result| {
+            result.map(|result| {
+                result.map(|opened| OpenedAttemptSource {
+                    identity: opened.identity,
+                    opened: InitializedProductionSource::Opened(opened.opened),
+                })
+            })
+        });
+        Poll::Ready(())
     }
 
     fn opening_health(opening: &Self::Opening) -> Option<StatementNativeHealthFailure> {
-        opening.raw_health.clone()
+        opening
+            .as_ref()
+            .and_then(|opening| opening.raw_health.clone())
     }
 
     fn accept_opened(&mut self, opened: Self::Opened) -> Result<(), DistributedQueryError> {
-        let source = opened.into_round_source(Arc::clone(&self.feedback));
-        self.sources.push(source);
+        match opened {
+            InitializedProductionSource::Opened(opened) => {
+                self.sources
+                    .push(opened.into_round_source(Arc::clone(&self.feedback)));
+            }
+            InitializedProductionSource::Deferred(deferred) => self.sources.push_deferred(deferred),
+        }
         self.next_scan += 1;
         Ok(())
     }
 
     fn finish_in(&mut self, ready: &mut Option<Self::Ready>) -> Result<(), DistributedQueryError> {
-        if self.next_scan != self.scan_keys.len() {
+        if self.next_scan != self.scan_keys.len() || self.deferred_scope.is_some() {
             return Err(failed(
                 "attempt initializer cannot become ready with unopened split sources",
             ));
@@ -883,17 +1174,23 @@ impl SerialAttemptInitialization for ProductionInitializationState {
         // No transport gate here any more. It refused to send material over a
         // readable transport; nothing sends material at all now, and what this
         // announces is a scope and an acquisition path (CAD-1 D1, C07b).
+        let enumeration_receipts = self
+            .enumeration_coverage
+            .then(|| {
+                super::split_assignment::SplitEnumerationReceipts::new(
+                    self.execution_id,
+                    targets.keys().copied(),
+                )
+                .with_required_scope(self.sources.scope_cover().cloned())
+                .map(Arc::new)
+            })
+            .transpose()
+            .map_err(failed)?;
         let credential_leases = self.credential_lease_source.drain_credential_leases()?;
         // Keep the sources under their RAII owner through every fallible
         // readiness check. Once moved into the round plan, normal round
         // teardown becomes their sole close owner.
-        let sources = self.sources.take_sources();
-        let enumeration_receipts = self.enumeration_coverage.then(|| {
-            Arc::new(super::split_assignment::SplitEnumerationReceipts::new(
-                self.execution_id,
-                targets.keys().copied(),
-            ))
-        });
+        let (sources, deferred) = self.sources.take_sources();
         let split_assignment_plan = (!self.scan_keys.is_empty()).then(|| {
             RoundSplitAssignmentPlan::new(
                 targets,
@@ -903,6 +1200,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
                 self.blocking_io.clone(),
             )
             .with_enumeration_receipts(enumeration_receipts.clone())
+            .with_deferred_source(deferred, Arc::clone(&self.feedback))
         });
         *ready = Some(AttemptReady {
             execution_id: self.execution_id,
@@ -924,8 +1222,8 @@ impl SerialAttemptInitialization for ProductionInitializationState {
     }
 }
 
-/// The only pre-round state. It owns source recipes and attempt credentials,
-/// but exposes neither until every source has opened under this attempt.
+/// The only pre-round state. Every scan holds its exact attempt access before
+/// Ready. A covered scan transfers its original unopened split owner to the round.
 pub(crate) struct AttemptInitializing {
     progress: InitializationProgress<ProductionInitializationState>,
 }
@@ -938,6 +1236,41 @@ impl AttemptInitializing {
             "coverage precedes source opening"
         );
         self.progress.state.enumeration_coverage = true;
+    }
+
+    /// Called only by the exact physical cover owner before initialization.
+    #[allow(
+        dead_code,
+        reason = "The physical scope publisher installs this binding."
+    )]
+    pub(crate) fn bind_deferred_scope(
+        &mut self,
+        binding: DeferredScopeBinding,
+    ) -> Result<(), DistributedQueryError> {
+        let state = &mut self.progress.state;
+        if state.next_scan != 0
+            || self.progress.expected.is_some()
+            || state.deferred_scope.is_some()
+            || state.execution_id != binding.cover().execution()
+        {
+            return Err(failed("invalid deferred recomputation scope binding"));
+        }
+        let artifacts = state.artifacts.as_ref().unwrap();
+        if !state.scan_keys.iter().any(|&(fragment, node)| {
+            ScanNodeKey::new(fragment, node) == binding.cover().scan()
+                && artifacts
+                    .share_connector_attempt_access(fragment, node)
+                    .is_some_and(|entry| {
+                        !entry.content_target
+                            && entry.access().requires_metadata_split_preparation()
+                    })
+        }) {
+            return Err(failed(
+                "deferred recomputation scope requires an exact prepared source scan",
+            ));
+        }
+        state.deferred_scope = Some(binding);
+        Ok(())
     }
 
     #[cfg(novarocks_dev_controls)]
@@ -1028,6 +1361,7 @@ impl AttemptInitializing {
                     ),
                     scan_keys,
                     next_scan: 0,
+                    deferred_scope: None,
                     enumeration_coverage: false,
                     #[cfg(novarocks_dev_controls)]
                     early_close: None,

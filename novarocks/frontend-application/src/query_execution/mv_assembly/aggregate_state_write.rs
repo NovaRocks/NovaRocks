@@ -415,7 +415,38 @@ impl PreparedAggregateStateWrite {
             )
             .map_err(invalid)?;
         if incremental {
-            let source = if let Some(partition) = plan.partition_replace.clone() {
+            let source = if let Some(repair) = &plan.scoped_repair {
+                AggregateStateDeltaSource::ScopedRepair {
+                    window: repair.source_window.window_for(
+                        basis,
+                        &sources,
+                        self.target.current_snapshot_id(),
+                    )?,
+                    sliced_to: repair.sliced_to.clone(),
+                    kind: repair.kind,
+                    facts: repair
+                        .source_window
+                        .difference_facts()
+                        .ok_or_else(|| {
+                            invalid("Scoped aggregate repair lost its original provider window")
+                        })?
+                        .clone(),
+                }
+            } else if let Some(append) = &plan.append_only {
+                let window = append.source_window.window_for(
+                    basis,
+                    &sources,
+                    self.target.current_snapshot_id(),
+                )?;
+                let facts = append.source_window.append_only_facts().ok_or_else(|| {
+                    invalid("Append-only aggregate lost its original provider witness")
+                })?;
+                AggregateStateDeltaSource::AppendOnly {
+                    window,
+                    facts: facts.clone(),
+                    kind: append.kind,
+                }
+            } else if let Some(partition) = plan.partition_replace.clone() {
                 AggregateStateDeltaSource::Partition(partition)
             } else if let Some(windows) = plan.join_windows.clone() {
                 AggregateStateDeltaSource::Join(windows)

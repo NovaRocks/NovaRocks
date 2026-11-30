@@ -499,7 +499,12 @@ impl BackendRuntimeFilterSession {
         let mut reduction = reduction.lock().unwrap_or_else(|error| error.into_inner());
         let candidate = self.prepare_delivery(|| {
             reduction
-                .prepare(stream, sequence, contribution)
+                .prepare(
+                    stream,
+                    sequence,
+                    contribution,
+                    self.requires_scope_presence(),
+                )
                 .map_err(reduction_violation)
         })?;
         let (apply, publication) = reduction.publish(candidate);
@@ -554,6 +559,21 @@ impl BackendRuntimeFilterSession {
                 )
             })?;
             validate_open_partition(instance, partition)?;
+            if self.requires_scope_presence() {
+                let stream = self.producer_stream(binding_id, task_key, partition);
+                let accepted = self.reduction.as_ref().is_some_and(|reduction| {
+                    reduction
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .validates_required_presence_close(stream, terminal)
+                });
+                if !accepted {
+                    return Err(contract_violation(
+                        RuntimeFilterContractViolationKind::ContractMismatch,
+                        "required scope presence closed without its exact contribution extent",
+                    ));
+                }
+            }
             match instance.terminal_partitions.get(&partition) {
                 Some(previous) if *previous == terminal => {
                     return Ok(RuntimeFilterSubmitOutcome::TerminalNoop);
@@ -589,16 +609,16 @@ impl BackendRuntimeFilterSession {
         self.mark_satisfied(install.coverage_witness());
         Ok(match self.availability_progress() {
             BackendCoverageProgress::Satisfied => {
-                let empty_content_demand = self
+                let exact_empty_membership = self
                     .channel
                     .frontend_feedback_publication()
-                    .is_some_and(|publication| publication.publishes_empty_content_demand());
+                    .is_some_and(|publication| publication.publishes_exact_empty_membership());
                 let publication = self.prepare_delivery(|| {
                     Ok(self.reduction.as_ref().and_then(|reduction| {
                         reduction
                             .lock()
                             .unwrap_or_else(|error| error.into_inner())
-                            .completed_membership_snapshot(empty_content_demand)
+                            .completed_membership_snapshot(exact_empty_membership)
                     }))
                 })?;
                 match publication {
@@ -926,6 +946,12 @@ impl BackendRuntimeFilterSession {
     /// Attempts exactly one terminal feedback publication.  The receiver is
     /// deliberately weak and `try_publish` is nonblocking: losing this frame
     /// widens the Frontend's pruning decision but cannot affect query output.
+    fn requires_scope_presence(&self) -> bool {
+        self.channel
+            .frontend_feedback_publication()
+            .is_some_and(BackendFrontendFeedbackPublication::publishes_required_scope_presence)
+    }
+
     fn publish_frontend_feedback(&self, outcome: BackendFrontendFeedbackOutcome) {
         let Some(publication) = self.channel.frontend_feedback_publication() else {
             return;
@@ -960,27 +986,41 @@ impl BackendRuntimeFilterSession {
         let Some(publication) = self.channel.frontend_feedback_publication() else {
             return Ok(());
         };
-        let outcome = self.prepare_delivery(|| Ok(match snapshot.domain() {
-            BackendReducedLogicalDomain::Membership(domain) => {
-                match novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain::project(
-                    domain,
-                    publication.max_encoded_domain_bytes(),
-                )
-                .and_then(|domain| domain.encode(publication.max_encoded_domain_bytes()))
-                {
-                    Ok(encoded) => {
-                        BackendFrontendFeedbackOutcome::CanonicalDomain(Arc::from(encoded))
+        let outcome = self.prepare_delivery(|| {
+            Ok(match snapshot.domain() {
+                BackendReducedLogicalDomain::Membership(domain) => {
+                    use novarocks_execution::runtime_filter::{
+                        contribution::ContributionCodecError,
+                        feedback_domain::{
+                            RuntimeFilterFeedbackDomain, RuntimeFilterFeedbackDomainError,
+                        },
+                    };
+                    let max_bytes = publication.max_encoded_domain_bytes();
+                    let encoded = if publication.publishes_required_scope_presence() {
+                        RuntimeFilterFeedbackDomain::Exact(domain.clone()).encode(max_bytes)
+                    } else {
+                        RuntimeFilterFeedbackDomain::project(domain, max_bytes)
+                            .and_then(|domain| domain.encode(max_bytes))
+                    };
+                    match encoded {
+                        Ok(encoded) => {
+                            BackendFrontendFeedbackOutcome::CanonicalDomain(Arc::from(encoded))
+                        }
+                        Err(
+                            RuntimeFilterFeedbackDomainError::ResourceLimit
+                            | RuntimeFilterFeedbackDomainError::Contribution(
+                                ContributionCodecError::EncodedSizeExceeded
+                                | ContributionCodecError::ResourceLimit,
+                            ),
+                        ) => BackendFrontendFeedbackOutcome::DomainBudget,
+                        Err(_) => BackendFrontendFeedbackOutcome::TypeUnsupported,
                     }
-                    Err(
-                        novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomainError::ResourceLimit,
-                    ) => BackendFrontendFeedbackOutcome::DomainBudget,
-                    Err(_) => BackendFrontendFeedbackOutcome::TypeUnsupported,
                 }
-            }
-            BackendReducedLogicalDomain::OrderedBound(_) => {
-                BackendFrontendFeedbackOutcome::TypeUnsupported
-            }
-        }))?;
+                BackendReducedLogicalDomain::OrderedBound(_) => {
+                    BackendFrontendFeedbackOutcome::TypeUnsupported
+                }
+            })
+        })?;
         self.publish_frontend_feedback(outcome);
         Ok(())
     }
@@ -1259,11 +1299,26 @@ impl BackendRuntimeFilterSession {
             )
         })?;
         validate_open_partition(instance, partition)?;
-        Ok(BackendProducerStreamIdentity::new(
+        if self.requires_scope_presence() && instance.terminal_partitions.contains_key(&partition) {
+            return Err(contract_violation(
+                RuntimeFilterContractViolationKind::SessionClosed,
+                "required scope presence partition is already closed",
+            ));
+        }
+        Ok(self.producer_stream(binding_id, task_key, partition))
+    }
+
+    fn producer_stream(
+        &self,
+        binding_id: RuntimeFilterBindingId,
+        task_key: UniqueId,
+        partition: PartitionId,
+    ) -> BackendProducerStreamIdentity {
+        BackendProducerStreamIdentity::new(
             BackendChannelIdentity::new(self.participant, binding_id, self.channel.channel_id()),
             task_key,
             partition,
-        ))
+        )
     }
 
     fn producer_install(
@@ -1963,6 +2018,204 @@ mod tests {
                     outcomes.as_slice(),
                     [BackendFrontendFeedbackOutcome::ReductionUnavailable]
                 ));
+            }
+        }
+    }
+
+    #[test]
+    fn required_scope_presence_accepts_exact_terminal_boolean_after_all_driver_closes() {
+        use crate::runtime_filter::domain::{
+            BackendFrontendFeedbackPublication, BackendMaterializationOwner,
+            BackendParticipantInstall, BackendRouteRole, BackendRoutingChannel,
+            BackendRoutingShard,
+        };
+        use novarocks_execution::runtime_filter::{
+            FunctionValueType, RuntimeFilterContributionKind, RuntimeFilterMembershipSchema,
+            RuntimeFilterNullSemantics, RuntimeFilterProducerContract,
+            contribution::{
+                ContributionCodecExpectation, MembershipValues,
+                RuntimeFilterContribution as TypedContribution, ValueDomainDelta,
+                encode_contribution,
+            },
+            feedback_domain::RuntimeFilterFeedbackDomain,
+        };
+        use novarocks_local_program::{FilterMembershipSchema, FilterNullSemantics};
+        #[derive(Default)]
+        struct Feedback(Mutex<Vec<BackendFrontendFeedbackOutcome>>);
+        impl BackendFrontendFeedbackSink for Feedback {
+            fn try_publish(
+                &self,
+                _id: RuntimeFilterChannelId,
+                _epoch: u64,
+                _publication: &BackendFrontendFeedbackPublication,
+                outcome: BackendFrontendFeedbackOutcome,
+            ) {
+                self.0.lock().unwrap().push(outcome);
+            }
+        }
+
+        for (present, budget) in [(false, 1024), (true, 1024), (true, 6)] {
+            let canonical = FilterMembershipSchema::try_new(
+                &DataType::Boolean,
+                FilterNullSemantics::NullSafeEqual,
+            )
+            .unwrap();
+            let schema = RuntimeFilterMembershipSchema::from_canonical_value_type(
+                canonical,
+                FunctionValueType::new(DataType::Boolean, false),
+            )
+            .unwrap();
+            assert_eq!(
+                schema.null_semantics(),
+                RuntimeFilterNullSemantics::NullSafeEqual
+            );
+            let id = RuntimeFilterChannelId::new(11);
+            let binding = RuntimeFilterBindingId::new(7);
+            let digest = schema.digest();
+            let schema = RuntimeFilterExecutionContract::Membership(schema);
+            let producer =
+                RuntimeFilterProducerContract::membership(binding, id, schema.clone()).unwrap();
+            let witness = BackendCoverageWitnessId::new(29);
+            let coverage = BackendCoverage::all_of([BackendCoverage::witness(witness)]).unwrap();
+            let task = instance(37);
+            let identity = BackendRuntimeFilterFixture::membership().identity();
+            let channel = BackendChannelInstall::new(
+                id,
+                schema,
+                BackendChannelLifecycle::CompleteOnce,
+                coverage.clone(),
+                coverage,
+                BackendMaterializationPolicy::new(8, 3, 5, 1, 1024, 1024, 1).unwrap(),
+                1024,
+                1024,
+                [BackendProducerInstall::new(producer.clone(), witness, [task], 1024).unwrap()],
+                [],
+                [],
+            )
+            .unwrap();
+            let publication = BackendFrontendFeedbackPublication::new(
+                BackendMaterializationOwner::DirectSource,
+                digest,
+                budget,
+            )
+            .unwrap();
+            assert!(
+                publication
+                    .clone()
+                    .with_empty_content_demand(true)
+                    .with_required_scope_presence()
+                    .is_err()
+            );
+            let channel = channel
+                .with_frontend_feedback_publication(
+                    publication.with_required_scope_presence().unwrap(),
+                )
+                .unwrap();
+            for owner in [1, 2] {
+                let routing = BackendRoutingShard::new(
+                    identity,
+                    1,
+                    [BackendRoutingChannel::new(
+                        id,
+                        [BackendRouteRole::Producer(binding)],
+                        [],
+                        [],
+                        [((binding, task), owner)],
+                    )
+                    .unwrap()],
+                )
+                .unwrap();
+                let install =
+                    BackendParticipantInstall::new(identity, 1, [channel.clone()], routing);
+                if owner == 1 {
+                    assert_eq!(install.unwrap().required_scope_feedback_task(), Some(task));
+                } else {
+                    assert!(install.is_err());
+                }
+            }
+
+            let session = Arc::new(
+                BackendRuntimeFilterSession::from_channel_install(
+                    identity,
+                    channel,
+                    Arc::new(CollectingBackendRuntimeFilterEventObserver::default()),
+                )
+                .unwrap(),
+            );
+            let feedback = Arc::new(Feedback::default());
+            let sink: Arc<dyn BackendFrontendFeedbackSink> = feedback.clone();
+            session.set_frontend_feedback_sink(Arc::downgrade(&sink));
+            let RuntimeFilterBindOutcome::Bound(local) = session
+                .open_producer(task, RuntimeFilterProducerOpenRequest::new(producer, 2))
+                .unwrap()
+            else {
+                panic!("expected both local build drivers to bind");
+            };
+            let contribution = |value, contains_null| {
+                let typed = TypedContribution::membership(ValueDomainDelta::new(
+                    MembershipValues::boolean([value]),
+                    contains_null,
+                ));
+                let (digest, bytes) = encode_contribution(
+                    &typed,
+                    ContributionCodecExpectation::membership(&DataType::Boolean, digest),
+                    1024,
+                )
+                .unwrap()
+                .into_parts();
+                RuntimeFilterContribution::new(
+                    RuntimeFilterContributionKind::Membership,
+                    digest,
+                    bytes,
+                )
+            };
+
+            let zero = ProducerSequence::new(0);
+            let one = ProducerSequence::new(1);
+            let first = PartitionId::new(0);
+            let second = PartitionId::new(1);
+            assert!(
+                local
+                    .submit(first, zero, contribution(false, false))
+                    .is_err()
+            );
+            assert!(local.submit(first, zero, contribution(true, true)).is_err());
+            assert!(local.close_partition(first, one).is_err());
+            assert!(feedback.0.lock().unwrap().is_empty());
+
+            let terminal = if present {
+                local
+                    .submit(first, zero, contribution(true, false))
+                    .unwrap();
+                assert!(local.close_partition(first, zero).is_err());
+                one
+            } else {
+                zero
+            };
+            local.close_partition(first, terminal).unwrap();
+            assert!(
+                local
+                    .submit(first, zero, contribution(true, false))
+                    .is_err()
+            );
+            assert!(feedback.0.lock().unwrap().is_empty());
+            local.close_partition(second, zero).unwrap();
+
+            let emitted = feedback.0.lock().unwrap();
+            match emitted.as_slice() {
+                [BackendFrontendFeedbackOutcome::CanonicalDomain(bytes)] => {
+                    let expected = ValueDomainDelta::new(
+                        MembershipValues::boolean(present.then_some(true)),
+                        false,
+                    );
+                    assert_eq!(
+                        RuntimeFilterFeedbackDomain::decode(bytes, &DataType::Boolean, budget)
+                            .unwrap(),
+                        RuntimeFilterFeedbackDomain::Exact(expected),
+                    );
+                }
+                [BackendFrontendFeedbackOutcome::DomainBudget] if budget == 6 => {}
+                other => panic!("expected exact Boolean domain or typed budget refusal: {other:?}"),
             }
         }
     }

@@ -45,7 +45,10 @@ impl OperandBindings {
         value: &TypedExpr,
         call: &SqlMvAggregateStateCall,
     ) -> Result<(), SqlCompileError> {
-        let marker = if SignedNumericCall::for_call(call).is_some() || is_boolean_call(call) {
+        let marker = if SignedNumericCall::for_call(call).is_some()
+            || is_boolean_call(call)
+            || AppendExtremum::for_call(call).is_some()
+        {
             let marker = numeric_input_witness(call)?;
             if marker.value_type != value.value_type {
                 return Err(invalid(
@@ -84,9 +87,30 @@ impl OperandBindings {
     pub(super) fn normalized(
         &self,
         author: &mut Author<'_>,
+        raw: LogicalPlanNode,
+        fields: Vec<(String, TypedExpr)>,
+        action: &OutputColumn,
+    ) -> Result<NormalizedDelta, SqlCompileError> {
+        self.normalize(author, raw, fields, action, false)
+    }
+
+    pub(super) fn normalized_append_only(
+        &self,
+        author: &mut Author<'_>,
+        raw: LogicalPlanNode,
+        fields: Vec<(String, TypedExpr)>,
+        action: &OutputColumn,
+    ) -> Result<NormalizedDelta, SqlCompileError> {
+        self.normalize(author, raw, fields, action, true)
+    }
+
+    fn normalize(
+        &self,
+        author: &mut Author<'_>,
         mut raw: LogicalPlanNode,
         mut fields: Vec<(String, TypedExpr)>,
         action: &OutputColumn,
+        require_append: bool,
     ) -> Result<NormalizedDelta, SqlCompileError> {
         let key_count = fields.len();
         let raw_output = crate::planner::plan_output_columns(&raw)?;
@@ -140,18 +164,33 @@ impl OperandBindings {
             };
             fields.push((name, expr));
         }
-        fields.push((
-            "_mv_delta_sign".into(),
-            TypedExpr {
-                kind: ExprKind::Cast {
-                    cast_mode: None,
-                    expr: ast::AstBox::new(column(action)),
-                    target: DataType::Int64,
-                    decimal_overflow_policy: author.overflow,
-                },
-                value_type: bigint(),
+        let mut sign = TypedExpr {
+            kind: ExprKind::Cast {
+                cast_mode: None,
+                expr: ast::AstBox::new(column(action)),
+                target: DataType::Int64,
+                decimal_overflow_policy: author.overflow,
             },
-        ));
+            value_type: bigint(),
+        };
+        if require_append {
+            // Validate each provider event before cancellation can hide a
+            // negative weight. This transition has zero old rows and takes
+            // the physical action as insertion multiplicity.
+            let absent = TypedExpr {
+                kind: ExprKind::Literal(LiteralValue::Null),
+                value_type: FunctionValueType::new(DataType::Int64, true),
+            };
+            let args = vec![absent, sign, int(0)];
+            let kernel = MvNumericKernel::GroupCountApply;
+            sign = scalar(
+                author.typed_kernel(kernel, &args)?,
+                kernel.name(),
+                args,
+                author.overflow,
+            )?;
+        }
+        fields.push(("_mv_delta_sign".into(), sign));
         let raw = project(raw, fields, author.factory);
         let raw_columns = crate::planner::plan_output_columns(&raw)?;
         let (sign, group) = raw_columns.split_last().expect("authored source sign");
@@ -289,6 +328,8 @@ pub(super) struct ReducedOperands {
     pub(super) count_bounds: HashMap<usize, (OutputColumn, OutputColumn)>,
     pub(super) boolean_bounds: HashMap<usize, [OutputColumn; 4]>,
     pub(super) numeric_deltas: HashMap<(usize, SignedNumericCall), OutputColumn>,
+    pub(super) extrema_deltas: HashMap<(usize, AppendExtremum), OutputColumn>,
+    pub(super) sketch_delta: Option<OutputColumn>,
 }
 
 impl NormalizedDelta {
@@ -306,6 +347,8 @@ impl NormalizedDelta {
         let mut count_bounds = HashMap::new();
         let mut boolean_bounds = HashMap::new();
         let mut numeric_deltas = HashMap::new();
+        let mut extrema_deltas = HashMap::new();
+        let mut sketch_delta = None;
 
         for (declaration, operand) in declarations.iter().zip(operands) {
             let Some(value) = *operand else { continue };
@@ -346,6 +389,25 @@ impl NormalizedDelta {
                     entry.insert(row.clone());
                     calls.push((call, row));
                 }
+            } else if sketch::supports(declaration) {
+                if sketch_delta.is_some() || declaration.sketch_accuracy.is_some() {
+                    return Err(invalid("signed sketch requires one default precision call"));
+                }
+                let args = self.signed_arguments(author, value)?;
+                let kernel = MvSketchKernel::TrinoDelta;
+                let binding = author.sketch_kernel(kernel, declaration, &args)?;
+                let (call, row) = author.aggregate(kernel.name(), args, binding)?;
+                sketch_delta = Some(row.clone());
+                calls.push((call, row));
+            } else if let Some(family) = AppendExtremum::for_call(declaration) {
+                if let Entry::Vacant(entry) = extrema_deltas.entry((value, family)) {
+                    let args = self.signed_arguments(author, value)?;
+                    let kernel = family.delta();
+                    let binding = author.typed_extremum(kernel, &args)?;
+                    let (call, row) = author.aggregate(kernel.name(), args, binding)?;
+                    entry.insert(row.clone());
+                    calls.push((call, row));
+                }
             }
         }
         let plan = author.group(self.plan, &self.keys, calls);
@@ -357,6 +419,8 @@ impl NormalizedDelta {
             count_bounds,
             boolean_bounds,
             numeric_deltas,
+            extrema_deltas,
+            sketch_delta,
         })
     }
 }

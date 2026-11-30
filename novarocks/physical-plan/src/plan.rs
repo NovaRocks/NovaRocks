@@ -1648,6 +1648,9 @@ pub enum RuntimeFilterApplyPoint {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeFilterProducerTarget {
+    /// Complete right-build existence at the exact singleton LeftSemi join.
+    /// The Boolean artifact has no value slot on the build input.
+    JoinBuildPresence,
     JoinBuildKey {
         equality: crate::RuntimeFilterEqualityWitnessId,
     },
@@ -1702,6 +1705,11 @@ pub enum RuntimeFilterConsumerActivation {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RuntimeFilterConsumerTarget {
+    /// Gate an exclusive probe scan on the exact complete build's presence.
+    /// No provider field is named. The FE owns this mandatory activation.
+    RequiredScopeScan {
+        producer: crate::RuntimeFilterWitnessId,
+    },
     JoinProbeKey {
         equality: crate::RuntimeFilterEqualityWitnessId,
     },
@@ -1822,8 +1830,8 @@ pub struct RuntimeFilterPolicy {
     pub max_contribution_bytes: u64,
     /// Maximum materialized artifact bytes. Exceeding either byte limit,
     /// exhausting retries, reaching the deadline, or losing a producer closes
-    /// the optimization without an artifact. Every consumer then continues
-    /// unfiltered; a runtime filter never fails the query or waits forever.
+    /// an optional filter without an artifact. A RequiredScopeScan instead
+    /// projects unavailability through its original attempt failure port.
     pub max_artifact_bytes: u64,
     pub deadline_ms: u64,
     pub max_retries: u32,

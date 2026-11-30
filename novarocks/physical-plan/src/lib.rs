@@ -176,7 +176,9 @@ pub fn supports_result_content_key(data_type: &arrow_schema::DataType) -> bool {
 /// candidate groups, and reserves the six retired expression kinds.
 /// Revision 52 publishes ordinary strings and binary values as views in the
 /// native plan, with exact public scan layouts and matching Root contracts.
-pub const PLAN_CONTRACT_REVISION: u32 = 53;
+/// Revision 54 adds fieldless complete join-build presence and its required
+/// exclusive probe scan activation.
+pub const PLAN_CONTRACT_REVISION: u32 = 54;
 
 #[cfg(test)]
 mod tests;

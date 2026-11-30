@@ -109,9 +109,7 @@ WHERE region = 'west';
 
 -- query 6
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=IcebergMvTargetState
--- @explain_contains=__change_op
+-- @explain_contains=MV refresh: NoChange
 REFRESH MATERIALIZED VIEW agg_apply_mv_${uuid0};
 
 -- query 7
@@ -151,9 +149,7 @@ INSERT INTO ice_rest.ns_${uuid0}.fact_${uuid0} VALUES
 
 -- query 12
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=IcebergVersionTable
--- @explain_contains=IcebergMvTargetState
+-- @explain_contains=MV refresh: NoChange
 REFRESH MATERIALIZED VIEW join_agg_apply_mv_${uuid0};
 
 -- query 13

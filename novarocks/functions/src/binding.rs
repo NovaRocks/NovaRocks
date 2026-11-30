@@ -685,6 +685,8 @@ enum BindingResolverOwnerKind {
     BorrowedAggregate(Arc<crate::builtin::catalogue::BuiltinAggregateResolver>),
     BorrowedMvNumeric(Arc<crate::builtin::mv_numeric_owner::MvNumericOwner>),
     BorrowedMvExtremum(Arc<crate::builtin::mv_extremum_owner::MvExtremumOwner>),
+    BorrowedMvSignedExtremum(Arc<crate::builtin::mv_extremum_signed_owner::SignedExtremumOwner>),
+    BorrowedMvSketch(Arc<crate::builtin::mv_sketch_owner::MvSketchOwner>),
     BorrowedApproximate(Arc<crate::builtin::approximate_owner::ApproximateBinding>),
     BorrowedConversion(Arc<crate::builtin::value_conversion::ValueConversionResolver>),
     BorrowedTemporalArithmetic(
@@ -729,6 +731,18 @@ impl FunctionBindingResolverOwner {
     ) -> Self {
         Self(BindingResolverOwnerKind::BorrowedMvExtremum(owner))
     }
+    pub(crate) fn borrowed_mv_sketch(
+        owner: Arc<crate::builtin::mv_sketch_owner::MvSketchOwner>,
+    ) -> Self {
+        Self(BindingResolverOwnerKind::BorrowedMvSketch(owner))
+    }
+
+    pub(crate) fn borrowed_mv_signed_extremum(
+        owner: Arc<crate::builtin::mv_extremum_signed_owner::SignedExtremumOwner>,
+    ) -> Self {
+        Self(BindingResolverOwnerKind::BorrowedMvSignedExtremum(owner))
+    }
+
     pub(crate) fn borrowed_mv_numeric(
         owner: Arc<crate::builtin::mv_numeric_owner::MvNumericOwner>,
     ) -> Self {
@@ -804,6 +818,8 @@ impl FunctionBindingResolverOwner {
             self.0,
             BindingResolverOwnerKind::BorrowedMvNumeric(_)
                 | BindingResolverOwnerKind::BorrowedMvExtremum(_)
+                | BindingResolverOwnerKind::BorrowedMvSignedExtremum(_)
+                | BindingResolverOwnerKind::BorrowedMvSketch(_)
         )
     }
 
@@ -840,6 +856,12 @@ impl FunctionBindingResolverOwner {
                         .validate_selected(selected, request, control)
                         .map_err(Into::into),
                     BindingResolverOwnerKind::BorrowedMvExtremum(owner) => owner
+                        .validate_selected(selected, request, control)
+                        .map_err(Into::into),
+                    BindingResolverOwnerKind::BorrowedMvSignedExtremum(owner) => owner
+                        .validate_selected(selected, request, control)
+                        .map_err(Into::into),
+                    BindingResolverOwnerKind::BorrowedMvSketch(owner) => owner
                         .validate_selected(selected, request, control)
                         .map_err(Into::into),
                     BindingResolverOwnerKind::BorrowedMvNumeric(owner) => owner
@@ -892,6 +914,8 @@ impl FunctionBindingResolverOwner {
             BindingResolverOwnerKind::BorrowedApproximate(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedMvNumeric(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedMvExtremum(owner) => owner.as_ref(),
+            BindingResolverOwnerKind::BorrowedMvSignedExtremum(owner) => owner.as_ref(),
+            BindingResolverOwnerKind::BorrowedMvSketch(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedConversion(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedTemporalArithmetic(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedDateShift(owner) => owner.as_ref(),

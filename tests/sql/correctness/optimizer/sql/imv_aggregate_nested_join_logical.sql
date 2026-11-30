@@ -75,7 +75,7 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES
 
 -- query 4
 -- @skip_result_check=true
--- @explain_contains=MV refresh: FullReplace
+-- @result_contains=MV refresh: FullReplace
 EXPLAIN REFRESH MATERIALIZED VIEW agg_nested_join_mv_${uuid0};
 
 -- query 5

@@ -54,6 +54,10 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(MvStateStoreRestart::default()),
         Box::new(MvExternallyTriggeredRefresh::default()),
         Box::new(MvConcurrentExternalRefresh::default()),
+        Box::new(private_aggregate::AggregateConformance::empty_scope()),
+        Box::new(private_aggregate::AggregateConformance::present_scope()),
+        Box::new(private_aggregate::AggregateConformance::avg()),
+        Box::new(private_aggregate::AggregateConformance::extrema()),
         Box::new(MvRewriteBindingBarrier::default()),
         Box::new(MvRewriteBindingBarrier {
             selective_projection: true,

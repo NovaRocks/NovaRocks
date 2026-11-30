@@ -759,6 +759,7 @@ pub(crate) fn lower_join_with_creation<
     mut temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
     factory: Option<&F>,
     runtime_filters: Vec<(usize, StaticFilterProducer)>,
+    runtime_filter_build_presence: Option<StaticFilterProducer>,
     runtime_filter_consumers: Vec<(
         usize,
         ProgramRootRef,
@@ -781,6 +782,7 @@ pub(crate) fn lower_join_with_creation<
         crate::creation::borrow_scope(&mut temporary),
         factory,
         runtime_filters,
+        runtime_filter_build_presence,
         runtime_filter_consumers,
         &mut work,
         creation,
@@ -916,6 +918,7 @@ fn lower_core_with_creation<H, F: novarocks_type_contract::ValueSchemaCreationFa
     mut temporary: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
     factory: Option<&F>,
     runtime_filters: Vec<(usize, StaticFilterProducer)>,
+    runtime_filter_build_presence: Option<StaticFilterProducer>,
     runtime_filter_consumers: Vec<(
         usize,
         ProgramRootRef,
@@ -1207,10 +1210,13 @@ fn lower_core_with_creation<H, F: novarocks_type_contract::ValueSchemaCreationFa
                 },
                 runtime_filters: producers,
                 runtime_filter_consumers: consumers,
+                runtime_filter_build_presence,
             }
         }
         (NodeKind::NestLoopJoin { .. }, LocalJoinKind::NestLoop(_))
-            if !runtime_filters.is_empty() || !runtime_filter_consumers.is_empty() =>
+            if !runtime_filters.is_empty()
+                || !runtime_filter_consumers.is_empty()
+                || runtime_filter_build_presence.is_some() =>
         {
             return Err((FragmentCompileError::Invalid(
                 "nested-loop join has runtime-filter producers",

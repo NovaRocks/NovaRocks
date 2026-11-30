@@ -25,13 +25,19 @@ use crate::aggregate_maintenance::{
 use crate::kernel_control::{internal, invalid};
 use crate::*;
 use arrow_array::{
-    Array, ArrayRef, Decimal128Array, FixedSizeBinaryArray, Float64Array, Int64Array, StructArray,
+    Array, ArrayRef, BooleanArray, Decimal128Array, FixedSizeBinaryArray, Float64Array, Int64Array,
+    StructArray,
     builder::{
         BooleanBuilder, Decimal128Builder, FixedSizeBinaryBuilder, Float64Builder, Int64Builder,
     },
 };
 use arrow_schema::DataType;
 use std::{alloc::Layout, sync::Arc};
+
+#[path = "mv_repair_average.rs"]
+mod repair_average;
+#[path = "mv_repair_rows.rs"]
+mod repair_rows;
 
 #[derive(Debug)]
 pub(crate) struct MvNumericBuildKernel {
@@ -639,6 +645,9 @@ impl ScalarKernelInstance for MvNumericScalarKernel {
                 | MvNumericKernel::BoolAndFinalize
                 | MvNumericKernel::BoolOrFinalize => self.finish_numeric(input, work)?,
                 MvNumericKernel::AvgBigintProve => prove_bigint_average(input, work)?,
+                MvNumericKernel::AvgBigintPrevious => repair_average::check_previous(input, work)?,
+                MvNumericKernel::DistinctRepairReceipt => finish_distinct_repair(input, work)?,
+                MvNumericKernel::RepairRowsReceipt => repair_rows::finish(input, work)?,
                 MvNumericKernel::BoolApply => self.apply_boolean(input, work)?,
                 MvNumericKernel::SumApply | MvNumericKernel::AvgDecimalApply => {
                     self.apply_sum(input, work)?
@@ -943,6 +952,158 @@ fn nullable_count_at(array: &ArrayRef, row: usize) -> Result<Option<i64>, Kernel
         .filter(|array| row < array.len())
         .ok_or_else(|| invalid("MV state requires a selected BIGINT count lane"))?;
     Ok((!array.is_null(row)).then(|| array.value(row)))
+}
+
+fn finish_distinct_repair(
+    input: ScalarCallInput<'_, '_>,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<ArrayRef, KernelFailure> {
+    let [
+        global,
+        touched,
+        repaired,
+        expected,
+        previous,
+        demand,
+        repair_rows,
+        repair_value,
+    ] = input.arguments()
+    else {
+        return Err(invalid(
+            "distinct repair receipt has a different exact argument layout",
+        ));
+    };
+    let global_values = global
+        .array()
+        .as_any()
+        .downcast_ref::<BooleanArray>()
+        .ok_or_else(|| invalid("distinct repair receipt requires a BOOLEAN global flag"))?;
+    let selection = input.selection();
+    Layout::array::<i64>(selection.len()).map_err(|_| KernelFailure::ResourceExhausted)?;
+    work.flush()?;
+    let mut result = Int64Builder::with_capacity(selection.len());
+    for (ordinal, batch_row) in selection.iter().enumerate() {
+        work.step()?;
+        let global_row = global.value_row(ordinal, batch_row);
+        if global_row >= global_values.len() || global_values.is_null(global_row) {
+            return Err(invalid(
+                "distinct repair receipt has a NULL or missing global flag",
+            ));
+        }
+        let required =
+            |arg: EvaluatedArgument<'_>| count_at(arg.array(), arg.value_row(ordinal, batch_row));
+        let optional = |arg: EvaluatedArgument<'_>| {
+            nullable_count_at(arg.array(), arg.value_row(ordinal, batch_row))
+        };
+        let receipt = DistinctRepairReceipt {
+            global: global_values.value(global_row),
+            touched_count: required(*touched)?,
+            repaired_count: required(*repaired)?,
+            expected_rows: optional(*expected)?,
+            checked_previous: optional(*previous)?,
+            needs_repair: optional(*demand)?,
+            repair_rows: optional(*repair_rows)?,
+            repair_value: optional(*repair_value)?,
+        };
+        result.append_option(settle_distinct_repair(receipt).map_err(KernelFailure::from_domain)?);
+    }
+    work.flush()?;
+    Ok(Arc::new(result.finish()))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DistinctRepairReceipt {
+    global: bool,
+    touched_count: i64,
+    repaired_count: i64,
+    expected_rows: Option<i64>,
+    checked_previous: Option<i64>,
+    needs_repair: Option<i64>,
+    repair_rows: Option<i64>,
+    repair_value: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RepairReceiptFailure {
+    InvalidReceipt,
+    UnexpectedRepair,
+    MissingRepair,
+    MismatchingRows,
+}
+
+impl std::fmt::Display for RepairReceiptFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidReceipt => "distinct aggregate repair has an inconsistent group receipt",
+            Self::UnexpectedRepair => {
+                "distinct aggregate repair returned a group outside its scope"
+            }
+            Self::MissingRepair => "distinct aggregate repair omitted a required group",
+            Self::MismatchingRows => {
+                "distinct aggregate repair contradicts the checked group cardinality"
+            }
+        })
+    }
+}
+
+impl std::error::Error for RepairReceiptFailure {}
+
+impl novarocks_failure_contract::FailureProjection for RepairReceiptFailure {
+    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
+        use novarocks_failure_contract::{FailureClass, FailureFact, FailureReason, domain};
+        FailureFact::new(
+            FailureClass::Data,
+            FailureReason::new(domain::KERNEL, std::num::NonZeroU16::new(612).unwrap()),
+        )
+    }
+}
+
+impl novarocks_failure_contract::OuterFailureProjection for RepairReceiptFailure {}
+
+fn settle_distinct_repair(
+    receipt: DistinctRepairReceipt,
+) -> Result<Option<i64>, RepairReceiptFailure> {
+    use RepairReceiptFailure::*;
+    let repair = match (
+        receipt.repaired_count,
+        receipt.repair_rows,
+        receipt.repair_value,
+    ) {
+        (0, None, None) => None,
+        (1, Some(rows), Some(value)) if (0..=rows).contains(&value) => Some((rows, value)),
+        _ => return Err(InvalidReceipt),
+    };
+    let (expected, previous, changed) = match (
+        receipt.touched_count,
+        receipt.expected_rows,
+        receipt.checked_previous,
+        receipt.needs_repair,
+    ) {
+        (0, None, None, None) if receipt.global && repair == Some((0, 0)) => return Ok(None),
+        (0, None, None, None) => return Err(UnexpectedRepair),
+        (1, Some(expected), Some(previous), Some(flag))
+            if expected >= 0 && previous >= 0 && (flag == 0 || flag == 1) =>
+        {
+            (expected, previous, flag == 1)
+        }
+        _ => return Err(InvalidReceipt),
+    };
+    if !changed {
+        if repair.is_some() && !(receipt.global && repair == Some((0, 0))) {
+            return Err(UnexpectedRepair);
+        }
+        if previous > expected {
+            return Err(MismatchingRows);
+        }
+        return Ok(Some(previous));
+    }
+    match repair {
+        Some((observed, _)) if observed != expected => Err(MismatchingRows),
+        Some((0, _)) if !receipt.global => Err(InvalidReceipt),
+        Some((_, value)) => Ok(Some(value)),
+        None if !receipt.global && expected == 0 => Ok(Some(0)),
+        None => Err(MissingRepair),
+    }
 }
 
 fn prove_bigint_average(

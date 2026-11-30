@@ -1802,7 +1802,8 @@ fn add_runtime_filter_usage_core<P: TypeValidationPolicy>(
             | crate::RuntimeFilterConsumerTarget::ContentDemandScanField { lineage, .. } => {
                 usage.add_items(lineage.len());
             }
-            crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. } => {}
+            crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. }
+            | crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => {}
         }
     }
     Ok(())
