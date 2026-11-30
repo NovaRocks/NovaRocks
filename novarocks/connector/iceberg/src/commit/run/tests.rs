@@ -296,19 +296,24 @@ async fn verify_aggregate_layout_retention(fixture: Fixture) {
         let mut request = keyed_begin(&prepared);
         request.table = format!("db.{name}").into();
         request.input = ConnectorWriteInputRequest::Data {
-            fields: [
-                ("id", DataType::Int64),
-                ("_mv_state_0_0", DataType::FixedSizeBinary(width)),
-            ]
-            .into_iter()
-            .map(|(name, ty)| {
+            fields: vec![
                 ConnectorWriteFieldRequest::try_new_typed(
-                    Field::new(name, ty.clone(), false),
-                    FunctionValueType::new(ty, false),
+                    Field::new("id", DataType::Int64, false),
+                    FunctionValueType::new(DataType::Int64, false),
+                )
+                .unwrap(),
+                // Canonical writes carry bytes and the exact separate Iceberg Fixed storage declaration.
+                ConnectorWriteFieldRequest::try_new_typed(
+                    Field::new("_mv_state_0_0", DataType::Binary, false),
+                    FunctionValueType::new(DataType::Binary, false),
                 )
                 .unwrap()
-            })
-            .collect(),
+                .with_storage_type(FunctionValueType::new(
+                    DataType::FixedSizeBinary(width),
+                    false,
+                ))
+                .unwrap(),
+            ],
         };
         let control = write_control(&fixture);
         let plan = control.begin_write(request).unwrap();
@@ -318,12 +323,9 @@ async fn verify_aggregate_layout_retention(fixture: Fixture) {
         let fixed_bytes = vec![width as u8; width as usize];
         let columns: Vec<arrow::array::ArrayRef> = vec![
             Arc::new(arrow::array::Int64Array::from(vec![7])),
-            Arc::new(
-                arrow::array::FixedSizeBinaryArray::try_from_iter(
-                    [fixed_bytes.as_slice()].into_iter(),
-                )
-                .unwrap(),
-            ),
+            Arc::new(arrow::array::BinaryArray::from(vec![
+                fixed_bytes.as_slice(),
+            ])),
         ];
         receive_writer_row(&fixture, &plan, columns).await;
         let result = control

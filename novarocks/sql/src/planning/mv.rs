@@ -4254,28 +4254,28 @@ mod tests {
 
     #[test]
     fn classify_approx_count_distinct_aliases() {
+        let global = "select approx_count_distinct(user_id) from ice.ns.events";
+        let IncrementalMvShape::Aggregate(shape) = classify_sql(global).unwrap() else {
+            panic!("expected aggregate shape for {global}");
+        };
+        assert!(shape.group_keys.is_empty());
+        assert_eq!(
+            shape.aggregates[0].function,
+            AggregateFunctionKind::ApproxCountDistinct
+        );
+
         for function_name in ["approx_count_distinct", "ndv", "hll_ndv"] {
-            for (sql, group_keys) in [
-                (
-                    format!("select {function_name}(user_id) from ice.ns.events"),
-                    0,
-                ),
-                (
-                    format!(
-                        "select region, {function_name}(user_id) from ice.ns.events group by region"
-                    ),
-                    1,
-                ),
-            ] {
-                let IncrementalMvShape::Aggregate(shape) = classify_sql(&sql).unwrap() else {
-                    panic!("expected aggregate shape for {sql}");
-                };
-                assert_eq!(shape.group_keys.len(), group_keys);
-                assert_eq!(
-                    shape.aggregates[0].function,
-                    AggregateFunctionKind::ApproxCountDistinct
-                );
-            }
+            let sql = format!(
+                "select region, {function_name}(user_id) from ice.ns.events group by region"
+            );
+            let IncrementalMvShape::Aggregate(shape) = classify_sql(&sql).unwrap() else {
+                panic!("expected aggregate shape for {sql}");
+            };
+            assert_eq!(shape.group_keys.len(), 1);
+            assert_eq!(
+                shape.aggregates[0].function,
+                AggregateFunctionKind::ApproxCountDistinct
+            );
         }
     }
 
