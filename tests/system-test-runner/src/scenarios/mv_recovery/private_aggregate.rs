@@ -138,7 +138,7 @@ fn calibrate(
     objects: &S3WriteFault,
 ) -> Result<()> {
     let rest = fixture.rest_uri();
-    let (source, historical) = seed_source(context, conn, rest, objects)?;
+    let (source, historical) = seed_source(context, conn, rest, objects, "west")?;
     let positive_start = objects.events().len();
     let positive = query(
         context,
@@ -230,7 +230,8 @@ fn verify_cold_store(
     erase_store: bool,
 ) -> Result<SqlSession> {
     let rest = fixture.rest_uri();
-    let (source_storage, historical_files) = seed_source(context, &mut conn, rest, objects)?;
+    let (source_storage, historical_files) =
+        seed_source(context, &mut conn, rest, objects, "west")?;
     let (state, uuid) = create_result(context, &mut conn, rest)?;
 
     for (phase, add) in [("first-full", false), ("incremental", true)] {
@@ -435,6 +436,7 @@ fn seed_source(
     conn: &mut SqlSession,
     rest: &str,
     objects: &S3WriteFault,
+    cold_key: &str,
 ) -> Result<(Value, std::collections::BTreeSet<String>)> {
     execute(
         context,
@@ -448,7 +450,9 @@ fn seed_source(
         context,
         conn,
         "seed unchanged history into independent files",
-        "INSERT INTO system_mv_external.ns.aggregate_orders SELECT 'west', mod(n, 8191) FROM TABLE(sequence(1, 196608)) AS history(n)",
+        &format!(
+            "INSERT INTO system_mv_external.ns.aggregate_orders SELECT '{cold_key}', mod(n, 8191) FROM TABLE(sequence(1, 196608)) AS history(n)"
+        ),
     )?;
     let history_events = objects.events();
     let historical_files = written_files(&history_events[history_offset..], &source_storage)?;
@@ -529,7 +533,17 @@ fn publish_case(
     rest: &str,
     objects: &S3WriteFault,
 ) -> Result<(String, String)> {
-    seed_source(context, conn, rest, objects)?;
+    publish_case_with_cold_key(context, conn, rest, objects, "west")
+}
+
+fn publish_case_with_cold_key(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    rest: &str,
+    objects: &S3WriteFault,
+    cold_key: &str,
+) -> Result<(String, String)> {
+    seed_source(context, conn, rest, objects, cold_key)?;
     let identity = create_result(context, conn, rest)?;
     execute(
         context,
@@ -1005,7 +1019,13 @@ fn verify_compacted_progress(
 
     let rest = fixture.rest_uri();
     let token = cold_token("compacted-progress", erase_store);
-    let (state, _) = publish_case(context, &mut conn, rest, original_objects)?;
+    let (state, _) = publish_case_with_cold_key(
+        context,
+        &mut conn,
+        rest,
+        original_objects,
+        super::private_aggregate_concurrent::rewrite_oracle::COMPACTION_COLD_KEY,
+    )?;
     let initial_t = load_metadata(context, rest, "ns", &state)?;
     let t5 = window_snapshot(&initial_t)?;
     let initial_source = load_metadata(context, rest, "ns", "aggregate_orders")?;
@@ -1077,7 +1097,9 @@ fn prove_compacted_successor(
     (source_uuid, [w8, w10, t5, replacement]): (&str, [i64; 4]),
     artifacts: &Path,
 ) -> Result<()> {
-    use super::private_aggregate_concurrent::rewrite_oracle::{CompactionOracle, prove_positions};
+    use super::private_aggregate_concurrent::rewrite_oracle::{
+        COMPACTION_COLD_KEY, CompactionOracle, prove_positions,
+    };
     let rest = fixture.rest_uri();
     let (source, expected_files) = with_successor(
         context,
@@ -1133,6 +1155,14 @@ fn prove_compacted_successor(
             let s = load_metadata(context, rest, "ns", RESULT)?;
             let s_head = window_snapshot(&s)?;
             ensure!(publication_points(summary(&s, s_head)?)? == (t_head, w11));
+            fs::write(
+                artifacts.join("before-oracle.json"),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "state_metadata": t, "result_metadata": s,
+                    "state_snapshot": t_head, "result_snapshot": s_head,
+                    "object_requests": io, "catalog_requests": proxy.request_observations()?,
+                }))?,
+            )?;
             let proof = prove_positions(
                 context,
                 fixture,
@@ -1144,6 +1174,7 @@ fn prove_compacted_successor(
                     applied_state: t_head,
                     result_snapshot: s_head,
                     count_column: "orders",
+                    cold_key: COMPACTION_COLD_KEY,
                     east_count: 3,
                     east_total: 37,
                     west_count: 196608,

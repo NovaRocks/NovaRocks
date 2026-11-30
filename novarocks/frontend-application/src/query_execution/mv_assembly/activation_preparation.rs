@@ -397,7 +397,7 @@ pub(crate) async fn prepare_analysis(
             };
             let analysis = match (query, rewrite) {
                 (MvCatalogCaptureQuery::FirstSql(source), None) => MvWriteAnalysisInput::FirstSql {
-                    source: *source,
+                    source,
                     context,
                     sink,
                     required,

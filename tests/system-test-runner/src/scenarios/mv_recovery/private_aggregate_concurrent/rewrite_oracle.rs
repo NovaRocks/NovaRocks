@@ -19,6 +19,9 @@ use super::{ManagedMvRestFixture, ScenarioContext};
 use anyhow::Result;
 use std::path::Path;
 
+// The independent VARCHAR hash vectors for east and west-1 share Iceberg bucket 5.
+pub(in crate::scenarios::mv_recovery) const COMPACTION_COLD_KEY: &str = "west-1";
+
 pub(in crate::scenarios::mv_recovery) struct CompactionOracle<'a> {
     pub state: &'a str,
     pub result: &'a str,
@@ -27,6 +30,7 @@ pub(in crate::scenarios::mv_recovery) struct CompactionOracle<'a> {
     pub applied_state: i64,
     pub result_snapshot: i64,
     pub count_column: &'a str,
+    pub cold_key: &'a str,
     pub east_count: i64,
     pub east_total: i64,
     pub west_count: i64,
@@ -52,6 +56,7 @@ pub(in crate::scenarios::mv_recovery) fn prove_positions(
         applied_state,
         result_snapshot,
         count_column,
+        cold_key,
         east_count,
         east_total,
         west_count,
@@ -66,21 +71,33 @@ pub(in crate::scenarios::mv_recovery) fn prove_positions(
   import org.apache.iceberg.data.BaseDeleteLoader
   import org.apache.iceberg.io.InputFile
   import org.apache.iceberg.spark.Spark3Util
+  import org.apache.iceberg.util.BucketUtil
   import scala.collection.JavaConverters._
 
   val stateName = "ice_rest.ns.{state}"
   val table = Spark3Util.loadIcebergTable(spark, stateName)
   require(table.currentSnapshot().snapshotId() == {applied_state}L, "the oracle did not open B's exact T")
   require(table.currentSnapshot().parentId() == {compacted_state}L, "B used the wrong physical T parent")
-  def eastPosition(snapshot: Long) = {{
+  def groupPositions(snapshot: Long) = {{
     val rows = spark.read.format("iceberg").option("snapshot-id", snapshot.toString).load(stateName)
-      .where("_mv_key_0 = 'east'").select("_file", "_pos").collect()
-    require(rows.length == 1, s"T snapshot $snapshot did not contain exactly one east group")
-    (rows(0).getString(0), rows(0).getLong(1))
+      .select("_mv_key_0", "_file", "_pos", "_mv_group_hash").collect()
+    val keys = rows.map(row => row.getString(0) -> (row.getString(1), row.getLong(2), row.getLong(3))).toMap
+    require(rows.length == 2 && keys.keySet == Set("east", "{cold_key}"),
+      s"T snapshot $snapshot did not contain exactly one of each expected group")
+    keys
   }}
-  val (oldPath, oldPos) = eastPosition({old_state}L)
-  val (path, pos) = eastPosition({compacted_state}L)
+  val (oldPath, oldPos, _) = groupPositions({old_state}L)("east")
+  val compacted = groupPositions({compacted_state}L)
+  val (path, pos, hash) = compacted("east")
+  val (survivorPath, survivorPos, survivorHash) = compacted("{cold_key}")
   require(oldPath != path, "the rewrite did not move the east group to a new data file")
+  require(f"$hash%016x" == "e5c9803a9df78bba" && f"$survivorHash%016x" == "931120c189c39246" &&
+    (BucketUtil.hash(hash) & Int.MaxValue) % 16 == 5 && (BucketUtil.hash(survivorHash) & Int.MaxValue) % 16 == 5,
+    "the compacted groups did not preserve the independent same-bucket hash vectors")
+  require(survivorPath == path && survivorPos != pos,
+    "Spark did not compact both distinct groups into the same physical file")
+  require(groupPositions({applied_state}L)("{cold_key}") == (survivorPath, survivorPos, survivorHash),
+    "B did not retain the unaffected group at the same compacted physical position")
 
   val tasks = table.newScan().useSnapshot({applied_state}L).planFiles()
   try {{
@@ -98,7 +115,7 @@ pub(in crate::scenarios::mv_recovery) fn prove_positions(
     val dvPath = dv.location()
     val dvOffset = dv.contentOffset()
     val dvLength = dv.contentSizeInBytes()
-    println(s"NOVAROCKS_T_DV_EXACT parent={compacted_state} applied={applied_state} file=$path position=$pos prior_file=$oldPath prior_position=$oldPos puffin=$dvPath offset=$dvOffset length=$dvLength")
+    println(s"NOVAROCKS_T_DV_EXACT parent={compacted_state} applied={applied_state} file=$path position=$pos survivor_position=$survivorPos prior_file=$oldPath prior_position=$oldPos puffin=$dvPath offset=$dvOffset length=$dvLength")
   }} finally {{
     tasks.close()
   }}
@@ -106,7 +123,7 @@ pub(in crate::scenarios::mv_recovery) fn prove_positions(
   val result = spark.read.format("iceberg").option("snapshot-id", "{result_snapshot}")
     .load("ice_rest.ns.{result}").select("region", "{count_column}", "total").orderBy("region").collect()
   require(result.length == 2 && result(0).getString(0) == "east" && result(0).getLong(1) == {east_count}L && result(0).getLong(2) == {east_total}L &&
-    result(1).getString(0) == "west" && result(1).getLong(1) == {west_count}L && result(1).getLong(2) == {west_total}L,
+    result(1).getString(0) == "{cold_key}" && result(1).getLong(1) == {west_count}L && result(1).getLong(2) == {west_total}L,
     "Spark's independent pinned S bag differs")
   println("NOVAROCKS_T_DV_S_BAG snapshot={result_snapshot} rows=2")
 }} catch {{ case error: Throwable => error.printStackTrace(); System.exit(1) }}

@@ -74,7 +74,7 @@ pub(crate) enum MvWriteAnalysisInput {
         statistics_targets: Vec<DmlChangeStreamStatisticsTarget>,
     },
     FirstSql {
-        source: SqlMvFirstRefreshArtifact,
+        source: Box<SqlMvFirstRefreshArtifact>,
         context: MvWriteAnalysisContext,
         sink: DmlWritePlanInput,
         required: Vec<StatisticsRequiredAggregation>,
@@ -306,7 +306,7 @@ impl MvWriteAnalysisInput {
                 ordinal,
             } => {
                 let analyzed = analyze_mv_first_refresh_connector_write(
-                    source,
+                    *source,
                     SqlMvFirstRefreshAnalyzeContext {
                         current_catalog: c.current_catalog,
                         current_database: c.current_database,

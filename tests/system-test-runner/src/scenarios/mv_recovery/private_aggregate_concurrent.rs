@@ -115,6 +115,7 @@ struct Race {
     source_endpoint: i64,
     original_s: i64,
     original_t: i64,
+    cold_key: &'static str,
     cold_files: BTreeSet<String>,
 }
 
@@ -126,7 +127,7 @@ impl Race {
         actor: &Actor<'_>,
         label: &str,
     ) -> Result<Self> {
-        let mut race = Self::prepare_baseline(context, setup, rest, actor, label)?;
+        let mut race = Self::prepare_baseline(context, setup, rest, actor, label, "west")?;
         race.source_endpoint = race.append(context, setup, rest, 30)?;
         Ok(race)
     }
@@ -137,6 +138,7 @@ impl Race {
         rest: &str,
         actor: &Actor<'_>,
         label: &str,
+        cold_key: &'static str,
     ) -> Result<Self> {
         let source = format!("aggregate_race_{label}_source");
         let target = format!("aggregate_race_{label}_mv");
@@ -156,7 +158,7 @@ impl Race {
             setup,
             "write the unchanged historical source files",
             &format!(
-                "INSERT INTO {source_sql} SELECT 'west', mod(id, 8191) FROM TABLE(sequence(1, {COLD_ROWS})) AS cold(id)"
+                "INSERT INTO {source_sql} SELECT '{cold_key}', mod(id, 8191) FROM TABLE(sequence(1, {COLD_ROWS})) AS cold(id)"
             ),
         )?;
         let cold_metadata = load_metadata(context, rest, "ns", &source)?;
@@ -193,6 +195,7 @@ impl Race {
             source_endpoint,
             original_s,
             original_t,
+            cold_key,
             cold_files,
         })
     }
@@ -298,7 +301,7 @@ fn verify_shifted_same_state_base(
     label: &str,
     amount: i64,
 ) -> Result<()> {
-    let race = Race::prepare_baseline(context, primary, rest, later_b, label)?;
+    let race = Race::prepare_baseline(context, primary, rest, later_b, label, "west")?;
     let c_offset = later_b.offset()?;
     let c;
     let gate = FileTrigger::create(
@@ -515,7 +518,15 @@ fn verify_compaction_race(
     let rest = fixture.rest_uri();
     a.execute("SET SESSION enable_materialized_view_rewrite = false")?;
     b.execute("SET SESSION enable_materialized_view_rewrite = false")?;
-    let race = Race::prepare(context, a, rest, actor_a, "compacted")?;
+    let mut race = Race::prepare_baseline(
+        context,
+        a,
+        rest,
+        actor_a,
+        "compacted",
+        rewrite_oracle::COMPACTION_COLD_KEY,
+    )?;
+    race.source_endpoint = race.append(context, a, rest, 30)?;
     let a_offset = actor_a.offset()?;
     let original;
     let held = actor_a
@@ -602,7 +613,23 @@ fn verify_compaction_race(
 
     let late = held.finish()?;
     ensure!(late.summary().contains("downstream-conflict"));
-    ensure!(window_snapshot(&load_metadata(context, rest, "ns", &race.target)?)? == published.s);
+    let result_after = load_metadata(context, rest, "ns", &race.target)?;
+    let state_after = load_metadata(context, rest, "ns", &race.state)?;
+    ensure!(
+        window_snapshot(&result_after)? == published.s
+            && window_snapshot(&state_after)? == published.t
+    );
+    write_json(
+        context,
+        "aggregate-compacted-before-oracle",
+        &json!({
+            "a": actor_a.trace(a_offset)?, "b": b_trace, "actual_late_a": late.trace(),
+            "state_before_compaction": before, "state_after_compaction": replacement,
+            "state_after_apply": state_after, "result_before": s_before, "result_after": result_after,
+            "publication": published, "cold_key": race.cold_key,
+            "terminal": {"query_id": terminal.query_id, "pages": terminal.pages, "update_count": terminal.update_count},
+        }),
+    )?;
     let position = rewrite_oracle::prove_positions(
         context,
         fixture,
@@ -616,6 +643,7 @@ fn verify_compaction_race(
             count_column: "n",
             east_count: 4,
             east_total: 67,
+            cold_key: race.cold_key,
             west_count: COLD_ROWS,
             west_total: (1..=COLD_ROWS).map(|id| id % 8191).sum(),
         },
@@ -1645,7 +1673,7 @@ fn verify_visible_bag(
             && bag
                 == [
                     ("east".into(), east.0, east.1),
-                    ("west".into(), COLD_ROWS, west_total)
+                    (race.cold_key.to_owned(), COLD_ROWS, west_total)
                 ],
         "the complete published bag differs from its source and independently generated oracle: {bag:?}"
     );
