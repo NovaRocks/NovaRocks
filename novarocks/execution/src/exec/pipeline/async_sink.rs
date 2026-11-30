@@ -1276,13 +1276,13 @@ async fn drain_loop<B: AsyncSinkBackend>(
         park_actor(&shared).await;
     }
     shared.phase(SinkPhase::Output);
-    if let Some(value) = output.take() {
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(value))) {
-            let failure = shared.caught(SinkPhase::Output, true, payload, &control);
-            shared.unknown(&failure, &control);
-            shared.dispose(SinkPhase::Output, true, &control);
-            park_actor(&shared).await;
-        }
+    if let Some(value) = output.take()
+        && let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(value)))
+    {
+        let failure = shared.caught(SinkPhase::Output, true, payload, &control);
+        shared.unknown(&failure, &control);
+        shared.dispose(SinkPhase::Output, true, &control);
+        park_actor(&shared).await;
     }
     shared.phase(SinkPhase::Backend);
     let backend = start.backend.take().unwrap();
