@@ -130,7 +130,7 @@ pub(super) fn verify(
     let h = window_snapshot(&t_before)?;
     ensure!(
         uuid(&t_before)? == state_uuid
-            && state_window(&t_before, h)? == (None, from)
+            && state_window(&t_before, h, uuid(&source_from)?)? == (None, from)
             && publication_points(summary(&s_before, s0)?)? == (h, from)
     );
     let first = visible_bits(context, &mut sql)?;
@@ -199,7 +199,7 @@ pub(super) fn verify(
     ensure!(
         uuid(&t_after)? == state_uuid
             && state_update(&t_after, t)? == [1]
-            && state_window(&t_after, t)? == (Some(from), to)
+            && state_window(&t_after, t, uuid(&source_from)?)? == (Some(from), to)
             && uuid(&s_before)? == uuid(&s_after)?
             && state_binding(&s_after)? == (state.clone(), state_uuid.clone())
             && publication_points(summary(&s_after, s)?)? == (t, to)

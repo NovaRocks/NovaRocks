@@ -206,7 +206,7 @@ pub(super) fn verify(
         let h = window_snapshot(&t_before)?;
         ensure!(
             uuid(&t_before)? == state_uuid
-                && state_window(&t_before, h)? == (None, from)
+                && state_window(&t_before, h, uuid(&source_from)?)? == (None, from)
                 && publication_points(summary(&result, s0)?)? == (h, from)
         );
         initial.push(Initial {
@@ -506,7 +506,7 @@ fn refresh(
             && uuid(&s_after)? == initial.result_uuid
             && state_binding(&s_after)? == (initial.state.clone(), initial.state_uuid.clone())
             && state_update(&t_after, t)? == [1]
-            && state_window(&t_after, t)? == (Some(from), to)
+            && state_window(&t_after, t, uuid(source)?)? == (Some(from), to)
             && publication_points(summary(&s_after, s)?)? == (t, to)
     );
     let visible = query(

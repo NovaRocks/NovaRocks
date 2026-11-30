@@ -27,7 +27,10 @@ mod join_empty_scope;
 mod scoped_extrema;
 
 use super::*;
-use crate::scenarios::mv_uea7_documents::wire::{RECORD, ROOT, Version, proto_fields, record};
+use crate::scenarios::mv_uea7_documents::wire::{
+    AGGREGATE_STATE_RECORD, RECORD, ROOT, Version, aggregate_state_evidence,
+    aggregate_state_update, proto_fields, record,
+};
 use novarocks_cluster_harness::s3_write_fault::{S3Operation, S3WriteEvent};
 use serde_json::Value;
 
@@ -1001,8 +1004,10 @@ fn verify_compacted_progress(
     let (state, _) = publish_case(context, &mut conn, rest, original_objects)?;
     let initial_t = load_metadata(context, rest, "ns", &state)?;
     let t5 = window_snapshot(&initial_t)?;
-    let (initial_from, w8) = state_window(&initial_t, t5)?;
-    ensure!(initial_from.is_none());
+    let initial_source = load_metadata(context, rest, "ns", "aggregate_orders")?;
+    let source_uuid = distinct_fixture::uuid(&initial_source)?;
+    let (initial_from, w8) = state_window(&initial_t, t5, source_uuid)?;
+    ensure!(initial_from.is_none() && w8 == window_snapshot(&initial_source)?);
     for sql in [
         "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 30)",
         "DELETE FROM system_mv_external.ns.aggregate_orders WHERE region = 'east' AND amount = 30",
@@ -1117,7 +1122,8 @@ fn prove_compacted_successor(
             let t = load_metadata(context, rest, "ns", state)?;
             let t_head = window_snapshot(&t)?;
             ensure!(
-                state_update(&t, t_head)? == [1] && state_window(&t, t_head)? == (Some(w10), w11)
+                state_update(&t, t_head)? == [1]
+                    && state_window(&t, t_head, source_uuid)? == (Some(w10), w11)
             );
             let s = load_metadata(context, rest, "ns", RESULT)?;
             let s_head = window_snapshot(&s)?;
@@ -1189,41 +1195,25 @@ fn require_strategy(
 }
 
 fn state_update(metadata: &Value, snapshot: i64) -> Result<Vec<u8>> {
-    let state = record(summary(metadata, snapshot)?["novarocks.doc.v2.record.novarocks.mv.aggregate-state~aggregate-state"]
-        .as_str().context("T has no compact state record")?)?;
-    proto_fields(&state.payload)?
-        .into_iter()
-        .find_map(|(tag, data)| (tag == 4).then_some(data))
-        .context("T has no update technique")
+    aggregate_state_update(state_record_frame(metadata, snapshot)?)
 }
 
-fn state_window(metadata: &Value, snapshot: i64) -> Result<(Option<i64>, i64)> {
-    let state = record(summary(metadata, snapshot)?["novarocks.doc.v2.record.novarocks.mv.aggregate-state~aggregate-state"]
-        .as_str().context("T has no compact state record")?)?;
-    let fields = proto_fields(&state.payload)?;
-    let read_endpoint = |tag| -> Result<Option<i64>> {
-        let Some((_, vector)) = fields.iter().find(|(key, _)| *key == tag) else {
-            return Ok(None);
-        };
-        let vector = proto_fields(vector)?;
-        let [(1, occurrence)] = vector.as_slice() else {
-            bail!("T state record has a different occurrence count");
-        };
-        let values = proto_fields(occurrence)?;
-        let endpoint = values
-            .iter()
-            .find_map(|(key, value)| (*key == 3).then_some(value.as_slice()))
-            .context("T state record has no Iceberg endpoint")?;
-        ensure!(
-            endpoint.len() == 9 && endpoint[0] == 1,
-            "T state record endpoint has a different physical type"
-        );
-        Ok(Some(i64::from_be_bytes(endpoint[1..].try_into()?)))
-    };
-    Ok((
-        read_endpoint(7)?,
-        read_endpoint(8)?.context("T state record has no To endpoint")?,
-    ))
+fn state_record_frame(metadata: &Value, snapshot: i64) -> Result<&str> {
+    summary(metadata, snapshot)?[AGGREGATE_STATE_RECORD]
+        .as_str()
+        .context("T has no compact state record")
+}
+
+pub(super) fn state_window(
+    metadata: &Value,
+    snapshot: i64,
+    source_uuid: &str,
+) -> Result<(Option<i64>, i64)> {
+    let evidence = aggregate_state_evidence(
+        state_record_frame(metadata, snapshot)?,
+        &[(0, source_uuid.as_bytes())],
+    )?;
+    Ok((evidence.from.map(|from| from[0]), evidence.to[0]))
 }
 
 fn require_no_change_object_io(events: &[S3WriteEvent], storage: [&Value; 3]) -> Result<()> {

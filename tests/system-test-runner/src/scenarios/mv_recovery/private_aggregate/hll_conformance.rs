@@ -74,7 +74,7 @@ fn publication(
     context: &ScenarioContext,
     rest: &str,
     state: &str,
-    identities: (&str, &str),
+    identities: (&str, &str, &str),
     source: (Option<i64>, i64),
     previous: Option<&Publication>,
 ) -> Result<Publication> {
@@ -86,7 +86,7 @@ fn publication(
         uuid(&visible)? == identities.0
             && uuid(&state_meta)? == identities.1
             && state_binding(&visible)? == (state.to_owned(), identities.1.to_owned())
-            && state_window(&state_meta, t)? == source
+            && state_window(&state_meta, t, identities.2)? == source
             && state_update(&state_meta, t)? == if previous.is_some() { [1] } else { [2] }
             && publication_points(summary(&visible, s)?)? == (t, source.1)
     );
@@ -164,7 +164,7 @@ pub(super) fn verify(
     let visible = load_metadata(context, rest, "ns", RESULT)?;
     let result_uuid = uuid(&visible)?;
     let (state, state_uuid) = state_binding(&visible)?;
-    let identities = (result_uuid, state_uuid.as_str());
+    let identities = (result_uuid, state_uuid.as_str(), uuid(&source_initial)?);
     let initial = publication(context, rest, &state, identities, (None, initial_to), None)?;
     let initial_bag = compare_to(context, &mut sql, overload, initial_to)?;
     ensure!(

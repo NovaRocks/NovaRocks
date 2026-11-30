@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::super::private_aggregate::state_window;
 use super::*;
 
 const SOURCE: &str = "aggregate_partition_source";
@@ -78,7 +79,11 @@ pub(super) fn verify(
     peer.execute("SET SESSION enable_materialized_view_rewrite = false")?;
     let s8 = load_metadata(context, rest, "ns", ISOLATED)?;
     let s8_id = window_snapshot(&s8)?;
-    let w8 = window_snapshot(&load_metadata(context, rest, "ns", SOURCE)?)?;
+    let original_source = load_metadata(context, rest, "ns", SOURCE)?;
+    let source_uuid = original_source["table-uuid"]
+        .as_str()
+        .context("partition source has no UUID")?;
+    let w8 = window_snapshot(&original_source)?;
     let (state, state_uuid) = state_binding(&s8)?;
     let baseline_state = load_metadata(context, rest, "ns", &state)?;
     let t5 = window_snapshot(&baseline_state)?;
@@ -122,7 +127,7 @@ pub(super) fn verify(
     let leading_state = load_metadata(context, rest, "ns", &state)?;
     let t6 = window_snapshot(&leading_state)?;
     ensure!(snapshot_parent(&leading_state, t6)? == t5);
-    ensure!(state_windows(&leading_state, t6)? == (w8, w9));
+    ensure!(state_window(&leading_state, t6, source_uuid)? == (Some(w8), w9));
     let original_a = a.trace(a_offset)?;
     require_state_commit(&original_a, &state, &state_uuid, t5, t6)?;
     let (_, a_publication) = one_commit(&original_a, ISOLATED, RetainedMvCommit::Publication)?;
@@ -191,7 +196,7 @@ pub(super) fn verify(
             && snapshot_parent(&applied_state, t7)? == t6
             && snapshot_parent(&applied_result, s9)? == s8_id
     );
-    ensure!(state_windows(&applied_state, t7)? == (w9, w10));
+    ensure!(state_window(&applied_state, t7, source_uuid)? == (Some(w9), w10));
     ensure!(
         publication_points(summary(&applied_result, s9)?)? == (t7, w10)
             && state_binding(&applied_result)? == (state.clone(), state_uuid.clone())
@@ -380,34 +385,6 @@ fn require_state_commit(
             && commit.new_main_snapshot == Some(expected_output)
     );
     Ok(())
-}
-
-fn state_windows(metadata: &Value, id: i64) -> Result<(i64, i64)> {
-    let record = record(
-        summary(metadata, id)?[STATE_RECORD]
-            .as_str()
-            .context("T has no state update record")?,
-    )?;
-    let fields = proto_fields(&record.payload)?;
-    let read = |tag| -> Result<i64> {
-        let vector = fields
-            .iter()
-            .find(|(field, _)| *field == tag)
-            .context("missing T endpoint vector")?;
-        let vector = proto_fields(&vector.1)?;
-        let [(1, occurrence)] = vector.as_slice() else {
-            bail!("T does not have its one exact source occurrence")
-        };
-        let fields = proto_fields(occurrence)?;
-        let version = &fields
-            .iter()
-            .find(|(tag, _)| *tag == 3)
-            .context("missing exact T source native version")?
-            .1;
-        ensure!(version.len() == 9 && version[0] == 1);
-        Ok(i64::from_be_bytes(version[1..].try_into()?))
-    };
-    Ok((read(7)?, read(8)?))
 }
 
 fn actual_plan(before: &str, after: &str, name: &str, result: i64, state: i64) -> Result<String> {

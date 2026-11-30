@@ -106,7 +106,7 @@ pub(super) fn verify(
     let t_before = load_metadata(context, rest, "ns", &state)?;
     let h = window_snapshot(&t_before)?;
     ensure!(
-        state_window(&t_before, h)? == (None, from)
+        state_window(&t_before, h, uuid(&source_from)?)? == (None, from)
             && publication_points(summary(&s_before, s0)?)? == (h, from)
     );
 
@@ -233,7 +233,7 @@ pub(super) fn verify(
     require_parent(&s_after, s, s0)?;
     ensure!(
         state_update(&t_after, t)? == [1]
-            && state_window(&t_after, t)? == (Some(from), to)
+            && state_window(&t_after, t, uuid(&source_from)?)? == (Some(from), to)
             && t_before["table-uuid"] == t_after["table-uuid"]
             && state_binding(&s_after)? == (state.clone(), state_uuid.clone())
             && publication_points(summary(&s_after, s)?)? == (t, to)

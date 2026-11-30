@@ -393,17 +393,14 @@ pub(in crate::scenarios::mv_recovery) fn require_source_ids(
     names: [&str; 2],
     uuids: [&str; 2],
 ) -> Result<()> {
-    let mut canonical = b"NRMVFCT1".to_vec();
-    for part in ["iceberg", "connector-table-object-id"] {
-        canonical.extend_from_slice(&u16::try_from(part.len())?.to_be_bytes());
-        canonical.extend_from_slice(part.as_bytes());
-    }
-    canonical.extend_from_slice(&1u16.to_be_bytes());
-    canonical.extend_from_slice(&36u16.to_be_bytes());
-    for ((occurrence, name), uuid) in bound.iter().zip(names).zip(uuids) {
+    use crate::scenarios::mv_uea7_documents::wire::{
+        canonical_occurrence_id, iceberg_object_fact_value,
+    };
+    for (ordinal, ((occurrence, name), uuid)) in bound.iter().zip(names).zip(uuids).enumerate() {
         ensure!(
             occurrence.name == name
-                && occurrence.object.strip_prefix(canonical.as_slice()) == Some(uuid.as_bytes()),
+                && canonical_occurrence_id(&occurrence.ordinal)? == u32::try_from(ordinal)?
+                && iceberg_object_fact_value(&occurrence.object)? == uuid.as_bytes(),
             "the published vector does not preserve the exact ordered L and R objects"
         );
     }
@@ -415,19 +412,19 @@ pub(in crate::scenarios::mv_recovery) fn state_inputs(
     id: i64,
     bound: &[BoundOccurrence; 2],
 ) -> Result<(SourcePair, SourcePair)> {
-    let state = record(
-        summary(metadata, id)?[STATE_RECORD]
-            .as_str()
-            .context("missing T state record")?,
-    )?;
-    let fields = proto_fields(&state.payload)?;
+    let window = state_evidence(metadata, id, bound)?;
     ensure!(
-        field(&fields, 4)? == [1],
+        window.update == 1,
         "native JOIN race did not select signed incremental T"
     );
     Ok((
-        endpoint_vector(field(&fields, 7)?, bound)?,
-        endpoint_vector(field(&fields, 8)?, bound)?,
+        source_endpoints(
+            window
+                .from
+                .as_deref()
+                .context("missing exact T From vector")?,
+        )?,
+        source_endpoints(&window.to)?,
     ))
 }
 
@@ -436,41 +433,44 @@ pub(in crate::scenarios::mv_recovery) fn initial_state_inputs(
     id: i64,
     bound: &[BoundOccurrence; 2],
 ) -> Result<SourcePair> {
-    let state = record(
-        summary(metadata, id)?[STATE_RECORD]
-            .as_str()
-            .context("missing initial T state record")?,
-    )?;
-    let fields = proto_fields(&state.payload)?;
+    let window = state_evidence(metadata, id, bound)?;
     ensure!(
-        fields.iter().all(|(tag, _)| *tag != 7),
-        "initial T must not claim a prior source vector"
+        window.update == 2 && window.from.is_none(),
+        "initial T must prove Complete and have no prior source vector"
     );
-    endpoint_vector(field(&fields, 8)?, bound)
+    source_endpoints(&window.to)
 }
 
-fn endpoint_vector(value: &[u8], bound: &[BoundOccurrence; 2]) -> Result<SourcePair> {
-    let occurrences = proto_fields(value)?;
-    let [(1, l), (1, r)] = occurrences.as_slice() else {
-        bail!("T source vector is missing a bound occurrence")
+fn state_evidence(
+    metadata: &Value,
+    id: i64,
+    bound: &[BoundOccurrence; 2],
+) -> Result<crate::scenarios::mv_uea7_documents::wire::AggregateStateEvidence> {
+    use crate::scenarios::mv_uea7_documents::wire::{
+        AGGREGATE_STATE_RECORD, aggregate_state_evidence, canonical_occurrence_id,
+        iceberg_object_fact_value,
     };
-    let endpoint = |raw: &[u8], binding: &BoundOccurrence| {
-        let fields = proto_fields(raw)?;
-        ensure!(
-            field(&fields, 1)? == binding.ordinal.as_slice()
-                && field(&fields, 2)? == binding.object.as_slice(),
-            "T source coordinate changed the bound occurrence"
-        );
-        let native = field(&fields, 3)?;
-        ensure!(
-            native.len() == 9 && native[0] == 1,
-            "T did not carry the exact Iceberg snapshot codec"
-        );
-        Ok::<_, anyhow::Error>(i64::from_be_bytes(native[1..].try_into()?))
+    fn coordinate(occurrence: &BoundOccurrence) -> Result<(u32, &[u8])> {
+        Ok((
+            canonical_occurrence_id(&occurrence.ordinal)?,
+            iceberg_object_fact_value(&occurrence.object)?,
+        ))
+    }
+    aggregate_state_evidence(
+        summary(metadata, id)?[AGGREGATE_STATE_RECORD]
+            .as_str()
+            .context("missing T state record")?,
+        &[coordinate(&bound[0])?, coordinate(&bound[1])?],
+    )
+}
+
+fn source_endpoints(snapshots: &[i64]) -> Result<SourcePair> {
+    let [left, right] = snapshots else {
+        bail!("T does not preserve both original source snapshots");
     };
     Ok(SourcePair {
-        left: endpoint(l, &bound[0])?,
-        right: endpoint(r, &bound[1])?,
+        left: *left,
+        right: *right,
     })
 }
 
