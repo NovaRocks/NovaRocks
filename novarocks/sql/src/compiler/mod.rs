@@ -1551,13 +1551,32 @@ impl SqlAnalyzedQuery {
         control: &SqlCompileControl,
     ) -> Result<crate::planner::physical::required_repair_scope::RequiredRepairScope, SqlCompileError>
     {
+        use crate::mv_refresh::first_refresh::private_aggregate::DistinctRepairSource;
+        self.rewrite_private_distinct_repair_source(
+            layout,
+            DistinctRepairSource::Single {
+                window: source,
+                occurrence,
+                sliced_to,
+            },
+            target,
+            control,
+        )
+    }
+
+    pub(crate) fn rewrite_private_distinct_repair_source(
+        &mut self,
+        layout: &crate::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout,
+        source: crate::mv_refresh::first_refresh::private_aggregate::DistinctRepairSource<'_>,
+        target: &SqlMvContentApplyTarget,
+        control: &SqlCompileControl,
+    ) -> Result<crate::planner::physical::required_repair_scope::RequiredRepairScope, SqlCompileError>
+    {
         let (plan, claim) =
             crate::mv_refresh::first_refresh::private_aggregate::rewrite_distinct_repair_candidate(
                 &self.logical_plan,
                 layout,
                 source,
-                occurrence,
-                sliced_to,
                 target,
                 &mut self.factory,
                 &self.sealed_functions,

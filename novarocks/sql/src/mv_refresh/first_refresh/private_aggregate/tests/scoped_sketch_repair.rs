@@ -109,7 +109,7 @@ fn private_scoped_sketch_freezes_both_source_windows_and_its_checked_state() {
             )
         })
         .unwrap();
-    assert_eq!(proof.scan_occurrence, locked_to.occurrence());
+    assert_eq!(proof.scans[0].scan_occurrence, locked_to.occurrence());
     assert!(needs.iter().any(|need| matches!(need.relation(),
         ProviderReadRelationNeed::Delta { relation, from_snapshot_id: 42, to_snapshot_id: 43 }
             if relation == &table

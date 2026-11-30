@@ -23,7 +23,7 @@ use crate::{
     column_id::ColumnId,
     common::JoinKind,
     compiler::{SqlCompileError, SqlMvRelationOccurrenceId},
-    planner::table::{ScanSource, SqlScanKind, SqlTableVersionSelector},
+    planner::table::{ScanSource, SqlScanKind, SqlScanSource, SqlTableVersionSelector},
 };
 use novarocks_physical_plan::{HashJoinCondition, ProviderReadOccurrenceId};
 use novarocks_type_contract::{
@@ -33,7 +33,7 @@ use novarocks_types::naming::TableIdentity;
 
 use super::node::{
     PhysicalHashJoinBuildSide, PhysicalHashJoinNode, PhysicalPlanKind, PhysicalPlanNode,
-    PhysicalScanNode, PlanSetOpKind, RedistributeMode, RedistributeNode,
+    PlanSetOpKind, RedistributeMode, RedistributeNode,
 };
 use super::{JoinDistribution, JoinExecutionMode};
 
@@ -42,12 +42,8 @@ use super::{JoinDistribution, JoinExecutionMode};
 #[derive(Clone, Debug)]
 pub(crate) struct RequiredRepairScope {
     pub(crate) cte: CteId,
-    pub(crate) occurrence: SqlMvRelationOccurrenceId,
-    pub(crate) table: TableIdentity,
-    pub(crate) to_binding: SqlTableBindingId,
-    pub(crate) delta_binding: SqlTableBindingId,
-    pub(crate) from: i64,
-    pub(crate) to: i64,
+    pub(crate) probe_reads: Box<[RequiredRepairRead]>,
+    pub(crate) checked_reads: Box<[RequiredRepairRead]>,
     pub(crate) hash_algorithm: PartitionHashAlgorithm,
     pub(crate) probe_hash: ColumnId,
     pub(crate) build_hash: ColumnId,
@@ -59,6 +55,71 @@ pub(crate) struct RequiredRepairScope {
     pub(crate) producer_flag: ColumnId,
     pub(crate) producer_checked_rows: ColumnId,
     pub(crate) producer_checked_states: Box<[RepairStateCheck]>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RequiredRepairRead {
+    occurrence: SqlMvRelationOccurrenceId,
+    table: TableIdentity,
+    pub(crate) binding: SqlTableBindingId,
+    pub(crate) kind: SqlScanKind,
+}
+
+impl RequiredRepairRead {
+    pub(crate) const fn new(
+        occurrence: SqlMvRelationOccurrenceId,
+        table: TableIdentity,
+        binding: SqlTableBindingId,
+        kind: SqlScanKind,
+    ) -> Self {
+        Self {
+            occurrence,
+            table,
+            binding,
+            kind,
+        }
+    }
+
+    pub(crate) fn from_sql(source: &SqlScanSource) -> Result<Self, SqlCompileError> {
+        let occurrence = source
+            .mv_occurrence
+            .ok_or_else(|| invalid("a source read lost its original occurrence"))?;
+        if !matches!(
+            source.kind,
+            SqlScanKind::FrozenInputSet {
+                version: SqlTableVersionSelector::Snapshot(_)
+            } | SqlScanKind::Delta { .. }
+        ) {
+            return Err(invalid("a source read lacks its exact pinned role"));
+        }
+        Ok(Self::new(
+            occurrence,
+            TableIdentity::new(
+                &source.table.catalog,
+                &source.table.namespace,
+                &source.table.table,
+            ),
+            source.binding,
+            source.kind.clone(),
+        ))
+    }
+
+    pub(crate) const fn occurrence(&self) -> SqlMvRelationOccurrenceId {
+        self.occurrence
+    }
+
+    fn same_table(&self, source: &SqlScanSource) -> bool {
+        source.table.catalog == self.table.catalog
+            && source.table.namespace == self.table.namespace
+            && source.table.table == self.table.table
+    }
+
+    fn matches(&self, source: &SqlScanSource) -> bool {
+        self.same_table(source)
+            && source.mv_occurrence == Some(self.occurrence)
+            && source.binding == self.binding
+            && source.kind == self.kind
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -89,6 +150,10 @@ impl RepairStateCheck {
 pub(crate) struct ValidatedRepairScope<'a> {
     pub(crate) cte: CteId,
     pub(crate) join: &'a PhysicalPlanNode,
+    pub(crate) scans: Box<[ValidatedRepairScan<'a>]>,
+}
+
+pub(crate) struct ValidatedRepairScan<'a> {
     pub(crate) scan: &'a PhysicalPlanNode,
     pub(crate) scan_occurrence: ProviderReadOccurrenceId,
 }
@@ -104,13 +169,6 @@ fn column(expr: &TypedExpr) -> Option<ColumnId> {
         ExprKind::ColumnRef { column_id, .. } => Some(*column_id),
         _ => None,
     }
-}
-
-fn same_table(scan: &PhysicalScanNode, claim: &RequiredRepairScope) -> bool {
-    let ScanSource::Sql(source) = &scan.table.source;
-    source.table.catalog == claim.table.catalog
-        && source.table.namespace == claim.table.namespace
-        && source.table.table == claim.table.table
 }
 
 fn unique<'p>(
@@ -167,6 +225,147 @@ fn gather_for_scope(node: &mut PhysicalPlanNode) -> Result<(), SqlCompileError> 
     Ok(())
 }
 
+/// Keep the original definition JOIN local to the singleton R consumer. Gather
+/// each original operand instead of gathering the result of their JOIN.
+#[recursive::recursive]
+fn place_joined_probe(
+    node: &mut PhysicalPlanNode,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), SqlCompileError> {
+    work.step()?;
+    if !node.probe_runtime_filters.is_empty() {
+        return Err(invalid(
+            "the original To probe already owns a runtime probe",
+        ));
+    }
+    match &mut node.kind {
+        PhysicalPlanKind::Project(_)
+        | PhysicalPlanKind::Filter(_)
+        | PhysicalPlanKind::Sort(_)
+        | PhysicalPlanKind::PersistentGroupingHash(_) => {
+            let [input] = node.children.as_mut_slice() else {
+                return Err(invalid("the original To JOIN ancestry changed arity"));
+            };
+            place_joined_probe(input, work)
+        }
+        PhysicalPlanKind::Redistribute(_) => {
+            let [input]: [PhysicalPlanNode; 1] = std::mem::take(&mut node.children)
+                .try_into()
+                .map_err(|_| invalid("the original To exchange changed arity"))?;
+            if input.output_columns.len() != node.output_columns.len()
+                || !input
+                    .output_columns
+                    .iter()
+                    .zip(&node.output_columns)
+                    .all(|(input, output)| {
+                        input.column_id == output.column_id
+                            && input.name == output.name
+                            && input.value_type == output.value_type
+                            && input.is_internal == output.is_internal
+                    })
+            {
+                return Err(invalid("the original To exchange changed its exact layout"));
+            }
+            *node = input;
+            place_joined_probe(node, work)
+        }
+        PhysicalPlanKind::HashJoin(join) if join.join_type == JoinKind::Inner => {
+            let [left, right] = node.children.as_mut_slice() else {
+                return Err(invalid("the original To hash JOIN changed arity"));
+            };
+            if !join.build_runtime_filters.is_empty() {
+                return Err(invalid(
+                    "the original To JOIN already owns a runtime producer",
+                ));
+            }
+            gather_for_scope(left)?;
+            gather_for_scope(right)?;
+            join.distribution = JoinDistribution::Singleton;
+            join.execution_mode = Some(JoinExecutionMode::Singleton);
+            Ok(())
+        }
+        PhysicalPlanKind::NestLoopJoin(join)
+            if matches!(join.join_type, JoinKind::Inner | JoinKind::Cross) =>
+        {
+            let [left, right] = node.children.as_mut_slice() else {
+                return Err(invalid("the original To loop JOIN changed arity"));
+            };
+            gather_for_scope(left)?;
+            gather_for_scope(right)
+        }
+        _ => Err(invalid(
+            "the scope lost its original INNER or CROSS To JOIN",
+        )),
+    }
+}
+
+fn joined_probe(node: &PhysicalPlanNode) -> bool {
+    match &node.kind {
+        PhysicalPlanKind::HashJoin(join) => {
+            join.join_type == JoinKind::Inner
+                && join.distribution == JoinDistribution::Singleton
+                && join.execution_mode == Some(JoinExecutionMode::Singleton)
+        }
+        PhysicalPlanKind::NestLoopJoin(join) => {
+            matches!(join.join_type, JoinKind::Inner | JoinKind::Cross)
+        }
+        _ => false,
+    }
+}
+
+fn validate_probe_leaf<'p>(
+    mut node: &'p PhysicalPlanNode,
+    expected: &RequiredRepairRead,
+    mut exchange: bool,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<ValidatedRepairScan<'p>, SqlCompileError> {
+    if !matches!(
+        expected.kind,
+        SqlScanKind::FrozenInputSet {
+            version: SqlTableVersionSelector::Snapshot(_)
+        }
+    ) {
+        return Err(invalid("a gated read is not its exact original To"));
+    }
+    loop {
+        work.step()?;
+        match &node.kind {
+            PhysicalPlanKind::Scan(scan) => {
+                let ScanSource::Sql(source) = &scan.table.source;
+                if !expected.matches(source) || !node.children.is_empty() {
+                    return Err(invalid(
+                        "the To leaf changed its occurrence, binding or version",
+                    ));
+                }
+                let scan_occurrence = scan
+                    .provider_read_occurrence()
+                    .ok_or_else(|| invalid("To has no finalized provider read occurrence"))?;
+                return Ok(ValidatedRepairScan {
+                    scan: node,
+                    scan_occurrence,
+                });
+            }
+            PhysicalPlanKind::Project(_)
+            | PhysicalPlanKind::Filter(_)
+            | PhysicalPlanKind::Sort(_) => {}
+            PhysicalPlanKind::Redistribute(redistribute)
+                if !exchange && redistribute.mode == RedistributeMode::Gather =>
+            {
+                exchange = true;
+            }
+            _ => {
+                return Err(invalid(
+                    "a To operand lacks an exclusive adjacent source path",
+                ));
+            }
+        }
+        let [input] = node.children.as_slice() else {
+            return Err(invalid("the gated To operand changed arity"));
+        };
+        node = input;
+    }
+}
+
 impl RequiredRepairScope {
     pub(crate) fn prepare_singleton(
         &self,
@@ -202,7 +401,11 @@ impl RequiredRepairScope {
                 if !join.build_runtime_filters.is_empty() {
                     return Err(invalid("the scope join already owns runtime producers"));
                 }
-                gather_for_scope(probe)?;
+                match self.probe_reads.len() {
+                    1 => gather_for_scope(probe)?,
+                    2 => place_joined_probe(probe, &mut work)?,
+                    _ => return Err(invalid("the repair must own one or two original To reads")),
+                }
                 gather_for_scope(build)?;
                 join.distribution = JoinDistribution::Singleton;
                 join.execution_mode = Some(JoinExecutionMode::Singleton);
@@ -235,34 +438,21 @@ impl RequiredRepairScope {
 
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
         let mut join = None;
-        let mut scan = None;
-        let mut delta = None;
+        let mut source_scans = Vec::new();
         let mut produce = None;
         let mut anchor = None;
         let mut consumes = Vec::new();
         let mut unions = Vec::new();
         walk(plan, &mut work, |node| {
             match &node.kind {
-                PhysicalPlanKind::Scan(candidate) if same_table(candidate, self) => {
+                PhysicalPlanKind::Scan(candidate) => {
                     let ScanSource::Sql(source) = &candidate.table.source;
-                    if source.mv_occurrence != Some(self.occurrence) {
-                        return Err(invalid("the source read changed its definition occurrence"));
-                    }
-                    match source.kind {
-                        SqlScanKind::FrozenInputSet {
-                            version: SqlTableVersionSelector::Snapshot(to),
-                        } if to == self.to && source.binding == self.to_binding => {
-                            unique(&mut scan, node, "the exact To scan has another consumer")?;
-                        }
-                        SqlScanKind::Delta {
-                            from_snapshot_id,
-                            to_snapshot_id,
-                        } if (from_snapshot_id, to_snapshot_id) == (self.from, self.to)
-                            && source.binding == self.delta_binding =>
-                        {
-                            unique(&mut delta, node, "the signed source delta was duplicated")?;
-                        }
-                        _ => return Err(invalid("the original source acquired an unproved read")),
+                    if self
+                        .probe_reads
+                        .iter()
+                        .any(|expected| expected.same_table(source))
+                    {
+                        source_scans.push((node, source));
                     }
                 }
                 PhysicalPlanKind::HashJoin(_) if self.is_original_join(node) => {
@@ -289,8 +479,6 @@ impl RequiredRepairScope {
             Ok(())
         })?;
         let join = join.ok_or_else(|| invalid("the LeftSemi hash scope was removed"))?;
-        let probe_scan = scan.ok_or_else(|| invalid("the exact To read was changed or removed"))?;
-        let delta = delta.ok_or_else(|| invalid("the exact signed source delta was removed"))?;
         let produce = produce.ok_or_else(|| invalid("the checked CTE producer was removed"))?;
         let anchor = anchor.ok_or_else(|| invalid("the checked CTE anchor was removed"))?;
         let PhysicalPlanKind::HashJoin(hash_join) = &join.kind else {
@@ -300,7 +488,8 @@ impl RequiredRepairScope {
             return Err(invalid("the scope join changed arity"));
         };
         self.validate_join(hash_join)?;
-        self.validate_probe(probe, probe_scan)?;
+        let scans = self.validate_probe(probe, &mut work)?;
+        self.validate_source_custody(produce, &scans, source_scans, &mut work)?;
 
         let build_consumer = self.validate_build(build)?;
         let [first, second] = consumes.as_slice() else {
@@ -319,7 +508,7 @@ impl RequiredRepairScope {
         if !std::ptr::eq(anchor_produce, produce) || !contains(anchor_body, join, &mut work)? {
             return Err(invalid("the scope escaped the checked CTE anchor"));
         }
-        self.validate_producer(produce, delta, probe_scan, &mut work)?;
+        self.validate_producer(produce, &mut work)?;
         let mut stitch = None;
         for union in unions {
             let [left, right] = union.children.as_slice() else {
@@ -336,19 +525,57 @@ impl RequiredRepairScope {
                 "the checked CTE no longer drains independently through UNION ALL",
             ));
         }
-        let PhysicalPlanKind::Scan(scan) = &probe_scan.kind else {
-            unreachable!("collected only scan nodes");
-        };
-        let scan_occurrence = scan
-            .provider_read_occurrence()
-            .ok_or_else(|| invalid("To has no finalized provider read occurrence"))?;
         work.finish()?;
         Ok(ValidatedRepairScope {
             cte: self.cte,
             join,
-            scan: probe_scan,
-            scan_occurrence,
+            scans,
         })
+    }
+
+    fn validate_source_custody(
+        &self,
+        produce: &PhysicalPlanNode,
+        probe: &[ValidatedRepairScan<'_>],
+        sources: Vec<(&PhysicalPlanNode, &SqlScanSource)>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), SqlCompileError> {
+        if self.checked_reads.is_empty()
+            || !self
+                .checked_reads
+                .iter()
+                .any(|read| matches!(read.kind, SqlScanKind::Delta { .. }))
+        {
+            return Err(invalid("the checked CTE has no proved signed read"));
+        }
+        let mut checked = self.checked_reads.iter().collect::<Vec<_>>();
+        for (node, source) in sources {
+            work.step()?;
+            let is_probe = probe.iter().any(|leaf| std::ptr::eq(leaf.scan, node));
+            let in_producer = contains(produce, node, work)?;
+            if is_probe {
+                if in_producer {
+                    return Err(invalid("the checked CTE depends on its gated To"));
+                }
+                continue;
+            }
+            if !in_producer {
+                return Err(invalid(
+                    "an original source read escaped the repair probe and checked CTE",
+                ));
+            }
+            let index = checked
+                .iter()
+                .position(|expected| expected.matches(source))
+                .ok_or_else(|| invalid("the checked CTE acquired an unproved source read"))?;
+            checked.swap_remove(index);
+        }
+        if !checked.is_empty() {
+            return Err(invalid(
+                "the checked CTE lost a signed or context source read",
+            ));
+        }
+        Ok(())
     }
 
     fn validate_join(&self, join: &PhysicalHashJoinNode) -> Result<(), SqlCompileError> {
@@ -402,25 +629,44 @@ impl RequiredRepairScope {
         Ok(())
     }
 
-    fn validate_probe(
+    fn validate_probe<'p>(
         &self,
-        mut node: &PhysicalPlanNode,
-        scan: &PhysicalPlanNode,
-    ) -> Result<(), SqlCompileError> {
+        mut node: &'p PhysicalPlanNode,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Box<[ValidatedRepairScan<'p>]>, SqlCompileError> {
         let mut hash = false;
         let mut exchange = false;
         loop {
-            if std::ptr::eq(node, scan) {
-                return hash
-                    .then_some(())
-                    .ok_or_else(|| invalid("To lost its persistent grouping hash"));
+            work.step()?;
+            if hash {
+                match self.probe_reads.as_ref() {
+                    [only] if matches!(node.kind, PhysicalPlanKind::Scan(_)) => {
+                        return Ok(Box::new([validate_probe_leaf(node, only, exchange, work)?]));
+                    }
+                    [left, right] if joined_probe(node) && !exchange => {
+                        let [left_input, right_input] = node.children.as_slice() else {
+                            return Err(invalid("the original To JOIN changed arity"));
+                        };
+                        let left = validate_probe_leaf(left_input, left, false, work)?;
+                        let right = validate_probe_leaf(right_input, right, false, work)?;
+                        if left.scan_occurrence == right.scan_occurrence {
+                            return Err(invalid(
+                                "distinct To leaves share a provider read occurrence",
+                            ));
+                        }
+                        return Ok(Box::new([left, right]));
+                    }
+                    _ => {}
+                }
             }
             match &node.kind {
                 PhysicalPlanKind::Project(_)
                 | PhysicalPlanKind::Filter(_)
                 | PhysicalPlanKind::Sort(_) => {}
                 PhysicalPlanKind::Redistribute(redistribute)
-                    if !exchange && redistribute.mode == RedistributeMode::Gather =>
+                    if self.probe_reads.len() == 1
+                        && !exchange
+                        && redistribute.mode == RedistributeMode::Gather =>
                 {
                     exchange = true;
                 }
@@ -435,7 +681,11 @@ impl RequiredRepairScope {
                 {
                     hash = true;
                 }
-                _ => return Err(invalid("To is no longer an exclusive direct scope probe")),
+                _ => {
+                    return Err(invalid(
+                        "To is no longer an exclusive direct or joined scope probe",
+                    ));
+                }
             }
             let [child] = node.children.as_slice() else {
                 return Err(invalid("the To scope probe has an additional source"));
@@ -495,15 +745,8 @@ impl RequiredRepairScope {
     fn validate_producer(
         &self,
         produce: &PhysicalPlanNode,
-        delta: &PhysicalPlanNode,
-        scan: &PhysicalPlanNode,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), SqlCompileError> {
-        if !contains(produce, delta, work)? || contains(produce, scan, work)? {
-            return Err(invalid(
-                "the checked CTE lost delta ownership or depends on To",
-            ));
-        }
         let [input] = produce.children.as_slice() else {
             return Err(invalid("the checked producer lost its owned input"));
         };

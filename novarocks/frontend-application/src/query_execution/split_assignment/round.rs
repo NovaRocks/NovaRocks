@@ -179,7 +179,16 @@ impl RoundSplitAssignment {
     }
 
     pub(crate) fn adopt_deferred_source(&mut self, source: RoundSplitSource) {
-        // Existing indices remain stable while another scan is enumerating.
+        // Existing indices stay stable. One deferred leaf supplies each
+        // source, even if it shares its destination Task with another leaf.
+        assert!(!self.driver.is_terminal_for(source.scan));
+        assert!(
+            !self
+                .sources
+                .iter()
+                .flatten()
+                .any(|owned| owned.scan == source.scan)
+        );
         self.sources.push(Some(source));
     }
 

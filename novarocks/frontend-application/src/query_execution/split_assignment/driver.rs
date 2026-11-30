@@ -347,7 +347,7 @@ impl CompletedSplitCoverage {
 pub(crate) struct SplitEnumerationReceipts {
     execution: QueryExecutionId,
     scans: Mutex<BTreeMap<ScanNodeKey, Option<CompletedSplitCoverage>>>,
-    required_scope: Option<ScopeCoverKey>,
+    required_scopes: BTreeMap<ScanNodeKey, ScopeCoverKey>,
 }
 
 impl SplitEnumerationReceipts {
@@ -358,25 +358,24 @@ impl SplitEnumerationReceipts {
         Self {
             execution,
             scans: Mutex::new(scans.map(|scan| (scan, None)).collect()),
-            required_scope: None,
+            required_scopes: BTreeMap::new(),
         }
     }
 
-    pub(crate) fn with_required_scope(
+    pub(crate) fn with_required_scopes(
         mut self,
-        scope: Option<ScopeCoverKey>,
+        covers: impl IntoIterator<Item = ScopeCoverKey>,
     ) -> Result<Self, &'static str> {
-        if let Some(cover) = &scope
-            && (cover.execution() != self.execution
-                || !self
-                    .scans
-                    .get_mut()
-                    .expect("original coverage roster")
-                    .contains_key(&cover.scan()))
-        {
-            return Err("required scope cover is not part of the original scan roster");
+        let roster = self.scans.get_mut().expect("original coverage roster");
+        for cover in covers {
+            let scan = cover.scan();
+            if cover.execution() != self.execution || !roster.contains_key(&scan) {
+                return Err("required scope cover is not part of the original scan roster");
+            }
+            if self.required_scopes.insert(scan, cover).is_some() {
+                return Err("required scope cover repeats an original scan");
+            }
         }
-        self.required_scope = scope;
         Ok(self)
     }
 
@@ -405,7 +404,7 @@ impl SplitEnumerationReceipts {
         proof: AuthorizedEmptyScope,
     ) -> Result<(), SplitAssignmentDriverError> {
         let scan = proof.cover().scan();
-        if self.required_scope.as_ref() != Some(proof.cover()) {
+        if self.required_scopes.get(&scan) != Some(proof.cover()) {
             return Err(SplitAssignmentDriverError::ScopeCoverageMismatch { scan });
         }
         self.record(scan, CompletedSplitCoverage::EmptyScope(proof));
@@ -433,8 +432,8 @@ impl SplitEnumerationReceipts {
         self.scans
             .lock()
             .expect("original split enumeration coverage")
-            .values()
-            .map(|receipt| {
+            .iter()
+            .map(|(scan, receipt)| {
                 receipt
                     .as_ref()
                     .filter(|receipt| match receipt {
@@ -442,7 +441,7 @@ impl SplitEnumerationReceipts {
                             receipt.pruning().complete_file_inventory()
                         }
                         CompletedSplitCoverage::EmptyScope(proof) => {
-                            self.required_scope.as_ref() == Some(proof.cover())
+                            self.required_scopes.get(scan) == Some(proof.cover())
                         }
                     })
                     .cloned()
@@ -511,7 +510,7 @@ pub(crate) struct SplitAssignmentDriver {
     stop: SplitAssignmentStop,
     delivery: Option<PendingBatchDelivery>,
     receipts: Option<Arc<SplitEnumerationReceipts>>,
-    required_scope: Option<ScopeCoverKey>,
+    required_scopes: BTreeMap<ScanNodeKey, ScopeCoverKey>,
 }
 
 impl SplitAssignmentDriver {
@@ -555,7 +554,7 @@ impl SplitAssignmentDriver {
             stop,
             delivery: None,
             receipts: None,
-            required_scope: None,
+            required_scopes: BTreeMap::new(),
         }
     }
 
@@ -677,8 +676,9 @@ impl SplitAssignmentDriver {
         let scan = cover.scan();
         assert_eq!(cover.execution(), self.execution_id);
         assert!(self.tasks.get(&scan).is_some_and(|tasks| !tasks.is_empty()));
-        assert!(self.encoders.insert(scan, encoder).is_none());
-        assert!(self.required_scope.replace(cover).is_none());
+        assert!(!self.encoders.contains_key(&scan) && !self.required_scopes.contains_key(&scan));
+        self.encoders.insert(scan, encoder);
+        self.required_scopes.insert(scan, cover);
     }
 
     /// Scope EOF completes task delivery without provider file-enumeration evidence.
@@ -687,8 +687,20 @@ impl SplitAssignmentDriver {
         proof: AuthorizedEmptyScope,
     ) -> Result<(), SplitAssignmentDriverError> {
         let scan = proof.cover().scan();
-        if self.required_scope.as_ref() != Some(proof.cover()) {
+        if self.required_scopes.get(&scan) != Some(proof.cover())
+            || self
+                .receipts
+                .as_ref()
+                .is_some_and(|receipts| receipts.required_scopes.get(&scan) != Some(proof.cover()))
+        {
             return Err(SplitAssignmentDriverError::ScopeCoverageMismatch { scan });
+        }
+        if self.is_terminal_for(scan) {
+            return Err(SplitAssignmentDriverError::Assignment(
+                SplitAssignmentError::AlreadyTerminal {
+                    plan_node_id: scan.plan_node_id(),
+                },
+            ));
         }
         if self.tasks.get(&scan).is_none_or(Vec::is_empty) {
             return Err(SplitAssignmentDriverError::NoAdmittedTask { scan });

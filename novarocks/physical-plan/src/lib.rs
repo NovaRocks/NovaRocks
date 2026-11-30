@@ -178,7 +178,9 @@ pub fn supports_result_content_key(data_type: &arrow_schema::DataType) -> bool {
 /// native plan, with exact public scan layouts and matching Root contracts.
 /// Revision 54 adds fieldless complete join-build presence and its required
 /// exclusive probe scan activation.
-pub const PLAN_CONTRACT_REVISION: u32 = 54;
+/// Revision 55 allows one proven build publisher to defer every original To
+/// scan in the same exclusive probe subtree, including adjacent stream cuts.
+pub const PLAN_CONTRACT_REVISION: u32 = 55;
 
 #[cfg(test)]
 mod tests;

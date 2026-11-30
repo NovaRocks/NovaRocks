@@ -103,9 +103,9 @@ impl SplitAssignmentExecutor {
         data_runtime: FrontendDataRuntime,
     ) -> Option<Arc<Self>> {
         let sources = std::mem::take(&mut plan.sources);
-        let deferred = plan.deferred.take();
+        let deferred = std::mem::take(&mut plan.deferred);
         let tasks = std::mem::take(&mut plan.targets);
-        if sources.is_empty() && deferred.is_none() {
+        if sources.is_empty() && deferred.is_empty() {
             return None;
         }
         let assignment = RoundSplitAssignment::new(
@@ -121,7 +121,7 @@ impl SplitAssignmentExecutor {
             Some(receipts) => assignment.with_enumeration_receipts(receipts),
             None => assignment,
         };
-        if let Some(deferred) = &deferred {
+        for deferred in deferred.values() {
             assignment.install_deferred_encoder(
                 deferred.source.cover().clone(),
                 deferred.source.encoder(),
@@ -136,7 +136,8 @@ impl SplitAssignmentExecutor {
         let pump = SplitAssignmentPump {
             assignment: Some(assignment),
             deferred,
-            deferred_unopened: None,
+            deferred_active: None,
+            deferred_retiring: Default::default(),
             stop: stop.clone(),
             data_runtime,
             wake: wake.clone(),
@@ -196,14 +197,14 @@ impl SplitAssignmentExecutor {
     }
 
     #[cfg(test)]
-    pub(crate) fn deferred_metadata_preparation(&self) -> Option<bool> {
+    pub(crate) fn deferred_metadata_preparation(&self, scan: ScanNodeKey) -> Option<bool> {
         let original = self.pump.lock().expect("original split executor record");
         let pump = original.as_ref()?;
         let deferred = pump
             .deferred
-            .as_ref()
+            .get(&scan)
             .map(|slot| slot.source.as_ref())
-            .or(pump.deferred_unopened.as_deref())?;
+            .or_else(|| pump.deferred_retiring.get(&scan).map(Box::as_ref))?;
         Some(deferred.has_metadata_preparation())
     }
 
@@ -293,16 +294,7 @@ impl SplitAssignmentExecutor {
                         1
                     }
                 };
-                let completed = pump.close_joined
-                    && pump
-                        .outcome
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .is_some()
-                    && pump
-                        .enumeration
-                        .as_ref()
-                        .is_none_or(|job| !job.input_or_value_retained());
+                let completed = pump.actual_close_complete();
                 (moved, completed)
             };
             // start_close records the first cause immediately, while the

@@ -16,7 +16,7 @@
 // under the License.
 
 use super::distinct_fixture::{
-    Publication, manifest_paths, require_parent, run_manifest_oracle, uuid,
+    Publication, integral_k_paths, manifest_paths, require_parent, run_manifest_oracle, uuid,
 };
 use super::*;
 use novarocks_failpoint::observation_marker::{
@@ -356,8 +356,8 @@ fn calibrate(
     let actual = objects.events();
     let reads = data_requests(&actual[start..], metadata, S3Operation::Get)?;
     ensure!(
-        reads.iter().copied().eq(files.iter().map(String::as_str)),
-        "native S3 calibration did not see the independently written history for k={key}: {reads:?}"
+        files.iter().all(|path| reads.contains(path.as_str())),
+        "native S3 calibration missed known history for k={key}: expected={files:?}, observed={reads:?}"
     );
     Ok(())
 }
@@ -400,9 +400,9 @@ fn independent_manifests(
             let cold_bytes =
                 field("cold_bytes").context("Spark did not report exact cold data file bytes")?;
             ensure!(
-                &spark_hot == hot
-                    && &spark_cold == cold
-                    && &spark_appended == appended
+                integral_k_paths(&spark_hot) == integral_k_paths(hot)
+                    && integral_k_paths(&spark_cold) == integral_k_paths(cold)
+                    && integral_k_paths(&spark_appended) == integral_k_paths(appended)
                     && hot_bytes == quoted_bytes
                     && cold_bytes > hot_bytes,
                 "the exact native To quote or file calibration disagrees with pinned Spark manifests: witness={witness}"

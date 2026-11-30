@@ -28,7 +28,9 @@ use crate::{
     planner::{
         logical::LogicalUnionNode,
         payload::{PlanCTEAnchorNode, PlanCTEConsumeNode, PlanCTEProduceNode},
-        physical::required_repair_scope::{RepairStateCheck, RequiredRepairScope},
+        physical::required_repair_scope::{
+            RepairStateCheck, RequiredRepairRead, RequiredRepairScope,
+        },
     },
 };
 use novarocks_type_contract::CompilePhase;
@@ -44,22 +46,20 @@ pub(super) struct RepairSourceRequest<'a> {
     pub(super) sliced_to: Option<&'a SqlMvPartitionSourceBinding>,
 }
 
-pub(super) struct PreparedRepairSources<'a> {
+pub(super) struct PreparedRepairSources {
     pub(super) delta: LogicalPlanNode,
     pub(super) action: OutputColumn,
-    pub(super) scope: RepairReadScope<'a>,
+    pub(super) scope: RepairReadScope,
 }
 
-pub(super) struct RepairReadScope<'a> {
-    window: &'a StateWindow,
-    occurrence: SqlMvRelationOccurrenceId,
+pub(super) struct RepairReadScope {
     original_to: LogicalPlanNode,
-    to_binding: SqlTableBindingId,
-    delta_binding: SqlTableBindingId,
+    probe_reads: Box<[RequiredRepairRead]>,
+    checked_reads: Box<[RequiredRepairRead]>,
 }
 
-pub(super) struct CheckedScopeInput<'a> {
-    pub(super) reads: RepairReadScope<'a>,
+pub(super) struct CheckedScopeInput {
+    pub(super) reads: RepairReadScope,
     pub(super) cte: CteId,
     pub(super) touched: LogicalPlanNode,
     pub(super) identity_count: usize,
@@ -105,9 +105,7 @@ pub(in super::super) fn author_candidate(
     author: &mut Author<'_>,
     input: &LogicalPlanNode,
     layout: &SqlMvAggregateStateTableLayout,
-    window: &StateWindow,
-    occurrence: SqlMvRelationOccurrenceId,
-    sliced_to: Option<&SqlMvPartitionSourceBinding>,
+    source: DistinctRepairSource<'_>,
     cte: CteId,
     target: &SqlMvContentApplyTarget,
 ) -> Result<ScopedRepairPlan, SqlCompileError> {
@@ -183,17 +181,26 @@ pub(in super::super) fn author_candidate(
         return Err(invalid("scoped repair changed the complete group tuple"));
     }
 
-    let sources = prepare_repair_sources(
-        author,
-        input,
-        grouped,
-        raw,
-        RepairSourceRequest {
+    let sources = match source {
+        DistinctRepairSource::Single {
             window,
             occurrence,
             sliced_to,
-        },
-    )?;
+        } => prepare_repair_sources(
+            author,
+            input,
+            grouped,
+            raw,
+            RepairSourceRequest {
+                window,
+                occurrence,
+                sliced_to,
+            },
+        )?,
+        DistinctRepairSource::Join(windows) => {
+            prepare_joined_repair_sources(author, input, raw, windows)?
+        }
+    };
     let mut operands = OperandBindings::new(1);
     operands.insert(0, operand, argument, declared)?;
     let normalized = operands.normalized(author, sources.delta, group_keys, &sources.action)?;
@@ -264,13 +271,13 @@ pub(in super::super) fn author_candidate(
     )
 }
 
-pub(super) fn prepare_repair_sources<'a>(
+pub(super) fn prepare_repair_sources(
     author: &mut Author<'_>,
     input: &LogicalPlanNode,
     grouped: &LogicalAggregateNode,
     raw: &LogicalPlanNode,
-    request: RepairSourceRequest<'a>,
-) -> Result<PreparedRepairSources<'a>, SqlCompileError> {
+    request: RepairSourceRequest<'_>,
+) -> Result<PreparedRepairSources, SqlCompileError> {
     let RepairSourceRequest {
         window,
         occurrence,
@@ -304,19 +311,82 @@ pub(super) fn prepare_repair_sources<'a>(
         delta,
         action,
         scope: RepairReadScope {
-            window,
-            occurrence,
             original_to,
-            to_binding,
-            delta_binding,
+            probe_reads: Box::new([RequiredRepairRead::new(
+                occurrence,
+                window.table.clone(),
+                to_binding,
+                SqlScanKind::FrozenInputSet {
+                    version: SqlTableVersionSelector::Snapshot(window.to),
+                },
+            )]),
+            checked_reads: Box::new([RequiredRepairRead::new(
+                occurrence,
+                window.table.clone(),
+                delta_binding,
+                SqlScanKind::Delta {
+                    from_snapshot_id: window.from,
+                    to_snapshot_id: window.to,
+                },
+            )]),
         },
     })
+}
+
+fn prepare_joined_repair_sources(
+    author: &mut Author<'_>,
+    input: &LogicalPlanNode,
+    raw: &LogicalPlanNode,
+    windows: &[join_delta_source::SqlMvPrivateAggregateSourceWindow],
+) -> Result<PreparedRepairSources, SqlCompileError> {
+    let (delta, action) =
+        join_delta_source::rewrite(raw.clone(), windows, author.factory, author.control)?;
+    let mut fixed_raw = raw.clone();
+    join_delta_source::freeze_repair_to(&mut fixed_raw, windows, author.control)?;
+    let probe_reads = capture_joined_reads(&fixed_raw, author.control)?;
+    if probe_reads.len() != windows.len()
+        || probe_reads
+            .iter()
+            .zip(windows)
+            .any(|(read, window)| read.occurrence() != window.occurrence)
+    {
+        return Err(invalid(
+            "scoped JOIN To changed the ordered occurrence roster",
+        ));
+    }
+    let checked_reads = capture_joined_reads(&delta, author.control)?;
+    Ok(PreparedRepairSources {
+        delta,
+        action,
+        scope: RepairReadScope {
+            original_to: replace_grouped_raw(input.clone(), fixed_raw)?,
+            probe_reads,
+            checked_reads,
+        },
+    })
+}
+
+fn capture_joined_reads(
+    root: &LogicalPlanNode,
+    control: &dyn PureCompileControl,
+) -> Result<Box<[RequiredRepairRead]>, SqlCompileError> {
+    let mut stack = vec![root];
+    let mut result = Vec::new();
+    while let Some(node) = stack.pop() {
+        control.checkpoint(CompilePhase::Validate, 0)?;
+        if let LogicalPlanKind::Scan(scan) = &node.kind {
+            let ScanSource::Sql(source) = &scan.table.source;
+            result.push(RequiredRepairRead::from_sql(source)?);
+        }
+        stack.extend(node.children.iter().rev());
+    }
+    Ok(result.into_boxed_slice())
 }
 
 pub(super) fn assemble_repair_scope(
     author: &mut Author<'_>,
     layout: &SqlMvAggregateStateTableLayout,
-    input: CheckedScopeInput<'_>,
+    input: CheckedScopeInput,
     stitch: impl FnOnce(
         &mut Author<'_>,
         LogicalPlanNode,
@@ -326,11 +396,9 @@ pub(super) fn assemble_repair_scope(
     let CheckedScopeInput {
         reads:
             RepairReadScope {
-                window,
-                occurrence,
                 original_to,
-                to_binding,
-                delta_binding,
+                probe_reads,
+                checked_reads,
             },
         cte,
         touched,
@@ -348,12 +416,8 @@ pub(super) fn assemble_repair_scope(
         restrict_with_scope(author, original_to, r, &r_cols[1], r_keys, layout)?;
     let required_scope = RequiredRepairScope {
         cte,
-        occurrence,
-        table: window.table.clone(),
-        to_binding,
-        delta_binding,
-        from: window.from,
-        to: window.to,
+        probe_reads,
+        checked_reads,
         hash_algorithm: layout.hash,
         probe_hash,
         build_hash: r_cols[1].column_id,

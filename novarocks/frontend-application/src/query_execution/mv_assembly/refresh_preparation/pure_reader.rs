@@ -170,8 +170,31 @@ async fn prepare_refresh_inner(
         } => target_table_uuid.clone(),
     };
     let full_overwrite = refresh.full_overwrite;
-    let mut work = if let Some(private) = refresh.aggregate_state.take() {
-        use novarocks_mv_application::aggregate_refresh::AggregateResultPublication;
+    let mut work = if let Some(mut private) = refresh.aggregate_state.take() {
+        use novarocks_mv_application::aggregate_refresh::{
+            AggregateResultPublication, AggregateStateWrite,
+        };
+
+        if let Some(retained) = retained_repartition_target.as_ref() {
+            if retained.schema_validation.exact_schema() != &private.result_schema
+                || retained.binding.observation() != private.result_target.observation()
+                || execution_binding_key_for_target(private.result_target.planning_pin())
+                    != observed_binding
+            {
+                return Err(PreparationError(MvApplicationError::new(
+                    crate::mv::domain::application::MvApplicationErrorKind::BindingInvalidated,
+                    "Aggregate MV result changed during repartition preparation",
+                )));
+            }
+            if private.write != AggregateStateWrite::Complete
+                || private.effects.publication != AggregateResultPublication::Replace
+            {
+                return Err(PreparationError(super::io_gate::contract_error(
+                    "Aggregate MV repartition requires a complete result replacement",
+                )));
+            }
+            private.result_target = retained.binding.clone();
+        }
 
         let (delta_bytes, complete_bytes) = private.scan_costs.unwrap_or_default();
         tracing::info!(catalog = %catalog, namespace = %plan.contract.target.database,
@@ -209,6 +232,7 @@ async fn prepare_refresh_inner(
                         result_contract: plan.contract.clone(),
                         source_objects: base_table_object_ids.clone(),
                         result_binding: observed_binding.clone(),
+                        repartition: repartition_transition,
                     },
                 ))
             }
@@ -1345,6 +1369,11 @@ pub(crate) async fn prepare_aggregate_result(
         AggregateResultPublication, AggregateStateWrite,
     };
     let private = &prepared.plan;
+    if prepared.repartition.is_some() && committed_state.is_none() {
+        return Err(PreparationError(super::io_gate::contract_error(
+            "Aggregate MV repartition has no committed exact state snapshot",
+        )));
+    }
     let continuation = if committed_state.is_none() && private.write != AggregateStateWrite::None {
         private
             .baseline
@@ -1405,6 +1434,7 @@ pub(crate) async fn prepare_aggregate_result(
         } else {
             MvRefreshPublicationTechnique::Full
         },
+        prepared.repartition.as_ref(),
         context,
     )
     .await?;
@@ -1472,6 +1502,7 @@ async fn prepare_aggregate_metadata_publication(
         base_table_object_ids,
         state_snapshot,
         MvRefreshPublicationTechnique::MetadataOnly,
+        None,
         context,
     )
     .await?;
@@ -1493,6 +1524,7 @@ async fn prepare_aggregate_result_admission(
     objects: &BTreeMap<SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
     state_snapshot: i64,
     technique: MvRefreshPublicationTechnique,
+    repartition: Option<&PreparedManagedRepartitionTransition>,
     context: &ConnectorRequestContext,
 ) -> Result<(MvRefreshPublicationIntent, AdmittedMvDataPublication), PreparationError> {
     use crate::mv::domain::staged_create::{AggregatePublicationSnapshot, now_unix_millis};
@@ -1513,7 +1545,7 @@ async fn prepare_aggregate_result_admission(
         ..
     } = &contract.state_baseline;
     let bases = aggregate_publication_bases(contract, objects)?;
-    let intent = MvRefreshPublicationIntent::try_new(
+    let mut intent = MvRefreshPublicationIntent::try_new(
         attempt.publication_id,
         private
             .result
@@ -1541,6 +1573,15 @@ async fn prepare_aggregate_result_admission(
             private.candidate.interpretation.clone(),
             std::collections::BTreeSet::new(),
         )?;
+    }
+    if let Some(transition) = repartition {
+        admission.set_repartition_partitioning(&transition.preview)?;
+        intent = intent.with_partition_spec_replacement(
+            transition.replacement.clone(),
+            transition.preview.committed_partitioning().clone(),
+            transition.preview.storage_projection_digest(),
+            admission.configuration_slot_update().cloned(),
+        );
     }
     let mut admitted =
         AdmittedMvDataPublication::try_new(admission, &private.candidate.observed.revisions)?;

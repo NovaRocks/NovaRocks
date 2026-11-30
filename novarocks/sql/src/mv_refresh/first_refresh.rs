@@ -45,7 +45,8 @@ use std::sync::Arc;
 
 pub use self::partition_sources::{SqlMvPartitionSourceBinding, bind_mv_partition_sources};
 pub use self::private_aggregate::join_delta_source::{
-    SqlMvPrivateAggregateSourceWindow, private_aggregate_join_incremental_available,
+    SqlMvPrivateAggregateSourceWindow, private_aggregate_distinct_join_repair_operand,
+    private_aggregate_join_incremental_available,
 };
 pub use self::private_aggregate::{
     SqlMvPrivateAggregatePlanAvailability, prepare_private_aggregate_result_projection,
@@ -630,6 +631,46 @@ pub fn analyze_private_aggregate_distinct_repair(
         &window,
         source.occurrence,
         sliced_to,
+        state_target,
+        &control,
+    )?;
+    let mut result =
+        analyze_mv_preweighted_content_change_stream(analyzed, state_target, routes, &control)?;
+    result.required_repair_scope = Some(claim);
+    Ok(result)
+}
+
+/// Produce exact scoped repair for one direct COUNT(DISTINCT BIGINT) over the
+/// original two-source INNER or CROSS join, using fixed To on both sources.
+pub fn analyze_private_aggregate_distinct_join_repair(
+    artifact: SqlMvFirstRefreshArtifact,
+    windows: &[SqlMvPrivateAggregateSourceWindow],
+    state_target: &crate::compiler::SqlMvContentApplyTarget,
+    routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
+    context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+) -> Result<SqlMvIncrementalRefreshAnalyzed, crate::compiler::SqlCompileError> {
+    let SqlMvFirstRefreshArtifact {
+        physical,
+        private_aggregate,
+        partition_sources,
+        ..
+    } = artifact;
+    let Some(private_aggregate::PrivateAggregateComputation::Build { layout }) = private_aggregate
+    else {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "Scoped JOIN DISTINCT needs the original private aggregate build".into(),
+        ));
+    };
+    if partition_sources.is_some() {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "Scoped JOIN DISTINCT requires the two original fixed To reads".into(),
+        ));
+    }
+    let control = context.control.clone();
+    let mut analyzed = analyze_original_private_aggregate_input(physical, context)?;
+    let claim = analyzed.rewrite_private_distinct_repair_source(
+        &layout,
+        private_aggregate::DistinctRepairSource::Join(windows),
         state_target,
         &control,
     )?;

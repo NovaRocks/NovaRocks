@@ -24,6 +24,7 @@
 //! [`AttemptReady`] can hand the artifacts,
 //! source plan, and sealed credential leases to task-round construction.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -446,7 +447,7 @@ struct ProductionInitializationState {
     schedule: Option<ValidatedFragmentSchedule>,
     scan_keys: Vec<(FragmentId, i32)>,
     next_scan: usize,
-    deferred_scope: Option<DeferredScopeBinding>,
+    deferred_scopes: BTreeMap<ScanNodeKey, DeferredScopeBinding>,
     enumeration_coverage: bool,
     #[cfg(novarocks_dev_controls)]
     early_close: Option<crate::query_execution::split_assignment::ContentTargetEarlyClose>,
@@ -575,12 +576,12 @@ impl DeferredScopeBinding {
 
 pub(crate) struct DeferredRoundSplitSource {
     binding: DeferredScopeBinding,
+    present_authorized: bool,
     original: ProductionSourceOpening,
     outcome: Option<AttemptSourceOpenOutcome<OpenedRoundSplitSource>>,
 }
 
 pub(crate) enum DeferredSourceProgress {
-    Empty(AuthorizedEmptyScope),
     Opened(RoundSplitSource),
     Failed(DistributedQueryError),
     ExitUnproven(StatementNativeHealthFailure),
@@ -650,35 +651,52 @@ impl DeferredRoundSplitSource {
         Poll::Ready(progress)
     }
 
-    pub(crate) fn poll_live(
+    /// Poll only the original gate. A pending scan retains its frozen access
+    /// without occupying the one Provider opening lane.
+    pub(crate) fn poll_gate(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<ScopePresence, DistributedQueryError>> {
+        use std::task::Poll;
+        assert!(!self.present_authorized);
+        self.check_original_control()?;
+        match std::task::ready!(self.binding.presence.poll_presence(cx)) {
+            Ok(ScopePresence::Present) => {
+                self.present_authorized = true;
+                Poll::Ready(Ok(ScopePresence::Present))
+            }
+            Ok(ScopePresence::Empty(proof)) if proof.cover() == self.cover() => {
+                Poll::Ready(Ok(ScopePresence::Empty(proof)))
+            }
+            Ok(ScopePresence::Empty(_)) => Poll::Ready(Err(failed(
+                "empty scope proof belongs to another gate or scan",
+            ))),
+            Err(error) => Poll::Ready(Err(error)),
+        }
+    }
+
+    fn check_original_control(&self) -> Result<(), DistributedQueryError> {
+        self.original
+            .recipe
+            .as_ref()
+            .expect("deferred split opening owns its original recipe")
+            .recipe
+            .connector_context
+            .original_operation_control()
+            .check_active()
+            .map_err(failed_connector)
+    }
+
+    pub(crate) fn poll_live_open(
         &mut self,
         cx: &mut std::task::Context<'_>,
         feedback: &Arc<RuntimeFilterFeedbackState>,
     ) -> std::task::Poll<DeferredSourceProgress> {
-        use std::task::Poll;
-        if !self.has_begun_provider_open() {
-            let context = &self
-                .original
-                .recipe
-                .as_ref()
-                .unwrap()
-                .recipe
-                .connector_context;
-            if let Err(error) = context.original_operation_control().check_active() {
-                return Poll::Ready(DeferredSourceProgress::Failed(failed_connector(error)));
-            }
-            match std::task::ready!(self.binding.presence.poll_presence(cx)) {
-                Ok(ScopePresence::Present) => {}
-                Ok(ScopePresence::Empty(proof)) if proof.cover() == self.cover() => {
-                    return Poll::Ready(DeferredSourceProgress::Empty(proof));
-                }
-                Ok(ScopePresence::Empty(_)) => {
-                    return Poll::Ready(DeferredSourceProgress::Failed(failed(
-                        "empty scope proof belongs to another gate or scan",
-                    )));
-                }
-                Err(error) => return Poll::Ready(DeferredSourceProgress::Failed(error)),
-            }
+        assert!(self.present_authorized);
+        if !self.has_begun_provider_open()
+            && let Err(error) = self.check_original_control()
+        {
+            return std::task::Poll::Ready(DeferredSourceProgress::Failed(error));
         }
         self.poll_original_open(cx, feedback)
     }
@@ -1048,9 +1066,9 @@ impl SerialAttemptInitialization for ProductionInitializationState {
                 )
                 .map_err(|error| failed(error.to_string()))?,
                 source,
-                deferred_scope: self.deferred_scope.take_if(|binding| {
-                    binding.cover().scan() == ScanNodeKey::new(fragment_id, plan_node_id)
-                }),
+                deferred_scope: self
+                    .deferred_scopes
+                    .remove(&ScanNodeKey::new(fragment_id, plan_node_id)),
                 session: self.session.as_ref().unwrap().clone(),
                 // Every source belongs to this same admitted attempt. Preserve
                 // its request scope so provider-private capability caches can
@@ -1120,6 +1138,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
                 identity,
                 opened: InitializedProductionSource::Deferred(Box::new(DeferredRoundSplitSource {
                     binding,
+                    present_authorized: false,
                     original: opening.take().unwrap(),
                     outcome: None,
                 })),
@@ -1158,7 +1177,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
     }
 
     fn finish_in(&mut self, ready: &mut Option<Self::Ready>) -> Result<(), DistributedQueryError> {
-        if self.next_scan != self.scan_keys.len() || self.deferred_scope.is_some() {
+        if self.next_scan != self.scan_keys.len() || !self.deferred_scopes.is_empty() {
             return Err(failed(
                 "attempt initializer cannot become ready with unopened split sources",
             ));
@@ -1181,7 +1200,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
                     self.execution_id,
                     targets.keys().copied(),
                 )
-                .with_required_scope(self.sources.scope_cover().cloned())
+                .with_required_scopes(self.sources.scope_covers().cloned())
                 .map(Arc::new)
             })
             .transpose()
@@ -1200,7 +1219,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
                 self.blocking_io.clone(),
             )
             .with_enumeration_receipts(enumeration_receipts.clone())
-            .with_deferred_source(deferred, Arc::clone(&self.feedback))
+            .with_deferred_sources(deferred, Arc::clone(&self.feedback))
         });
         *ready = Some(AttemptReady {
             execution_id: self.execution_id,
@@ -1248,16 +1267,17 @@ impl AttemptInitializing {
         binding: DeferredScopeBinding,
     ) -> Result<(), DistributedQueryError> {
         let state = &mut self.progress.state;
+        let scan = binding.cover().scan();
         if state.next_scan != 0
             || self.progress.expected.is_some()
-            || state.deferred_scope.is_some()
+            || state.deferred_scopes.contains_key(&scan)
             || state.execution_id != binding.cover().execution()
         {
             return Err(failed("invalid deferred recomputation scope binding"));
         }
         let artifacts = state.artifacts.as_ref().unwrap();
         if !state.scan_keys.iter().any(|&(fragment, node)| {
-            ScanNodeKey::new(fragment, node) == binding.cover().scan()
+            ScanNodeKey::new(fragment, node) == scan
                 && artifacts
                     .share_connector_attempt_access(fragment, node)
                     .is_some_and(|entry| {
@@ -1269,7 +1289,7 @@ impl AttemptInitializing {
                 "deferred recomputation scope requires an exact prepared source scan",
             ));
         }
-        state.deferred_scope = Some(binding);
+        state.deferred_scopes.insert(scan, binding);
         Ok(())
     }
 
@@ -1361,7 +1381,7 @@ impl AttemptInitializing {
                     ),
                     scan_keys,
                     next_scan: 0,
-                    deferred_scope: None,
+                    deferred_scopes: BTreeMap::new(),
                     enumeration_coverage: false,
                     #[cfg(novarocks_dev_controls)]
                     early_close: None,

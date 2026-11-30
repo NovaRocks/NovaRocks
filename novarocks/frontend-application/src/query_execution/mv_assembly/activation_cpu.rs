@@ -116,6 +116,7 @@ pub(crate) enum AggregateDeltaAnalysis {
         to: i64,
     },
     StateJoin(Vec<SqlMvPrivateAggregateSourceWindow>),
+    StateJoinDistinctRepair(Vec<SqlMvPrivateAggregateSourceWindow>),
     StateScopedRepair {
         window: SqlMvPrivateAggregateSourceWindow,
         sliced_to: Option<SqlMvPartitionSourceBinding>,
@@ -187,6 +188,11 @@ impl MvWriteAnalysisInput {
                     }
                     AggregateDeltaAnalysis::StateJoin(windows) => {
                         analyze_private_aggregate_state_join_incremental(
+                            source, &windows, &target, routes, context,
+                        )?
+                    }
+                    AggregateDeltaAnalysis::StateJoinDistinctRepair(windows) => {
+                        analyze_private_aggregate_distinct_join_repair(
                             source, &windows, &target, routes, context,
                         )?
                     }

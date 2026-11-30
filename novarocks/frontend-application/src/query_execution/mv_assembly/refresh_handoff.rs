@@ -119,6 +119,9 @@ pub(crate) enum AggregateStateDeltaSource {
         to: i64,
     },
     Join(Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>),
+    JoinDistinctRepair(
+        Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>,
+    ),
     ScopedRepair {
         window: novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow,
         sliced_to: Option<Arc<PreparedAggregateRepairToSlice>>,

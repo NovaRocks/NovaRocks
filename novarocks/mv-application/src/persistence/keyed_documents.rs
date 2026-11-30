@@ -57,6 +57,22 @@ impl MvKeyedVersions {
         versions
     }
 
+    /// Publish a changed S interpretation with the installed source binding,
+    /// storage mapping and exact private T layout, if any.
+    pub fn with_interpretation(
+        &self,
+        definition: &DefinitionDocument,
+        interpretation: &InterpretationDocument,
+    ) -> Result<Self, MvDocumentError> {
+        build_versions(
+            definition,
+            interpretation,
+            self.binding_document.clone(),
+            self.mapping_document.clone(),
+            self.aggregate_layout.clone(),
+        )
+    }
+
     pub fn decode_aggregate_layout(&self) -> Result<Option<AggregateStateLayout>, MvDocumentError> {
         match (
             &self.binding_document.aggregate_state,

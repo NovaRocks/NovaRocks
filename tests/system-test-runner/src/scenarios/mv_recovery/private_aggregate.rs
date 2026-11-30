@@ -381,21 +381,10 @@ fn verify_cold_store(
                 let no_change_strategy = require_strategy(peer, "NoChange")?;
                 let after = task_counts(peer)?;
                 let noop_objects = successor_objects.events();
-                for storage in [&source_table, &ahead, &result] {
-                    ensure!(
-                        data_requests(
-                            &noop_objects[noop_object_offset..],
-                            storage,
-                            S3Operation::Get
-                        )?
-                        .is_empty(),
-                        "healthy NoChange scanned lake data"
-                    );
-                    ensure!(
-                        written_files(&noop_objects[noop_object_offset..], storage)?.is_empty(),
-                        "healthy NoChange wrote lake data"
-                    );
-                }
+                require_no_change_object_io(
+                    &noop_objects[noop_object_offset..],
+                    [&source_table, &ahead, &result],
+                )?;
                 ensure!(
                     before == after
                         && before_t_mutations == proxy.mutation_counts("ns", &state)
@@ -727,6 +716,7 @@ fn verify_pre_state_and_confirmed_result(
                 let s_count = proxy.mutation_counts("ns", RESULT);
                 let t_count = proxy.mutation_counts("ns", state);
                 let initial_tasks = task_counts(peer)?;
+                let object_start = objects.events().len();
                 let terminal = if committed {
                     require_no_change_refresh(context, conn, REFRESH)?
                 } else {
@@ -747,17 +737,19 @@ fn verify_pre_state_and_confirmed_result(
                     },
                 )?;
                 let trace = objects.events();
-                let b_io = trace.as_slice();
+                let b_io = &trace[object_start..];
                 let read_files = data_requests(b_io, &source, S3Operation::Get)?;
                 let s = load_metadata(context, rest, "ns", RESULT)?;
                 let t = load_metadata(context, rest, "ns", state)?;
                 if committed {
-                    ensure!(initial_tasks == final_tasks && read_files.is_empty());
+                    ensure!(initial_tasks == final_tasks);
                     ensure!(s == held_s && t == held_t);
-                    for table in [&s, &t] {
-                        ensure!(data_requests(b_io, table, S3Operation::Get)?.is_empty());
-                        ensure!(written_files(b_io, table)?.is_empty());
-                    }
+                    ensure!(
+                        s_count == proxy.mutation_counts("ns", RESULT)
+                            && t_count == proxy.mutation_counts("ns", state),
+                        "cold NoChange issued a catalog mutation"
+                    );
+                    require_no_change_object_io(b_io, [&source, &s, &t])?;
                 } else {
                     ensure!(
                         read_files
@@ -895,6 +887,7 @@ fn verify_new_window(
             |context, peer, conn, proxy, objects| {
                 let s_count = proxy.mutation_counts("ns", RESULT);
                 let t_count = proxy.mutation_counts("ns", &state);
+                let info_before = peer.fe_server_info_log()?;
                 let terminal = query(
                     context,
                     conn,
@@ -926,7 +919,10 @@ fn verify_new_window(
                 let original_s = window_snapshot(&held_s)?;
                 let original_t = window_snapshot(&before_t)?;
                 let logs = peer.fe_server_info_log()?;
-                let prefix: Vec<_> = logs
+                let appended = logs
+                    .strip_prefix(info_before.as_str())
+                    .context("B FE log changed during the second-window refresh")?;
+                let prefix: Vec<_> = appended
                     .lines()
                     .filter(|line| {
                         line.contains(
@@ -935,17 +931,22 @@ fn verify_new_window(
                     })
                     .collect();
                 if leading {
-                    let facts = [
-                        format!("result_snapshot={original_s}"),
-                        format!("state_from={original_t}"),
-                        format!("state_to={held_t_id}"),
-                        "requested=1".into(),
-                        "matched=1".into(),
-                        "insufficient_keys=0".into(),
+                    let fields = [
+                        ("result_snapshot", original_s.to_string()),
+                        ("state_from", original_t.to_string()),
+                        ("state_to", held_t_id.to_string()),
+                        ("requested", "1".into()),
+                        ("matched", "1".into()),
+                        ("insufficient_keys", "0".into()),
                     ];
+                    let [proof] = prefix.as_slice() else {
+                        bail!("expected one exact leading state receipt, got {prefix:?}");
+                    };
                     ensure!(
-                        prefix.len() == 1 && facts.iter().all(|fact| prefix[0].contains(fact)),
-                        "leading state prefix did not independently match the original result row"
+                        fields.iter().all(|(field, expected)| {
+                            strict_replay_marker_field(proof, field) == Some(expected.as_str())
+                        }),
+                        "leading state prefix did not independently match the original result row: {proof}"
                     );
                 } else {
                     ensure!(
@@ -1221,6 +1222,26 @@ fn state_window(metadata: &Value, snapshot: i64) -> Result<(Option<i64>, i64)> {
         read_endpoint(7)?,
         read_endpoint(8)?.context("T state record has no To endpoint")?,
     ))
+}
+
+fn require_no_change_object_io(events: &[S3WriteEvent], storage: [&Value; 3]) -> Result<()> {
+    let prefixes = storage.map(data_path);
+    let [source, state, result] = prefixes;
+    let prefixes = [source?, state?, result?];
+    for event in events {
+        ensure!(
+            matches!(event.operation, S3Operation::Get | S3Operation::Head),
+            "NoChange issued an object mutation or an unclassified request: {event:?}"
+        );
+        ensure!(
+            event.operation != S3Operation::Get
+                || !prefixes
+                    .iter()
+                    .any(|prefix| event.object_path.starts_with(prefix)),
+            "NoChange attempted to read a data or delete object: {event:?}"
+        );
+    }
+    Ok(())
 }
 
 fn written_files(

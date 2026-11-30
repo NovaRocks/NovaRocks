@@ -884,3 +884,61 @@ fn frozen_wait_inspection_keeps_every_optional_rf_edge_until_planning_resolves_i
     );
     assert!(resolution.is_acyclic());
 }
+
+#[test]
+fn a_second_required_scan_can_close_a_cross_scope_wait_cycle() {
+    let left = RuntimeFilterId::new(16);
+    let right = RuntimeFilterId::new(17);
+    let left_build = WaitNode::Completion(operator(0, 1));
+    let right_build = WaitNode::Completion(operator(1, 1));
+    let left_scans = [operator(2, 0), operator(3, 0)];
+    let right_scans = [operator(4, 0), operator(5, 0)];
+
+    for active in [vec![left], vec![right], vec![left, right]] {
+        let mut graph = WaitGraph::default();
+        // It is only the second covered input that crosses into the other
+        // original build. Neither required gate alone closes the cycle.
+        graph.add_edge(
+            left_build,
+            WaitNode::Backpressure(right_scans[1]),
+            WaitEdgeKind::DataWait,
+        );
+        graph.add_edge(
+            right_build,
+            WaitNode::Backpressure(left_scans[1]),
+            WaitEdgeKind::DataWait,
+        );
+        for (filter, build, scans) in [
+            (left, left_build, left_scans),
+            (right, right_build, right_scans),
+        ] {
+            graph.add_edge(WaitNode::Filter(filter), build, WaitEdgeKind::DataWait);
+            if !active.contains(&filter) {
+                continue;
+            }
+            for (ordinal, scan) in scans.into_iter().enumerate() {
+                let consumer = FilterConsumerRef { filter, ordinal };
+                let gate = WaitNode::FilterConsumer(consumer);
+                graph.non_downgradable.insert(consumer);
+                graph.add_edge(
+                    WaitNode::Backpressure(scan),
+                    gate,
+                    WaitEdgeKind::Backpressure,
+                );
+                graph.add_edge(
+                    gate,
+                    WaitNode::Filter(filter),
+                    WaitEdgeKind::FilterWait(consumer),
+                );
+            }
+        }
+        if active.len() == 2 {
+            assert!(matches!(
+                graph.resolve(),
+                Err(WaitGraphError::UnresolvableFilterConsumer(consumer)) if consumer.ordinal == 1
+            ));
+        } else {
+            assert!(graph.resolve().unwrap().is_acyclic());
+        }
+    }
+}

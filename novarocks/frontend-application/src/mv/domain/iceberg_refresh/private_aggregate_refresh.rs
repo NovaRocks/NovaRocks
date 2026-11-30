@@ -43,7 +43,7 @@ use novarocks_spi::connector::{
 };
 use novarocks_sql::planning::mv::first_refresh::{
     SqlMvPrivateAggregateSourceWindow, private_aggregate_append_only_extrema_available,
-    private_aggregate_append_only_sketch_available,
+    private_aggregate_append_only_sketch_available, private_aggregate_distinct_join_repair_operand,
     private_aggregate_distinct_repair_operand_column, private_aggregate_join_incremental_available,
     private_aggregate_scoped_bigint_average_operand_column,
     private_aggregate_scoped_extrema_available, private_aggregate_scoped_sketch_available,
@@ -374,6 +374,8 @@ pub(crate) async fn plan_private_aggregate_refresh(
         );
     let join_available =
         private_aggregate_join_incremental_available(candidate.canonical_query(), layout);
+    let join_repair_operand =
+        private_aggregate_distinct_join_repair_operand(candidate.canonical_query(), layout);
     let (repair_kind, null_proof_operand) = if let Some(operand) =
         private_aggregate_distinct_repair_operand_column(candidate.canonical_query(), layout)
     {
@@ -429,6 +431,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
                         && (availability.can_apply_incremental()
                             || append_kind.is_some()
                             || join_available
+                            || join_repair_operand.is_some()
                             || candidate.aggregate_partition_isolation.is_some())) =>
             {
                 incremental_source_bytes = bytes;
@@ -471,6 +474,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let mut partition_replace = None;
     let mut partition_scan_bytes = None;
     let mut join_windows = None;
+    let mut join_distinct_repair = None;
     let mut scoped_repair = None;
     let mut append_only = None;
     let mut scoped_repair_estimate = None;
@@ -487,14 +491,20 @@ pub(crate) async fn plan_private_aggregate_refresh(
             None
         };
         let mut delta_source_bytes = incremental_source_bytes;
-        if join_available && original_delta_volume {
-            let (windows, context_bytes) =
-                prepare_join_windows(io, source, binding, &source_baseline, context).await?;
-            join_windows = windows;
-            delta_source_bytes = delta_source_bytes
-                .zip(context_bytes)
-                .and_then(|(delta, context)| delta.checked_add(context));
-        }
+        let prepared_join =
+            if (join_available || join_repair_operand.is_some()) && original_delta_volume {
+                let (prepared, context_bytes) =
+                    prepare_join_windows(io, source, binding, &source_baseline, context).await?;
+                delta_source_bytes = delta_source_bytes
+                    .zip(context_bytes)
+                    .and_then(|(delta, context)| delta.checked_add(context));
+                if join_available {
+                    join_windows = prepared.as_ref().map(|join| join.windows.clone());
+                }
+                prepared
+            } else {
+                None
+            };
         let single_source = if repair_kind.is_some() || append_kind.is_some() {
             prepare_private_aggregate_source_window(io, binding, &source_baseline, baseline.head)?
         } else {
@@ -581,7 +591,40 @@ pub(crate) async fn plan_private_aggregate_refresh(
             }
             scoped_repair_estimate = Some((kind, estimate));
         }
-        if scoped_repair.is_none() {
+        if let Some((source_position, operand)) = join_repair_operand.as_ref() {
+            let repair = prepared_join.as_ref();
+            let all_null_rows = match repair {
+                Some(repair) => match repair.append_only_operand(*source_position) {
+                    Some((window, receipt)) => {
+                        exact_null_rows_at_to(
+                            io,
+                            source,
+                            &candidate,
+                            OriginalNullOperand {
+                                position: *source_position,
+                                window,
+                                receipt,
+                                operand,
+                            },
+                            context,
+                        )
+                        .await?
+                    }
+                    None => None,
+                },
+                None => None,
+            };
+            let exact_to =
+                all_null_rows.map(|rows| (AggregateScopedRepairToBasis::AllNullAppend { rows }, 0));
+            let competing_maintenance = (use_partition || delta_available).then_some(maintenance);
+            let estimate =
+                costs.estimate_scoped_repair(repair.is_some(), competing_maintenance, exact_to);
+            if estimate.exclusion.is_none() {
+                join_distinct_repair = prepared_join.map(|join| join.windows);
+            }
+            scoped_repair_estimate = Some((AggregateScopedRepairKind::Distinct, estimate));
+        }
+        if scoped_repair.is_none() && join_distinct_repair.is_none() {
             if (!use_partition && !delta_available)
                 || maintenance
                     .zip(costs.complete)
@@ -687,6 +730,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
             partition_replace,
             partition_scan_bytes,
             join_windows,
+            join_distinct_repair,
             scoped_repair,
             append_only,
             scoped_repair_estimate,
@@ -764,13 +808,57 @@ enum SourceWindow {
     NeedsComplete,
 }
 
+struct PreparedAggregateJoinWindows {
+    windows: Vec<SqlMvPrivateAggregateSourceWindow>,
+    reads: Vec<ConnectorPreparedSourceRead>,
+}
+
+impl PreparedAggregateJoinWindows {
+    fn append_only_operand(
+        &self,
+        position: usize,
+    ) -> Option<(
+        &SqlMvPrivateAggregateSourceWindow,
+        &ConnectorPreparedSourceRead,
+    )> {
+        if self.windows.len() != self.reads.len()
+            || !self
+                .windows
+                .iter()
+                .zip(&self.reads)
+                .all(|(window, receipt)| {
+                    let ConnectorReadSourceSelection::ChangeWindow(selection) =
+                        receipt.request().selection()
+                    else {
+                        return false;
+                    };
+                    selection.from_snapshot_id() == window.from_snapshot
+                        && selection.to_snapshot_id() == window.to_snapshot
+                        && matches!(
+                            (window.has_delta, receipt.window_facts()),
+                            (
+                                true,
+                                Some(ConnectorChangeWindowFacts::Difference {
+                                    negative_weight: ConnectorChangeWindowNegativeWeight::Absent,
+                                    ..
+                                })
+                            ) | (false, Some(ConnectorChangeWindowFacts::NetZero(_)))
+                        )
+                })
+        {
+            return None;
+        }
+        self.windows.get(position).zip(self.reads.get(position))
+    }
+}
+
 async fn prepare_join_windows(
     io: &MvRefreshPreparationIo,
     source: &IcebergMvCorePorts,
     binding: &BindingDocument,
     baseline: &RefreshStateBaseline,
     context: &ConnectorRequestContext,
-) -> Result<(Option<Vec<SqlMvPrivateAggregateSourceWindow>>, Option<u128>), RefreshError> {
+) -> Result<(Option<PreparedAggregateJoinWindows>, Option<u128>), RefreshError> {
     use crate::query_execution::mv_assembly::refresh_cost::manifest_scan_bytes;
     use novarocks_spi::connector::read_stack::{
         ConnectorReadSourcePreparationRequest, ConnectorReadSourceProjection,
@@ -888,7 +976,13 @@ async fn prepare_join_windows(
             .zip(volume)
             .and_then(|(left, right)| left.checked_add(right));
     }
-    Ok((Some(windows), bytes))
+    Ok((
+        Some(PreparedAggregateJoinWindows {
+            windows,
+            reads: receipts.into_iter().map(|(_, receipt)| receipt).collect(),
+        }),
+        bytes,
+    ))
 }
 
 fn permits_private_aggregate_delta(receipt: &ConnectorPreparedSourceRead) -> bool {
@@ -975,18 +1069,56 @@ async fn exact_null_append_rows(
     operand: &ast::Ident,
     context: &ConnectorRequestContext,
 ) -> Result<Option<u64>, RefreshError> {
-    use novarocks_mv_application::persistence::codec::SourceNodeKind;
-
     if repair.append_only_facts().is_none() {
         return Ok(None);
     }
-    let ([occurrence], [observed]) = (
-        candidate.observed.document.occurrences.as_slice(),
-        candidate.observed.relations.as_slice(),
-    ) else {
+    exact_null_rows_at_to(
+        io,
+        ports,
+        candidate,
+        OriginalNullOperand {
+            position: 0,
+            window: &repair.window,
+            receipt: &repair.receipt,
+            operand,
+        },
+        context,
+    )
+    .await
+}
+
+struct OriginalNullOperand<'a> {
+    position: usize,
+    window: &'a SqlMvPrivateAggregateSourceWindow,
+    receipt: &'a ConnectorPreparedSourceRead,
+    operand: &'a ast::Ident,
+}
+
+async fn exact_null_rows_at_to(
+    io: &MvRefreshPreparationIo,
+    ports: &IcebergMvCorePorts,
+    candidate: &RefreshBindingCandidate,
+    input: OriginalNullOperand<'_>,
+    context: &ConnectorRequestContext,
+) -> Result<Option<u64>, RefreshError> {
+    use novarocks_mv_application::persistence::codec::SourceNodeKind;
+
+    let OriginalNullOperand {
+        position,
+        window,
+        receipt,
+        operand,
+    } = input;
+    let Some((occurrence, observed)) = candidate
+        .observed
+        .document
+        .occurrences
+        .get(position)
+        .zip(candidate.observed.relations.get(position))
+    else {
         return Ok(None);
     };
-    if occurrence.occurrence_id != repair.window.occurrence.get()
+    if occurrence.occurrence_id != window.occurrence.get()
         || observed.occurrence_id != occurrence.occurrence_id
         || observed.provider_object_id.as_ref() != occurrence.object_id.as_bytes()
     {
@@ -1014,8 +1146,18 @@ async fn exact_null_append_rows(
         return Ok(None);
     }
     let sources = io.captured_sources();
-    let captured = sources.require(&repair.window.table)?;
-    let to = repair.receipt.to_metadata();
+    let captured = sources.require(&window.table)?;
+    let read = receipt.request();
+    if read.object_id() != &captured.object
+        || read.observed_table() != &captured.observed.table
+        || read.to_revision() != &captured.revision
+        || captured.snapshot != Some(window.to_snapshot)
+    {
+        return Err(RefreshError::user(
+            "Aggregate null statistics lost their original To source binding",
+        ));
+    }
+    let to = receipt.to_metadata();
     let schema = crate::mv::domain::storage_observation::observe_source_schema(
         ports.storage_observation(),
         &captured.planning_pin,
@@ -1023,8 +1165,8 @@ async fn exact_null_append_rows(
         context.clone(),
     )?;
     if schema.table() != &to.identity
-        || schema.table_object_id() != repair.receipt.request().object_id()
-        || schema.selected_snapshot_id() != Some(repair.window.to_snapshot)
+        || schema.table_object_id() != read.object_id()
+        || schema.selected_snapshot_id() != Some(window.to_snapshot)
         || to.version.as_ref() != Some(schema.schema_version())
     {
         return Err(ConnectorError::new(

@@ -169,6 +169,8 @@ pub struct PreparedPrivateAggregateRefresh {
     pub(crate) source_objects:
         BTreeMap<novarocks_sql::compiler::SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
     pub(crate) result_binding: novarocks_spi::connector::ConnectorProviderBindingKey,
+    pub(super) repartition:
+        Option<super::refresh_preparation::PreparedManagedRepartitionTransition>,
 }
 
 pub(crate) struct ReplacementStateBinding {
@@ -448,6 +450,8 @@ impl PreparedAggregateStateWrite {
                 }
             } else if let Some(partition) = plan.partition_replace.clone() {
                 AggregateStateDeltaSource::Partition(partition)
+            } else if let Some(windows) = plan.join_distinct_repair.clone() {
+                AggregateStateDeltaSource::JoinDistinctRepair(windows)
             } else if let Some(windows) = plan.join_windows.clone() {
                 AggregateStateDeltaSource::Join(windows)
             } else {

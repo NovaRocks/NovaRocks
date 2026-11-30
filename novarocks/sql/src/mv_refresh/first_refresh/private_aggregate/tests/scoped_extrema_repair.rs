@@ -114,7 +114,7 @@ fn private_scoped_extrema_replays_signed_apply_and_the_required_to_probe() {
                 )
             })
             .unwrap();
-        assert_eq!(proof.scan_occurrence, locked_to.occurrence());
+        assert_eq!(proof.scans[0].scan_occurrence, locked_to.occurrence());
         assert!(needs.iter().any(|need| matches!(need.relation(),
             ProviderReadRelationNeed::Delta { relation, from_snapshot_id: 42, to_snapshot_id: 43 }
                 if relation == &table

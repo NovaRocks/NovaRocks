@@ -268,7 +268,7 @@ fn private_aggregate_grouping_refuses_unproven_visible_float_representatives() {
     assert!(private_aggregate_plan_availability(&hidden, &layout).can_apply_incremental(),);
 }
 
-fn optimize(analyzed: crate::compiler::SqlAnalyzedQuery) {
+fn optimize(analyzed: crate::compiler::SqlAnalyzedQuery) -> crate::compiler::SqlOptimizedOutput {
     use crate::planning::dml::{DmlStatisticsEvidence, DmlStatisticsSnapshot};
     let statistics = DmlStatisticsSnapshot::from_evidence([DmlStatisticsEvidence::Missing {
         binding: crate::compiler::mv_rewrite::test_target_binding(),
@@ -282,7 +282,7 @@ fn optimize(analyzed: crate::compiler::SqlAnalyzedQuery) {
     ))
     .unwrap()
     .into_optimized_output()
-    .unwrap();
+    .unwrap()
 }
 
 #[test]
@@ -314,7 +314,8 @@ fn private_aggregate_build_emits_all_state_lanes_for_repeated_calls() {
         assert_eq!(actual.name, expected.ddl.name);
         assert_eq!(actual.value_type, expected.value_type);
     }
-    optimize(analyzed);
+    let optimized = optimize(analyzed);
+    crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
 }
 
 #[test]

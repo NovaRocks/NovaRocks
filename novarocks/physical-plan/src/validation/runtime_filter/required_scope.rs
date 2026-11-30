@@ -50,19 +50,25 @@ pub(super) fn mentions_required_scope(filter: &RuntimeFilter) -> bool {
         })
 }
 
-fn endpoints(filter: &RuntimeFilter) -> Option<(&RuntimeFilterProducer, &RuntimeFilterConsumer)> {
+fn endpoints(filter: &RuntimeFilter) -> Option<(&RuntimeFilterProducer, &[RuntimeFilterConsumer])> {
     let [producer] = filter.producers.as_ref() else {
         return None;
     };
-    let [consumer] = filter.consumers.as_ref() else {
-        return None;
-    };
     (producer.target == RuntimeFilterProducerTarget::JoinBuildPresence
-        && consumer.target
-            == (RuntimeFilterConsumerTarget::RequiredScopeScan {
-                producer: producer.witness,
-            }))
-    .then_some((producer, consumer))
+        && !filter.consumers.is_empty())
+    .then_some((producer, filter.consumers.as_ref()))
+}
+
+fn exact_consumer(consumer: &RuntimeFilterConsumer, witness: RuntimeFilterWitnessId) -> bool {
+    consumer.target == (RuntimeFilterConsumerTarget::RequiredScopeScan { producer: witness })
+        && consumer.endpoint.values.is_empty()
+        && consumer.apply_point == RuntimeFilterApplyPoint::ScanSource
+        && consumer.activation == RuntimeFilterConsumerActivation::BlockingSnapshot
+        && consumer.capabilities.as_ref()
+            == [
+                RuntimeFilterArtifactCapability::Membership,
+                RuntimeFilterArtifactCapability::EmptyDomain,
+            ]
 }
 
 fn exact_all_of(coverage: &RuntimeFilterCoverage, witness: RuntimeFilterWitnessId) -> bool {
@@ -71,7 +77,7 @@ fn exact_all_of(coverage: &RuntimeFilterCoverage, witness: RuntimeFilterWitnessI
 }
 
 pub(super) fn validate_matrix(filter: &RuntimeFilter, path: &str, errors: &mut ValidationContext) {
-    let valid = endpoints(filter).is_some_and(|(producer, consumer)| {
+    let valid = endpoints(filter).is_some_and(|(producer, consumers)| {
         filter.kind == RuntimeFilterKind::InList
             && filter.domain
                 == (RuntimeFilterDomain::Membership {
@@ -91,17 +97,12 @@ pub(super) fn validate_matrix(filter: &RuntimeFilter, path: &str, errors: &mut V
                     RuntimeFilterContributionKind::ValueDomainDelta,
                     RuntimeFilterContributionKind::ProducerClosed,
                 ]
-            && consumer.endpoint.values.is_empty()
-            && consumer.apply_point == RuntimeFilterApplyPoint::ScanSource
-            && consumer.activation == RuntimeFilterConsumerActivation::BlockingSnapshot
-            && consumer.capabilities.as_ref()
-                == [
-                    RuntimeFilterArtifactCapability::Membership,
-                    RuntimeFilterArtifactCapability::EmptyDomain,
-                ]
+            && consumers
+                .iter()
+                .all(|consumer| exact_consumer(consumer, producer.witness))
     });
     if !valid {
-        errors.push(ValidationError::new(path, "required scope needs one fieldless Boolean presence producer and one mandatory scan with identical complete AllOf coverage"));
+        errors.push(ValidationError::new(path, "required scope needs one fieldless Boolean presence producer and mandatory scans with identical complete AllOf coverage"));
     }
 }
 
@@ -140,26 +141,38 @@ enum ProofError {
 
 type Proof<T> = Result<T, ProofError>;
 
-/// Replay the physically live probe chain. A repeated local edge, a second
-/// parent, a branch, or any independently emitted output forfeits exclusivity.
-fn probe_end(
+/// Visit the exclusive probe subtree inside one fragment. Every input must
+/// belong only to its recorded parent. Adjacent exchange cuts are proved by
+/// the caller before the remote scan can be named as a leaf.
+fn probe_ends(
     fragment: &Fragment,
     start: NodeId,
     parent: Option<NodeId>,
     indexes: &mut RuntimeFilterLineageIndexes,
     budget: &mut SemanticTraceWorkBudget,
-) -> Proof<ProbeEnd> {
-    let mut current = start;
-    let mut parent = parent;
-    let mut visited = BTreeSet::new();
-    if !indexes.parents.contains_key(&fragment.id()) && !budget.charge(fragment.nodes().len()) {
+) -> Proof<Vec<ProbeEnd>> {
+    if (!indexes.parents.contains_key(&fragment.id()) && !budget.charge(fragment.nodes().len()))
+        || !budget.charge(fragment.summaries().len())
+    {
         return Err(ProofError::Exhausted);
     }
-    loop {
+    let summary_authors = fragment
+        .summaries()
+        .iter()
+        .filter_map(|summary| match summary.author {
+            crate::SummaryAuthor::Node(node) => Some(node),
+            crate::SummaryAuthor::RouterSink => None,
+        })
+        .collect::<BTreeSet<_>>();
+    let mut pending = vec![(start, parent)];
+    let mut visited = BTreeSet::new();
+    let mut leaves = Vec::new();
+    while let Some((current, parent)) = pending.pop() {
         if !budget.charge(1) {
             return Err(ProofError::Exhausted);
         }
         if !visited.insert(current)
+            || summary_authors.contains(&current)
             || match parent {
                 Some(parent) => {
                     current == fragment.root()
@@ -175,10 +188,10 @@ fn probe_end(
             (NodeKind::Scan { relation, .. }, [])
                 if matches!(relation.as_ref(), crate::Relation::Data(_)) =>
             {
-                return Ok(ProbeEnd::Scan(current));
+                leaves.push(ProbeEnd::Scan(current));
             }
             (NodeKind::ExchangeSource { edge, .. }, []) => {
-                return Ok(ProbeEnd::Exchange {
+                leaves.push(ProbeEnd::Exchange {
                     edge: *edge,
                     node: current,
                 });
@@ -189,34 +202,102 @@ fn probe_end(
                 | NodeKind::Sort { .. }
                 | NodeKind::PersistentGroupingHash { .. },
                 [input],
-            ) => {
-                parent = Some(current);
-                current = *input;
+            ) => pending.push((*input, Some(current))),
+            (
+                NodeKind::HashJoin {
+                    kind: JoinKind::Inner,
+                    condition: HashJoinCondition::Ordinary { .. },
+                    null_extended,
+                    ..
+                }
+                | NodeKind::NestLoopJoin {
+                    kind: JoinKind::Inner,
+                    null_extended,
+                    ..
+                }
+                | NodeKind::NestLoopJoin {
+                    kind: JoinKind::Cross,
+                    predicate: None,
+                    null_extended,
+                    ..
+                },
+                [left, right],
+            ) if null_extended.is_empty() => {
+                pending.push((*right, Some(current)));
+                pending.push((*left, Some(current)));
             }
             _ => return Err(ProofError::Invalid),
         }
     }
+    Ok(leaves)
 }
 
-fn producer_end(
+struct AdjacentScan {
+    fragment: FragmentId,
+    node: NodeId,
+    edge: EdgeId,
+}
+
+fn probe_coverage(
     fragment: &Fragment,
     producer: &RuntimeFilterProducer,
+    consumers: &[RuntimeFilterConsumer],
     indexes: &mut RuntimeFilterLineageIndexes,
     budget: &mut SemanticTraceWorkBudget,
-) -> Proof<ProbeEnd> {
+    mut stream_source: impl FnMut(EdgeId, NodeId) -> Option<FragmentId>,
+) -> Proof<Vec<AdjacentScan>> {
     let join = exact_build_owner(fragment, producer).ok_or(ProofError::Invalid)?;
-    probe_end(fragment, join.inputs[0], Some(join.id), indexes, budget)
+    if !budget.charge(consumers.len()) {
+        return Err(ProofError::Exhausted);
+    }
+    let mut local = BTreeSet::new();
+    let mut remote = BTreeMap::new();
+    for consumer in consumers {
+        let endpoint = &consumer.endpoint;
+        let unique = if endpoint.fragment == fragment.id() {
+            local.insert(endpoint.node)
+        } else {
+            remote.insert(endpoint.fragment, endpoint.node).is_none()
+        };
+        if !unique {
+            return Err(ProofError::Invalid);
+        }
+    }
+    let leaves = probe_ends(fragment, join.inputs[0], Some(join.id), indexes, budget)?;
+    let mut adjacent = Vec::new();
+    for leaf in leaves {
+        match leaf {
+            ProbeEnd::Scan(node) => {
+                if !local.remove(&node) {
+                    return Err(ProofError::Invalid);
+                }
+            }
+            ProbeEnd::Exchange { edge, node } => {
+                let fragment = stream_source(edge, node).ok_or(ProofError::Invalid)?;
+                let node = remote.remove(&fragment).ok_or(ProofError::Invalid)?;
+                adjacent.push(AdjacentScan {
+                    fragment,
+                    node,
+                    edge,
+                });
+            }
+        }
+    }
+    if !local.is_empty() || !remote.is_empty() {
+        return Err(ProofError::Invalid);
+    }
+    Ok(adjacent)
 }
 
 fn source_scan(
     fragment: &Fragment,
-    consumer: &RuntimeFilterConsumer,
+    scan: NodeId,
     indexes: &mut RuntimeFilterLineageIndexes,
     budget: &mut SemanticTraceWorkBudget,
 ) -> Proof<()> {
     if !fragment.summaries().is_empty()
-        || probe_end(fragment, fragment.root(), None, indexes, budget)?
-            != ProbeEnd::Scan(consumer.endpoint.node)
+        || probe_ends(fragment, fragment.root(), None, indexes, budget)?.as_slice()
+            != [ProbeEnd::Scan(scan)]
     {
         return Err(ProofError::Invalid);
     }
@@ -227,7 +308,7 @@ fn record(result: Proof<()>, path: &str, errors: &mut ValidationContext) {
     match result {
         Ok(()) => {}
         Err(ProofError::Exhausted) => errors.push(ValidationError::resource_limit(path, "required scope probe lineage exceeds the semantic trace work budget")),
-        Err(ProofError::Invalid) => errors.push(ValidationError::new(path, "required scope scan lacks an exclusive probe chain from its exact complete LeftSemi build")),
+        Err(ProofError::Invalid) => errors.push(ValidationError::new(path, "required scope scans do not exactly cover the exclusive local or adjacent probe of their complete LeftSemi build")),
     }
 }
 
@@ -240,7 +321,7 @@ pub(crate) fn validate_plan(
     path: &str,
     errors: &mut ValidationContext,
 ) {
-    let Some((producer, consumer)) = endpoints(filter) else {
+    let Some((producer, consumers)) = endpoints(filter) else {
         return;
     };
     let result = (|| {
@@ -248,37 +329,38 @@ pub(crate) fn validate_plan(
             .fragments()
             .get(&producer.endpoint.fragment)
             .ok_or(ProofError::Invalid)?;
-        let source = plan
-            .fragments()
-            .get(&consumer.endpoint.fragment)
-            .ok_or(ProofError::Invalid)?;
-        let end = producer_end(probe, producer, indexes, budget)?;
-        if source.id() == probe.id() {
-            return (end == ProbeEnd::Scan(consumer.endpoint.node))
-                .then_some(())
-                .ok_or(ProofError::Invalid);
-        }
-        let ProbeEnd::Exchange { edge, node } = end else {
-            return Err(ProofError::Invalid);
-        };
-        let cut = plan.edges().get(&edge).ok_or(ProofError::Invalid)?;
-        if cut.kind != EdgeKind::Stream
-            || cut.source.fragment != source.id()
-            || cut.source.port != FragmentOutputPort::Root
-            || cut.destination.fragment != probe.id()
-            || cut.destination.node != node
-            || !matches!(source.sink(), FragmentSink::Stream { edge: original } if *original == edge)
+        let adjacent =
+            probe_coverage(probe, producer, consumers, indexes, budget, |edge, node| {
+                let cut = plan.edges().get(&edge)?;
+                (cut.kind == EdgeKind::Stream
+                    && cut.source.port == FragmentOutputPort::Root
+                    && cut.destination.fragment == probe.id()
+                    && cut.destination.node == node)
+                    .then_some(cut.source.fragment)
+            })?;
+        for AdjacentScan {
+            fragment,
+            node,
+            edge,
+        } in adjacent
         {
-            return Err(ProofError::Invalid);
+            let source = plan.fragments().get(&fragment).ok_or(ProofError::Invalid)?;
+            if !matches!(source.sink(), FragmentSink::Stream { edge: original } if *original == edge)
+            {
+                return Err(ProofError::Invalid);
+            }
+            source_scan(source, node, indexes, budget)?;
         }
-        source_scan(source, consumer, indexes, budget)
+        Ok(())
     })();
     record(result, path, errors);
-    if !scans.insert((consumer.endpoint.fragment, consumer.endpoint.node)) {
-        errors.push(ValidationError::new(
-            path,
-            "required scope scan belongs to more than one gate",
-        ));
+    for consumer in consumers {
+        if !scans.insert((consumer.endpoint.fragment, consumer.endpoint.node)) {
+            errors.push(ValidationError::new(
+                path,
+                "required scope scan belongs to more than one gate",
+            ));
+        }
     }
 }
 
@@ -292,32 +374,37 @@ pub(crate) fn validate_local(
     path: &str,
     errors: &mut ValidationContext,
 ) {
-    let Some((producer, consumer)) = endpoints(filter) else {
+    let Some((producer, consumers)) = endpoints(filter) else {
         return;
     };
     let result = (|| {
         if fragment.id() == producer.endpoint.fragment {
-            let end = producer_end(fragment, producer, indexes, budget)?;
-            if fragment.id() == consumer.endpoint.fragment {
-                return (end == ProbeEnd::Scan(consumer.endpoint.node))
-                    .then_some(())
-                    .ok_or(ProofError::Invalid);
-            }
-            let ProbeEnd::Exchange { edge, node } = end else {
-                return Err(ProofError::Invalid);
-            };
-            return inbound
-                .get(&edge)
-                .filter(|cut| {
-                    cut.kind == EdgeKind::Stream
+            probe_coverage(
+                fragment,
+                producer,
+                consumers,
+                indexes,
+                budget,
+                |edge, node| {
+                    let cut = inbound.get(&edge)?;
+                    (cut.kind == EdgeKind::Stream
                         && cut.source_port == FragmentOutputPort::Root
-                        && cut.source_fragment == consumer.endpoint.fragment
-                        && cut.destination_node == node
-                })
-                .map(|_| ())
-                .ok_or(ProofError::Invalid);
+                        && cut.destination_node == node)
+                        .then_some(cut.source_fragment)
+                },
+            )?;
+            return Ok(());
         }
-        if fragment.id() == consumer.endpoint.fragment {
+        if !budget.charge(consumers.len()) {
+            return Err(ProofError::Exhausted);
+        }
+        let mut local = consumers
+            .iter()
+            .filter(|consumer| consumer.endpoint.fragment == fragment.id());
+        if let Some(consumer) = local.next() {
+            if local.next().is_some() {
+                return Err(ProofError::Invalid);
+            }
             let FragmentSink::Stream { edge } = *fragment.sink() else {
                 return Err(ProofError::Invalid);
             };
@@ -328,7 +415,7 @@ pub(crate) fn validate_local(
             {
                 return Err(ProofError::Invalid);
             }
-            return source_scan(fragment, consumer, indexes, budget);
+            return source_scan(fragment, consumer.endpoint.node, indexes, budget);
         }
         Ok(())
     })();

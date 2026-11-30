@@ -33,7 +33,7 @@ use crate::native::data_runtime::FrontendDataRuntime;
 use crate::query_execution::artifact::FragmentId;
 use crate::query_execution::artifact::{PreparedDistributedQuery, ValidatedFragmentSchedule};
 use crate::query_execution::attempt_initialization::{
-    DeferredRoundSplitSource, DeferredSourceProgress, ScopeCoverKey,
+    DeferredRoundSplitSource, DeferredSourceProgress, ScopeCoverKey, ScopePresence,
 };
 use crate::query_execution::split_assignment::{
     AssignmentTarget, RoundSplitAssignment, RoundSplitAssignmentStop, RoundSplitEnumeration,
@@ -315,8 +315,8 @@ impl RoundSplitSourceRecipe {
 /// Everything one round needs to start assigning splits, built before the
 /// prepared artifacts are consumed by staging.
 ///
-/// It owns open connector split sources and the original access of a covered
-/// source. The Ready owner borrows close_in if staging or Start fails;
+/// It owns open connector split sources and the original accesses of covered
+/// scans. The Ready owner borrows close_in if staging or Start fails;
 /// dropping the plan is neither cleanup dispatch nor a successful exit proof.
 pub(crate) struct RoundSplitAssignmentPlan {
     targets: BTreeMap<ScanNodeKey, Vec<AssignmentTarget>>,
@@ -325,8 +325,10 @@ pub(crate) struct RoundSplitAssignmentPlan {
     initial_dynamic_filter_wait_cap: std::time::Duration,
     blocking_io: ConnectorBlockingIoSupervisor,
     receipts: Option<Arc<super::split_assignment::SplitEnumerationReceipts>>,
-    deferred: Option<DeferredSourceSlot>,
+    deferred: BTreeMap<ScanNodeKey, DeferredSourceSlot>,
 }
+
+pub(crate) type DeferredSources = BTreeMap<ScanNodeKey, Box<DeferredRoundSplitSource>>;
 
 struct DeferredSourceSlot {
     source: Box<DeferredRoundSplitSource>,
@@ -341,7 +343,7 @@ struct DeferredSourceSlot {
 /// Connector's enumeration state.
 pub(crate) struct OpenRoundSplitSources {
     sources: Vec<RoundSplitSource>,
-    deferred: Option<Box<DeferredRoundSplitSource>>,
+    deferred: DeferredSources,
     blocking_io: ConnectorBlockingIoSupervisor,
 }
 
@@ -352,7 +354,7 @@ impl OpenRoundSplitSources {
     ) -> Self {
         Self {
             sources: Vec::with_capacity(capacity),
-            deferred: None,
+            deferred: BTreeMap::new(),
             blocking_io,
         }
     }
@@ -362,32 +364,36 @@ impl OpenRoundSplitSources {
     }
 
     pub(crate) fn push_deferred(&mut self, source: Box<DeferredRoundSplitSource>) {
-        assert!(self.deferred.is_none(), "one covered scan in this attempt");
-        self.deferred = Some(source);
+        let std::collections::btree_map::Entry::Vacant(slot) = self.deferred.entry(source.scan())
+        else {
+            panic!("one deferred source per exact scan");
+        };
+        slot.insert(source);
     }
 
     pub(crate) fn scans(&self) -> impl Iterator<Item = ScanNodeKey> + '_ {
         self.sources
             .iter()
             .map(|source| source.scan)
-            .chain(self.deferred.iter().map(|source| source.scan()))
+            .chain(self.deferred.keys().copied())
     }
 
-    pub(crate) fn scope_cover(&self) -> Option<&ScopeCoverKey> {
-        self.deferred.as_ref().map(|source| source.cover())
+    pub(crate) fn scope_covers(&self) -> impl Iterator<Item = &ScopeCoverKey> {
+        self.deferred.values().map(|source| source.cover())
     }
 
-    pub(crate) fn take_sources(
-        &mut self,
-    ) -> (Vec<RoundSplitSource>, Option<Box<DeferredRoundSplitSource>>) {
-        (std::mem::take(&mut self.sources), self.deferred.take())
+    pub(crate) fn take_sources(&mut self) -> (Vec<RoundSplitSource>, DeferredSources) {
+        (
+            std::mem::take(&mut self.sources),
+            std::mem::take(&mut self.deferred),
+        )
     }
 
     pub(crate) fn close_in(&mut self, job: &mut Option<ConnectorBlockingIoJob<()>>) {
         start_source_close_in(
             &self.blocking_io,
             &mut self.sources,
-            self.deferred.take(),
+            std::mem::take(&mut self.deferred),
             job,
         );
     }
@@ -402,7 +408,7 @@ impl Drop for OpenRoundSplitSources {
 
 struct SourceCloseInput {
     sources: Vec<RoundSplitSource>,
-    deferred_unopened: Option<Box<DeferredRoundSplitSource>>,
+    deferred_retiring: DeferredSources,
 }
 fn close_source_input(
     input: &mut SourceCloseInput,
@@ -416,26 +422,26 @@ fn close_source_input(
     // Source/encoder/feedback backing exits only on the actual worker after
     // every original typed error is already in the same stable primary slot.
     input.sources.clear();
-    drop(input.deferred_unopened.take());
+    input.deferred_retiring.clear();
     Some(())
 }
 
 fn start_source_close_in(
     blocking_io: &ConnectorBlockingIoSupervisor,
     sources: &mut Vec<RoundSplitSource>,
-    deferred_unopened: Option<Box<DeferredRoundSplitSource>>,
+    deferred_retiring: DeferredSources,
     job: &mut Option<ConnectorBlockingIoJob<()>>,
 ) {
     assert!(job.is_none(), "source close has one original receipt");
-    if sources.is_empty() && deferred_unopened.is_none() {
+    if sources.is_empty() && deferred_retiring.is_empty() {
         return;
     }
     let pins = sources
         .iter()
         .filter_map(|source| source.source.join_pin())
         .chain(
-            deferred_unopened
-                .iter()
+            deferred_retiring
+                .values()
                 .filter_map(|source| source.join_pin()),
         )
         .collect();
@@ -444,7 +450,7 @@ fn start_source_close_in(
         pins,
         SourceCloseInput {
             sources,
-            deferred_unopened,
+            deferred_retiring,
         },
         close_source_input,
     ));
@@ -452,7 +458,7 @@ fn start_source_close_in(
 
 impl RoundSplitAssignmentPlan {
     pub(crate) fn has_sources(&self) -> bool {
-        !self.sources.is_empty() || self.deferred.is_some()
+        !self.sources.is_empty() || !self.deferred.is_empty()
     }
 
     /// Everything but the delivery transport.
@@ -474,16 +480,28 @@ impl RoundSplitAssignmentPlan {
             initial_dynamic_filter_wait_cap,
             blocking_io,
             receipts: None,
-            deferred: None,
+            deferred: BTreeMap::new(),
         }
     }
 
-    pub(crate) fn with_deferred_source(
+    pub(crate) fn with_deferred_sources(
         mut self,
-        source: Option<Box<DeferredRoundSplitSource>>,
+        sources: DeferredSources,
         feedback: Arc<RuntimeFilterFeedbackState>,
     ) -> Self {
-        self.deferred = source.map(|source| DeferredSourceSlot { source, feedback });
+        self.deferred = sources
+            .into_iter()
+            .map(|(scan, source)| {
+                assert_eq!(scan, source.scan());
+                (
+                    scan,
+                    DeferredSourceSlot {
+                        source,
+                        feedback: Arc::clone(&feedback),
+                    },
+                )
+            })
+            .collect();
         self
     }
 
@@ -499,15 +517,21 @@ impl RoundSplitAssignmentPlan {
         start_source_close_in(
             &self.blocking_io,
             &mut self.sources,
-            self.deferred.take().map(|slot| slot.source),
+            std::mem::take(&mut self.deferred)
+                .into_iter()
+                .map(|(scan, slot)| (scan, slot.source))
+                .collect(),
             job,
         );
     }
 
-    /// The scans this plan opened a source for.
+    /// The scans whose opened source or deferred access this plan owns.
     #[cfg(test)]
     pub(crate) fn scans(&self) -> impl Iterator<Item = ScanNodeKey> + '_ {
-        self.sources.iter().map(|source| source.scan)
+        self.sources
+            .iter()
+            .map(|source| source.scan)
+            .chain(self.deferred.keys().copied())
     }
 }
 
@@ -527,24 +551,34 @@ struct SplitUnresolved {
 }
 
 #[derive(Debug)]
-struct DeferredOpenHealth(novarocks_query_application::api::StatementNativeHealthFailure);
+struct DeferredOpenHealth {
+    scan: ScanNodeKey,
+    health: novarocks_query_application::api::StatementNativeHealthFailure,
+}
 
 impl std::fmt::Display for DeferredOpenHealth {
     fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        fmt.write_str(self.0.detail())
+        write!(
+            fmt,
+            "split opening at {}: {}",
+            self.scan,
+            self.health.detail()
+        )
     }
 }
 
 impl std::error::Error for DeferredOpenHealth {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(self.0.cause())
+        Some(self.health.cause())
     }
 }
 
 struct SplitAssignmentPump {
     assignment: Option<RoundSplitAssignment>,
-    deferred: Option<DeferredSourceSlot>,
-    deferred_unopened: Option<Box<DeferredRoundSplitSource>>,
+    deferred: BTreeMap<ScanNodeKey, DeferredSourceSlot>,
+    /// Only this scan may run Provider open. It remains installed if exit is unproven.
+    deferred_active: Option<ScanNodeKey>,
+    deferred_retiring: DeferredSources,
     stop: RoundSplitAssignmentStop,
     data_runtime: FrontendDataRuntime,
     wake: Arc<dyn StatusIntakeWake>,
@@ -582,7 +616,7 @@ impl std::task::Wake for PumpWake {
 }
 struct CloseInput {
     assignment: RoundSplitAssignment,
-    deferred_unopened: Option<Box<DeferredRoundSplitSource>>,
+    deferred_retiring: DeferredSources,
     enumeration: Option<RoundSplitEnumerationResult>,
 }
 fn close_assignment(
@@ -594,7 +628,7 @@ fn close_assignment(
         .take()
         .map(|enumeration| input.assignment.adopt_enumeration(enumeration));
     let closed = input.assignment.close_with_profile_in(result);
-    drop(input.deferred_unopened.take());
+    input.deferred_retiring.clear();
     drop(unused);
     Some(closed)
 }
@@ -679,67 +713,130 @@ impl SplitAssignmentPump {
         ));
         self.enumeration_in_flight = true;
     }
-    fn poll_deferred(&mut self) -> usize {
-        use std::task::{Context, Poll};
-        let Some(deferred) = self.deferred.as_mut() else {
+    fn retire_deferred(&mut self, scan: ScanNodeKey) {
+        let slot = self
+            .deferred
+            .remove(&scan)
+            .expect("one original deferred scan");
+        assert!(self.deferred_retiring.insert(scan, slot.source).is_none());
+    }
+
+    fn retire_inactive_deferred(&mut self) -> usize {
+        let unresolved = self.has_unresolved_deferred_open();
+        let started = self
+            .deferred_active
+            .filter(|scan| unresolved || self.deferred[scan].source.has_begun_provider_open());
+        self.deferred_active = started;
+        if self.deferred.len() <= usize::from(started.is_some()) {
             return 0;
-        };
-        let scan = deferred.source.scan();
-        if self.closing && !deferred.source.has_begun_provider_open() {
-            self.deferred_unopened = self.deferred.take().map(|slot| slot.source);
-            return 1;
         }
-        if self
-            .unresolved
+        let active = started.and_then(|scan| self.deferred.remove_entry(&scan));
+        let retired = self.deferred.len();
+        self.deferred_retiring.extend(
+            std::mem::take(&mut self.deferred)
+                .into_iter()
+                .map(|(scan, slot)| (scan, slot.source)),
+        );
+        self.deferred.extend(active);
+        retired
+    }
+
+    fn has_unresolved_deferred_open(&self) -> bool {
+        self.unresolved
             .lock()
             .unwrap_or_else(|lock| lock.into_inner())
             .deferred_open
             .is_some()
-        {
-            // The exact in-flight owner stays installed after unresolved exit.
+    }
+
+    fn poll_deferred(&mut self) -> usize {
+        use std::task::{Context, Poll};
+
+        if self.deferred.is_empty() {
             return 0;
         }
-        if !self.closing
-            && (self.enumeration_in_flight
-                || self.enumeration_result.is_some()
-                || self.assignment.as_ref().unwrap().delivery_in_progress())
+        let mut moved = 0;
+        if self.closing {
+            // No gate is polled once stop wins. Unopened access still retires
+            // through protected close, including after another scan's unknown exit.
+            moved += self.retire_inactive_deferred();
+            if self.has_unresolved_deferred_open() {
+                return moved;
+            }
+        } else if self.enumeration_in_flight
+            || self.enumeration_result.is_some()
+            || self.assignment.as_ref().unwrap().delivery_in_progress()
         {
-            // Scope EOS uses the same single delivery lane as an enumerated batch.
+            // Scope EOS and provider enumeration share one delivery lane.
             return 0;
         }
         let wake = self.source_waker.clone();
         let mut cx = Context::from_waker(&wake);
-        let progress = if self.closing {
-            deferred
-                .source
-                .poll_started_close(&mut cx, &deferred.feedback)
-        } else {
-            deferred.source.poll_live(&mut cx, &deferred.feedback)
-        };
-        let Poll::Ready(progress) = progress else {
-            return 0;
-        };
-        match progress {
-            DeferredSourceProgress::Empty(proof) => {
-                self.deferred_unopened = self.deferred.take().map(|slot| slot.source);
-                if let Err(error) = self
-                    .assignment
-                    .as_mut()
-                    .unwrap()
-                    .deliver_proven_empty_scope(proof)
-                {
-                    self.start_close(Some(error));
+        if !self.closing && self.deferred_active.is_none() {
+            // A pending lower-key gate cannot block another ready scan. Only
+            // the first ready gate claims the lane, so two openings never overlap.
+            let ready = self.deferred.iter_mut().find_map(|(&scan, slot)| {
+                match slot.source.poll_gate(&mut cx) {
+                    Poll::Pending => None,
+                    Poll::Ready(outcome) => Some((scan, outcome)),
+                }
+            });
+            match ready {
+                None => return 0,
+                Some((scan, Ok(ScopePresence::Present))) => {
+                    self.deferred_active = Some(scan);
+                    moved += 1;
+                }
+                Some((scan, Ok(ScopePresence::Empty(proof)))) => {
+                    self.retire_deferred(scan);
+                    if let Err(error) = self
+                        .assignment
+                        .as_mut()
+                        .unwrap()
+                        .deliver_proven_empty_scope(proof)
+                    {
+                        self.start_close(Some(error));
+                    }
+                    return 1;
+                }
+                Some((scan, Err(cause))) => {
+                    self.retire_deferred(scan);
+                    self.start_close(Some(SplitAssignmentDriverError::DeferredOpen {
+                        scan,
+                        cause,
+                    }));
+                    return 1;
                 }
             }
+        }
+        let Some(scan) = self.deferred_active else {
+            return moved;
+        };
+        let slot = self
+            .deferred
+            .get_mut(&scan)
+            .expect("active deferred scan owns the lane");
+        let progress = if self.closing {
+            slot.source.poll_started_close(&mut cx, &slot.feedback)
+        } else {
+            slot.source.poll_live_open(&mut cx, &slot.feedback)
+        };
+        let Poll::Ready(progress) = progress else {
+            return moved;
+        };
+        match progress {
             DeferredSourceProgress::Opened(source) => {
+                assert_eq!(source.scan, scan);
                 self.assignment
                     .as_mut()
                     .unwrap()
                     .adopt_deferred_source(source);
-                self.deferred.take();
+                self.deferred.remove(&scan);
+                self.deferred_active = None;
             }
             DeferredSourceProgress::Failed(cause) => {
-                self.deferred_unopened = self.deferred.take().map(|slot| slot.source);
+                self.retire_deferred(scan);
+                self.deferred_active = None;
                 self.start_close(Some(SplitAssignmentDriverError::DeferredOpen {
                     scan,
                     cause,
@@ -749,11 +846,11 @@ impl SplitAssignmentPump {
                 self.unresolved
                     .lock()
                     .unwrap_or_else(|lock| lock.into_inner())
-                    .deferred_open = Some(Arc::new(DeferredOpenHealth(health)));
+                    .deferred_open = Some(Arc::new(DeferredOpenHealth { scan, health }));
                 self.start_close(None);
             }
         }
-        1
+        moved + 1
     }
 
     fn poll_calls(&mut self) -> usize {
@@ -804,7 +901,8 @@ impl SplitAssignmentPump {
             }
         }
         if self.closing
-            && self.deferred.is_none()
+            && (self.deferred.is_empty()
+                || (self.deferred.len() == 1 && self.has_unresolved_deferred_open()))
             && !self.enumeration_in_flight
             && self.close_job.is_none()
             && let Some(assignment) = self.assignment.take()
@@ -817,15 +915,15 @@ impl SplitAssignmentPump {
             {
                 pins.push(pin);
             }
-            let deferred_unopened = self.deferred_unopened.take();
+            let deferred_retiring = std::mem::take(&mut self.deferred_retiring);
             pins.extend(
-                deferred_unopened
-                    .iter()
+                deferred_retiring
+                    .values()
                     .filter_map(|source| source.join_pin()),
             );
             let input = CloseInput {
                 assignment,
-                deferred_unopened,
+                deferred_retiring,
                 enumeration: self.enumeration_result.take(),
             };
             self.close_job = Some(
@@ -858,12 +956,16 @@ impl SplitAssignmentPump {
                             .lock()
                             .unwrap_or_else(|e| e.into_inner()) = Some(error.clone());
                     }
-                    let old = self
-                        .outcome
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .replace(result);
-                    drop(old);
+                    // Closing the independent peers cannot publish a successful
+                    // full round profile while the original opening is still unresolved.
+                    if self.deferred.is_empty() || result.is_err() {
+                        let old = self
+                            .outcome
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .replace(result);
+                        drop(old);
+                    }
                     // Original close failure is business/diagnostic data, not fake exit.
                     drop(self.close_job.take());
                     changed += 1;
@@ -924,6 +1026,20 @@ impl SplitAssignmentPump {
 }
 
 impl SplitAssignmentPump {
+    fn actual_close_complete(&self) -> bool {
+        self.close_joined
+            && self.deferred.is_empty()
+            && self
+                .outcome
+                .lock()
+                .unwrap_or_else(|lock| lock.into_inner())
+                .is_some()
+            && self
+                .enumeration
+                .as_ref()
+                .is_none_or(|job| !job.input_or_value_retained())
+    }
+
     fn advance(&mut self) -> Result<usize, TaskExecutionError> {
         if self.stop.is_stopped() && !self.closing {
             self.start_close(None);
@@ -1028,7 +1144,7 @@ impl SplitAssignmentPump {
                 self.arm_wake(retry_at);
                 Ok(0)
             }
-            Ok(RoundSplitEnumeration::Finished) if self.deferred.is_some() => Ok(changed),
+            Ok(RoundSplitEnumeration::Finished) if !self.deferred.is_empty() => Ok(changed),
             Ok(RoundSplitEnumeration::Finished) => {
                 self.start_close(None);
                 Ok(1 + self.poll_calls())
@@ -1067,16 +1183,7 @@ impl SplitAssignmentPump {
         Ok(moved)
     }
     fn is_closed(&self) -> bool {
-        self.close_joined
-            && self
-                .outcome
-                .lock()
-                .unwrap_or_else(|lock| lock.into_inner())
-                .is_some()
-            && self
-                .enumeration
-                .as_ref()
-                .is_none_or(|job| !job.input_or_value_retained())
+        self.actual_close_complete()
     }
     fn take_close_unresolved(&mut self) -> Option<PumpCloseUnresolved> {
         if self.unresolved_reported {
@@ -1190,9 +1297,9 @@ impl SplitAssignmentSourceGuard {
         // Taken, not borrowed: the same source allocations move into this
         // component, so the plan Drop cannot close transferred originals.
         let sources = std::mem::take(&mut plan.sources);
-        let deferred = plan.deferred.take();
+        let deferred = std::mem::take(&mut plan.deferred);
         let tasks = std::mem::take(&mut plan.targets);
-        if sources.is_empty() && deferred.is_none() {
+        if sources.is_empty() && deferred.is_empty() {
             return None;
         }
         let mut assignment = RoundSplitAssignment::new(
@@ -1204,7 +1311,7 @@ impl SplitAssignmentSourceGuard {
             plan.retry_policy,
             plan.initial_dynamic_filter_wait_cap,
         );
-        if let Some(deferred) = &deferred {
+        for deferred in deferred.values() {
             assignment.install_deferred_encoder(
                 deferred.source.cover().clone(),
                 deferred.source.encoder(),
@@ -1216,7 +1323,8 @@ impl SplitAssignmentSourceGuard {
         *destination = Some(SplitAssignmentPump {
             assignment: Some(assignment),
             deferred,
-            deferred_unopened: None,
+            deferred_active: None,
+            deferred_retiring: BTreeMap::new(),
             stop: stop.clone(),
             data_runtime,
             wake: Arc::clone(&wake),
@@ -1609,7 +1717,7 @@ mod tests {
                     execution,
                     std::iter::once(scan),
                 )
-                .with_required_scope(Some(required.clone()))
+                .with_required_scopes([required.clone()])
                 .unwrap(),
             );
             let targets = (0..3)
@@ -1668,6 +1776,82 @@ mod tests {
                 assert!(completed.is_none());
             }
         }
+
+        let second = ScanNodeKey::new(FragmentId::from(1u32), 8);
+        let (first_cover, first_proof) = cover(execution, scan);
+        let (second_cover, second_proof) = cover(execution, second);
+        assert!(
+            crate::query_execution::split_assignment::SplitEnumerationReceipts::new(
+                execution,
+                [scan, second].into_iter(),
+            )
+            .with_required_scopes([first_cover.clone(), first_cover.clone()])
+            .is_err()
+        );
+        let receipts = Arc::new(
+            crate::query_execution::split_assignment::SplitEnumerationReceipts::new(
+                execution,
+                [scan, second].into_iter(),
+            )
+            .with_required_scopes([first_cover.clone(), second_cover.clone()])
+            .unwrap(),
+        );
+        // Both physical scans belong to the same destination Task. Their
+        // terminal assignment and exact cover still have separate node keys.
+        let target = AssignmentTarget {
+            backend_idx: 0,
+            task_key: novarocks_types::UniqueId::new(17, 20),
+        };
+        let transport = Arc::new(AcknowledgedSplitUpdates::default());
+        let mut round = RoundSplitAssignment::new(
+            execution,
+            transport.clone(),
+            BTreeMap::from([(scan, vec![target.clone()]), (second, vec![target])]),
+            4,
+            Vec::new(),
+            TaskUpdateRetryPolicy::default(),
+            Duration::ZERO,
+        )
+        .with_enumeration_receipts(receipts.clone());
+        round.install_deferred_encoder(first_cover, Arc::new(CleanupTestEncoder));
+        round.install_deferred_encoder(second_cover, Arc::new(CleanupTestEncoder));
+        let (_, second_foreign) = cover(execution, second);
+        assert_eq!(
+            round.deliver_proven_empty_scope(second_foreign),
+            Err(SplitAssignmentDriverError::ScopeCoverageMismatch { scan: second }),
+        );
+        round
+            .deliver_proven_empty_scope(first_proof.clone())
+            .unwrap();
+        assert_eq!(
+            round.deliver_proven_empty_scope(second_proof.clone()),
+            Err(SplitAssignmentDriverError::DeliveryInProgress),
+        );
+        while round.delivery_in_progress() {
+            assert!(round.drive_delivery().unwrap());
+        }
+        assert!(receipts.complete(execution).is_none());
+        assert!(matches!(
+            round.deliver_proven_empty_scope(first_proof.clone()),
+            Err(SplitAssignmentDriverError::Assignment(
+                crate::query_execution::connector_domain::SplitAssignmentError::AlreadyTerminal {
+                    plan_node_id: 7
+                }
+            ))
+        ));
+        round
+            .deliver_proven_empty_scope(second_proof.clone())
+            .unwrap();
+        while round.delivery_in_progress() {
+            assert!(round.drive_delivery().unwrap());
+        }
+        assert_eq!(
+            *transport.requests.lock().unwrap(),
+            vec![(0, 0, true, 0, 7), (0, 0, true, 0, 8)],
+        );
+        let complete = receipts.complete(execution).unwrap();
+        assert_eq!(complete[0].authorized_empty_scope(), Some(&first_proof));
+        assert_eq!(complete[1].authorized_empty_scope(), Some(&second_proof));
     }
 
     #[test]

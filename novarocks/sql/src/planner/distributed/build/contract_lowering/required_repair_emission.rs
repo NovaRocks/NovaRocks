@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Author the required presence channel from two replayed physical nodes.
+//! Author the required presence channel from one replayed build and its exact scan roster.
 
 use super::*;
 use crate::planner::physical::required_repair_scope::ValidatedRepairScope;
@@ -25,16 +25,26 @@ type NodeAddress = (FragmentId, NodeId);
 pub(super) struct RequiredRepairEmission<'p> {
     proof: ValidatedRepairScope<'p>,
     join: Option<NodeAddress>,
-    scan: Option<NodeAddress>,
+    scans: BTreeMap<usize, NodeAddress>,
+    scan_by_occurrence: BTreeMap<ProviderReadOccurrenceId, usize>,
+    scan_by_node: BTreeMap<usize, usize>,
     filter: Option<RuntimeFilterId>,
 }
 
 impl<'p> RequiredRepairEmission<'p> {
     pub(super) fn new(proof: ValidatedRepairScope<'p>) -> Self {
+        let mut scan_by_occurrence = BTreeMap::new();
+        let mut scan_by_node = BTreeMap::new();
+        for (ordinal, scan) in proof.scans.iter().enumerate() {
+            scan_by_occurrence.insert(scan.scan_occurrence, ordinal);
+            scan_by_node.insert(std::ptr::from_ref(scan.scan).addr(), ordinal);
+        }
         Self {
             proof,
             join: None,
-            scan: None,
+            scans: BTreeMap::new(),
+            scan_by_occurrence,
+            scan_by_node,
             filter: None,
         }
     }
@@ -69,13 +79,15 @@ impl<'p> RequiredRepairEmission<'p> {
         occurrence: ProviderReadOccurrenceId,
         address: NodeAddress,
     ) -> Result<(), ContractLoweringError> {
-        let selected = std::ptr::eq(physical, self.proof.scan);
-        if selected != (occurrence == self.proof.scan_occurrence) {
+        let selected = self.scan_by_node.get(&std::ptr::from_ref(physical).addr());
+        if selected != self.scan_by_occurrence.get(&occurrence) {
             return Err(invalid_write(
                 "Required scope To read identity changed during lowering".into(),
             ));
         }
-        if selected && self.scan.replace(address).is_some() {
+        if let Some(&ordinal) = selected
+            && self.scans.insert(ordinal, address).is_some()
+        {
             return Err(invalid_write(
                 "Required scope scan was lowered more than once".into(),
             ));
@@ -88,30 +100,43 @@ impl<'p> RequiredRepairEmission<'p> {
         id: RuntimeFilterId,
         attachments: &mut BTreeSet<(FragmentId, RuntimeFilterId)>,
     ) -> Result<(), ContractLoweringError> {
-        let ((join, _), (scan, _)) = self.addresses()?;
-        if self.filter.replace(id).is_some() {
+        if self.filter.is_some() {
             return Err(invalid_write(
                 "Required scope already has a physical channel".into(),
             ));
         }
-        attachments.extend([(join, id), (scan, id)]);
+        let (join, scans) = self.addresses()?;
+        attachments.insert((join.0, id));
+        attachments.extend(scans.values().map(|(fragment, _)| (*fragment, id)));
+        self.filter = Some(id);
         Ok(())
     }
 
-    fn addresses(&self) -> Result<(NodeAddress, NodeAddress), ContractLoweringError> {
-        match (self.join, self.scan) {
-            (Some(join), Some(scan)) => Ok((join, scan)),
-            _ => Err(invalid_write(
-                "Required scope failed to emit both exact endpoints".into(),
-            )),
+    fn addresses(
+        &self,
+    ) -> Result<(NodeAddress, &BTreeMap<usize, NodeAddress>), ContractLoweringError> {
+        let join = self
+            .join
+            .ok_or_else(|| invalid_write("Required scope failed to emit its exact join".into()))?;
+        let count = self.proof.scans.len();
+        if count == 0
+            || self.scan_by_occurrence.len() != count
+            || self.scan_by_node.len() != count
+            || self.scans.len() != count
+            || self.scans.values().collect::<BTreeSet<_>>().len() != count
+        {
+            return Err(invalid_write(
+                "Required scope failed to emit every distinct To scan".into(),
+            ));
         }
+        Ok((join, &self.scans))
     }
 
     pub(super) fn materialize(
         &self,
         fragments: &BTreeMap<FragmentId, Fragment>,
     ) -> Result<RuntimeFilter, ContractLoweringError> {
-        let ((join_fragment, join_node), (scan_fragment, scan_node)) = self.addresses()?;
+        let ((join_fragment, join_node), scans) = self.addresses()?;
         let id = self
             .filter
             .ok_or_else(|| invalid_write("Required scope has no attached channel".into()))?;
@@ -165,20 +190,23 @@ impl<'p> RequiredRepairEmission<'p> {
                 },
                 target: RuntimeFilterProducerTarget::JoinBuildPresence,
             }]),
-            consumers: Box::new([RuntimeFilterConsumer {
-                endpoint: RuntimeFilterEndpoint {
-                    fragment: scan_fragment,
-                    node: scan_node,
-                    values: Box::default(),
-                },
-                apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::ScanSource,
-                capabilities: Box::new([
-                    RuntimeFilterArtifactCapability::Membership,
-                    RuntimeFilterArtifactCapability::EmptyDomain,
-                ]),
-                activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-                target: RuntimeFilterConsumerTarget::RequiredScopeScan { producer: witness },
-            }]),
+            consumers: scans
+                .values()
+                .map(|&(scan_fragment, scan_node)| RuntimeFilterConsumer {
+                    endpoint: RuntimeFilterEndpoint {
+                        fragment: scan_fragment,
+                        node: scan_node,
+                        values: Box::default(),
+                    },
+                    apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::ScanSource,
+                    capabilities: Box::new([
+                        RuntimeFilterArtifactCapability::Membership,
+                        RuntimeFilterArtifactCapability::EmptyDomain,
+                    ]),
+                    activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
+                    target: RuntimeFilterConsumerTarget::RequiredScopeScan { producer: witness },
+                })
+                .collect(),
             policy: RuntimeFilterPolicy {
                 max_contribution_bytes: 1024,
                 max_artifact_bytes: crate::planner::distributed::RUNTIME_FILTER_ARTIFACT_BYTES,

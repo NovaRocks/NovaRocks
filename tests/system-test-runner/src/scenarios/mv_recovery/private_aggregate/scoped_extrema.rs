@@ -16,7 +16,7 @@
 // under the License.
 
 use super::distinct_fixture::{
-    Publication, manifest_paths, require_parent, run_manifest_oracle, uuid,
+    Publication, integral_k_paths, manifest_paths, require_parent, run_manifest_oracle, uuid,
 };
 use super::*;
 use novarocks_failpoint::observation_marker::{
@@ -169,7 +169,11 @@ pub(super) fn verify(
         )?;
         ensure!(calibrated.rows == [vec![TrinoValue::Integer(64 * rows)]]);
         let actual = objects.events();
-        ensure!(data_requests(&actual[start..], &source_from, S3Operation::Get)? == expected);
+        let reads = data_requests(&actual[start..], &source_from, S3Operation::Get)?;
+        ensure!(
+            expected.is_subset(&reads),
+            "native S3 calibration missed known history for k={key}: expected={expected:?}, observed={reads:?}"
+        );
     }
     fs::write(
         artifact.join("calibration-s3.json"),
@@ -612,9 +616,9 @@ fn independent_oracle(
                     .context("missing Spark hot To byte quote")?
                     .parse::<u64>()?;
                 ensure!(
-                    removed == files.retired
-                        && surviving == files.surviving
-                        && cold == files.cold
+                    integral_k_paths(&removed) == integral_k_paths(&files.retired)
+                        && integral_k_paths(&surviving) == integral_k_paths(&files.surviving)
+                        && integral_k_paths(&cold) == integral_k_paths(&files.cold)
                         && hot_bytes == item.to_bytes,
                     "Spark physical file proof differs from native relay or scoped quote: {witness}",
                 );

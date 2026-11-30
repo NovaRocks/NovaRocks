@@ -91,6 +91,8 @@ pub(crate) struct PlannedPrivateAggregateRefresh {
     pub(crate) partition_scan_bytes: Option<u128>,
     pub(crate) join_windows:
         Option<Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>>,
+    pub(crate) join_distinct_repair:
+        Option<Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>>,
     pub(crate) scoped_repair: Option<PreparedAggregateScopedRepair>,
     pub(crate) append_only: Option<PreparedAppendOnlyAggregate>,
     pub(crate) scoped_repair_estimate:
@@ -109,6 +111,9 @@ impl PlannedPrivateAggregateRefresh {
                 AggregateStateWrite::None => "StateContinuation",
                 AggregateStateWrite::Incremental if self.partition_replace.is_some() => {
                     "PartitionReplace"
+                }
+                AggregateStateWrite::Incremental if self.join_distinct_repair.is_some() => {
+                    "AggregateScopedJoinDistinctRepair"
                 }
                 AggregateStateWrite::Incremental => self
                     .scoped_repair

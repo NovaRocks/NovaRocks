@@ -472,7 +472,7 @@ impl spi::ConnectorReadWireEncoder for Encoder {
 
 struct State {
     execution: QueryExecutionId,
-    recipe: Option<AttemptSourceRecipe<ProductionSourceRecipe>>,
+    recipes: std::vec::IntoIter<AttemptSourceRecipe<ProductionSourceRecipe>>,
     sources: OpenRoundSplitSources,
     feedback: Arc<RuntimeFilterFeedbackState>,
 }
@@ -487,7 +487,7 @@ impl SerialAttemptInitialization for State {
     fn next_source_recipe(
         &mut self,
     ) -> Result<Option<AttemptSourceRecipe<Self::Recipe>>, DistributedQueryError> {
-        Ok(self.recipe.take())
+        Ok(self.recipes.next())
     }
     fn begin_open(
         recipe: AttemptSourceRecipe<Self::Recipe>,
@@ -524,7 +524,7 @@ impl SerialAttemptInitialization for State {
     }
 }
 
-fn prepared_recipe(probe: &Arc<Probe>) -> RoundSplitSourceRecipe {
+fn prepared_recipe(probe: &Arc<Probe>, plan_node_id: i32) -> RoundSplitSourceRecipe {
     let template = novarocks_catalog_application::test_support::test_control_binding_for(
         spi::ConnectorInstanceId::parse("opening-test").unwrap(),
         3,
@@ -591,7 +591,7 @@ fn prepared_recipe(probe: &Arc<Probe>) -> RoundSplitSourceRecipe {
         crate::query_execution::preparation::ConnectorAttemptAccessEntry::for_initializer_test(
             properties, planning, access,
         );
-    RoundSplitSourceRecipe::for_initializer_test(1, 7, entry)
+    RoundSplitSourceRecipe::for_initializer_test(1, plan_node_id, entry)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -667,7 +667,7 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         close_error: Some(close_error),
     });
     let _rescue = Rescue(probe.clone());
-    let source = prepared_recipe(&probe);
+    let source = prepared_recipe(&probe, 7);
     let execution = execution_id(1);
     let identity = AttemptSourceIdentity {
         execution_id: execution,
@@ -700,7 +700,7 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
     };
     let state = State {
         execution,
-        recipe: Some(AttemptSourceRecipe { identity, recipe }),
+        recipes: vec![AttemptSourceRecipe { identity, recipe }].into_iter(),
         sources: OpenRoundSplitSources::with_capacity(1, supervisor.clone()),
         feedback: Arc::new(RuntimeFilterFeedbackState::new(execution, Default::default()).unwrap()),
     };
@@ -974,12 +974,23 @@ mod required_scope_opening {
         Present,
         Empty,
         CancelBeforePresence,
+        CancelDuringFirstOpen,
+    }
+
+    impl End {
+        fn cancels(self) -> bool {
+            matches!(
+                self,
+                Self::CancelBeforePresence | Self::CancelDuringFirstOpen
+            )
+        }
     }
 
     #[derive(Default)]
     struct Acks {
-        begins: Mutex<Vec<AssignmentTarget>>,
+        begins: Mutex<Vec<(AssignmentTarget, i32)>>,
         accepted: AtomicUsize,
+        final_ticket: usize,
         hold_last: AtomicBool,
         last_polled: tokio::sync::Notify,
     }
@@ -996,14 +1007,14 @@ mod required_scope_opening {
             };
             assert!(assignment.splits().is_empty());
             assert!(assignment.no_more_splits());
-            assert_eq!(assignment.plan_node_id(), 7);
+            let node = assignment.plan_node_id();
             let mut begins = self.begins.lock().unwrap();
             assert!(
                 begins
                     .iter()
-                    .all(|original| original.task_key != target.task_key)
+                    .all(|(original, scan)| original.task_key != target.task_key || *scan != node)
             );
-            begins.push(target.clone());
+            begins.push((target.clone(), node));
             Ok(TaskUpdateTicket((begins.len() - 1) as u64))
         }
 
@@ -1012,7 +1023,7 @@ mod required_scope_opening {
             ticket: TaskUpdateTicket,
             _: &SplitAssignmentStop,
         ) -> Option<Result<TaskUpdateOutcome, TaskUpdateTransportError>> {
-            if ticket.0 as usize == RECIPIENTS - 1 && self.hold_last.load(Ordering::SeqCst) {
+            if ticket.0 as usize == self.final_ticket && self.hold_last.load(Ordering::SeqCst) {
                 self.last_polled.notify_one();
                 return None;
             }
@@ -1021,7 +1032,7 @@ mod required_scope_opening {
                 ticket.0 as usize
             );
             Some(Ok(TaskUpdateOutcome::Accepted(vec![AcceptedPlanNode {
-                plan_node_id: 7,
+                plan_node_id: self.begins.lock().unwrap()[ticket.0 as usize].1,
                 accepted_through_sequence: 0,
                 no_more_splits: true,
                 queued_splits: 0,
@@ -1072,20 +1083,35 @@ mod required_scope_opening {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn exact_empty_scope_never_prepares_or_opens_the_original_provider() {
-        verify_opening(End::Empty).await;
+        verify_opening(End::Empty, &[7]).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn scope_presence_opens_the_original_provider_once_and_needs_every_eof_ack() {
-        verify_opening(End::Present).await;
+        verify_opening(End::Present, &[7]).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn scope_cancellation_before_presence_retires_the_unopened_original_owner() {
-        verify_opening(End::CancelBeforePresence).await;
+        verify_opening(End::CancelBeforePresence, &[7]).await;
     }
 
-    async fn verify_opening(end: End) {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_empty_report_proves_both_distinct_scans_after_every_ack() {
+        verify_opening(End::Empty, &[7, 13]).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_present_report_opens_both_exact_original_scans() {
+        verify_opening(End::Present, &[7, 13]).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_joins_the_started_scan_without_opening_the_second_scan() {
+        verify_opening(End::CancelDuringFirstOpen, &[7, 13]).await;
+    }
+
+    async fn verify_opening(end: End, nodes: &[i32]) {
         let (mut control, mut driver, capacity) = original_source::fixture_before_ready();
         let mut creator =
             crate::query_execution::internal_result_cpu::InternalResultCpuOwner::try_new(
@@ -1114,7 +1140,7 @@ mod required_scope_opening {
         }
         assert!(admitted, "install the original positive metadata I/O root");
         let window = io.root_capacity().unwrap().try_window_alias().unwrap();
-        let cohort = original_source::cohort(&scope, 1, &mut driver);
+        let cohort = original_source::cohort(&scope, nodes.len(), &mut driver);
         let data_runtime = FrontendDataRuntime::new(tokio::runtime::Handle::current());
         let supervisor = data_runtime.connector_blocking_io().clone();
         let mut physical = OriginalExecutorsFixture::install(&supervisor);
@@ -1122,34 +1148,7 @@ mod required_scope_opening {
             .install_provider_creator_cpu(creator.runtime())
             .unwrap();
 
-        let mut eof = read::SplitPruningLedger::default();
-        eof.record_file(read::SplitPruningBasis::StaticPredicate, [53; 32])
-            .unwrap();
-        let (release_child, child) = tokio::sync::oneshot::channel();
-        let probe = Arc::new(Probe {
-            frozen_table: Arc::new(()),
-            eof: Some(eof.clone()),
-            access_calls: AtomicUsize::new(0),
-            open_calls: AtomicUsize::new(0),
-            next_calls: AtomicUsize::new(0),
-            entered: AtomicBool::new(false),
-            cpu_calls: AtomicUsize::new(0),
-            child_drops: AtomicUsize::new(0),
-            raw_received: AtomicBool::new(false),
-            close_calls: AtomicUsize::new(0),
-            source_drops: AtomicUsize::new(0),
-            drop_entered: tokio::sync::Notify::new(),
-            released: Mutex::new(true),
-            changed: Condvar::new(),
-            child: Mutex::new(Some(child)),
-            actual_context: Mutex::new(None),
-            close_error: None,
-        });
-        // Even a failed negative assertion cannot strand an accidentally started provider child.
-        release_child.send(()).unwrap();
-        let source = prepared_recipe(&probe).with_enumeration_coverage();
         let execution = execution_id(1);
-        let scan = ScanNodeKey::new(1, 7);
         let process = BackendProcessId::new_v7();
         let stage = StageId::new(1).unwrap();
         let producer = TaskIdentity::new(execution, stage, TaskId::new(1).unwrap(), process);
@@ -1157,49 +1156,90 @@ mod required_scope_opening {
         let producer_key = UniqueId::new(8, 9);
         let feedback =
             Arc::new(RuntimeFilterFeedbackState::new(execution, Default::default()).unwrap());
-        let binding = feedback.bind_required_scope(CHANNEL, scan).unwrap();
-        let exact_cover = binding.cover().clone();
         let cancellation = scope.cancellation().unwrap();
         let connector = connector_context().with_io_admission(io.clone());
         let lifecycle =
             AttemptInitializationLifecycle::governed(connector.deadline(), cancellation.clone());
+        let mut probes = BTreeMap::new();
+        let mut covers = BTreeMap::new();
+        let mut recipes = Vec::new();
+        let mut held_child = None;
+        let mut rescue = None;
+        for &node in nodes {
+            let scan = ScanNodeKey::new(1, node);
+            let hold = end == End::CancelDuringFirstOpen && node == nodes[0];
+            let mut eof = read::SplitPruningLedger::default();
+            eof.record_file(read::SplitPruningBasis::StaticPredicate, [node as u8; 32])
+                .unwrap();
+            let (release_child, child) = tokio::sync::oneshot::channel();
+            let probe = Arc::new(Probe {
+                frozen_table: Arc::new(()),
+                eof: Some(eof),
+                access_calls: AtomicUsize::new(0),
+                open_calls: AtomicUsize::new(0),
+                next_calls: AtomicUsize::new(0),
+                entered: AtomicBool::new(false),
+                cpu_calls: AtomicUsize::new(0),
+                child_drops: AtomicUsize::new(0),
+                raw_received: AtomicBool::new(false),
+                close_calls: AtomicUsize::new(0),
+                source_drops: AtomicUsize::new(0),
+                drop_entered: tokio::sync::Notify::new(),
+                released: Mutex::new(!hold),
+                changed: Condvar::new(),
+                child: Mutex::new(Some(child)),
+                actual_context: Mutex::new(None),
+                close_error: None,
+            });
+            if hold {
+                held_child = Some(release_child);
+                rescue = Some(Rescue(probe.clone()));
+            } else {
+                release_child.send(()).unwrap();
+            }
+            let source = prepared_recipe(&probe, node).with_enumeration_coverage();
+            let binding = feedback.bind_required_scope(CHANNEL, scan).unwrap();
+            covers.insert(scan, binding.cover().clone());
+            probes.insert(scan, probe);
+            recipes.push(AttemptSourceRecipe {
+                identity: AttemptSourceIdentity {
+                    execution_id: execution,
+                    fragment_id: 1,
+                    plan_node_id: node,
+                    generation: source.generation().clone(),
+                },
+                recipe: ProductionSourceRecipe {
+                    admission: ConnectorBlockingIoResponsibility::request_from_cohort(
+                        &scope,
+                        &window,
+                        cohort.clone(),
+                    )
+                    .unwrap(),
+                    source,
+                    deferred_scope: Some(binding),
+                    session: read::ConnectorSession::try_new(
+                        "q",
+                        "u",
+                        "UTC",
+                        "en_US",
+                        SystemTime::UNIX_EPOCH,
+                    )
+                    .unwrap(),
+                    connector_context: connector.clone(),
+                    metadata_preparation: Some(Arc::downgrade(&io)),
+                    cancellation: cancellation.clone(),
+                    runtime: tokio::runtime::Handle::current(),
+                    blocking_io: supervisor.clone(),
+                },
+            });
+        }
         let mut initializing = InitializationProgress::new(
             supervisor.clone(),
             lifecycle,
             State {
                 execution,
-                recipe: Some(AttemptSourceRecipe {
-                    identity: AttemptSourceIdentity {
-                        execution_id: execution,
-                        fragment_id: 1,
-                        plan_node_id: 7,
-                        generation: source.generation().clone(),
-                    },
-                    recipe: ProductionSourceRecipe {
-                        admission: ConnectorBlockingIoResponsibility::request_from_cohort(
-                            &scope,
-                            &window,
-                            cohort.clone(),
-                        )
-                        .unwrap(),
-                        source,
-                        deferred_scope: Some(binding),
-                        session: read::ConnectorSession::try_new(
-                            "q",
-                            "u",
-                            "UTC",
-                            "en_US",
-                            SystemTime::UNIX_EPOCH,
-                        )
-                        .unwrap(),
-                        connector_context: connector,
-                        metadata_preparation: Some(Arc::downgrade(&io)),
-                        cancellation,
-                        runtime: tokio::runtime::Handle::current(),
-                        blocking_io: supervisor.clone(),
-                    },
-                }),
-                sources: OpenRoundSplitSources::with_capacity(1, supervisor.clone()),
+                recipes: recipes.into_iter(),
+                sources: OpenRoundSplitSources::with_capacity(nodes.len(), supervisor.clone()),
                 feedback: feedback.clone(),
             },
         );
@@ -1213,20 +1253,26 @@ mod required_scope_opening {
         assert!(initializing.ready.is_some());
         let (ordinary, deferred) = initializing.state.sources.take_sources();
         assert!(ordinary.is_empty());
-        let deferred = deferred.unwrap();
-        assert_eq!(deferred.cover(), &exact_cover);
-        assert!(deferred.original.capabilities.is_some());
-        assert!(deferred.original.preparation.is_none());
-        let child_id = deferred
-            .original
-            .responsibility
-            .as_ref()
-            .unwrap()
-            .scope()
-            .unwrap()
-            .id();
-        assert_eq!(probe.access_calls.load(Ordering::SeqCst), 1);
-        assert_no_provider_work(&probe);
+        assert_eq!(deferred.len(), probes.len());
+        let child_ids: Vec<_> = deferred
+            .iter()
+            .map(|(scan, source)| {
+                assert_eq!(source.cover(), &covers[scan]);
+                assert!(source.original.capabilities.is_some());
+                assert!(source.original.preparation.is_none());
+                let probe = &probes[scan];
+                assert_eq!(probe.access_calls.load(Ordering::SeqCst), 1);
+                assert_no_provider_work(probe);
+                source
+                    .original
+                    .responsibility
+                    .as_ref()
+                    .unwrap()
+                    .scope()
+                    .unwrap()
+                    .id()
+            })
+            .collect();
 
         feedback
             .configure(
@@ -1243,7 +1289,7 @@ mod required_scope_opening {
                         scan_bindings: Vec::new(),
                         wait_eligibility: FrontendRuntimeFilterFeedbackWaitEligibility::Eligible,
                         content_demand: false,
-                        required_scope_scans: BTreeSet::from([scan]),
+                        required_scope_scans: covers.keys().copied().collect(),
                         required_scope_task_key: Some(producer_key),
                     },
                 ])
@@ -1253,8 +1299,8 @@ mod required_scope_opening {
             .unwrap();
 
         let receipts = Arc::new(
-            SplitEnumerationReceipts::new(execution, [scan].into_iter())
-                .with_required_scope(Some(exact_cover.clone()))
+            SplitEnumerationReceipts::new(execution, covers.keys().copied())
+                .with_required_scopes(covers.values().cloned())
                 .unwrap(),
         );
         let assignments = (0..RECIPIENTS)
@@ -1262,20 +1308,25 @@ mod required_scope_opening {
                 backend_idx,
                 task_key: UniqueId::new(17, backend_idx as i64 + 1),
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let expected_acks = nodes.len() * RECIPIENTS;
         let transport = Arc::new(Acks {
+            final_ticket: expected_acks - 1,
             hold_last: AtomicBool::new(true),
             ..Default::default()
         });
         let plan = RoundSplitAssignmentPlan::new(
-            BTreeMap::from([(scan, assignments)]),
+            covers
+                .keys()
+                .map(|&scan| (scan, assignments.clone()))
+                .collect(),
             ordinary,
             TaskUpdateRetryPolicy::default(),
             Duration::ZERO,
             supervisor.clone(),
         )
         .with_enumeration_receipts(Some(receipts.clone()))
-        .with_deferred_source(Some(deferred), feedback.clone());
+        .with_deferred_sources(deferred, feedback.clone());
         let original = SplitAssignmentExecutor::prepare(
             execution,
             plan,
@@ -1297,18 +1348,20 @@ mod required_scope_opening {
                 Poll::Ready(())
             })
             .await;
-            assert_no_provider_work(&probe);
-            assert_eq!(original.deferred_metadata_preparation(), Some(false));
+            for (&scan, probe) in &probes {
+                assert_no_provider_work(probe);
+                assert_eq!(original.deferred_metadata_preparation(scan), Some(false));
+            }
             assert!(transport.begins.lock().unwrap().is_empty());
             assert!(receipts.complete(execution).is_none());
         }
-        assert!(
+        assert!(child_ids.iter().all(|id| {
             control
                 .snapshot()
                 .scopes
                 .iter()
-                .any(|entry| entry.id == child_id)
-        );
+                .any(|entry| entry.id == *id)
+        }));
 
         if end == End::CancelBeforePresence {
             root.owner
@@ -1321,7 +1374,62 @@ mod required_scope_opening {
             feedback.admit_task_feedback_from(&report, producer),
             Ok(RuntimeFilterFeedbackAdmission::Applied),
         );
-        if end != End::CancelBeforePresence {
+        if end == End::CancelDuringFirstOpen {
+            let first = &probes[&ScanNodeKey::new(1, nodes[0])];
+            let second = &probes[&ScanNodeKey::new(1, nodes[1])];
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                with_original_driver(
+                    &control,
+                    &mut driver,
+                    std::future::poll_fn(|cx| {
+                        io.poll_progress(&root.owner, cx).unwrap();
+                        assert!(runner.as_mut().poll(cx).is_pending());
+                        if first.entered.load(Ordering::SeqCst) {
+                            Poll::Ready(())
+                        } else {
+                            Poll::Pending
+                        }
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(first.open_calls.load(Ordering::SeqCst), 1);
+            assert_no_provider_work(second);
+            root.owner
+                .cancellation_requester()
+                .request(CancellationReason::ClientDisconnected)
+                .unwrap();
+            original.request_stop();
+            held_child.take().unwrap().send(()).unwrap();
+            let dropping = first.drop_entered.notified();
+            tokio::pin!(dropping);
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                with_original_driver(
+                    &control,
+                    &mut driver,
+                    std::future::poll_fn(|cx| {
+                        assert!(runner.as_mut().poll(cx).is_pending());
+                        dropping.as_mut().poll(cx)
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+            assert_no_provider_work(second);
+            assert_eq!(first.source_drops.load(Ordering::SeqCst), 0);
+            assert!(child_ids.iter().all(|id| {
+                control
+                    .snapshot()
+                    .scopes
+                    .iter()
+                    .any(|entry| entry.id == *id)
+            }));
+            first.release_drop();
+        }
+        if !end.cancels() {
             let last = transport.last_polled.notified();
             tokio::pin!(last);
             tokio::time::timeout(
@@ -1338,14 +1446,16 @@ mod required_scope_opening {
             )
             .await
             .unwrap();
-            assert_eq!(transport.accepted.load(Ordering::SeqCst), RECIPIENTS - 1);
+            assert_eq!(transport.accepted.load(Ordering::SeqCst), expected_acks - 1);
             assert!(
                 receipts.complete(execution).is_none(),
                 "provider EOF or scope proof needs every ACK"
             );
             if end == End::Empty {
-                assert_eq!(original.deferred_metadata_preparation(), Some(false));
-                assert_no_provider_work(&probe);
+                for (&scan, probe) in &probes {
+                    assert_eq!(original.deferred_metadata_preparation(scan), Some(false));
+                    assert_no_provider_work(probe);
+                }
             }
             transport.hold_last.store(false, Ordering::SeqCst);
             original.wake_handle().wake();
@@ -1357,7 +1467,7 @@ mod required_scope_opening {
                 &control,
                 &mut driver,
                 std::future::poll_fn(|cx| {
-                    if end != End::CancelBeforePresence {
+                    if !end.cancels() {
                         io.poll_progress(&root.owner, cx).unwrap();
                     }
                     runner.as_mut().poll(cx)
@@ -1370,51 +1480,57 @@ mod required_scope_opening {
         assert!(original.unresolved().is_none());
         original_source::drive(&mut driver);
         assert!(
-            !control
+            control
                 .snapshot()
                 .scopes
                 .iter()
-                .any(|entry| entry.id == child_id)
+                .all(|entry| !child_ids.contains(&entry.id))
         );
-        assert_eq!(probe.access_calls.load(Ordering::SeqCst), 1);
-
-        match end {
-            End::Present => {
-                let coverage = receipts.complete(execution).unwrap();
-                assert_eq!(coverage.len(), 1);
-                assert_eq!(coverage[0].provider_pruning(), Some(&eof));
-                assert!(coverage[0].authorized_empty_scope().is_none());
+        assert!(
+            probes
+                .values()
+                .all(|probe| probe.access_calls.load(Ordering::SeqCst) == 1)
+        );
+        if end.cancels() {
+            assert!(receipts.complete(execution).is_none());
+            assert!(transport.begins.lock().unwrap().is_empty());
+            assert_eq!(transport.accepted.load(Ordering::SeqCst), 0);
+        } else {
+            let coverage = receipts.complete(execution).unwrap();
+            assert_eq!(coverage.len(), probes.len());
+            assert_eq!(transport.accepted.load(Ordering::SeqCst), expected_acks);
+            for ((scan, probe), receipt) in probes.iter().zip(coverage) {
+                match end {
+                    End::Present => {
+                        assert_eq!(receipt.provider_pruning(), probe.eof.as_ref());
+                        assert!(receipt.authorized_empty_scope().is_none());
+                    }
+                    End::Empty => {
+                        assert_eq!(
+                            receipt.authorized_empty_scope().unwrap().cover(),
+                            &covers[scan]
+                        );
+                        assert!(receipt.provider_pruning().is_none());
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+        for (index, probe) in probes.values().enumerate() {
+            if end == End::Present || (end == End::CancelDuringFirstOpen && index == 0) {
                 assert_eq!(probe.open_calls.load(Ordering::SeqCst), 1);
                 assert_eq!(probe.cpu_calls.load(Ordering::SeqCst), 1);
                 assert_eq!(probe.child_drops.load(Ordering::SeqCst), 1);
-                assert_eq!(probe.next_calls.load(Ordering::SeqCst), 1);
+                assert_eq!(
+                    probe.next_calls.load(Ordering::SeqCst),
+                    usize::from(end == End::Present)
+                );
                 assert_eq!(probe.close_calls.load(Ordering::SeqCst), 1);
                 assert_eq!(probe.source_drops.load(Ordering::SeqCst), 1);
-            }
-            End::Empty => {
-                let coverage = receipts.complete(execution).unwrap();
-                assert_eq!(coverage.len(), 1);
-                assert_eq!(
-                    coverage[0].authorized_empty_scope().unwrap().cover(),
-                    &exact_cover
-                );
-                assert!(coverage[0].provider_pruning().is_none());
-                assert_no_provider_work(&probe);
-            }
-            End::CancelBeforePresence => {
-                assert!(receipts.complete(execution).is_none());
-                assert!(transport.begins.lock().unwrap().is_empty());
-                assert_no_provider_work(&probe);
+            } else {
+                assert_no_provider_work(probe);
             }
         }
-        assert_eq!(
-            transport.accepted.load(Ordering::SeqCst),
-            if end == End::CancelBeforePresence {
-                0
-            } else {
-                RECIPIENTS
-            },
-        );
         feedback.close();
         drop((
             runner,
@@ -1426,6 +1542,7 @@ mod required_scope_opening {
             capacity,
             scope,
             supervisor,
+            rescue,
         ));
         creator
             .shutdown_until(Instant::now() + Duration::from_secs(5))

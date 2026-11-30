@@ -154,7 +154,7 @@ fn private_distinct_repair_optimizes_one_exact_gated_to_occurrence() {
         else {
             panic!("expected a single exact original pinned To read");
         };
-        assert_eq!(verified.scan_occurrence, to.occurrence());
+        assert_eq!(verified.scans[0].scan_occurrence, to.occurrence());
         assert_eq!(
             to.binding(),
             if slice {
@@ -178,7 +178,7 @@ fn private_distinct_repair_optimizes_one_exact_gated_to_occurrence() {
         };
         assert_eq!(delta.binding(), original_binding);
         let mut wrong_to_binding = scope.clone();
-        wrong_to_binding.to_binding = if slice {
+        wrong_to_binding.probe_reads[0].binding = if slice {
             original_binding
         } else {
             slice_binding
@@ -186,8 +186,121 @@ fn private_distinct_repair_optimizes_one_exact_gated_to_occurrence() {
         assert!(wrong_to_binding.validate(&physical, &control).is_err());
         for invalid_to in [41, 44] {
             let mut invalid = scope.clone();
-            invalid.to = invalid_to;
+            invalid.probe_reads[0].kind = SqlScanKind::FrozenInputSet {
+                version: SqlTableVersionSelector::Snapshot(invalid_to),
+            };
             assert!(invalid.validate(&physical, &control).is_err());
         }
+    }
+}
+
+#[test]
+fn private_distinct_join_repair_replays_two_independent_aliased_to_reads() {
+    use crate::compiler::SqlMvRelationOccurrenceId;
+    use crate::mv_refresh::first_refresh::{
+        SqlMvPrivateAggregateSourceWindow, private_aggregate_distinct_join_repair_operand,
+    };
+
+    for (sql, both_change) in [
+        (
+            r#"SELECT a.k, count(DISTINCT b."value") AS n
+               FROM ice.db.fact a INNER JOIN ice.db.fact b ON a.k = b.k
+               GROUP BY a.k"#,
+            false,
+        ),
+        (
+            r#"SELECT a.k, count(DISTINCT b."value") AS n
+               FROM ice.db.fact a CROSS JOIN ice.db.fact b GROUP BY a.k"#,
+            true,
+        ),
+    ] {
+        let (query, catalog, layout) = fixture_with_sql(sql);
+        let (operand, field) =
+            private_aggregate_distinct_join_repair_operand(&query, &layout).unwrap();
+        assert_eq!(operand, 1);
+        assert_eq!(field.value, "value");
+        assert!(field.quoted);
+        let artifact = prepare_private_aggregate_state_build(
+            &query,
+            &SqlMvSnapshotPin::default().with_captured_sources(),
+            &layout,
+            Some("ice"),
+            "db",
+        )
+        .unwrap();
+        let target = state_target(&catalog);
+        let catalog = SqlPlannerTableSnapshot::new(&catalog);
+        let table = TableIdentity::new("ice", "db", "fact");
+        let windows = [
+            SqlMvPrivateAggregateSourceWindow {
+                occurrence: SqlMvRelationOccurrenceId::new(9),
+                table: table.clone(),
+                qualifier: "a".to_owned(),
+                from_snapshot: 42,
+                to_snapshot: 43,
+                has_delta: true,
+                equivalent_context_from: None,
+            },
+            SqlMvPrivateAggregateSourceWindow {
+                occurrence: SqlMvRelationOccurrenceId::new(10),
+                table: table.clone(),
+                qualifier: "b".to_owned(),
+                from_snapshot: 42,
+                to_snapshot: 43,
+                has_delta: both_change,
+                equivalent_context_from: (!both_change).then_some(42),
+            },
+        ];
+        let mut input = context(&catalog);
+        input.optimizer_settings.enable_global_runtime_filter = Some(false);
+        let mut analyzed =
+            super::super::super::analyze_original_private_aggregate_input(artifact.physical, input)
+                .unwrap();
+        let control = SqlCompileControl::unbounded();
+        let scope = analyzed
+            .rewrite_private_distinct_repair_source(
+                &layout,
+                DistinctRepairSource::Join(&windows),
+                &target,
+                &control,
+            )
+            .unwrap();
+        let optimized = optimize(analyzed);
+        let mut physical =
+            crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
+        scope.prepare_singleton(&mut physical, &control).unwrap();
+        let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
+            functions: Some(optimized.function_catalog.as_ref()),
+            control: &control,
+        };
+        let (physical, needs) =
+            crate::compiler::collect_provider_needs(physical, 0, false, None, &effects).unwrap();
+        let verified = scope.validate(&physical, &control).unwrap();
+        assert_eq!(verified.scans.len(), 2);
+        assert_ne!(
+            verified.scans[0].scan_occurrence,
+            verified.scans[1].scan_occurrence
+        );
+        let to_needs = needs
+            .iter()
+            .filter(|need| {
+                matches!(
+                    need.relation(),
+                    ProviderReadRelationNeed::FrozenInputSet {
+                        relation, version: ProviderReadVersionNeed::Snapshot(43)
+                    } if relation == &table
+                )
+            })
+            .count();
+        // One signed branch also needs a To context from the same table and
+        // snapshot. It must have a different provider read occurrence.
+        assert_eq!(to_needs, 3);
+        let mut transposed = scope.clone();
+        transposed.probe_reads.swap(0, 1);
+        assert!(transposed.validate(&physical, &control).is_err());
+        let mut missing_context = scope.clone();
+        let shortened = &missing_context.checked_reads[..missing_context.checked_reads.len() - 1];
+        missing_context.checked_reads = shortened.into();
+        assert!(missing_context.validate(&physical, &control).is_err());
     }
 }

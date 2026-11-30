@@ -155,9 +155,7 @@ pub(super) fn rewrite(
 pub(super) fn rewrite_scoped_distinct_candidate(
     input: &LogicalPlanNode,
     layout: &SqlMvAggregateStateTableLayout,
-    source: &StateWindow,
-    occurrence: crate::compiler::SqlMvRelationOccurrenceId,
-    sliced_to: Option<&super::super::SqlMvPartitionSourceBinding>,
+    source: DistinctRepairSource<'_>,
     cte: crate::analysis::cte::CteId,
     target: &SqlMvContentApplyTarget,
     factory: &mut ColumnRefFactory,
@@ -173,16 +171,7 @@ pub(super) fn rewrite_scoped_distinct_candidate(
         constants,
         control,
     };
-    scoped_distinct_repair::author_candidate(
-        &mut author,
-        input,
-        layout,
-        source,
-        occurrence,
-        sliced_to,
-        cte,
-        target,
-    )
+    scoped_distinct_repair::author_candidate(&mut author, input, layout, source, cte, target)
 }
 
 #[expect(

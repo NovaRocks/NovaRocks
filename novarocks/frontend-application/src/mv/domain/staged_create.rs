@@ -910,13 +910,9 @@ impl AdmittedMvPublication {
     ) -> Result<novarocks_spi::connector::KeyedPublication, String> {
         let base_versions = self.replacement.as_ref().unwrap_or(&self.versions);
         let versions = if self.repartitioned {
-            novarocks_mv_application::persistence::keyed_documents::build_keyed_versions(
-                &self.definition,
-                &self.interpretation,
-                base_versions.binding_document.clone(),
-                base_versions.mapping_document.clone(),
-            )
-            .map_err(|e| e.to_string())?
+            base_versions
+                .with_interpretation(&self.definition, &self.interpretation)
+                .map_err(|error| error.to_string())?
         } else {
             base_versions.clone()
         };

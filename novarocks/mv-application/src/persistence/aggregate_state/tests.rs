@@ -452,6 +452,42 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
             .records
     };
     let old_records = make_publication(&old_versions, 25);
+    let mut repartitioned = fixture.interpretation.clone();
+    repartitioned.target.partition_spec_version =
+        crate::persistence::identity::PartitionSpecVersion::try_new(vec![99]).unwrap();
+    let repartitioned_versions = old_versions
+        .with_interpretation(&fixture.definition, &repartitioned)
+        .unwrap();
+    assert_ne!(
+        repartitioned_versions.interpretation_revision(),
+        old_versions.interpretation_revision()
+    );
+    assert_ne!(
+        repartitioned_versions.binding.identity(),
+        old_versions.binding.identity()
+    );
+    assert_eq!(
+        repartitioned_versions.binding_document,
+        old_versions.binding_document
+    );
+    assert_eq!(
+        repartitioned_versions.aggregate_layout,
+        old_versions.aggregate_layout
+    );
+    let state_snapshot = 26;
+    let repartitioned_records = make_publication(&repartitioned_versions, state_snapshot);
+    let repartitioned_publication = decode_publication_payload(
+        &repartitioned_records[0].payload,
+        repartitioned_versions.definition_revision(),
+        repartitioned_versions.interpretation_revision(),
+        &repartitioned_versions.binding_document,
+    )
+    .unwrap();
+    assert_eq!(
+        repartitioned_publication.state_snapshot,
+        Some(state_snapshot)
+    );
+
     assert_eq!(
         hex::encode(&old_records[0].payload),
         "02000000000000001911111111111111111111111111111111000000000000002a0100000000000000000002000100000100"

@@ -99,6 +99,29 @@ pub(super) fn manifest_paths(stdout: &str, prefix: &str) -> Result<BTreeSet<Stri
         .collect()
 }
 
+/// The relay reports the HTTP path, while Spark reports the Iceberg object
+/// location. This fixture writes only direct integral k partition components.
+pub(super) fn integral_k_paths(paths: &BTreeSet<String>) -> BTreeSet<String> {
+    paths
+        .iter()
+        .map(|path| {
+            path.split('/')
+                .map(|component| {
+                    let value = component
+                        .strip_prefix("k%3D")
+                        .or_else(|| component.strip_prefix("k%3d"));
+                    if let Some(value) = value.filter(|value| value.parse::<i64>().is_ok()) {
+                        std::borrow::Cow::Owned(format!("k={value}"))
+                    } else {
+                        std::borrow::Cow::Borrowed(component)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .collect()
+}
+
 #[cfg(unix)]
 pub(super) fn run_manifest_oracle<T>(
     context: &ScenarioContext,

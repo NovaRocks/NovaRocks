@@ -733,6 +733,7 @@ fn validate_shape(node: &OptimizedOperatorNode) -> Result<(), String> {
         | Operator::PhysicalAssertOneRow(_)
         | Operator::PhysicalRepeat(_)
         | Operator::PhysicalChangeEventExpand(_)
+        | Operator::PhysicalPersistentGroupingHash(_)
         | Operator::PhysicalWindow(_)
         | Operator::PhysicalTableFunction(_)
         | Operator::PhysicalCTEProduce(_)
@@ -740,7 +741,6 @@ fn validate_shape(node: &OptimizedOperatorNode) -> Result<(), String> {
 
         Operator::PhysicalHashJoin(_)
         | Operator::PhysicalContentApply(_)
-        | Operator::PhysicalPersistentGroupingHash(_)
         | Operator::PhysicalNestLoopJoin(_)
         | Operator::PhysicalCTEAnchor(_) => expect_arity(node, operator_name(&node.op), 2),
 
@@ -2026,6 +2026,36 @@ mod tests {
         let err = materialize_physical_plan(&node).expect_err("distribution needs one child");
         assert!(err.contains("PhysicalDistribution"));
         assert!(err.contains("expected 1 children, got 0"));
+    }
+
+    #[test]
+    fn persistent_grouping_hash_materializes_its_single_producer() {
+        let input = output_column(1, "group_key");
+        let hash = output_column(2, "persisted_hash");
+        let mut producer = raw_values_node();
+        producer.output_columns = vec![input.clone()];
+        let mut node = base_node(Operator::PhysicalPersistentGroupingHash(
+            crate::optimizer::operator::PersistentGroupingHashOp {
+                key_columns: vec![input.column_id].into_boxed_slice(),
+                output_columns: vec![input.clone(), hash.clone()],
+                algorithm: novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV1,
+            },
+        ));
+        node.output_columns = vec![input, hash];
+        node.children.push(producer);
+        let mut node = attach_arena(node, Arc::new(ScalarArena::new()));
+
+        let physical = materialize_physical_plan(&node).expect("one state producer");
+        assert!(matches!(
+            physical.kind,
+            PhysicalPlanKind::PersistentGroupingHash(_)
+        ));
+        assert_eq!(physical.children.len(), 1);
+
+        node.children.push(raw_values_node());
+        let error = materialize_physical_plan(&node).expect_err("second producer");
+        assert!(error.contains("PhysicalPersistentGroupingHash"));
+        assert!(error.contains("expected 1 children, got 2"));
     }
 
     #[test]

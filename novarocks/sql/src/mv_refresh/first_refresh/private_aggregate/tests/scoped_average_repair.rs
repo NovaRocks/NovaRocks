@@ -104,7 +104,7 @@ fn private_scoped_bigint_average_replays_required_to_with_optional_filters_off()
                 )
             })
             .unwrap();
-        assert_eq!(proof.scan_occurrence, locked_to.occurrence());
+        assert_eq!(proof.scans[0].scan_occurrence, locked_to.occurrence());
         assert!(needs.iter().any(|need| matches!(need.relation(),
             ProviderReadRelationNeed::Delta { relation, from_snapshot_id: 42, to_snapshot_id: 43 }
                 if relation == &table

@@ -842,10 +842,7 @@ pub(super) fn scan_lineage_filter(
     (fragment, filter, scan_values.get(1).copied())
 }
 
-#[test]
-fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
-    use crate::validation::{ValidationContext, validate_fragment_runtime_filter_cuts};
-
+fn local_required_scope_fixture() -> (Fragment, RuntimeFilter, NodeId) {
     let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
     let (fragment, mut filter, _) = scan_lineage_filter(true, true, false, false, &mut constants);
     let mut parts = fragment.into_parts();
@@ -912,7 +909,14 @@ fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
     filter.consumers[0].target =
         RuntimeFilterConsumerTarget::RequiredScopeScan { producer: witness };
     filter.consumers[0].activation = RuntimeFilterConsumerActivation::BlockingSnapshot;
-    let fragment: Fragment = parts.into();
+    (parts.into(), filter, probe)
+}
+
+#[test]
+fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
+    use crate::validation::{ValidationContext, validate_fragment_runtime_filter_cuts};
+
+    let (fragment, filter, probe) = local_required_scope_fixture();
     let diagnostics = |fragment: &Fragment, filter: &RuntimeFilter| {
         let mut errors = ValidationContext::new();
         validate_fragment_runtime_filter_cuts(
@@ -950,6 +954,260 @@ fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
         &std::collections::BTreeMap::from([(shared.id(), shared)]),
         &std::collections::BTreeMap::new(),
         std::slice::from_ref(&filter),
+    )
+    .unwrap();
+    assert!(matches!(
+        graph.resolve(),
+        Err(crate::wait_graph::WaitGraphError::UnresolvableFilterConsumer(_))
+    ));
+}
+
+fn split_scope_probe_fixture(kind: JoinKind, adjacent_count: usize) -> PhysicalPlan {
+    let (fragment, mut filter, probe) = local_required_scope_fixture();
+    let mut producer_fragment = fragment.clone().into_parts();
+    let producer = filter.producers[0].endpoint.node;
+    let first_scan = filter.consumers[0].endpoint.node;
+    let next_id = producer_fragment
+        .nodes
+        .keys()
+        .map(|node| node.get())
+        .max()
+        .unwrap()
+        + 1;
+    let second_scan = NodeId::new(next_id);
+    let cross = NodeId::new(next_id + 1);
+    let mut repeated = producer_fragment.nodes[&first_scan].clone();
+    repeated.id = second_scan;
+    repeated.output.node = second_scan;
+    let NodeKind::Scan { occurrence, .. } = &mut repeated.kind else {
+        unreachable!();
+    };
+    *occurrence = ProviderReadOccurrenceId::new(91);
+    producer_fragment.nodes.insert(second_scan, repeated);
+    let join_kind = match kind {
+        JoinKind::Inner => {
+            let NodeKind::HashJoin { condition, .. } = &fragment.nodes()[&producer].kind else {
+                unreachable!();
+            };
+            NodeKind::HashJoin {
+                kind,
+                condition: condition.clone(),
+                build_side: JoinSide::Right,
+                distribution: JoinDistribution::Singleton,
+                null_extended: Box::default(),
+            }
+        }
+        _ => NodeKind::NestLoopJoin {
+            kind,
+            distribution: crate::NestLoopJoinDistribution::Singleton,
+            predicate: None,
+            null_extended: Box::default(),
+        },
+    };
+    producer_fragment.nodes.insert(
+        cross,
+        PhysicalNode {
+            expressions: None,
+            id: cross,
+            inputs: Box::new([probe, second_scan]),
+            required_inputs: Box::new([unconstrained(), unconstrained()]),
+            output_properties: unconstrained(),
+            output: OutputPort {
+                node: cross,
+                columns: fragment.nodes()[&probe].output.columns.clone(),
+            },
+            kind: join_kind,
+        },
+    );
+    producer_fragment.nodes.get_mut(&producer).unwrap().inputs[0] = cross;
+    let mut consumers = filter.consumers.to_vec();
+    let mut consumer = consumers[0].clone();
+    consumer.endpoint.node = second_scan;
+    consumers.push(consumer);
+    let mut fragments = BTreeMap::new();
+    let mut edges = BTreeMap::new();
+    for (index, consumer) in consumers.iter_mut().take(adjacent_count).enumerate() {
+        let node = consumer.endpoint.node;
+        let source_id = FragmentId::new(201 + index as u32);
+        let edge = EdgeId::new(201 + index as u32);
+        let original = producer_fragment.nodes.get_mut(&node).unwrap();
+        let scan = original.clone();
+        // The test isolates runtime-filter placement. No scan field participates
+        // in the required Boolean channel or the stream endpoint proof.
+        original.kind = NodeKind::ExchangeSource {
+            edge,
+            imports: Box::default(),
+        };
+        original.output.columns = Box::default();
+        let mut source = fragment.clone().into_parts();
+        source.id = source_id;
+        source.root = node;
+        source.nodes = BTreeMap::from([(node, scan)]);
+        source.sink = FragmentSink::Stream { edge };
+        consumer.endpoint.fragment = source_id;
+        fragments.insert(source_id, source.into());
+        edges.insert(
+            edge,
+            Edge {
+                id: edge,
+                role: crate::OutputRole::Relational,
+                delivery: crate::DeliveryRequirement::MustDrain,
+                kind: EdgeKind::Stream,
+                source: EdgeSource {
+                    fragment: source_id,
+                    port: crate::FragmentOutputPort::Root,
+                    projection: Box::default(),
+                },
+                destination: EdgeDestination {
+                    fragment: fragment.id(),
+                    node,
+                    receive_mapping: Box::default(),
+                },
+                partitioning: EdgePartitioning {
+                    source: Distribution::Unconstrained,
+                    source_multiplicity: RowMultiplicity::SingleCopy,
+                    destination: Distribution::Singleton,
+                    destination_multiplicity: RowMultiplicity::SingleCopy,
+                    routing_only: Box::default(),
+                },
+            },
+        );
+    }
+    fragments.insert(fragment.id(), producer_fragment.into());
+    filter.producers[0].progress.non_build_edges = edges.keys().copied().collect();
+    filter.consumers = consumers.into_boxed_slice();
+    scope_plan(fragments, edges, filter)
+}
+
+fn scope_plan(
+    fragments: BTreeMap<FragmentId, Fragment>,
+    edges: BTreeMap<EdgeId, Edge>,
+    filter: RuntimeFilter,
+) -> PhysicalPlan {
+    crate::plan::PhysicalPlanParts {
+        constants: Default::default(),
+        parameters: novarocks_type_contract::SemanticParameters::try_new([]).unwrap(),
+        version: version(),
+        fragments,
+        edges,
+        runtime_filters: BTreeMap::from([(filter.id, filter)]),
+        result_port: None,
+        required: RequiredContracts {
+            plan_contract_revision: crate::PLAN_CONTRACT_REVISION,
+        },
+        annotations: Box::default(),
+        write_layouts: BTreeMap::new(),
+    }
+    .into()
+}
+
+fn scope_filter_is_valid(plan: &PhysicalPlan) -> bool {
+    let mut errors = crate::validation::ValidationContext::new();
+    crate::validation::validate_runtime_filters(plan, &mut errors);
+    errors.into_vec().is_empty()
+}
+
+#[test]
+fn required_scope_covers_exact_local_and_adjacent_join_probe_leaves() {
+    for kind in [JoinKind::Inner, JoinKind::Cross] {
+        for adjacent_count in 0..=2 {
+            let plan = split_scope_probe_fixture(kind, adjacent_count);
+            let filter = plan.runtime_filters().values().next().unwrap();
+            assert_eq!(filter.producers.len(), 1);
+            assert_eq!(filter.consumers.len(), 2);
+            let scans = filter
+                .consumers
+                .iter()
+                .map(|consumer| {
+                    let fragment = &plan.fragments()[&consumer.endpoint.fragment];
+                    let NodeKind::Scan {
+                        occurrence,
+                        relation,
+                        ..
+                    } = &fragment.nodes()[&consumer.endpoint.node].kind
+                    else {
+                        unreachable!();
+                    };
+                    (*occurrence, relation.read())
+                })
+                .collect::<Vec<_>>();
+            assert_ne!(scans[0].0, scans[1].0);
+            assert_eq!(scans[0].1, scans[1].1);
+            assert!(scope_filter_is_valid(&plan));
+
+            for fragment in plan.fragments().values() {
+                let cuts = crate::validation::fragment_cuts(&plan, fragment.id()).unwrap();
+                let mut errors = crate::validation::ValidationContext::new();
+                crate::validation::validate_fragment_runtime_filter_cuts(
+                    fragment,
+                    &cuts,
+                    "scope",
+                    &mut errors,
+                );
+                let diagnostics = errors.into_vec();
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            }
+
+            for bad_leaves in [
+                vec![filter.consumers[0].clone()],
+                vec![filter.consumers[0].clone(), filter.consumers[0].clone()],
+            ] {
+                let mut wrong = filter.clone();
+                wrong.consumers = bad_leaves.into_boxed_slice();
+                let invalid = scope_plan(plan.fragments().clone(), plan.edges().clone(), wrong);
+                assert!(!scope_filter_is_valid(&invalid));
+            }
+            let mut graph = crate::wait_graph::WaitGraph::build(
+                plan.fragments(),
+                plan.edges(),
+                std::slice::from_ref(filter),
+            )
+            .unwrap();
+            assert!(graph.resolve().unwrap().is_acyclic());
+        }
+    }
+}
+
+#[test]
+fn required_scope_rejects_extra_uses_wrong_adjacent_cuts_and_self_waits() {
+    assert!(!scope_filter_is_valid(&split_scope_probe_fixture(
+        JoinKind::LeftOuter,
+        0
+    )));
+    let plan = split_scope_probe_fixture(JoinKind::Cross, 2);
+    let filter = plan.runtime_filters().values().next().unwrap();
+    let producer = &filter.producers[0].endpoint;
+    let mut edges = plan.edges().clone();
+    edges.values_mut().next().unwrap().source.port =
+        crate::FragmentOutputPort::Summary(crate::SummaryKind::WriteCounts);
+    assert!(!scope_filter_is_valid(&scope_plan(
+        plan.fragments().clone(),
+        edges,
+        filter.clone()
+    )));
+
+    let mut fragments = plan.fragments().clone();
+    let source = filter.consumers[1].endpoint.fragment;
+    let mut part = fragments[&source].clone().into_parts();
+    part.sink = FragmentSink::Noop;
+    fragments.insert(source, part.into());
+    assert!(!scope_filter_is_valid(&scope_plan(
+        fragments,
+        plan.edges().clone(),
+        filter.clone()
+    )));
+
+    let mut fragments = plan.fragments().clone();
+    let mut fragment = fragments[&producer.fragment].clone().into_parts();
+    let second_input = plan.edges().values().last().unwrap().destination.node;
+    fragment.nodes.get_mut(&producer.node).unwrap().inputs[1] = second_input;
+    fragments.insert(producer.fragment, fragment.into());
+    let invalid = scope_plan(fragments, plan.edges().clone(), filter.clone());
+    assert!(!scope_filter_is_valid(&invalid));
+    let mut graph = crate::wait_graph::WaitGraph::build(
+        invalid.fragments(),
+        invalid.edges(),
+        std::slice::from_ref(filter),
     )
     .unwrap();
     assert!(matches!(

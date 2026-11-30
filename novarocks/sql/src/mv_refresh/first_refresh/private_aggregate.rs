@@ -702,7 +702,15 @@ pub(crate) fn rewrite(
     }
 }
 
-#[allow(dead_code)]
+pub(crate) enum DistinctRepairSource<'a> {
+    Single {
+        window: &'a StateWindow,
+        occurrence: crate::compiler::SqlMvRelationOccurrenceId,
+        sliced_to: Option<&'a super::SqlMvPartitionSourceBinding>,
+    },
+    Join(&'a [join_delta_source::SqlMvPrivateAggregateSourceWindow]),
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "The original request retains independent planning owners"
@@ -710,9 +718,7 @@ pub(crate) fn rewrite(
 pub(crate) fn rewrite_distinct_repair_candidate(
     input: &LogicalPlanNode,
     layout: &SqlMvAggregateStateTableLayout,
-    source: &StateWindow,
-    occurrence: crate::compiler::SqlMvRelationOccurrenceId,
-    sliced_to: Option<&super::SqlMvPartitionSourceBinding>,
+    source: DistinctRepairSource<'_>,
     target: &SqlMvContentApplyTarget,
     factory: &mut ColumnRefFactory,
     installed: &PureEngineFunctionCatalog,
@@ -726,11 +732,9 @@ pub(crate) fn rewrite_distinct_repair_candidate(
     ),
     SqlCompileError,
 > {
-    // The narrow author admits exactly one plain scan with unary Filter/Project
-    // ancestry, so no original CTE occupies its sole generated identity.
+    // The direct original source leaves do not own a CTE identity.
     let candidate = incremental::rewrite_scoped_distinct_candidate(
-        input, layout, source, occurrence, sliced_to, 0, target, factory, installed, overflow,
-        constants, control,
+        input, layout, source, 0, target, factory, installed, overflow, constants, control,
     )?;
     Ok((candidate.plan, candidate.required_scope))
 }

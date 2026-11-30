@@ -23,6 +23,7 @@ use crate::{
     column_id::ColumnId,
     common::ImvVersionRole,
     compiler::SqlMvRelationOccurrenceId,
+    mv_refresh::AggregateFunctionKind,
     planner::{
         imv_rewrite::join_delta::{expand_join_delta, join_delta_kind_supported},
         payload::PlanScanNode,
@@ -89,6 +90,117 @@ pub fn private_aggregate_join_incremental_available(
     };
     relation.calls.iter().all(incremental::admits_call)
         && has_exact_incremental_operands(&calls, &relation.calls)
+}
+
+/// Return the exact direct operand's leaf ordinal and SQL field name. The
+/// application must still qualify the original table field before using it.
+pub fn private_aggregate_distinct_join_repair_operand(
+    query: &ast::Query,
+    layout: &SqlMvAggregateStateTableLayout,
+) -> Option<(usize, ast::Ident)> {
+    use crate::planning::mv::{
+        AggregateInput, IncrementalMvShape, classify_aggregate_select_outputs,
+        classify_incremental_mv_query, plain_table, table_factor_name_and_alias,
+    };
+
+    if !private_aggregate_plan_availability(query, layout).can_build_complete()
+        || !incremental::admits_scoped_distinct_layout(layout)
+    {
+        return None;
+    }
+    let ast::SetExpr::Select(select) = query.body.as_ref() else {
+        return None;
+    };
+    let ast::Relation::Join(join) = select.from.as_ref()? else {
+        return None;
+    };
+    if select.selection.is_some() {
+        return None;
+    }
+    match join.kind {
+        ast::JoinType::Inner => {
+            let IncrementalMvShape::JoinAggregate(_) = classify_incremental_mv_query(query).ok()?
+            else {
+                return None;
+            };
+        }
+        ast::JoinType::Cross if join.criteria.is_none() => {}
+        _ => return None,
+    }
+    let mut qualifiers = Vec::with_capacity(2);
+    for relation in [join.left.as_ref(), join.right.as_ref()] {
+        let (table, alias) = plain_table(relation)?;
+        if alias.is_some_and(|alias| alias.alias.quoted || alias.column_names.is_some())
+            || (alias.is_none() && table.name.parts.last()?.quoted)
+        {
+            return None;
+        }
+        qualifiers.push(table_factor_name_and_alias(relation).ok()?.1);
+    }
+    if qualifiers[0].eq_ignore_ascii_case(&qualifiers[1]) {
+        return None;
+    }
+    let direct = |expr| {
+        let chain = ast::identifier_chain_observed(expr, |_| Ok::<_, ()>(())).ok()??;
+        let qualifier = chain.first();
+        if chain.len() != 2 || qualifier.quoted {
+            return None;
+        }
+        let index = qualifiers
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(&qualifier.value))?;
+        Some((index, chain.last().clone()))
+    };
+    let (groups, calls, _) = classify_aggregate_select_outputs(select).ok()?;
+    let [call] = calls.as_slice() else {
+        return None;
+    };
+    if call.function != AggregateFunctionKind::CountDistinct
+        || groups.iter().any(|group| direct(&group.expr).is_none())
+    {
+        return None;
+    }
+    let AggregateInput::Expr(operand) = &call.input else {
+        return None;
+    };
+    direct(operand)
+}
+
+/// Rebind the complete original JOIN, before any signed expansion, to the
+/// ordered fixed To reads. Both leaves are owned by the repair probe.
+#[recursive::recursive]
+pub(super) fn freeze_repair_to(
+    plan: &mut LogicalPlanNode,
+    windows: &[SqlMvPrivateAggregateSourceWindow],
+    control: &dyn PureCompileControl,
+) -> Result<(), SqlCompileError> {
+    control.checkpoint(CompilePhase::Validate, 0)?;
+    match &mut plan.kind {
+        LogicalPlanKind::Project(_) | LogicalPlanKind::Filter(_) => {
+            let [input] = plan.children.as_mut_slice() else {
+                return Err(invalid("scoped JOIN To changed its original ancestry"));
+            };
+            freeze_repair_to(input, windows, control)
+        }
+        LogicalPlanKind::Join(join) if join_delta_kind_supported(join.join_type) => {
+            let [left, right] = plan.children.as_mut_slice() else {
+                return Err(invalid("scoped JOIN To changed its original arity"));
+            };
+            let [left_window, right_window] = windows else {
+                return Err(invalid("scoped JOIN To lacks both original occurrences"));
+            };
+            for (leaf, window) in [(left, left_window), (right, right_window)] {
+                let source = mark_original_occurrence(leaf, window, control)?;
+                source.kind = SqlScanKind::FrozenInputSet {
+                    version: SqlTableVersionSelector::Snapshot(window.to_snapshot),
+                };
+            }
+            Ok(())
+        }
+        _ => Err(invalid(
+            "scoped JOIN To requires its original INNER or CROSS JOIN",
+        )),
+    }
 }
 
 pub(super) fn rewrite(
@@ -216,11 +328,11 @@ fn rewrite_prefix(
 }
 
 #[recursive::recursive]
-fn mark_original_occurrence(
-    plan: &mut LogicalPlanNode,
+fn mark_original_occurrence<'p>(
+    plan: &'p mut LogicalPlanNode,
     window: &SqlMvPrivateAggregateSourceWindow,
     control: &dyn PureCompileControl,
-) -> Result<(), SqlCompileError> {
+) -> Result<&'p mut SqlScanSource, SqlCompileError> {
     control.checkpoint(CompilePhase::Validate, 0)?;
     match &mut plan.kind {
         LogicalPlanKind::Scan(scan) => {
@@ -249,7 +361,7 @@ fn mark_original_occurrence(
                 ));
             }
             source.mv_occurrence = Some(window.occurrence);
-            Ok(())
+            Ok(source)
         }
         LogicalPlanKind::Project(_) | LogicalPlanKind::Filter(_) => {
             let [input] = plan.children.as_mut_slice() else {
