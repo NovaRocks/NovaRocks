@@ -1040,6 +1040,7 @@ fn decode_core<W: RequestWire>(
         output.push((
             key?,
             PhysicalCallRequest {
+                json_path: None,
                 arguments: boxed(arguments, work)?,
                 logical_argument_count,
                 expected_result_type,

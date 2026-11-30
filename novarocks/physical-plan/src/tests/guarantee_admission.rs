@@ -168,6 +168,7 @@ fn install_unit(builder: &mut FragmentBuilder, node: NodeId) {
             .request(
                 id,
                 PhysicalCallRequest {
+                    json_path: None,
                     logical_argument_count: arguments.len(),
                     arguments,
                     expected_result_type: None,

@@ -431,6 +431,7 @@ fn transfer_request(
     work.step()?;
     work.flush()?;
     Ok(PhysicalCallRequest {
+        json_path: None,
         arguments,
         logical_argument_count: request.logical_argument_count,
         expected_result_type,

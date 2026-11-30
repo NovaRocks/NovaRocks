@@ -17,10 +17,12 @@
 
 use crate::ValueType;
 use novarocks_constant_contract::ConstantReference;
+use novarocks_function_contract::json_path::JsonPathCall;
 use novarocks_function_contract::{FunctionArgument, FunctionBindingRequest};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PhysicalCallRequest {
+    pub json_path: Option<JsonPathCall<ConstantReference>>,
     pub arguments: Box<[FunctionArgument<ConstantReference>]>,
     pub logical_argument_count: usize,
     /// The original request's optional constraint, never its selected result.

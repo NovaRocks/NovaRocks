@@ -26,7 +26,7 @@ use novarocks_type_contract::{
 };
 use std::{collections::BTreeSet, error::Error, fmt};
 
-pub const MAX_CALL_EFFECT_ARGUMENTS: usize = 4096;
+pub use novarocks_type_contract::MAX_CALL_EFFECT_ARGUMENTS;
 
 /// Actual runtime demand is separate from the immutable selected signature.
 /// A merge reads one state occurrence; it never re-evaluates logical inputs.

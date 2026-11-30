@@ -275,6 +275,7 @@ fn source_fixture() -> SourceFixture {
         (
             first,
             PhysicalCallRequest {
+                json_path: None,
                 arguments: Box::from([
                     StaticFunctionArgument::Value {
                         value_type: utf8.clone(),
@@ -292,6 +293,7 @@ fn source_fixture() -> SourceFixture {
         (
             later,
             PhysicalCallRequest {
+                json_path: None,
                 arguments: Box::from([StaticFunctionArgument::Value {
                     value_type: int64(false),
                     constant: None,

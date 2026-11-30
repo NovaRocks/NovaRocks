@@ -114,6 +114,7 @@ fn request(
     args: Box<[p::StaticFunctionArgument<p::ConstantReference>]>,
 ) -> novarocks_expression_contract::PhysicalCallRequest {
     novarocks_expression_contract::PhysicalCallRequest {
+        json_path: None,
         logical_argument_count: args.len(),
         arguments: args,
         expected_result_type: None,

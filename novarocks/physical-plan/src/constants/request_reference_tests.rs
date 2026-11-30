@@ -206,6 +206,7 @@ fn request_fragment(
     // The fixture explicitly authors an eager scalar call and its original
     // selected constant arguments before publishing this node's checked unit.
     let original = crate::PhysicalCallRequest {
+        json_path: None,
         arguments: refs
             .iter()
             .map(|reference| FunctionArgument::Value {

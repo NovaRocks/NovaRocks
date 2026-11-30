@@ -22,6 +22,7 @@
 //! be an admitted value or a transport owner's checked pool reference. This
 //! data grants no SQL provenance, effects, installed implementation or memory.
 
+pub mod json_path;
 pub mod kernel_failure;
 
 use novarocks_constant_contract::ConstantValue;

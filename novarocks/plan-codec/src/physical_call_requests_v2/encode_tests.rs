@@ -316,6 +316,7 @@ fn fixture_with_parameters(reference: p::ConstantReference, parameter_count: usi
         .request(
             call,
             PhysicalCallRequest {
+                json_path: None,
                 arguments: Box::new([
                     Argument::Value {
                         value_type: int(),
@@ -466,6 +467,7 @@ fn relation_fixture_with_result_constraint(
             vec![(
                 site,
                 PhysicalCallRequest {
+                    json_path: None,
                     arguments: Box::default(),
                     logical_argument_count: 0,
                     expected_result_type,

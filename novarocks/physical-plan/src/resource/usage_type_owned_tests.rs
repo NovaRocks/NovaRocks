@@ -238,6 +238,7 @@ fn checked_scalar_unit() -> (
     let call_function = function(FunctionKind::Scalar, true);
     let mut source = function_heap(&call_function) + 2 * size_of::<ValueType>();
     let original = PhysicalCallRequest {
+        json_path: None,
         arguments: Box::new([
             novarocks_function_contract::FunctionArgument::Value {
                 value_type: ty(),
