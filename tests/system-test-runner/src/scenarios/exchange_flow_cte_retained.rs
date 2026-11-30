@@ -33,11 +33,11 @@ const PIPELINE_DOP: i32 = 2;
 const TRANSMIT_BATCH_BYTES: u64 = 256;
 const TRANSPORT_TIMEOUT_MS: u64 = 10_000;
 const LIMIT_PROBE_PREFIX: i64 = 4096;
+const LIMIT_INSTANCE_SLOTS: u64 = 192;
+const LIMIT_FLOATING_SLOTS: u64 = 384;
+const UNHELD_LOCAL_BATCH_CEILING: u64 = 12;
 const HIGH_WORK_LIMIT: u64 = 128 * 1024 * 1024;
-// This initial exploration point corresponds to about 2,816 probe values
-// on a BE before accounting for the writer-independent Work baseline. The
-// genuine high and unheld low controls below must establish its applicability.
-const PROVISIONAL_LOW_WORK_LIMIT: u64 = 11 * 1024 * 1024;
+const LOW_WORK_LIMIT: u64 = 24 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 enum Case {
@@ -60,7 +60,7 @@ impl Case {
     fn pause_at_batches(self) -> usize {
         match self {
             Self::Progress => 3,
-            Self::QueryLimit => 4,
+            Self::QueryLimit => 17,
             // Cancellation requires a subsequent observed nonterminal cleanup
             // turn. Reserve several complete split batches for that proof.
             Self::Cancel => 20,
@@ -132,6 +132,20 @@ impl Scenario for RetainedCase {
                 "exchange_max_transmit_batched_bytes = 8192\n",
                 &format!("exchange_max_transmit_batched_bytes = {TRANSMIT_BATCH_BYTES}\n"),
             );
+        if matches!(self.case, Case::QueryLimit) {
+            // Admit the unheld probe into receiver custody during the build.
+            // The small original per-stream window still bounds offers when
+            // the first Unit is held and its contiguous custody cannot move.
+            *backend = backend
+                .replace(
+                    "exchange_instance_max_slots = 2\n",
+                    &format!("exchange_instance_max_slots = {LIMIT_INSTANCE_SLOTS}\n"),
+                )
+                .replace(
+                    "exchange_floating_slots = 1\n",
+                    &format!("exchange_floating_slots = {LIMIT_FLOATING_SLOTS}\n"),
+                );
+        }
         config.child_environment.be.insert(
             "NOVAROCKS_LOG_FILTER".into(),
             "info,novarocks::query_work=debug".into(),
@@ -171,8 +185,8 @@ impl Scenario for RetainedCase {
         let sqls = match self.case {
             Case::QueryLimit => vec![
                 governed_sql(HIGH_WORK_LIMIT),
-                governed_sql(PROVISIONAL_LOW_WORK_LIMIT),
-                governed_sql(PROVISIONAL_LOW_WORK_LIMIT),
+                governed_sql(LOW_WORK_LIMIT),
+                governed_sql(LOW_WORK_LIMIT),
             ],
             _ => vec![target_sql(self.case)],
         };
@@ -735,9 +749,9 @@ fn verify_stopped_cleanup(
     let execution = execution_marker(candidate);
     let log = context.handle().be_log_contents(backlog.backend)?;
     let mut cleanup = Vec::new();
-    let mut saw_stopped = false;
+    let mut stopped_rows = None;
     let mut saw_pending = false;
-    let mut saw_complete = false;
+    let mut final_rows = None;
     for line in log.lines().filter(|line| {
         line.contains(EXCHANGE_CTE_RETAINED)
             && line.split_whitespace().any(|field| field == execution)
@@ -749,13 +763,16 @@ fn verify_stopped_cleanup(
             continue;
         }
         match scalar::<String>(line, "event")?.as_str() {
-            "stopped" => saw_stopped = true,
+            "stopped" => stopped_rows = Some(scalar::<u128>(line, "published_rows")?),
             "cleanup" => {
                 let queued: usize = scalar(line, "queued_batches")?;
                 let removed: usize = scalar(line, "removed_batches")?;
-                saw_complete |= queued == 0
+                if queued == 0
                     && scalar::<usize>(line, "directory_capacity")? == 0
-                    && scalar::<usize>(line, "cursor_capacity")? == 0;
+                    && scalar::<usize>(line, "cursor_capacity")? == 0
+                {
+                    final_rows = Some(scalar::<u128>(line, "published_rows")?);
+                }
                 saw_pending |= queued > 0 && removed > 0;
             }
             _ => continue,
@@ -766,8 +783,12 @@ fn verify_stopped_cleanup(
     // These states refer to the same lane. Different drivers can append log
     // lines in either order, so chronology is not inferred from file order.
     ensure!(
-        saw_stopped && saw_pending && saw_complete,
+        stopped_rows.is_some() && saw_pending && final_rows.is_some(),
         "the paused producer lane did not observe stop, bounded cleanup and its actual empty state"
+    );
+    ensure!(
+        stopped_rows == final_rows,
+        "the paused producer published new rows between stop and actual cleanup"
     );
     Ok(())
 }
@@ -822,10 +843,7 @@ impl RetainedCase {
         jobs: &mut Vec<QueryJob>,
     ) -> Result<()> {
         let body = target_sql(self.case);
-        for (name, limit) in [
-            ("high", HIGH_WORK_LIMIT),
-            ("low", PROVISIONAL_LOW_WORK_LIMIT),
-        ] {
+        for (name, limit) in [("high", HIGH_WORK_LIMIT), ("low", LOW_WORK_LIMIT)] {
             let plan = explain_retained(context, &body, Some(limit))?;
             let (same_build, same_probe) = retained_join(&plan, self.case)?;
             retain(
@@ -875,26 +893,37 @@ impl RetainedCase {
         )?);
         let rows = jobs[1].finish_with_rows(context, Outcome::Rows, self.case.rows())?;
         retain(context, "cte-retained-low-limit-unheld-result.json", &rows)?;
-        let observed_max = unheld_max_backlog(context, &jobs[1])?;
+        let unheld = unheld_commitment(context, &jobs[1])?;
         let flow = await_flow_idle(context)?;
         let stream_window = flow
             .iter()
             .map(|snapshot| snapshot.stream_window)
             .max()
             .context("no native receive window in the unheld control")?;
-        ensure!(
-            observed_max <= stream_window + 1,
-            "unheld low-limit control itself had a retained backlog of {observed_max} batches"
-        );
         retain(
             context,
             "cte-retained-low-limit-unheld-lanes.json",
             &json!({
-                "max_retained_batches": observed_max,
+                "max_retained_batches": unheld.max_queued,
                 "receiver_stream_window": stream_window,
-                "extra_local_handoff": 1,
+                "transient_local_batch_ceiling": UNHELD_LOCAL_BATCH_CEILING,
+                "maximum_reserved_bytes": LOW_WORK_LIMIT / 16,
+                "retired_work": unheld.work,
             }),
         )?;
+        ensure!(
+            unheld.max_queued <= UNHELD_LOCAL_BATCH_CEILING,
+            "unheld low-limit control itself had a retained backlog of {} batches",
+            unheld.max_queued
+        );
+        ensure!(
+            unheld.work.len() == context.handle().be_count()
+                && unheld.work.iter().all(|sample| {
+                    sample.limit == LOW_WORK_LIMIT
+                        && sample.peak <= LOW_WORK_LIMIT - LOW_WORK_LIMIT / 16
+                }),
+            "unheld control did not leave the original Work publication margin"
+        );
 
         capture(
             context,
@@ -917,7 +946,7 @@ impl RetainedCase {
         let backend = low.target.stream().source().task().backend_process_id();
         let failed = jobs[2].finish_with_rows(
             context,
-            Outcome::WorkLimit(PROVISIONAL_LOW_WORK_LIMIT, backend),
+            Outcome::WorkLimit(LOW_WORK_LIMIT, backend),
             self.case.rows(),
         )?;
         retain(
@@ -941,28 +970,33 @@ impl RetainedCase {
             "cte-retained-low-limit-original-rpc-exit.json",
             &original,
         )?;
-        verify_ordinary_refusal(context, &low, &low_backlog)?;
         verify_stopped_cleanup(
             context,
             &low,
             &low_backlog,
             "cte-retained-low-limit-lane-cleanup.json",
         )?;
-        verify_work_retired(
+        let retirement = verify_work_retired(
             context,
             &low,
             low_backlog.backend,
             "cte-retained-low-limit-work-retired.json",
         )?;
+        verify_ingress_publication_refusal(context, &low, &failed["work_limit"], &retirement)?;
         short_query(context)?;
         Ok(())
     }
 }
 
-/// Extract the exact scoped Native identity retained after a successful
-/// original statement. The binding files are still available after draining.
-fn unheld_max_backlog(context: &mut ScenarioContext, job: &QueryJob) -> Result<u64> {
+struct UnheldCommitment {
+    max_queued: u64,
+    work: Vec<WorkRetirement>,
+}
+
+/// The scoped Native statement binding remains available after the query exits.
+fn unheld_commitment(context: &mut ScenarioContext, job: &QueryJob) -> Result<UnheldCommitment> {
     let mut max_queued = None;
+    let mut work = Vec::new();
     for index in 0..context.handle().be_count() {
         let Some(binding) = context.handle().selected_native_observation_binding(
             index,
@@ -986,51 +1020,56 @@ fn unheld_max_backlog(context: &mut ScenarioContext, job: &QueryJob) -> Result<u
             let queued: u64 = scalar(line, "queued_batches")?;
             max_queued = Some(max_queued.map_or(queued, |previous: u64| previous.max(queued)));
         }
+        work.push(read_work_retirement(context, binding.execution()?, index)?);
     }
-    max_queued.context("no retained composition observation from the unheld low-limit control")
+    let max_queued = max_queued
+        .context("no retained composition observation from the unheld low-limit control")?;
+    Ok(UnheldCommitment { max_queued, work })
 }
 
-fn verify_ordinary_refusal(
+fn verify_ingress_publication_refusal(
     context: &mut ScenarioContext,
     candidate: &ExchangeFaultCandidate,
-    backlog: &Backlog,
+    terminal: &Value,
+    retirement: &WorkRetirement,
 ) -> Result<()> {
     let execution = execution_marker(candidate);
-    let log = context.handle().be_log_contents(backlog.backend)?;
-    let mut refusals = BTreeMap::new();
+    let log = context.handle().be_log_contents(retirement.backend)?;
+    let stage = terminal["stage"].as_u64().context("Work failure stage")?;
+    let task = terminal["task"].as_u64().context("Work failure Task")?;
+    let limit = terminal["limit_bytes"].as_u64().context("Work limit")?;
+    let committed = terminal["committed_bytes"]
+        .as_u64()
+        .context("Work commitment")?;
     for line in log.lines().filter(|line| {
-        line.contains(EXCHANGE_CTE_RETAINED)
+        line.contains(EXCHANGE_SNAPSHOT)
+            && line.contains("event=unit_work_publish_refused ")
             && line.split_whitespace().any(|field| field == execution)
     }) {
-        let event: String = scalar(line, "event")?;
-        if event != "publish_refused" && event != "append" {
-            continue;
-        }
-        let lane = (
-            scalar::<u32>(line, "source_stage")?,
-            scalar::<u32>(line, "source_task")?,
-            scalar::<i32>(line, "lane")?,
-        );
-        if event == "publish_refused" {
-            refusals.entry(lane).or_insert(line);
-        } else {
-            // Each append lane has one producer. Distinct producers can log
-            // already authorized appends in either order with this refusal.
-            ensure!(
-                !refusals.contains_key(&lane),
-                "a retained producer published again after its own refusal"
+        if scalar::<u64>(line, "destination_stage")? == stage
+            && scalar::<u64>(line, "destination_task")? == task
+            && scalar::<u64>(line, "work_account")? == retirement.account
+            && scalar::<u64>(line, "work_limit")? == limit
+            && scalar::<u64>(line, "work_committed")? == committed
+        {
+            return retain(
+                context,
+                "cte-retained-low-limit-publication-boundary.json",
+                &line,
             );
         }
     }
-    ensure!(
-        !refusals.is_empty(),
-        "no retained append witnessed the stopped ordinary Work boundary"
-    );
-    retain(
-        context,
-        "cte-retained-low-limit-publication-boundary.json",
-        &refusals.values().collect::<Vec<_>>(),
-    )
+    bail!("no original ingress Work publication matched the Task failure and retired account")
+}
+
+#[derive(Serialize)]
+struct WorkRetirement {
+    backend: usize,
+    account: u64,
+    committed: u64,
+    peak: u64,
+    limit: u64,
+    line: String,
 }
 
 fn verify_work_retired(
@@ -1038,13 +1077,23 @@ fn verify_work_retired(
     candidate: &ExchangeFaultCandidate,
     backend: usize,
     artifact: &str,
-) -> Result<()> {
+) -> Result<WorkRetirement> {
     let execution = candidate
         .target
         .stream()
         .source()
         .task()
         .query_execution_id();
+    let retirement = read_work_retirement(context, execution, backend)?;
+    retain(context, artifact, &retirement)?;
+    Ok(retirement)
+}
+
+fn read_work_retirement(
+    context: &mut ScenarioContext,
+    execution: novarocks_types::QueryExecutionId,
+    backend: usize,
+) -> Result<WorkRetirement> {
     let query = format!("query={}", execution.query_id());
     let attempt = format!("attempt={}", execution.attempt_id().get());
     let process = format!("backend={}", context.handle().backend_process_id(backend)?);
@@ -1069,7 +1118,14 @@ fn verify_work_retired(
                     limit > 0 && committed <= peak,
                     "original Work retirement has inconsistent commitment: {line}"
                 );
-                return retain(context, artifact, &line);
+                return Ok(WorkRetirement {
+                    backend,
+                    account: scalar(line, "account")?,
+                    committed,
+                    peak,
+                    limit,
+                    line: line.into(),
+                });
             }
         }
         thread::park_timeout(POLL);

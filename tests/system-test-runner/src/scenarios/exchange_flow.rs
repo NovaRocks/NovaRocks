@@ -342,7 +342,7 @@ impl QueryJob {
             .context("Exchange SQL outcome already consumed")?;
         let mut sql_terminal = false;
         let mut consumed = false;
-        let primary = (|| -> Result<Value> {
+        let mut primary = (|| -> Result<Value> {
             let actual = receiver
                 .recv_timeout(context.remaining("receive original Exchange SQL outcome")?)?;
             consumed = true;
@@ -420,12 +420,14 @@ impl QueryJob {
             );
         cleanup = combine(cleanup, terminal.and_then(|terminal| {
             if let Outcome::WorkLimit(limit, expected_backend) = expected {
+                let Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task {
+                    identity,
+                    phase: novarocks_execution_contract::TaskFailurePhase::Execution,
+                }) = terminal.failure_site.as_ref() else {
+                    bail!("the original Work limit did not originate during Task execution: {terminal:?}");
+                };
                 ensure!(
-                    matches!(
-                        terminal.failure_site.as_ref(),
-                        Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task { identity, .. })
-                            if identity.backend_process_id() == expected_backend
-                    ),
+                    identity.backend_process_id() == expected_backend,
                     "the original Work limit did not originate on the held probe sender's BE: {terminal:?}"
                 );
                 let fact = terminal.failure_fact.context("original Work limit fact is absent")?;
@@ -438,12 +440,21 @@ impl QueryJob {
                         && terminal.worker_participations_converged,
                     "the retained query did not report an ordinary post-production refusal: {terminal:?}"
                 );
-                retain(context, "cte-retained-original-work-limit.json", &json!({
+                let work_limit = json!({
                     "failure_site": format!("{:?}", terminal.failure_site),
+                    "stage": identity.stage_id().get(),
+                    "task": identity.task_id().get(),
                     "committed_bytes": resource.committed,
                     "limit_bytes": resource.limit,
+                    "requested": resource.requested,
+                    "required_growth": resource.required_growth,
+                    "live": resource.live,
                     "worker_participations_converged": terminal.worker_participations_converged,
-                }))?;
+                });
+                retain(context, "cte-retained-original-work-limit.json", &work_limit)?;
+                if let Ok(primary) = &mut primary {
+                    primary["work_limit"] = work_limit;
+                }
             }
             Ok(())
         }));
