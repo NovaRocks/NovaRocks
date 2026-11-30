@@ -336,7 +336,7 @@ impl QueryLocalTableOverlay {
 
     fn key(&self) -> (String, String, String) {
         (
-            self.catalog.to_ascii_lowercase(),
+            self.catalog.to_lowercase(),
             self.namespace.to_ascii_lowercase(),
             self.table.to_ascii_lowercase(),
         )

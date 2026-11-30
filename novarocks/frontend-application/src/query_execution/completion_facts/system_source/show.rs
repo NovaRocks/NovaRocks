@@ -136,7 +136,7 @@ fn schema_scope(
             ));
         }
     };
-    Ok((catalog.to_ascii_lowercase(), schema.to_ascii_lowercase()))
+    Ok((catalog.to_lowercase(), schema.to_ascii_lowercase()))
 }
 
 fn table_scope(
@@ -173,7 +173,7 @@ fn table_scope(
         }
     };
     Ok((
-        catalog.to_ascii_lowercase(),
+        catalog.to_lowercase(),
         schema.to_ascii_lowercase(),
         table.to_ascii_lowercase(),
     ))

@@ -4526,6 +4526,7 @@ dependencies = [
  "arrow-schema",
  "base64 0.22.1",
  "chrono",
+ "novarocks-connector-contract",
  "novarocks-failure-contract",
  "novarocks-functions",
  "novarocks-type-contract",

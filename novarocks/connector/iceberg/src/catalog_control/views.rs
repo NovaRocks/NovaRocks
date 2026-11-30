@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use novarocks_spi::connector::ConnectorViewDefinition;
-use novarocks_types::naming::normalize_identifier;
+use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 
 #[cfg(test)]
 use crate::catalog::CatalogNamespaceName;
@@ -89,7 +89,7 @@ fn novarocks_source_context(
         .default_catalog
         .as_ref()
         .ok_or_else(|| "NovaRocks Iceberg view source is missing default catalog".to_string())?;
-    let source_catalog = normalize_identifier(source_catalog)
+    let source_catalog = normalize_catalog_name(source_catalog)
         .map_err(|error| format!("normalize NovaRocks view source catalog: {error}"))?;
     let source_namespace = normalize_identifier(&definition.default_namespace)
         .map_err(|error| format!("normalize NovaRocks view source namespace: {error}"))?;

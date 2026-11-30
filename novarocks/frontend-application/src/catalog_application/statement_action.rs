@@ -92,10 +92,8 @@ fn work_at(error: WorkError, detail: &'static str) -> QueryServiceError {
 pub(crate) fn admit_create_catalog_name(
     name: &str,
 ) -> Result<novarocks_spi::connector::ConnectorInstanceId, SharedFailureCause> {
-    let instance = novarocks_spi::connector::ConnectorInstanceId::parse(
-        &novarocks_types::naming::normalize_identifier(name).map_err(invalid)?,
-    )
-    .map_err(|error| invalid(error.to_string()))?;
+    let instance = novarocks_spi::connector::ConnectorInstanceId::parse(name)
+        .map_err(|error| invalid(error.to_string()))?;
     novarocks_catalog_application::validate_catalog_create_name(&instance)
         .map_err(SharedFailureCause::new)?;
     Ok(instance)
@@ -127,10 +125,8 @@ pub(crate) fn prepare_for_application(
             Mutation::Create(lower_semantic_create_catalog(&command).map_err(invalid)?)
         }
         CatalogSqlCommand::DropCatalog { name, if_exists } => Mutation::Drop(CatalogDropCommand {
-            instance_id: novarocks_spi::connector::ConnectorInstanceId::parse(
-                &novarocks_types::naming::normalize_identifier(&name).map_err(invalid)?,
-            )
-            .map_err(|error| invalid(error.to_string()))?,
+            instance_id: novarocks_spi::connector::ConnectorInstanceId::parse(&name)
+                .map_err(|error| invalid(error.to_string()))?,
             if_exists,
         }),
         _ => {

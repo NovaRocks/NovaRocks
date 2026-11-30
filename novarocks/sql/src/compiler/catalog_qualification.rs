@@ -158,16 +158,9 @@ fn quoted_catalog<'a>(
     };
     let namespace =
         resolve_catalog_namespace_name(&scope, Some(catalog.unwrap_or(DEFAULT_CATALOG))).ok()?;
-    // These components are already decoded. Do not reinterpret whitespace or
-    // an embedded pair of backticks as a different catalog or namespace.
-    let authored_catalog = if let [catalog, _] = scope.as_slice() {
-        catalog.as_str()
-    } else {
-        catalog.unwrap_or(DEFAULT_CATALOG)
-    };
-    if !namespace.catalog.eq_ignore_ascii_case(authored_catalog)
-        || !namespace.namespace.eq_ignore_ascii_case(scope.last()?)
-    {
+    // The catalog resolver preserves the full decoded name. The namespace
+    // resolver still accepts legacy quoting, so require its exact spelling here.
+    if !namespace.namespace.eq_ignore_ascii_case(scope.last()?) {
         return None;
     }
     if namespace.catalog == DEFAULT_CATALOG

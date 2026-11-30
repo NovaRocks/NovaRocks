@@ -20,6 +20,8 @@
 //! This module owns string-only catalog naming rules. Parser and session
 //! adapters pass already-separated name parts and current context explicitly.
 
+use novarocks_connector_contract::ConnectorInstanceId;
+
 pub const DEFAULT_DATABASE: &str = "default";
 
 /// The catalog a name with no catalog of its own is in.
@@ -95,6 +97,11 @@ pub fn normalize_optional_identifier(raw: Option<&str>) -> Result<Option<String>
     raw.map(normalize_identifier).transpose()
 }
 
+/// Catalog components already decoded by the SQL or session adapter.
+pub fn normalize_catalog_name(raw: &str) -> Result<String, String> {
+    ConnectorInstanceId::normalize_sql_name(raw).map_err(|error| error.to_string())
+}
+
 pub fn resolve_local_table_name(
     parts: &[String],
     current_database: &str,
@@ -119,13 +126,16 @@ pub fn resolve_catalog_namespace_name(
     parts: &[String],
     current_catalog: Option<&str>,
 ) -> Result<CatalogNamespaceIdentity, String> {
-    match (normalize_optional_identifier(current_catalog)?, parts) {
+    match (
+        current_catalog.map(normalize_catalog_name).transpose()?,
+        parts,
+    ) {
         (Some(catalog), [namespace]) => Ok(CatalogNamespaceIdentity {
             catalog,
             namespace: normalize_identifier(namespace)?,
         }),
         (_, [catalog, namespace]) => Ok(CatalogNamespaceIdentity {
-            catalog: normalize_identifier(catalog)?,
+            catalog: normalize_catalog_name(catalog)?,
             namespace: normalize_identifier(namespace)?,
         }),
         _ => Err(format!(
@@ -140,7 +150,10 @@ pub fn resolve_catalog_table_name(
     current_catalog: Option<&str>,
     current_database: &str,
 ) -> Result<TableIdentity, String> {
-    match (normalize_optional_identifier(current_catalog)?, parts) {
+    match (
+        current_catalog.map(normalize_catalog_name).transpose()?,
+        parts,
+    ) {
         (Some(catalog), [table]) => Ok(TableIdentity {
             catalog,
             namespace: normalize_identifier(current_database)?,
@@ -152,7 +165,7 @@ pub fn resolve_catalog_table_name(
             table: normalize_identifier(table)?,
         }),
         (_, [catalog, namespace, table]) => Ok(TableIdentity {
-            catalog: normalize_identifier(catalog)?,
+            catalog: normalize_catalog_name(catalog)?,
             namespace: normalize_identifier(namespace)?,
             table: normalize_identifier(table)?,
         }),
@@ -295,9 +308,8 @@ mod tests {
     #[test]
     fn namespace_resolution_preserves_eager_error_precedence() {
         assert_eq!(
-            resolve_catalog_namespace_name(&parts(&["bad-namespace"]), Some("bad-current"))
-                .unwrap_err(),
-            "unsupported identifier `bad-current`"
+            resolve_catalog_namespace_name(&parts(&["bad-namespace"]), Some("")).unwrap_err(),
+            "invalid connector instance ID"
         );
         assert_eq!(
             resolve_catalog_namespace_name(&parts(&["bad-namespace"]), Some("valid_current"))
@@ -309,29 +321,21 @@ mod tests {
             "iceberg database name must be `<database>` with current catalog or `<catalog>.<database>`, got `bad-namespace`"
         );
         assert_eq!(
-            resolve_catalog_namespace_name(&parts(&[]), Some("bad-current")).unwrap_err(),
-            "unsupported identifier `bad-current`"
+            resolve_catalog_namespace_name(&parts(&[]), Some("")).unwrap_err(),
+            "invalid connector instance ID"
         );
         assert_eq!(
-            resolve_catalog_namespace_name(&parts(&["a", "b", "c"]), Some("bad-current"))
+            resolve_catalog_namespace_name(&parts(&["a", "b", "c"]), Some("")).unwrap_err(),
+            "invalid connector instance ID"
+        );
+        assert_eq!(
+            resolve_catalog_namespace_name(&parts(&["", "bad-namespace"]), Some("")).unwrap_err(),
+            "invalid connector instance ID"
+        );
+        assert_eq!(
+            resolve_catalog_namespace_name(&parts(&["", "bad-namespace"]), Some("valid_current"))
                 .unwrap_err(),
-            "unsupported identifier `bad-current`"
-        );
-        assert_eq!(
-            resolve_catalog_namespace_name(
-                &parts(&["bad-explicit", "bad-namespace"]),
-                Some("bad-current")
-            )
-            .unwrap_err(),
-            "unsupported identifier `bad-current`"
-        );
-        assert_eq!(
-            resolve_catalog_namespace_name(
-                &parts(&["bad-explicit", "bad-namespace"]),
-                Some("valid_current")
-            )
-            .unwrap_err(),
-            "unsupported identifier `bad-explicit`"
+            "invalid connector instance ID"
         );
         assert_eq!(
             resolve_catalog_namespace_name(
@@ -402,21 +406,17 @@ mod tests {
             "iceberg table name must be `<table>`/`<database>.<table>` with current catalog or `<catalog>.<database>.<table>`, got `a.b.c.d`"
         );
         assert_eq!(
-            resolve_catalog_table_name(&parts(&[]), Some("bad-current"), "bad-db"),
-            Err("unsupported identifier `bad-current`".to_string())
+            resolve_catalog_table_name(&parts(&[]), Some(""), "bad-db"),
+            Err("invalid connector instance ID".to_string())
         );
         assert_eq!(
-            resolve_catalog_table_name(
-                &parts(&["a", "b", "c", "d"]),
-                Some("bad-current"),
-                "bad-db"
-            ),
-            Err("unsupported identifier `bad-current`".to_string())
+            resolve_catalog_table_name(&parts(&["a", "b", "c", "d"]), Some(""), "bad-db"),
+            Err("invalid connector instance ID".to_string())
         );
 
         assert_eq!(
-            resolve_catalog_table_name(&parts(&["bad-table"]), Some("bad-current"), "bad-db"),
-            Err("unsupported identifier `bad-current`".to_string())
+            resolve_catalog_table_name(&parts(&["bad-table"]), Some(""), "bad-db"),
+            Err("invalid connector instance ID".to_string())
         );
         assert_eq!(
             resolve_catalog_table_name(&parts(&["bad-table"]), Some("valid_current"), "bad-db"),
@@ -428,12 +428,8 @@ mod tests {
         );
 
         assert_eq!(
-            resolve_catalog_table_name(
-                &parts(&["bad-ns", "bad-table"]),
-                Some("bad-current"),
-                "ignored"
-            ),
-            Err("unsupported identifier `bad-current`".to_string())
+            resolve_catalog_table_name(&parts(&["bad-ns", "bad-table"]), Some(""), "ignored"),
+            Err("invalid connector instance ID".to_string())
         );
         assert_eq!(
             resolve_catalog_table_name(
@@ -453,20 +449,16 @@ mod tests {
         );
 
         assert_eq!(
-            resolve_catalog_table_name(
-                &parts(&["bad-explicit", "bad-ns", "bad-table"]),
-                Some("bad-current"),
-                "ignored"
-            ),
-            Err("unsupported identifier `bad-current`".to_string())
+            resolve_catalog_table_name(&parts(&["", "bad-ns", "bad-table"]), Some(""), "ignored"),
+            Err("invalid connector instance ID".to_string())
         );
         assert_eq!(
             resolve_catalog_table_name(
-                &parts(&["bad-explicit", "bad-ns", "bad-table"]),
+                &parts(&["", "bad-ns", "bad-table"]),
                 Some("valid_current"),
                 "ignored"
             ),
-            Err("unsupported identifier `bad-explicit`".to_string())
+            Err("invalid connector instance ID".to_string())
         );
         assert_eq!(
             resolve_catalog_table_name(
@@ -492,6 +484,24 @@ mod tests {
         assert_eq!(identity.catalog, "MiXeD");
         assert_eq!(identity.namespace, "Ns");
         assert_eq!(identity.table, "T");
+    }
+
+    #[test]
+    fn external_resolution_preserves_full_decoded_catalog_components() {
+        let catalog = " Lake.Ä-One ";
+        let namespace = resolve_catalog_namespace_name(&parts(&[catalog, "Sales"]), None).unwrap();
+        let table =
+            resolve_catalog_table_name(&parts(&["Orders"]), Some(catalog), "Sales").unwrap();
+        let explicit =
+            resolve_catalog_table_name(&parts(&[catalog, "Sales", "Orders"]), None, "ignored")
+                .unwrap();
+
+        assert_eq!(namespace.catalog, " lake.ä-one ");
+        assert_eq!(namespace.namespace, "sales");
+        assert_eq!(table, explicit);
+        assert_eq!(table.catalog, namespace.catalog);
+        assert_eq!(table.namespace, namespace.namespace);
+        assert_eq!(table.table, "orders");
     }
 
     #[test]

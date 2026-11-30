@@ -28,7 +28,6 @@ use novarocks_spi::connector::{
     ConnectorInstanceId, ConnectorPropertyAuthority, ConnectorPropertyChange,
     ConnectorRequestContext, ConnectorSchemaChange, ConnectorTableIdentity,
 };
-use novarocks_types::naming::normalize_identifier;
 use std::sync::Arc;
 
 use crate::catalog_application::create_table_ddl::build_iceberg_create_table_ddl;
@@ -221,16 +220,14 @@ impl CatalogCommandExecutor {
     ) -> Result<StatementResult, CommandError> {
         match command {
             CatalogSqlCommand::CreateCatalog(command) => {
-                let instance = ConnectorInstanceId::parse(&normalize_identifier(&command.name)?)
-                    .map_err(|error| format!("invalid catalog connector instance ID: {error}"))?;
-                novarocks_catalog_application::validate_catalog_create_name(&instance).map_err(
-                    |error| {
-                        CommandError::from_failure_cause(
-                            novarocks_failure_contract::SharedFailureCause::new(error),
-                        )
-                    },
-                )?;
-                self.execute_create_catalog(lower_semantic_create_catalog(command)?)
+                let command = lower_semantic_create_catalog(command)?;
+                novarocks_catalog_application::validate_catalog_create_name(&command.instance_id)
+                    .map_err(|error| {
+                    CommandError::from_failure_cause(
+                        novarocks_failure_contract::SharedFailureCause::new(error),
+                    )
+                })?;
+                self.execute_create_catalog(command)
             }
             CatalogSqlCommand::DropCatalog { name, if_exists } => {
                 execute_drop_catalog_statement(self, name, *if_exists)
@@ -338,7 +335,7 @@ pub(super) fn lower_semantic_create_catalog(
     command: &SemanticCatalogCreateCommand,
 ) -> Result<CatalogCreateCommand, String> {
     let properties = command.properties.clone();
-    let instance_id = ConnectorInstanceId::parse(&normalize_identifier(&command.name)?)
+    let instance_id = ConnectorInstanceId::parse(&command.name)
         .map_err(|error| format!("invalid catalog connector instance ID: {error}"))?;
     Ok(CatalogCreateCommand {
         instance_id,
@@ -1335,5 +1332,12 @@ mod tests {
         assert_eq!(command.connector_name.as_deref(), Some("iceberg"));
         assert!(command.properties.is_empty());
         assert!(command.if_not_exists);
+
+        let quoted = crate::query::catalog_property_computation::prepare_catalog_for_test(
+            r#"CREATE CATALOG " Café.Warehouse-1 " USING iceberg"#,
+        );
+        let lowered = lower_semantic_create_catalog(&quoted).expect("lower quoted catalog command");
+        assert_eq!(lowered.instance_id.as_str(), " café.warehouse-1 ");
+        assert_eq!(lowered.display_name, " Café.Warehouse-1 ");
     }
 }

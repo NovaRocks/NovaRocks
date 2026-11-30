@@ -64,10 +64,15 @@ pub struct ConnectorInstanceId(Arc<str>);
 impl ConnectorInstanceId {
     /// Normalize the decoded SQL name without trimming or reparsing it.
     pub fn parse(value: &str) -> Result<Self, ConnectorIdentityError> {
+        Self::normalize_sql_name(value).map(|name| Self(Arc::from(name)))
+    }
+
+    /// Normalize a decoded SQL name for a string-based name resolver.
+    pub fn normalize_sql_name(value: &str) -> Result<String, ConnectorIdentityError> {
         if value.is_empty() {
             return Err(ConnectorIdentityError::InvalidInstanceId);
         }
-        Ok(Self(Arc::from(value.to_lowercase())))
+        Ok(value.to_lowercase())
     }
 
     /// Deployment files and native wire ingress carry the exact canonical name.
