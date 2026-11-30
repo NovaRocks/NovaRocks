@@ -549,6 +549,34 @@ impl AggregateMaintenanceContract {
     pub fn admission(&self) -> AggregateMaintenanceAdmission {
         self.0.admission
     }
+
+    /// The complete native builder can prove this conditional DECIMAL AVG
+    /// with its exact non-null cardinality before publishing any state.
+    /// The general maintenance admission and signed route stay conditional.
+    pub fn supports_complete_decimal_average_count_proof(&self) -> bool {
+        self.admission()
+            == AggregateMaintenanceAdmission::RequiresReproducibility(
+                AggregateReproducibility::DecimalAverageOrdinarySum,
+            )
+            && self.decimal_average_group_count_is_exact(1)
+    }
+
+    fn decimal_average_group_count_is_exact(&self, non_nulls: i64) -> bool {
+        let (
+            Operation::DecimalAverage {
+                input_scale,
+                output_scale,
+            },
+            Some(DataType::Decimal128(precision, _)),
+        ) = (
+            self.0.operation,
+            self.input().map(FunctionValueType::data_type),
+        )
+        else {
+            return false;
+        };
+        decimal_average_exact_for_count(*precision, input_scale, output_scale, non_nulls)
+    }
 }
 
 /// Bounded state maintenance can defer a group to the original aggregate.
@@ -758,6 +786,40 @@ impl novarocks_failure_contract::FailureProjection for BigintAverageReproducibil
 
 impl novarocks_failure_contract::OuterFailureProjection for BigintAverageReproducibilityUnproven {}
 
+pub(crate) const MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN:
+    novarocks_failure_contract::FailureReason = novarocks_failure_contract::FailureReason::new(
+    novarocks_failure_contract::domain::KERNEL,
+    std::num::NonZeroU16::new(613).unwrap(),
+);
+
+#[derive(Debug)]
+struct DecimalAverageReproducibilityUnproven {
+    non_nulls: i64,
+}
+
+impl fmt::Display for DecimalAverageReproducibilityUnproven {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "ordinary DECIMAL AVG has no exact accumulator and rescale proof for {} non-null values",
+            self.non_nulls
+        )
+    }
+}
+
+impl std::error::Error for DecimalAverageReproducibilityUnproven {}
+
+impl novarocks_failure_contract::FailureProjection for DecimalAverageReproducibilityUnproven {
+    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
+        novarocks_failure_contract::FailureFact::new(
+            novarocks_failure_contract::FailureClass::Unsupported,
+            MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN,
+        )
+    }
+}
+
+impl novarocks_failure_contract::OuterFailureProjection for DecimalAverageReproducibilityUnproven {}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AggregateMaintenanceError {
     Inconsistent(AggregateStateInconsistency),
@@ -911,14 +973,29 @@ pub(crate) fn decimal_average_exact_for_all_counts(
     input_scale: i8,
     output_scale: i8,
 ) -> bool {
-    let scale_increase = i32::from(output_scale)
-        .saturating_sub(i32::from(input_scale))
-        .max(0) as u32;
+    decimal_average_exact_for_count(precision, input_scale, output_scale, i64::MAX)
+}
+
+pub(crate) fn decimal_average_exact_for_count(
+    precision: u8,
+    input_scale: i8,
+    output_scale: i8,
+    non_nulls: i64,
+) -> bool {
+    if non_nulls <= 0 {
+        return non_nulls == 0;
+    }
+    let scale_delta = i32::from(output_scale) - i32::from(input_scale);
+    // The ordinary rounding owner constructs the factor even when scaling
+    // down, which never grows the magnitude.
+    let Some(factor) = 10_i128.checked_pow(scale_delta.unsigned_abs()) else {
+        return false;
+    };
+    let multiplier = if scale_delta > 0 { factor } else { 1 };
     10_i128
         .checked_pow(u32::from(precision))
-        .and_then(|limit| (limit - 1).checked_mul(i128::from(i64::MAX)))
-        .zip(10_i128.checked_pow(scale_increase))
-        .and_then(|(sum, factor)| sum.checked_mul(factor))
+        .and_then(|limit| (limit - 1).checked_mul(i128::from(non_nulls)))
+        .and_then(|sum| sum.checked_mul(multiplier))
         .is_some()
 }
 

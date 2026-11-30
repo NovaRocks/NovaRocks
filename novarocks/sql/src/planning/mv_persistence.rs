@@ -45,8 +45,9 @@ use crate::planner::table::{ScanSource, SqlMvReadSelection};
 use crate::planning::catalog::SqlMvViewDependency;
 use crate::planning::mv::validate_mv_union_all;
 use crate::planning::mv_aggregate_layout::{
-    SqlMvAggregateStateCall, SqlMvAggregateStateColumn, SqlMvAggregateStateGroupKey,
-    SqlMvAggregateStateRelation, SqlMvAggregateStateTableLayout,
+    AGGREGATE_UNION_BRANCH_COLUMN, SqlMvAggregateStateCall, SqlMvAggregateStateColumn,
+    SqlMvAggregateStateGroupKey, SqlMvAggregateStateRelation, SqlMvAggregateStateTableLayout,
+    aggregate_union_branch_identity,
 };
 
 /// Complete SQL-owned input for CREATE-time MV persistence mapping.
@@ -507,14 +508,12 @@ pub(super) fn project_aggregate_state_table_layout(
     ];
     let mut group_keys = Vec::with_capacity(select.group_by.len() + usize::from(is_union));
     if is_union {
-        let mut identity = CanonicalFactWriter::new("novarocks.sql.mv-group-union-branch", 1);
-        identity.sequence(branches.len());
         group_keys.push(SqlMvAggregateStateGroupKey {
             column: state_columns.len(),
-            expression_identity: identity.finish(),
+            expression_identity: aggregate_union_branch_identity(branches.len()),
         });
         state_columns.push(state_column(
-            "_mv_branch".into(),
+            AGGREGATE_UNION_BRANCH_COLUMN.into(),
             FunctionValueType::new(DataType::Int32, false),
         )?);
     }

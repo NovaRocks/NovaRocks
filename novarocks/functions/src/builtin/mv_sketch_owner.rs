@@ -139,7 +139,7 @@ impl MvSketchKernel {
         if matches!(self, Self::TrinoAppendApply | Self::TrinoSignedApply) {
             let args = request.arguments;
             let ordinary_start = if self == Self::TrinoSignedApply { 5 } else { 4 };
-            if args.len() != ordinary_start + 1 {
+            if !(ordinary_start + 1..=ordinary_start + 2).contains(&args.len()) {
                 return Err(no_match());
             }
             let value = |index| match &args[index] {
@@ -166,6 +166,7 @@ impl MvSketchKernel {
                     value_type: witness,
                     ..
                 },
+                ..,
             ] = request.arguments
             else {
                 return Err(no_match());
@@ -186,6 +187,16 @@ impl MvSketchKernel {
             return Err(no_match());
         }
         Ok(&request.arguments[1..])
+    }
+
+    /// Recover the optional accuracy from the exact ordered hidden call.
+    /// The SQL author compares this value to its rebound definition, including
+    /// the original bits when distinct literals select the same precision.
+    pub fn selected_accuracy<'a>(
+        self,
+        request: FunctionBindingRequest<'a>,
+    ) -> Result<Option<&'a FunctionArgument>, FunctionBindingError> {
+        Ok(self.ordinary_arguments(request)?.get(1))
     }
 
     /// Plan-time authoring checks the original persisted invocation before
@@ -436,12 +447,12 @@ impl MvSketchOwner {
                         "(integral value[, fixed DOUBLE accuracy], signed BIGINT weight)"
                     }
                     MvSketchKernel::TrinoAppendApply => {
-                        "(nullable prior VARBINARY sketch, signed sketch ROW, nullable prior rows, required retracted rows, BIGINT witness)"
+                        "(nullable prior VARBINARY sketch, signed sketch ROW, nullable prior rows, required retracted rows, BIGINT witness[, fixed DOUBLE accuracy])"
                     }
                     MvSketchKernel::TrinoSignedApply => {
-                        "(nullable prior VARBINARY sketch, signed sketch ROW, nullable prior rows, required retracted rows, required checked next rows, BIGINT witness)"
+                        "(nullable prior VARBINARY sketch, signed sketch ROW, nullable prior rows, required retracted rows, required checked next rows, BIGINT witness[, fixed DOUBLE accuracy])"
                     }
-                    MvSketchKernel::TrinoRequireBinary => "(nullable chosen sketch, BIGINT witness)",
+                    MvSketchKernel::TrinoRequireBinary => "(nullable chosen sketch, BIGINT witness[, fixed DOUBLE accuracy])",
                     _ => "(required VARBINARY sketch, type witness[, fixed DOUBLE accuracy])",
                 }
                 .into(),
@@ -509,7 +520,10 @@ impl MvSketchOwner {
         let Some(FunctionArgument::Value { value_type, .. }) = args.first() else {
             return Err(no_match());
         };
-        if !ApproxProfile::admits(value_type, work)?
+        if args.get(1).is_some_and(|argument| {
+            !matches!(argument, FunctionArgument::Value { value_type, .. }
+                if physical(value_type, &DataType::Float64, false))
+        }) || !ApproxProfile::admits(value_type, work)?
             || fixed_distinct_precision(args.len(), args.get(1))
                 .map_err(|_| no_match())?
                 .is_none()
@@ -561,9 +575,8 @@ impl MvSketchOwner {
     ) -> Result<Option<u64>, KernelFailure> {
         match self
             .variant
-            .ordinary_arguments(request)
+            .selected_accuracy(request)
             .map_err(binding_failure)?
-            .get(1)
         {
             None => Ok(None),
             Some(FunctionArgument::Value {
@@ -865,10 +878,15 @@ impl PureScalarImplementation for MvSketchOwner {
                 contract,
                 program,
                 signed: self.variant == MvSketchKernel::TrinoSignedApply,
+                accuracy,
             }));
         }
         if self.variant == MvSketchKernel::TrinoRequireBinary {
-            return Ok(Arc::new(MvSketchRequireBinary { contract, program }));
+            return Ok(Arc::new(MvSketchRequireBinary {
+                contract,
+                program,
+                accuracy,
+            }));
         }
         Ok(Arc::new(MvSketchFinish {
             contract,

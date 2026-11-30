@@ -75,7 +75,8 @@ pub(in super::super) fn admits_layout(layout: &SqlMvAggregateStateTableLayout) -
     let [call] = relation.calls.as_slice() else {
         return false;
     };
-    call.ordinary.function.as_str() == "builtin.aggregate/count/v1"
+    call.ordinary.function.as_str() == "builtin.aggregate/multi_distinct_count/v1"
+        && call.ordinary.overload.as_str() == "builtin.aggregate/multi_distinct_count/derived-v1"
         && call.contract.kind() == AggregateMaintenanceKind::Recompute
         && call.contract.admission() == AggregateMaintenanceAdmission::Supported
         && stores_original_result(call)

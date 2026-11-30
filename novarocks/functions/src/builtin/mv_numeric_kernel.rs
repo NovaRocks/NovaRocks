@@ -325,6 +325,10 @@ impl MvNumericBuildKernel {
                     .clone()
                     .apply(shape, 0, state.rows)
                     .map_err(maintenance_failure)?;
+                if !include_rows {
+                    self.maintenance
+                        .require_complete_numeric_reproducibility(state_value)?;
+                }
                 match (state_value, &mut sum) {
                     (AggregateNumericState::Count(count), None) => counts.append_value(count),
                     (

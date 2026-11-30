@@ -18,6 +18,7 @@
 use super::*;
 #[cfg(test)]
 use crate::tests::unit_fixture::DefinitionFixture;
+use std::collections::BTreeMap;
 
 fn coverage(
     witnesses: impl IntoIterator<Item = RuntimeFilterWitnessId>,
@@ -1085,7 +1086,7 @@ fn scope_plan(
     filter: RuntimeFilter,
 ) -> PhysicalPlan {
     crate::plan::PhysicalPlanParts {
-        constants: Default::default(),
+        constants: ConstantPools::empty(),
         parameters: novarocks_type_contract::SemanticParameters::try_new([]).unwrap(),
         version: version(),
         fragments,

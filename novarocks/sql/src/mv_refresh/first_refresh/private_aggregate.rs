@@ -17,6 +17,7 @@
 
 //! Exact native SQL artifacts for the private aggregate T and the visible S.
 
+mod branch_union;
 pub(super) mod incremental;
 pub(super) mod join_delta_source;
 pub(super) mod partition_replace;
@@ -72,6 +73,10 @@ pub(crate) enum PrivateAggregateComputation {
     Build {
         layout: SqlMvAggregateStateTableLayout,
     },
+    BuildUnion {
+        layout: SqlMvAggregateStateTableLayout,
+        branches: usize,
+    },
     Incremental {
         layout: SqlMvAggregateStateTableLayout,
         source: StateWindow,
@@ -109,19 +114,29 @@ impl PrivateAggregateComputation {
     pub(super) fn analysis_purpose(&self) -> crate::analyzer::QueryAnalysisPurpose {
         use crate::analyzer::QueryAnalysisPurpose;
         let layout = match self {
-            Self::Build { layout } | Self::PartitionReplace { layout, .. } => layout,
+            Self::Build { layout }
+            | Self::BuildUnion { layout, .. }
+            | Self::PartitionReplace { layout, .. }
+            | Self::AppendOnlySketch { layout, .. } => layout,
             _ => return QueryAnalysisPurpose::Ordinary,
         };
-        if layout
-            .relations
-            .iter()
-            .flat_map(|relation| &relation.calls)
-            .any(|call| call.sketch_accuracy.is_some())
-        {
-            QueryAnalysisPurpose::PrivateAggregateMaintenance
-        } else {
-            QueryAnalysisPurpose::Ordinary
-        }
+        analysis_purpose_for_layout(layout)
+    }
+}
+
+pub(super) fn analysis_purpose_for_layout(
+    layout: &SqlMvAggregateStateTableLayout,
+) -> crate::analyzer::QueryAnalysisPurpose {
+    use crate::analyzer::QueryAnalysisPurpose;
+    if layout
+        .relations
+        .iter()
+        .flat_map(|relation| &relation.calls)
+        .any(|call| call.sketch_accuracy.is_some())
+    {
+        QueryAnalysisPurpose::PrivateAggregateMaintenance
+    } else {
+        QueryAnalysisPurpose::Ordinary
     }
 }
 
@@ -155,9 +170,15 @@ pub fn private_aggregate_plan_availability(
     query: &ast::Query,
     layout: &SqlMvAggregateStateTableLayout,
 ) -> SqlMvPrivateAggregatePlanAvailability {
-    use crate::mv_refresh::AggregateFunctionKind;
     use SqlMvPrivateAggregatePlanAvailability::{Complete, CompleteAndIncremental, Unsupported};
 
+    if matches!(query.body.as_ref(), ast::SetExpr::SetOperation(_)) {
+        return if branch_union::complete_shape(query, layout).is_ok() {
+            Complete
+        } else {
+            Unsupported
+        };
+    }
     let ast::SetExpr::Select(select) = query.body.as_ref() else {
         return Unsupported;
     };
@@ -168,19 +189,56 @@ pub fn private_aggregate_plan_availability(
         || !query.modifiers.is_empty()
         || !query.session_properties.is_empty()
         || !query.functions.is_empty()
-        || select.distinct
+    {
+        return Unsupported;
+    }
+    let Some((calls, _)) = complete_select_shape(select, layout, relation, 0) else {
+        return Unsupported;
+    };
+    let table = select
+        .from
+        .as_ref()
+        .and_then(crate::planning::mv::plain_table)
+        .map(|(table, _)| table);
+    if table.is_none_or(|table| table.query_period.is_some() || table.branch.is_some())
+        || relation
+            .calls
+            .iter()
+            .any(|call| !incremental::admits_call(call))
+    {
+        return Complete;
+    }
+    if has_exact_incremental_operands(&calls, &relation.calls) {
+        CompleteAndIncremental
+    } else {
+        Complete
+    }
+}
+
+fn complete_select_shape(
+    select: &ast::Select,
+    layout: &SqlMvAggregateStateTableLayout,
+    relation: &crate::planning::mv_aggregate_layout::SqlMvAggregateStateRelation,
+    key_offset: usize,
+) -> Option<(
+    Vec<crate::planning::mv::AggregateCallShape>,
+    Vec<VisibleAggregateOutput>,
+)> {
+    use crate::mv_refresh::AggregateFunctionKind;
+
+    if select.distinct
         || select.having.is_some()
         || !select.windows.is_empty()
         || !select.modifiers.is_empty()
     {
-        return Unsupported;
+        return None;
     }
     let Ok((keys, calls, visible)) =
         crate::planning::mv::classify_private_aggregate_select_outputs(select)
     else {
-        return Unsupported;
+        return None;
     };
-    if keys.len() != relation.group_keys.len()
+    if keys.len() + key_offset != relation.group_keys.len()
         || calls.len() != relation.calls.len()
         || calls.iter().zip(&relation.calls).any(|(raw, bound)| {
             !can_build_call(bound)
@@ -205,36 +263,19 @@ pub fn private_aggregate_plan_availability(
                         && sketch::supports(bound)))
         })
     {
-        return Unsupported;
+        return None;
     }
     if visible.iter().any(|output| match output {
         VisibleAggregateOutput::GroupKey(ordinal) => relation
             .group_keys
-            .get(*ordinal)
+            .get(*ordinal + key_offset)
             .and_then(|key| layout.state_columns.get(key.column))
             .is_none_or(|column| ambiguous_group_representative(column.value_type.value_type())),
         VisibleAggregateOutput::Aggregate(_) => false,
     }) {
-        return Unsupported;
+        return None;
     }
-    let table = select
-        .from
-        .as_ref()
-        .and_then(crate::planning::mv::plain_table)
-        .map(|(table, _)| table);
-    if table.is_none_or(|table| table.query_period.is_some() || table.branch.is_some())
-        || relation
-            .calls
-            .iter()
-            .any(|call| !incremental::admits_call(call))
-    {
-        return Complete;
-    }
-    if has_exact_incremental_operands(&calls, &relation.calls) {
-        CompleteAndIncremental
-    } else {
-        Complete
-    }
+    Some((calls, visible))
 }
 
 /// Check the narrow executable COUNT(DISTINCT BIGINT) repair shape. The
@@ -407,8 +448,8 @@ pub fn private_aggregate_append_only_extrema_available(
             .all(|call| incremental::admits_call(call) || incremental::admits_append_extremum(call))
 }
 
-/// One directly grouped BIGINT Trino sketch, eligible only for a separately
-/// certified insert-only window.
+/// One BIGINT Trino sketch with a direct INTEGER or BIGINT group key,
+/// eligible only for a separately certified insert-only window.
 pub fn private_aggregate_append_only_sketch_available(
     query: &ast::Query,
     layout: &SqlMvAggregateStateTableLayout,
@@ -440,7 +481,7 @@ pub fn private_aggregate_append_only_sketch_available(
                     if matches!(operand.as_ref(), ast::Expr::Identifier(_))))
 }
 
-/// The exact signed default HLL path shares the append author’s shape but
+/// The exact signed HLL path shares the append author's shape but
 /// consumes a provider-qualified Difference where negative rows are possible.
 pub fn private_aggregate_scoped_sketch_available(
     query: &ast::Query,
@@ -458,6 +499,9 @@ fn stores_original_result(call: &SqlMvAggregateStateCall) -> bool {
 
 fn can_build_call(call: &SqlMvAggregateStateCall) -> bool {
     call.contract.admission() == AggregateMaintenanceAdmission::Supported
+        || call
+            .contract
+            .supports_complete_decimal_average_count_proof()
         || reproducibility::is_proof_bound_bigint_average(call)
 }
 
@@ -486,19 +530,45 @@ pub fn prepare_private_aggregate_state_build(
     if !private_aggregate_plan_availability(query, layout).can_build_complete() {
         return Err("private aggregate state build has no exact admitted producer".into());
     }
+    if matches!(query.body.as_ref(), ast::SetExpr::SetOperation(_)) {
+        return branch_union::prepare_build(query, pin, layout, current_catalog, current_database);
+    }
     let mut query = query.clone();
     let ast::SetExpr::Select(select) = query.body.as_mut() else {
         return Err("aggregate state build requires a supported bound SELECT shape".into());
     };
+    prepare_state_select(select, layout, 0)?;
+    let query = pin_state_sql(&query, pin, current_catalog, current_database)?;
+    let mut artifact = SqlMvFirstRefreshArtifact::from_physical(MvFirstRefreshPhysicalQuery {
+        query: Box::new(query),
+        root_hash_column: layout.state_columns[layout.group_hash_column]
+            .ddl
+            .name
+            .clone(),
+    });
+    artifact.captured_sources = pin.uses_captured_sources();
+    artifact.private_aggregate = Some(PrivateAggregateComputation::Build {
+        layout: layout.clone(),
+    });
+    Ok(artifact)
+}
+
+fn prepare_state_select(
+    select: &mut ast::Select,
+    layout: &SqlMvAggregateStateTableLayout,
+    key_offset: usize,
+) -> Result<(), String> {
     let (keys, aggregates, visible) =
         crate::planning::mv::classify_private_aggregate_select_outputs(select)?;
     let relation = relation(layout).map_err(|error| error.to_string())?;
-    if keys.len() != relation.group_keys.len() || aggregates.len() != relation.calls.len() {
+    if keys.len() + key_offset != relation.group_keys.len()
+        || aggregates.len() != relation.calls.len()
+    {
         return Err("aggregate state build differs from its bound private layout".into());
     }
     let mut projection = keys
         .into_iter()
-        .zip(&relation.group_keys)
+        .zip(&relation.group_keys[key_offset..])
         .map(|(group, key)| {
             aggregate_projection_item(group.expr, &layout.state_columns[key.column].ddl.name)
         })
@@ -517,19 +587,7 @@ pub fn prepare_private_aggregate_state_build(
     }
     projection.push(aggregate_projection_item(build::count_star(), GROUP_ROWS));
     select.projection = projection.into();
-    let query = pin_state_sql(&query, pin, current_catalog, current_database)?;
-    let mut artifact = SqlMvFirstRefreshArtifact::from_physical(MvFirstRefreshPhysicalQuery {
-        query: Box::new(query),
-        root_hash_column: layout.state_columns[layout.group_hash_column]
-            .ddl
-            .name
-            .clone(),
-    });
-    artifact.captured_sources = pin.uses_captured_sources();
-    artifact.private_aggregate = Some(PrivateAggregateComputation::Build {
-        layout: layout.clone(),
-    });
-    Ok(artifact)
+    Ok(())
 }
 
 pub fn prepare_private_aggregate_result_projection(
@@ -571,11 +629,15 @@ fn prepare_private_aggregate_result(
     layout: &SqlMvAggregateStateTableLayout,
     window: Option<StateWindow>,
 ) -> Result<SqlMvFirstRefreshArtifact, String> {
-    let ast::SetExpr::Select(select) = query.body.as_ref() else {
-        return Err("aggregate result projection requires a supported bound SELECT shape".into());
+    let visible_outputs = match query.body.as_ref() {
+        ast::SetExpr::Select(select) => {
+            crate::planning::mv::classify_private_aggregate_select_outputs(select)?.2
+        }
+        ast::SetExpr::SetOperation(_) if window.is_none() => {
+            branch_union::complete_shape(query, layout)?.visible_outputs
+        }
+        _ => return Err("aggregate result projection requires an admitted complete shape".into()),
     };
-    let (_, _, visible_outputs) =
-        crate::planning::mv::classify_private_aggregate_select_outputs(select)?;
     let exact_name = build::object_name(
         [
             &state_table.catalog,
@@ -626,6 +688,9 @@ pub(crate) fn rewrite(
     match private {
         PrivateAggregateComputation::Build { layout } => build_state(
             input, &layout, factory, installed, overflow, constants, control,
+        ),
+        PrivateAggregateComputation::BuildUnion { layout, branches } => branch_union::rewrite(
+            input, &layout, branches, factory, installed, overflow, constants, control,
         ),
         PrivateAggregateComputation::Incremental {
             layout,
@@ -1312,6 +1377,25 @@ fn build_state(
     constants: novarocks_functions::ConstantValidation,
     control: &dyn PureCompileControl,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
+    build_state_branch(
+        input, layout, None, factory, installed, overflow, constants, control,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "An exact UNION ALL leaf adds its branch identity to the original state author"
+)]
+fn build_state_branch(
+    input: &LogicalPlanNode,
+    layout: &SqlMvAggregateStateTableLayout,
+    branch: Option<i32>,
+    factory: &mut ColumnRefFactory,
+    installed: &PureEngineFunctionCatalog,
+    overflow: DecimalOverflowPolicy,
+    constants: novarocks_functions::ConstantValidation,
+    control: &dyn PureCompileControl,
+) -> Result<LogicalPlanNode, SqlCompileError> {
     let relation = relation(layout)?;
     let LogicalPlanKind::Project(original) = &input.kind else {
         return Err(invalid(
@@ -1362,7 +1446,7 @@ fn build_state(
         .ok_or_else(|| invalid("private state build lost its original group cardinality"))?;
     output[relation.row_count_column] = Some(column(group_rows));
     let mut keys = Vec::with_capacity(relation.group_keys.len());
-    for key in &relation.group_keys {
+    for key in &relation.group_keys[usize::from(branch.is_some())..] {
         let id = original_slot(&layout.state_columns[key.column].ddl.name)?;
         let declared = grouped
             .output_columns
@@ -1575,7 +1659,21 @@ fn build_state(
         is_internal: false,
     };
     output[layout.group_hash_column] = Some(column(&hash));
-    let mut hash_input = grouped.output_columns.clone();
+    let aggregate = if let Some(ordinal) = branch {
+        let branch_key = relation.group_keys[0].column;
+        let (plan, declaration) = branch_union::project_branch_key(
+            aggregate,
+            &layout.state_columns[branch_key],
+            ordinal,
+            factory,
+        )?;
+        keys.insert(0, declaration.column_id);
+        output[branch_key] = Some(column(&declaration));
+        plan
+    } else {
+        aggregate
+    };
+    let mut hash_input = crate::planner::plan_output_columns(&aggregate)?;
     hash_input.push(hash);
     let input = LogicalPlanNode::new(
         LogicalPlanKind::PersistentGroupingHash(

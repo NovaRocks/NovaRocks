@@ -24,8 +24,14 @@ use crate::{
 
 #[test]
 fn private_scoped_sketch_freezes_both_source_windows_and_its_checked_state() {
-    let sql = "SELECT k, approx_distinct(value) AS n FROM ice.db.fact GROUP BY k";
-    let (query, catalog, layout) = fixture_with_sql(sql);
+    check_scoped_sketch("SELECT k, approx_distinct(value) AS n FROM ice.db.fact GROUP BY k");
+    check_scoped_sketch(
+        "SELECT integer_key, approx_distinct(value, DOUBLE '0.01') AS n FROM ice.db.fact GROUP BY integer_key",
+    );
+}
+
+fn check_scoped_sketch(sql: &str) {
+    let (query, catalog, layout) = resolved_sketch_fixture(sql);
     assert!(private_aggregate_scoped_sketch_available(&query, &layout));
     let target = state_target(&catalog);
     let artifact = prepare_private_aggregate_state_build(
@@ -42,9 +48,12 @@ fn private_scoped_sketch_freezes_both_source_windows_and_its_checked_state() {
     ctx.optimizer_settings.enable_global_runtime_filter = Some(false);
     ctx.optimizer_settings
         .enable_connector_static_predicate_pushdown = Some(false);
-    let mut analyzed =
-        super::super::super::analyze_original_private_aggregate_input(artifact.physical, ctx)
-            .unwrap();
+    let mut analyzed = super::super::super::analyze_private_aggregate_input(
+        artifact.physical,
+        ctx,
+        analysis_purpose_for_layout(&layout),
+    )
+    .unwrap();
     let control = SqlCompileControl::unbounded();
     let scope = analyzed
         .rewrite_private_scoped_sketch(
@@ -60,12 +69,96 @@ fn private_scoped_sketch_freezes_both_source_windows_and_its_checked_state() {
             &control,
         )
         .unwrap();
+    if layout.relations[0].calls[0].sketch_accuracy.is_some() {
+        let changed =
+            novarocks_parser::parser::parse_query(&sql.replace("'0.01'", "'0.011'")).unwrap();
+        let artifact = prepare_private_aggregate_state_build(
+            &changed,
+            &SqlMvSnapshotPin::default().with_captured_sources(),
+            &layout,
+            Some("ice"),
+            "db",
+        )
+        .unwrap();
+        let mut rebound = super::super::super::analyze_private_aggregate_input(
+            artifact.physical,
+            context(&catalog),
+            analysis_purpose_for_layout(&layout),
+        )
+        .unwrap();
+        let error = rebound
+            .rewrite_private_scoped_sketch(
+                &layout,
+                &StateWindow {
+                    table: table.clone(),
+                    from: 42,
+                    to: 43,
+                },
+                crate::compiler::SqlMvRelationOccurrenceId::new(9),
+                None,
+                &target,
+                &control,
+            )
+            .err()
+            .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("private sketch accuracy differs from its rebound definition")
+        );
+    }
     let [RepairStateCheck::Sketch(checked_state)] = scope.producer_checked_states.as_ref() else {
         panic!("expected the exact checked sketch materialization");
     };
-    let outputs =
-        crate::planner::plan_output_columns(analyzed.logical_plan_mut_for_mv_partition_sources())
-            .unwrap();
+    let logical = analyzed.logical_plan_mut_for_mv_partition_sources();
+    let mut kernels = [false; 4];
+    let mut nodes = vec![&*logical];
+    while let Some(node) = nodes.pop() {
+        match &node.kind {
+            LogicalPlanKind::Aggregate(aggregate) => {
+                for call in &aggregate.aggregates {
+                    let (index, accuracy) = match call.name.as_str() {
+                        "__mv_trino_hll_delta" => (0, 1),
+                        "__mv_trino_hll_build" => (1, 1),
+                        _ => continue,
+                    };
+                    let (args, _, _) = call.source.logical_parts().unwrap();
+                    let argument = if index == 0 && args.len() == 2 {
+                        None
+                    } else {
+                        args.get(accuracy)
+                    };
+                    check_frozen_sketch_accuracy(&layout, argument);
+                    kernels[index] = true;
+                }
+            }
+            LogicalPlanKind::Project(project) => {
+                for item in &project.items {
+                    let expression = match &item.expr.kind {
+                        ExprKind::Case {
+                            else_expr: Some(expr),
+                            ..
+                        } => expr.as_ref(),
+                        _ => &item.expr,
+                    };
+                    let ExprKind::FunctionCall { binding, args, .. } = &expression.kind else {
+                        continue;
+                    };
+                    let (index, accuracy) = match binding.function_id.as_str() {
+                        "builtin.scalar/__mv_trino_hll_signed_apply/v1" => (2, 6),
+                        "builtin.scalar/__mv_trino_hll_require_binary/v1" => (3, 2),
+                        _ => continue,
+                    };
+                    check_frozen_sketch_accuracy(&layout, args.get(accuracy));
+                    kernels[index] = true;
+                }
+            }
+            _ => {}
+        }
+        nodes.extend(&node.children);
+    }
+    assert_eq!(kernels, [true; 4]);
+    let outputs = crate::planner::plan_output_columns(logical).unwrap();
     assert!(ImvActionColumn::declared(&outputs).unwrap().is_some());
     let durable = outputs
         .iter()

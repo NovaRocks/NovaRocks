@@ -988,7 +988,7 @@ fn lower_with_creation<
         properties.insert(id, (expanded || changes, ordered, placed));
     }
     work.flush()?;
-    let channels_plan = resolve_tree_channels_with_creation(
+    let mut channels_plan = resolve_tree_channels_with_creation(
         package,
         &order,
         multicast_aliases,
@@ -1692,21 +1692,17 @@ fn lower_with_creation<
                     creation,
                 )?
             }
-            NodeKind::PersistentGroupingHash {
-                key_inputs,
-                algorithm,
-                ..
-            } => {
-                let source = node.inputs[0];
-                let child = *local_ids.get(&source).ok_or(FragmentCompileError::Invalid(
+            NodeKind::PersistentGroupingHash { algorithm, .. } => {
+                let input = node.inputs[0];
+                let child = *local_ids.get(&input).ok_or(FragmentCompileError::Invalid(
                     "persistent grouping hash input has no local node",
                 ))?;
-                let mut keys = Vec::new();
-                crate::assert_rows::reserve_vec(&mut keys, key_inputs.len(), work)?;
-                for key in key_inputs {
-                    keys.push(channels_plan.data_slot(source, *key)?);
-                    work.step()?;
-                }
+                let keys = channels_plan
+                    .persistent_grouping_keys
+                    .remove(&source)
+                    .ok_or(FragmentCompileError::Invalid(
+                        "persistent grouping hash has no planned keys",
+                    ))?;
                 let input = nodes[child.index()].output_layout();
                 let mut layout = crate::typed_layout::TypedLayoutBuilder::new_with_creation(
                     planned.slots.len(),
@@ -1730,7 +1726,7 @@ fn lower_with_creation<
                 (
                     ProgramNodeKind::PersistentGroupingHash {
                         input: child,
-                        keys: keys.into_boxed_slice(),
+                        keys,
                         algorithm: *algorithm,
                     },
                     layout.finish_with_creation(&planned.slots, work, creation)?,

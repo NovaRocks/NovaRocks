@@ -37,6 +37,7 @@ use crate::repeat::{RepeatInputPort, RepeatLoweringError, plan_repeat_channels};
 pub(crate) struct PlannedChannels {
     pub nodes: BTreeMap<NodeId, NodeChannels>,
     summary_author_inputs: BTreeMap<NodeId, Port>,
+    pub persistent_grouping_keys: BTreeMap<NodeId, Box<[SlotId]>>,
     pub unpivot_sources: BTreeMap<NodeId, BTreeMap<ValueId, SlotId>>,
     pub assertion_keys: BTreeMap<NodeId, Vec<SlotId>>,
     pub sink_projection: Option<SinkProjectionChannels>,
@@ -208,6 +209,7 @@ fn resolve_core_with_creation<H>(
     let mut nodes = BTreeMap::<NodeId, NodeChannels>::new();
     let mut ports = BTreeMap::<NodeId, Port>::new();
     let mut next_slot = 0_u64;
+    let mut persistent_grouping_keys = BTreeMap::new();
     let mut unpivot_sources = BTreeMap::new();
     let mut assertion_keys = BTreeMap::new();
     let mut assertion_applicability = BTreeMap::new();
@@ -679,10 +681,22 @@ fn resolve_core_with_creation<H>(
                 let child_channels = nodes.get(&child).ok_or(ChannelLoweringError::Invalid(
                     "missing lowered write layout input",
                 ))?;
+                let child_port = &ports[&child];
+                if let NodeKind::PersistentGroupingHash { key_inputs, .. } = &node.kind {
+                    // A regular unary operator uses its own ordered data port.
+                    // Summary-author ports are retained for different operators.
+                    let mut keys = Vec::new();
+                    reserve_vec(&mut keys, key_inputs.len(), work)?;
+                    for &key in key_inputs {
+                        keys.push(resolve_input(key, child_channels, child_port)?.slot);
+                        work.step()?;
+                    }
+                    persistent_grouping_keys.insert(source, keys.into_boxed_slice());
+                }
                 let mut slots = Vec::new();
                 reserve_vec(&mut slots, node.output.columns.len(), work)?;
                 slots.extend(child_channels.slots.iter().copied());
-                let mut port = ports[&child].clone();
+                let mut port = child_port.clone();
                 port.insert(*output_key, slots.len());
                 slots.extend(fresh_slots(1, &mut next_slot, work)?.iter().copied());
                 (Arc::from(slots), port)
@@ -961,6 +975,7 @@ fn resolve_core_with_creation<H>(
     Ok(PlannedChannels {
         nodes,
         summary_author_inputs,
+        persistent_grouping_keys,
         unpivot_sources,
         assertion_keys,
         sink_projection,

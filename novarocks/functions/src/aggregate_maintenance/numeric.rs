@@ -16,8 +16,9 @@
 // under the License.
 
 use super::{
-    AggregateMaintenanceContract, AggregateMaintenanceError, AggregateMaintenanceValue,
-    AggregateStateInconsistency, Operation,
+    AggregateMaintenanceAdmission, AggregateMaintenanceContract, AggregateMaintenanceError,
+    AggregateMaintenanceValue, AggregateReproducibility, AggregateStateInconsistency,
+    DecimalAverageReproducibilityUnproven, Operation,
 };
 use crate::{
     KernelEvaluationControl, KernelFailure,
@@ -305,12 +306,39 @@ impl AggregateMaintenanceContract {
         })
     }
 
+    /// Check the ordinary DECIMAL accumulator over every possible subset
+    /// and merge of a complete group, including its final rescale.
+    pub(crate) fn require_complete_numeric_reproducibility(
+        &self,
+        state: AggregateNumericState,
+    ) -> Result<(), KernelFailure> {
+        if self.admission()
+            != AggregateMaintenanceAdmission::RequiresReproducibility(
+                AggregateReproducibility::DecimalAverageOrdinarySum,
+            )
+        {
+            return Ok(());
+        }
+        let AggregateNumericState::SumI256 { non_nulls, .. } = state else {
+            return Err(invalid(
+                "MV DECIMAL AVG proof lost its exact non-null count",
+            ));
+        };
+        if !self.decimal_average_group_count_is_exact(non_nulls) {
+            return Err(KernelFailure::from_domain(
+                DecimalAverageReproducibilityUnproven { non_nulls },
+            ));
+        }
+        Ok(())
+    }
+
     pub fn finish_numeric(
         &self,
         state: AggregateNumericState,
         group_rows: i64,
     ) -> Result<AggregateNumericResult, AggregateMaintenanceError> {
         let state = self.numeric_delta()?.apply(state, group_rows, group_rows)?;
+        self.require_complete_numeric_reproducibility(state)?;
         Ok(match (self.0.operation, state) {
             (Operation::Count { .. }, AggregateNumericState::Count(value)) => {
                 AggregateNumericResult::Count(value)

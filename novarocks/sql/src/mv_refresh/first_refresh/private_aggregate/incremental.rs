@@ -601,11 +601,16 @@ impl Author<'_> {
                     "private signed state requires a direct admitted numeric call",
                 ));
             }
+            let accuracy = if append_only_sketch {
+                sketch::verify_original_accuracy(declared, arguments)?
+            } else {
+                None
+            };
             let observed = novarocks_functions::AggregateMaintenanceContract::for_binding(
                 binding.resolved(),
                 original.distinct,
                 self.overflow,
-                None,
+                accuracy.as_ref(),
             )
             .map_err(|cause| invalid(cause.to_string()))?;
             let admitted = admits_call(declared)
@@ -616,7 +621,7 @@ impl Author<'_> {
                     "private signed state has no identical admitted maintenance call",
                 ));
             }
-            if let [argument] = arguments {
+            if let Some(argument) = arguments.first() {
                 let id = original
                     .source
                     .projected_argument(0)
@@ -784,13 +789,14 @@ impl Author<'_> {
                     let delta = sketch_delta.as_ref().ok_or_else(|| {
                         invalid("append-only sketch lacks its exact signed delta")
                     })?;
-                    let args = vec![
+                    let mut args = vec![
                         column(&old[*slot]),
                         column(delta),
                         old_rows.clone(),
                         self.coalesce(column(&minus))?,
                         sketch::input_witness(declared)?,
                     ];
+                    sketch::append_accuracy(declared, &mut args);
                     let kernel = MvSketchKernel::TrinoAppendApply;
                     let expr = scalar(
                         self.sketch_kernel(kernel, declared, &args)?,

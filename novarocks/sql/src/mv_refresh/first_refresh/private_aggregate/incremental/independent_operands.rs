@@ -390,10 +390,13 @@ impl NormalizedDelta {
                     calls.push((call, row));
                 }
             } else if sketch::supports(declaration) {
-                if sketch_delta.is_some() || declaration.sketch_accuracy.is_some() {
-                    return Err(invalid("signed sketch requires one default precision call"));
+                if sketch_delta.is_some() {
+                    return Err(invalid("signed sketch requires one exact precision call"));
                 }
-                let args = self.signed_arguments(author, value)?;
+                let mut args = self.signed_arguments(author, value)?;
+                if let Some(accuracy) = &declaration.sketch_accuracy {
+                    args.insert(1, sketch::accuracy_expression(accuracy));
+                }
                 let kernel = MvSketchKernel::TrinoDelta;
                 let binding = author.sketch_kernel(kernel, declaration, &args)?;
                 let (call, row) = author.aggregate(kernel.name(), args, binding)?;

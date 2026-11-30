@@ -38,7 +38,7 @@ pub(super) fn author_candidate(
     let relation = relation(layout)?;
     if !sketch::supports_append_layout(layout) {
         return Err(invalid(
-            "scoped sketch requires a single default BIGINT HLL and BIGINT key",
+            "scoped sketch requires one BIGINT HLL with an INTEGER or BIGINT key",
         ));
     }
     let declaration = &relation.calls[0];
@@ -71,16 +71,17 @@ pub(super) fn author_candidate(
         .source
         .logical_parts()
         .ok_or_else(|| invalid("scoped sketch lost its original arguments"))?;
-    let ([argument], [group]) = (arguments, grouped.group_by.as_slice()) else {
+    let (Some(argument), [group]) = (arguments.first(), grouped.group_by.as_slice()) else {
         return Err(invalid(
             "scoped sketch requires one original operand and group key",
         ));
     };
+    let accuracy = sketch::verify_original_accuracy(declaration, arguments)?;
     let observed = novarocks_functions::AggregateMaintenanceContract::for_binding(
         binding.resolved(),
         original.distinct,
         author.overflow,
-        None,
+        accuracy.as_ref(),
     )
     .map_err(|cause| invalid(cause.to_string()))?;
     if original.distinct
@@ -129,7 +130,7 @@ pub(super) fn author_candidate(
     let old_value = column(&old.old[*state_slot]);
     let new_rows = author.apply_group_rows(old_rows.clone(), &plus, &minus)?;
     let (checked, checked_rows) = project_value(author, old.plan, "checked_sketch_rows", new_rows)?;
-    let args = vec![
+    let mut args = vec![
         old_value.clone(),
         column(&delta),
         old_rows.clone(),
@@ -137,6 +138,7 @@ pub(super) fn author_candidate(
         column(&checked_rows),
         sketch::input_witness(declaration)?,
     ];
+    sketch::append_accuracy(declaration, &mut args);
     let kernel = MvSketchKernel::TrinoSignedApply;
     let receipt = scalar(
         author.sketch_kernel(kernel, declaration, &args)?,
@@ -355,7 +357,8 @@ fn stitch(
         column(ready),
         binary,
     );
-    let args = vec![chosen, sketch::input_witness(declaration)?];
+    let mut args = vec![chosen, sketch::input_witness(declaration)?];
+    sketch::append_accuracy(declaration, &mut args);
     let selected = MvSketchKernel::TrinoRequireBinary;
     let chosen = scalar(
         author.sketch_kernel(selected, declaration, &args)?,

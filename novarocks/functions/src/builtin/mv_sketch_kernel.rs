@@ -353,6 +353,7 @@ pub(crate) struct MvSketchTransition {
     pub(super) contract: Arc<ScalarCallContract>,
     pub(super) program: AggregateSketchProgram,
     pub(super) signed: bool,
+    pub(super) accuracy: Option<u64>,
 }
 
 impl PreparedScalarKernel for MvSketchTransition {
@@ -412,8 +413,18 @@ impl ScalarKernelInstance for MvSketchTransitionInstance {
                 "MV sketch transition received a foreign selected contract",
             ));
         }
+        let arguments = input.arguments();
+        let state_arguments = if self.prepared.accuracy.is_some() {
+            let (_, state_arguments) = arguments
+                .split_last()
+                .ok_or_else(|| invalid("MV sketch transition lacks its selected accuracy"))?;
+            state_arguments
+        } else {
+            arguments
+        };
+        let accuracy_index = if self.prepared.signed { 6 } else { 5 };
         let (old, delta, old_rows, retracted_rows, new_rows) =
-            match (input.arguments(), self.prepared.signed) {
+            match (state_arguments, self.prepared.signed) {
                 ([old, delta, old_rows, retracted_rows, _witness], false) => {
                     (*old, *delta, *old_rows, *retracted_rows, None)
                 }
@@ -432,6 +443,13 @@ impl ScalarKernelInstance for MvSketchTransitionInstance {
         control.checkpoint(0)?;
         for (ordinal, row) in rows.iter().enumerate() {
             control.checkpoint(1)?;
+            verify_accuracy(
+                arguments,
+                accuracy_index,
+                self.prepared.accuracy,
+                ordinal,
+                row,
+            )?;
             let (positive, repair) = signed_payload(delta, ordinal, row)?;
             let retracted = optional_count(retracted_rows, ordinal, row)?.ok_or_else(bad)?;
             if !self.prepared.signed && (retracted != 0 || repair) {
@@ -567,6 +585,7 @@ fn optional_payload(
 pub(crate) struct MvSketchRequireBinary {
     pub(super) contract: Arc<ScalarCallContract>,
     pub(super) program: AggregateSketchProgram,
+    pub(super) accuracy: Option<u64>,
 }
 
 impl PreparedScalarKernel for MvSketchRequireBinary {
@@ -606,16 +625,20 @@ impl ScalarKernelInstance for MvSketchRequireBinary {
                 "MV sketch repair output received a foreign selected contract",
             ));
         }
-        let [chosen, _witness] = input.arguments() else {
-            return Err(invalid(
-                "MV sketch repair output lacks its selected payload",
-            ));
+        let chosen = match (input.arguments(), self.accuracy) {
+            ([chosen, _], None) | ([chosen, _, _], Some(_)) => *chosen,
+            _ => {
+                return Err(invalid(
+                    "MV sketch repair output lacks its selected payload",
+                ));
+            }
         };
         let rows = input.selection();
         let mut output = BinaryResultBuilder::new();
         control.checkpoint(0)?;
         for (ordinal, row) in rows.iter().enumerate() {
-            let payload = input_payload(*chosen, ordinal, row)?;
+            verify_accuracy(input.arguments(), 2, self.accuracy, ordinal, row)?;
+            let payload = input_payload(chosen, ordinal, row)?;
             self.program
                 .estimate_encoded(payload, control)
                 .map_err(maintenance_failure)?;

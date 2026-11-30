@@ -28,7 +28,7 @@ use arrow::datatypes::DataType;
 use novarocks_functions::{
     AggregateMaintenanceContract, ConstantValue, PersistentAggregateContract,
 };
-use novarocks_type_contract::{FunctionValueType, PartitionHashAlgorithm};
+use novarocks_type_contract::{CanonicalFactWriter, FunctionValueType, PartitionHashAlgorithm};
 use novarocks_types::mv_aggregate_layout::{
     MvAggregateRuntimeKind, MvAggregateRuntimeLayout, MvAggregateStateColumn, MvAggregateStateRole,
     MvAggregateVisibleColumn,
@@ -43,6 +43,13 @@ use crate::semantic::TableColumnDef;
 pub const MV_AGGREGATE_ROW_ID_COLUMN: &str = "__row_id__";
 pub const MV_AGGREGATE_STATE_PREFIX: &str = "__agg_state_";
 pub const MV_AGGREGATE_RETRACTION_COUNT_STATE_COLUMN: &str = "__agg_state___ivm_row_count";
+pub(crate) const AGGREGATE_UNION_BRANCH_COLUMN: &str = "_mv_branch";
+
+pub(crate) fn aggregate_union_branch_identity(branches: usize) -> Vec<u8> {
+    let mut identity = CanonicalFactWriter::new("novarocks.sql.mv-group-union-branch", 1);
+    identity.sequence(branches);
+    identity.finish()
+}
 
 /// Physical declarations used to stage the two tables of an aggregate MV.
 /// The application pairs the T columns with provider-authored field IDs and

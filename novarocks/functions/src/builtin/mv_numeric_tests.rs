@@ -225,6 +225,13 @@ fn run_build(handle: &PreparedAggregateHandle, values: &[ArrayRef], rows: usize)
 }
 
 fn run_merge(handle: &PreparedAggregateHandle, partial: &ArrayRef) -> ArrayRef {
+    try_run_merge(handle, partial).unwrap()
+}
+
+fn try_run_merge(
+    handle: &PreparedAggregateHandle,
+    partial: &ArrayRef,
+) -> Result<ArrayRef, EvaluationFailure> {
     let mut states = AggregateStateColumn::try_new(
         handle.clone(),
         crate::builtin::array_invocation_test_support::Host::with_limit(usize::MAX),
@@ -244,7 +251,7 @@ fn run_merge(handle: &PreparedAggregateHandle, partial: &ArrayRef) -> ArrayRef {
         .unwrap()
         .run(&Control)
         .unwrap();
-    states.emit_evaluation(&[0], 1, &Control).unwrap()
+    states.emit_evaluation(&[0], 1, &Control)
 }
 
 #[test]
@@ -571,6 +578,115 @@ fn mv_numeric_exact_decimal_average_retains_scale_and_ordinary_rounding() {
             Err(FunctionBindingError::NoMatchingOverload)
         ));
     }
+}
+
+#[test]
+fn mv_numeric_conditional_decimal_average_proves_exact_complete_group_count() {
+    use crate::aggregate_maintenance::MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN;
+    use novarocks_failure_contract::FailureProjection;
+
+    let catalog = sealed();
+    let original = value(DataType::Decimal128(20, 4), true);
+    let partial = build_aggregate(
+        &catalog,
+        MvNumericKernel::AvgDecimalState,
+        &[original.clone()],
+        AggregateKernelPhase::Partial,
+    );
+    let finalizer = build_aggregate(
+        &catalog,
+        MvNumericKernel::AvgDecimalState,
+        &[original.clone()],
+        AggregateKernelPhase::Final,
+    );
+    let decimal = |values| {
+        Arc::new(
+            Decimal128Array::from(values)
+                .with_precision_and_scale(20, 4)
+                .unwrap(),
+        ) as ArrayRef
+    };
+    let temporary = run_build(
+        &partial,
+        &[decimal(vec![Some(1_005_000), None, Some(2_000_000)])],
+        3,
+    );
+    let durable = run_merge(&finalizer, &temporary);
+    let durable = durable.as_any().downcast_ref::<StructArray>().unwrap();
+    let finish_arguments = [
+        value(DataType::FixedSizeBinary(32), false),
+        value(DataType::Int64, false),
+        value(DataType::Int64, false),
+        original.clone(),
+    ];
+    let finish = |sum: ArrayRef, non_nulls: i64, rows: i64| {
+        run_scalar(
+            &catalog,
+            MvNumericKernel::AvgDecimalFinalize,
+            &finish_arguments,
+            DecimalOverflowPolicy::ReportError,
+            &[
+                sum,
+                single_count(Some(non_nulls)),
+                single_count(Some(rows)),
+                decimal(vec![None]),
+            ],
+        )
+    };
+    let result = finish(durable.column(0).clone(), 2, 3).unwrap();
+    assert_eq!(result.data_type(), &DataType::Decimal128(38, 10));
+    assert_eq!(
+        result
+            .as_any()
+            .downcast_ref::<Decimal128Array>()
+            .unwrap()
+            .value(0),
+        1_502_500_000_000,
+    );
+
+    // An encoded zero sum alone cannot establish reproducibility. Use full
+    // merge and cold-finish paths to exercise the exact cardinality boundary.
+    let max_count = i64::try_from(i128::MAX / (10_i128.pow(20) - 1) / 10_i128.pow(6)).unwrap();
+    let zero = Arc::new(
+        arrow_array::FixedSizeBinaryArray::try_from_iter([[0u8; 32]].into_iter()).unwrap(),
+    ) as ArrayRef;
+    let DataType::Struct(fields) = temporary.data_type() else {
+        panic!("exact DECIMAL AVG has a ROW exchange state");
+    };
+    let exchange = |count| {
+        Arc::new(StructArray::new(
+            fields.clone(),
+            vec![
+                zero.clone(),
+                single_count(Some(count)),
+                single_count(Some(count)),
+            ],
+            None,
+        )) as ArrayRef
+    };
+    run_merge(&finalizer, &exchange(max_count));
+    finish(zero.clone(), max_count, max_count).unwrap();
+    let refusal = try_run_merge(&finalizer, &exchange(max_count + 1)).unwrap_err();
+    let EvaluationFailure::Kernel(refusal) = refusal else {
+        panic!("the complete group bound is a typed kernel failure");
+    };
+    assert_eq!(
+        refusal.failure_fact().reason(),
+        MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN
+    );
+    let refusal = finish(zero, max_count + 1, max_count + 1).unwrap_err();
+    assert_eq!(
+        refusal.failure_fact().reason(),
+        MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN
+    );
+    assert!(matches!(
+        MvNumericKernel::AvgDecimalDelta.bind(
+            catalog.metadata(),
+            request(&[original, value(DataType::Int64, false)]),
+            &Control,
+        ),
+        Err(FunctionBindingError::NoMatchingOverload),
+    ));
 }
 
 #[test]
@@ -1445,13 +1561,9 @@ fn mv_trino_hll_selected_state_matches_ordinary_across_exchange_and_cold_finaliz
     );
 }
 
-#[test]
-fn mv_trino_hll_selected_explicit_accuracy_checks_original_precision_on_cold_read() {
-    use arrow_array::{BinaryArray, new_null_array};
-    let catalog = sealed();
-    let policy = DecimalOverflowPolicy::ReportError;
+fn trino_hll_test_accuracy(accuracy: f64) -> (FunctionArgument, ArrayRef) {
     let accuracy_type = FunctionValueType::new(DataType::Float64, false);
-    let accuracy_value = Arc::new(Float64Array::from(vec![0.1])) as ArrayRef;
+    let accuracy_value = Arc::new(Float64Array::from(vec![accuracy])) as ArrayRef;
     let pool = ConstantPool::try_new(
         Arc::new(Field::new("accuracy", DataType::Float64, false)),
         accuracy_type.clone(),
@@ -1476,6 +1588,15 @@ fn mv_trino_hll_selected_explicit_accuracy_checks_original_precision_on_cold_rea
         value_type: accuracy_type,
         constant: Some(pool.value(0).unwrap()),
     };
+    (accuracy, accuracy_value)
+}
+
+#[test]
+fn mv_trino_hll_selected_explicit_accuracy_checks_original_precision_on_cold_read() {
+    use arrow_array::{BinaryArray, new_null_array};
+    let catalog = sealed();
+    let policy = DecimalOverflowPolicy::ReportError;
+    let (accuracy, accuracy_value) = trino_hll_test_accuracy(0.1);
     let arguments = [value(DataType::Int64, true), accuracy.clone()];
     let ordinary = catalog
         .metadata()
@@ -1779,6 +1900,188 @@ fn mv_trino_hll_append_reuses_frozen_union_and_refuses_retractions() {
             .and_then(|cause| cause.downcast_ref()),
         Some(AggregateStateInconsistency::UnexpectedSketchRetraction)
     ));
+}
+
+#[test]
+fn mv_trino_hll_explicit_transitions_preserve_precision_and_check_runtime_accuracy() {
+    use arrow_array::{BinaryArray, new_null_array};
+
+    let catalog = sealed();
+    let policy = DecimalOverflowPolicy::ReportError;
+    let explicit = 0.01;
+    let (accuracy, selected_accuracy) = trino_hll_test_accuracy(explicit);
+    let (same_precision, foreign_accuracy) = trino_hll_test_accuracy(0.011);
+    assert_eq!(
+        crate::builtin::approx_distinct_fixed_precision(2, Some(&accuracy)).unwrap(),
+        crate::builtin::approx_distinct_fixed_precision(2, Some(&same_precision)).unwrap(),
+    );
+    let inputs = [value(DataType::Int64, true), accuracy.clone()];
+    let ordinary = catalog
+        .metadata()
+        .resolve_bound_user(
+            "approx_distinct",
+            FunctionKind::Aggregate,
+            request(&inputs),
+            &Control,
+        )
+        .unwrap();
+    let domain =
+        AggregateMaintenanceContract::for_binding(&ordinary, false, policy, Some(&accuracy))
+            .unwrap();
+    let bind = |route: MvSketchKernel, args: &[FunctionArgument]| {
+        route
+            .bind(catalog.metadata(), &domain, request(args), policy, &Control)
+            .unwrap()
+    };
+    let prepare = |route, args: &[FunctionArgument]| {
+        prepare_aggregate(
+            &catalog,
+            bind(route, args),
+            args,
+            AggregateKernelPhase::Single,
+        )
+    };
+    let build = prepare(MvSketchKernel::TrinoBuild, &inputs);
+    let delta_args = [
+        inputs[0].clone(),
+        accuracy.clone(),
+        value(DataType::Int64, false),
+    ];
+    let delta = prepare(MvSketchKernel::TrinoDelta, &delta_args);
+    let integers = |xs: Vec<i64>| Arc::new(Int64Array::from(xs)) as ArrayRef;
+    let values = |xs: Vec<i64>| {
+        let rows = xs.len();
+        run_build(
+            &build,
+            &[
+                integers(xs),
+                Arc::new(Float64Array::from(vec![explicit; rows])),
+            ],
+            rows,
+        )
+    };
+    let change = |original, sign| {
+        run_build(
+            &delta,
+            &[
+                integers(vec![original]),
+                selected_accuracy.clone(),
+                integers(vec![sign]),
+            ],
+            1,
+        )
+    };
+    let row = |payload: ArrayRef, signing| {
+        let mut args = vec![
+            value(DataType::Binary, true),
+            value(payload.data_type().clone(), false),
+            value(DataType::Int64, true),
+            value(DataType::Int64, false),
+        ];
+        if signing {
+            args.push(value(DataType::Int64, false));
+        }
+        args.extend([value(DataType::Int64, true), accuracy.clone()]);
+        args
+    };
+    let bytes = |array: &ArrayRef| {
+        array
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .unwrap()
+            .value(0)
+            .to_vec()
+    };
+    let witness = new_null_array(&DataType::Int64, 1);
+    let old = values(vec![1, 2]);
+    let fresh = values(vec![1, 2, 3]);
+    assert_eq!(bytes(&old)[3], 14);
+
+    let positive = change(3, 1);
+    let app_args = row(positive.clone(), false);
+    let apply = |fixed| {
+        run_scalar_bound(
+            &catalog,
+            bind(MvSketchKernel::TrinoAppendApply, &app_args),
+            &app_args,
+            policy,
+            &[
+                old.clone(),
+                positive.clone(),
+                integers(vec![2]),
+                integers(vec![0]),
+                witness.clone(),
+                fixed,
+            ],
+        )
+    };
+    assert_eq!(
+        bytes(&apply(selected_accuracy.clone()).unwrap()),
+        bytes(&fresh)
+    );
+    assert!(apply(foreign_accuracy.clone()).is_err());
+
+    let removed = change(1, -1);
+    let signed_args = row(removed.clone(), true);
+    let signed = |fixed| {
+        run_scalar_bound(
+            &catalog,
+            bind(MvSketchKernel::TrinoSignedApply, &signed_args),
+            &signed_args,
+            policy,
+            &[
+                old.clone(),
+                removed.clone(),
+                integers(vec![2]),
+                integers(vec![1]),
+                integers(vec![1]),
+                witness.clone(),
+                fixed,
+            ],
+        )
+    };
+    let receipt = signed(selected_accuracy.clone()).unwrap();
+    let lanes = receipt.as_any().downcast_ref::<StructArray>().unwrap();
+    assert!(
+        lanes
+            .column(1)
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .unwrap()
+            .value(0)
+    );
+    assert_eq!(bytes(lanes.column(0))[3], 14);
+    assert!(signed(foreign_accuracy.clone()).is_err());
+
+    let output_args = [
+        value(DataType::Binary, true),
+        value(DataType::Int64, true),
+        accuracy,
+    ];
+    let recomputed = values(vec![2]);
+    let output = |fixed, payload| {
+        run_scalar_bound(
+            &catalog,
+            bind(MvSketchKernel::TrinoRequireBinary, &output_args),
+            &output_args,
+            policy,
+            &[payload, witness.clone(), fixed],
+        )
+    };
+    assert_eq!(
+        bytes(&output(selected_accuracy.clone(), recomputed.clone()).unwrap()),
+        bytes(&recomputed)
+    );
+    assert!(output(foreign_accuracy, recomputed).is_err());
+    let mut foreign_payload = bytes(&old);
+    foreign_payload[3] = 11;
+    assert!(
+        output(
+            selected_accuracy,
+            Arc::new(BinaryArray::from_vec(vec![foreign_payload.as_slice()]))
+        )
+        .is_err()
+    );
 }
 
 #[test]

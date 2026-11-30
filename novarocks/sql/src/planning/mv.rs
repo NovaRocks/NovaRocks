@@ -4219,17 +4219,22 @@ mod tests {
 
     #[test]
     fn classify_count_distinct_function_name() {
-        let shape = classify_sql(
-            "select region, count_distinct(user_id) from ice.ns.events group by region",
-        )
-        .unwrap();
-        let IncrementalMvShape::Aggregate(shape) = shape else {
-            panic!("expected aggregate shape");
-        };
-        assert_eq!(
-            shape.aggregates[0].function,
-            AggregateFunctionKind::CountDistinct
-        );
+        for (sql, group_keys) in [
+            ("select count_distinct(user_id) from ice.ns.events", 0),
+            (
+                "select region, count_distinct(user_id) from ice.ns.events group by region",
+                1,
+            ),
+        ] {
+            let IncrementalMvShape::Aggregate(shape) = classify_sql(sql).unwrap() else {
+                panic!("expected aggregate shape for {sql}");
+            };
+            assert_eq!(shape.group_keys.len(), group_keys);
+            assert_eq!(
+                shape.aggregates[0].function,
+                AggregateFunctionKind::CountDistinct
+            );
+        }
     }
 
     #[test]
@@ -4250,17 +4255,27 @@ mod tests {
     #[test]
     fn classify_approx_count_distinct_aliases() {
         for function_name in ["approx_count_distinct", "ndv", "hll_ndv"] {
-            let sql = format!(
-                "select region, {function_name}(user_id) from ice.ns.events group by region"
-            );
-            let shape = classify_sql(&sql).unwrap();
-            let IncrementalMvShape::Aggregate(shape) = shape else {
-                panic!("expected aggregate shape");
-            };
-            assert_eq!(
-                shape.aggregates[0].function,
-                AggregateFunctionKind::ApproxCountDistinct
-            );
+            for (sql, group_keys) in [
+                (
+                    format!("select {function_name}(user_id) from ice.ns.events"),
+                    0,
+                ),
+                (
+                    format!(
+                        "select region, {function_name}(user_id) from ice.ns.events group by region"
+                    ),
+                    1,
+                ),
+            ] {
+                let IncrementalMvShape::Aggregate(shape) = classify_sql(&sql).unwrap() else {
+                    panic!("expected aggregate shape for {sql}");
+                };
+                assert_eq!(shape.group_keys.len(), group_keys);
+                assert_eq!(
+                    shape.aggregates[0].function,
+                    AggregateFunctionKind::ApproxCountDistinct
+                );
+            }
         }
     }
 
@@ -4625,8 +4640,6 @@ mod tests {
             "incremental aggregate MV",
         );
         for sql in [
-            "select approx_count_distinct(k1) from ice.ns.orders",
-            "select count_distinct(k1) from ice.ns.orders",
             "select percentile_approx(v2, 0.5) from ice.ns.orders",
             "select max_by_v2(k1, v2) from ice.ns.orders",
             "select sum(distinct v2) from ice.ns.orders",

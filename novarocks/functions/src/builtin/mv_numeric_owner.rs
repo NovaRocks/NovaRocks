@@ -326,7 +326,7 @@ enum SumInput {
 }
 
 impl SumInput {
-    fn average(ty: &FunctionValueType) -> Option<Self> {
+    fn average(ty: &FunctionValueType, complete_count_proof: bool) -> Option<Self> {
         if ty.logical_type() != ValueLogicalType::Physical {
             return None;
         }
@@ -338,10 +338,11 @@ impl SumInput {
         else {
             return None;
         };
-        crate::aggregate_maintenance::decimal_average_exact_for_all_counts(
+        crate::aggregate_maintenance::decimal_average_exact_for_count(
             *precision,
             *input_scale,
             output_scale,
+            if complete_count_proof { 1 } else { i64::MAX },
         )
         .then_some(Self::DecimalAverage {
             precision: output_precision,
@@ -594,7 +595,8 @@ impl MvNumericOwner {
                     return Err(missing());
                 }
                 let input = raw(0)?;
-                SumInput::average(input).ok_or_else(missing)?;
+                SumInput::average(input, self.family == MvNumericKernel::AvgDecimalState)
+                    .ok_or_else(missing)?;
                 Ok(RequestShape::Build {
                     layout: &self.narrow,
                     input: Some(input),
@@ -603,7 +605,7 @@ impl MvNumericOwner {
             (MvNumericKernel::SumFinalize | MvNumericKernel::AvgDecimalFinalize, 4) => {
                 let witness = raw(3)?;
                 let sum = if self.family == MvNumericKernel::AvgDecimalFinalize {
-                    SumInput::average(witness)
+                    SumInput::average(witness, true)
                 } else {
                     SumInput::for_type(witness)
                 }
@@ -659,7 +661,7 @@ impl MvNumericOwner {
                 let witness = raw(7)?;
                 let (sum, layout) = if self.family == MvNumericKernel::AvgDecimalApply {
                     (
-                        SumInput::average(witness).ok_or_else(missing)?,
+                        SumInput::average(witness, false).ok_or_else(missing)?,
                         &self.narrow,
                     )
                 } else {
@@ -790,7 +792,10 @@ impl MvNumericOwner {
             {
                 (
                     &input.request.arguments[..1],
-                    sum_result(SumInput::average(value).expect("checked decimal AVG input"))?,
+                    sum_result(
+                        SumInput::average(value, self.family == MvNumericKernel::AvgDecimalState)
+                            .expect("checked decimal AVG input"),
+                    )?,
                 )
             }
             RequestShape::Build { .. }
@@ -841,7 +846,13 @@ impl MvNumericOwner {
             AggregateMaintenancePreparationError::Binding(source) => binding_kernel(source),
             _ => invalid("MV numeric recipe differs from the exact ordinary aggregate"),
         })?;
-        if maintenance.admission() != AggregateMaintenanceAdmission::Supported {
+        let complete_count_proof = matches!(
+            self.family,
+            MvNumericKernel::AvgDecimalState | MvNumericKernel::AvgDecimalFinalize
+        ) && maintenance.supports_complete_decimal_average_count_proof();
+        if maintenance.admission() != AggregateMaintenanceAdmission::Supported
+            && !complete_count_proof
+        {
             return Err(invalid(
                 "MV numeric recipe lacks original aggregate reproducibility",
             ));

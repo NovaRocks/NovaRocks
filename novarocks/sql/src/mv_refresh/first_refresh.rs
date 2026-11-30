@@ -853,7 +853,11 @@ pub fn analyze_private_aggregate_scoped_sketch(
         to: source.to_snapshot,
     };
     let control = context.control.clone();
-    let mut analyzed = analyze_original_private_aggregate_input(physical, context)?;
+    let mut analyzed = analyze_private_aggregate_input(
+        physical,
+        context,
+        private_aggregate::analysis_purpose_for_layout(&layout),
+    )?;
     let claim = analyzed.rewrite_private_scoped_sketch(
         &layout,
         &window,

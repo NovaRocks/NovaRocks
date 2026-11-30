@@ -59,11 +59,11 @@ pub(super) fn supports_append_layout(layout: &SqlMvAggregateStateTableLayout) ->
         return false;
     };
     supports(call)
-        && call.ordinary.overload.as_str() == "builtin.aggregate/approx_distinct/default-hll-v1"
-        && call.sketch_accuracy.is_none()
         && layout.state_columns.get(key.column).is_some_and(|column| {
-            column.value_type.data_type() == &DataType::Int64
-                && column.value_type.logical_type() == ValueLogicalType::Physical
+            matches!(
+                column.value_type.data_type(),
+                DataType::Int32 | DataType::Int64
+            ) && column.value_type.logical_type() == ValueLogicalType::Physical
         })
 }
 
@@ -122,6 +122,12 @@ pub(super) fn accuracy_expression(accuracy: &SqlMvAggregateSketchAccuracy) -> Ty
     }
 }
 
+pub(super) fn append_accuracy(call: &SqlMvAggregateStateCall, arguments: &mut Vec<TypedExpr>) {
+    if let Some(accuracy) = &call.sketch_accuracy {
+        arguments.push(accuracy_expression(accuracy));
+    }
+}
+
 pub(super) fn bind(
     route: MvSketchKernel,
     call: &SqlMvAggregateStateCall,
@@ -132,6 +138,25 @@ pub(super) fn bind(
 ) -> Result<ResolvedFunctionBinding, novarocks_functions::FunctionBindingError> {
     if !supports(call) {
         return Err(novarocks_functions::FunctionBindingError::NoMatchingOverload);
+    }
+    use novarocks_functions::FunctionBindingError;
+
+    let accuracy = route.selected_accuracy(request)?;
+    let observed = match accuracy {
+        Some(FunctionArgument::Value {
+            value_type,
+            constant: Some(value),
+        }) => Some(
+            SqlMvAggregateSketchAccuracy::try_new(value_type.clone(), value.clone())
+                .map_err(|error| FunctionBindingError::InvalidBinding(error.into()))?,
+        ),
+        None => None,
+        _ => return Err(FunctionBindingError::NoMatchingOverload),
+    };
+    if observed != call.sketch_accuracy {
+        return Err(FunctionBindingError::InvalidBinding(
+            "private sketch caller lacks its exact original DOUBLE constant".into(),
+        ));
     }
     route.bind(catalogue, &call.contract, request, overflow, control)
 }
@@ -144,9 +169,7 @@ pub(super) fn finish(
     control: &dyn PureCompileControl,
 ) -> Result<TypedExpr, SqlCompileError> {
     let mut args = vec![payload, input_witness(call)?];
-    if let Some(accuracy) = &call.sketch_accuracy {
-        args.push(accuracy_expression(accuracy));
-    }
+    append_accuracy(call, &mut args);
     let arguments = kernel_args(&args);
     let request = FunctionBindingRequest {
         arguments: &arguments,

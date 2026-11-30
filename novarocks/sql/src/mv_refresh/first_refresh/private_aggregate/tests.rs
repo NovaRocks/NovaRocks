@@ -18,6 +18,7 @@
 use super::*;
 
 mod append_extrema;
+mod branch_union;
 mod independent_operands;
 mod scoped_average_repair;
 mod scoped_distinct_repair;
@@ -133,15 +134,7 @@ fn fixture() -> (ast::Query, Catalog, SqlMvAggregateStateTableLayout) {
     )
 }
 
-fn fixture_with_sql(sql: &str) -> (ast::Query, Catalog, SqlMvAggregateStateTableLayout) {
-    let query = novarocks_parser::parser::parse_query(sql).unwrap();
-    let mut catalog = Catalog { state: Vec::new() };
-    let (resolved, _, _) = crate::analyzer::analyze(&query, &catalog, "db").unwrap();
-    let layout = SqlResolvedMvRefreshInput::checked_for_test(resolved)
-        .unwrap()
-        .aggregate_state_table_layout(crate::sql_mode::SqlMode::default().decimal_overflow_policy())
-        .unwrap()
-        .unwrap();
+fn with_t_layout(mut catalog: Catalog, layout: &SqlMvAggregateStateTableLayout) -> Catalog {
     catalog.state = layout
         .state_columns
         .iter()
@@ -153,7 +146,26 @@ fn fixture_with_sql(sql: &str) -> (ast::Query, Catalog, SqlMvAggregateStateTable
             )
         })
         .collect();
-    (query, catalog, layout)
+    catalog
+}
+
+fn resolved_sketch_fixture(sql: &str) -> (ast::Query, Catalog, SqlMvAggregateStateTableLayout) {
+    let query = novarocks_parser::parser::parse_query(sql).unwrap();
+    let catalog = Catalog { state: Vec::new() };
+    let layout = resolved_sketch_layout(&query, &catalog, &SqlCompileControl::unbounded()).unwrap();
+    (query, with_t_layout(catalog, &layout), layout)
+}
+
+fn fixture_with_sql(sql: &str) -> (ast::Query, Catalog, SqlMvAggregateStateTableLayout) {
+    let query = novarocks_parser::parser::parse_query(sql).unwrap();
+    let catalog = Catalog { state: Vec::new() };
+    let (resolved, _, _) = crate::analyzer::analyze(&query, &catalog, "db").unwrap();
+    let layout = SqlResolvedMvRefreshInput::checked_for_test(resolved)
+        .unwrap()
+        .aggregate_state_table_layout(crate::sql_mode::SqlMode::default().decimal_overflow_policy())
+        .unwrap()
+        .unwrap();
+    (query, with_t_layout(catalog, &layout), layout)
 }
 
 #[test]
@@ -620,6 +632,15 @@ fn check_join_delta_windows(sql: &str) {
 
 #[test]
 fn private_append_sketch_checks_one_exact_window_and_keeps_original_hidden_routes() {
+    check_private_append_sketch(
+        "SELECT k, approx_distinct(value) AS n FROM ice.db.fact GROUP BY k",
+    );
+    check_private_append_sketch(
+        "SELECT integer_key, approx_distinct(value, DOUBLE '0.01') AS n FROM ice.db.fact GROUP BY integer_key",
+    );
+}
+
+fn check_private_append_sketch(sql: &str) {
     use super::super::{
         SqlMvPrivateAggregateSourceWindow, analyze_private_aggregate_state_append_only_sketch,
     };
@@ -627,14 +648,13 @@ fn private_append_sketch_checks_one_exact_window_and_keeps_original_hidden_route
         ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
         ConnectorChangeWindowPartitionImpact, ConnectorChangeWindowVolume,
     };
-    let (query, catalog, layout) =
-        fixture_with_sql("SELECT k, approx_distinct(value) AS n FROM ice.db.fact GROUP BY k");
+    let (query, catalog, layout) = resolved_sketch_fixture(sql);
     assert!(private_aggregate_append_only_sketch_available(
         &query, &layout
     ));
     assert!(!private_aggregate_plan_availability(&query, &layout).can_apply_incremental());
     let (other, _, other_layout) = fixture_with_sql(
-        "SELECT integer_key, approx_distinct(value) AS n FROM ice.db.fact GROUP BY integer_key",
+        "SELECT floating_key, approx_distinct(value) AS n FROM ice.db.fact GROUP BY floating_key",
     );
     assert!(!private_aggregate_append_only_sketch_available(
         &other,
@@ -723,20 +743,25 @@ fn private_append_sketch_checks_one_exact_window_and_keeps_original_hidden_route
                 }
             }
             LogicalPlanKind::Aggregate(aggregate) => {
-                delta += aggregate
+                for call in aggregate
                     .aggregates
                     .iter()
                     .filter(|call| call.name == "__mv_trino_hll_delta")
-                    .count();
+                {
+                    let (args, _, _) = call.source.logical_parts().unwrap();
+                    check_frozen_sketch_accuracy(&layout, args.get(1).filter(|_| args.len() == 3));
+                    delta += 1;
+                }
             }
             LogicalPlanKind::Project(project) => {
                 for item in &project.items {
-                    if let ExprKind::FunctionCall { binding, .. } = &item.expr.kind {
+                    if let ExprKind::FunctionCall { binding, args, .. } = &item.expr.kind {
                         match (item.output_name.as_str(), binding.function_id.as_str()) {
                             ("_mv_delta_sign", "builtin.scalar/__mv_group_count_apply/v1") => {
                                 checked_signs += 1;
                             }
                             (_, "builtin.scalar/__mv_trino_hll_append_apply/v1") => {
+                                check_frozen_sketch_accuracy(&layout, args.get(5));
                                 merged += 1;
                             }
                             _ => {}
@@ -751,6 +776,21 @@ fn private_append_sketch_checks_one_exact_window_and_keeps_original_hidden_route
     assert_eq!(windows, [(Some(source.occurrence), 42, 43)]);
     assert_eq!((checked_signs, delta, merged), (1, 1, 1));
     optimize(analyzed);
+}
+
+fn check_frozen_sketch_accuracy(
+    layout: &SqlMvAggregateStateTableLayout,
+    argument: Option<&TypedExpr>,
+) {
+    let expected = layout.relations[0].calls[0]
+        .sketch_accuracy
+        .as_ref()
+        .map(|accuracy| accuracy.value.try_f64_bits().unwrap().unwrap());
+    let actual = argument.map(|argument| match &argument.kind {
+        ExprKind::Constant(value) => value.try_f64_bits().unwrap().unwrap(),
+        _ => panic!("private HLL accuracy did not remain a typed constant"),
+    });
+    assert_eq!(actual, expected);
 }
 
 fn resolved_sketch_layout(
