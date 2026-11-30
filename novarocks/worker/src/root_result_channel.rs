@@ -3407,6 +3407,7 @@ mod tests {
     #[test]
     fn host_metadata_suballocations_are_bounded_and_hold_until_actual_drop() {
         let (channel, budget) = channel(facts());
+        let minimum = std::mem::size_of::<RootMetadataReservation>();
         let fixed =
             NativeResultSupportGeometry::V1.root_fixed_schema_cursor_driver_capacity_bytes as usize;
         let initial = channel
@@ -3431,7 +3432,7 @@ mod tests {
             fixed
         );
         assert!(matches!(
-            channel.try_reserve_metadata(32),
+            channel.try_reserve_metadata(minimum),
             Err(RootChannelError::Capacity(_))
         ));
         assert_eq!(
@@ -3446,26 +3447,23 @@ mod tests {
         drop(second);
         assert!(channel.physical_idle());
         assert!(matches!(
-            channel.try_reserve_metadata(32),
+            channel.try_reserve_metadata(minimum),
             Err(RootChannelError::Closed)
         ));
     }
     #[test]
     fn tiny_metadata_claims_cannot_create_unbounded_control_owners() {
         let (channel, _) = channel(facts());
+        let minimum = std::mem::size_of::<RootMetadataReservation>();
         let geometry = NativeResultSupportGeometry::V1;
         let positions =
             (geometry.root_maximum_root_drivers + geometry.root_live_send_holders + 1) as usize;
         let mut claims = Vec::with_capacity(positions);
         for _ in 0..positions {
-            claims.push(
-                channel
-                    .try_reserve_metadata(std::mem::size_of::<RootMetadataReservation>())
-                    .unwrap(),
-            );
+            claims.push(channel.try_reserve_metadata(minimum).unwrap());
         }
         let cause = channel
-            .try_reserve_metadata(std::mem::size_of::<RootMetadataReservation>())
+            .try_reserve_metadata(minimum)
             .err()
             .expect("all fixed metadata positions are held");
         use novarocks_execution_contract::failure::{
@@ -3493,7 +3491,7 @@ mod tests {
         assert!(channel.physical_idle());
         drop(
             channel
-                .try_reserve_metadata(32)
+                .try_reserve_metadata(minimum)
                 .expect("physical exit returns metadata position"),
         );
     }
