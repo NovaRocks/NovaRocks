@@ -281,9 +281,12 @@ impl TreeDriver<'_, '_> {
                 work.step()?;
                 mapped.push(cell.or(Some((source, ordinal))))?;
             }
-            OwnedValue::Mapped(mapped.with_errors(errors)).retaining_children(
+            // Merging selected defaults still needs the construction
+            // reservation. Downstream copies use the original output host.
+            let output = mapped.materialize(0..row_count, work.core)?;
+            OwnedValue::Selected(output, errors).retaining_children(
                 continuations,
-                Some(&output_host),
+                Some(original),
                 work.core.control,
             )?
         } else {
