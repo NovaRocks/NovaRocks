@@ -1149,7 +1149,7 @@ mod tests {
 
     use crate::analyze_error::AnalyzeErrorKind;
 
-    use super::{eval_const_i64, expr_display_name, sql_type_to_arrow};
+    use super::{eval_const_i64, expr_display_name, sql_type_to_arrow, sql_type_to_value_type};
 
     fn parse_select_expr(sql: &str) -> novarocks_parser::ast::Expr {
         let query = &novarocks_parser::parser::parse_query(sql).expect("parse SQL");
