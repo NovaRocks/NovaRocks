@@ -6,6 +6,7 @@ status: active
 supersedes: []
 superseded-by: null
 partially-supersedes: [ADR-0213]
+partially-superseded-by: [ADR-0284]
 date: 2026-11-20
 provenance:
   - "discussion: 2026-11-20 footer-derived Parquet representations and exact column-chunk dictionary evidence"

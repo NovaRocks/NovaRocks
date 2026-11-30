@@ -86,6 +86,7 @@ impl ValueLayout {
         Self::build(data_type, None, storage, &mut construction)
     }
 
+    // Design: ADR-0284 (docs/adr/ADR-0284-freeze-ordinary-byte-values-as-views.md)
     pub(crate) fn ordinary_execution_layout<E>(
         &self,
         value: &ValueTypeRef,
