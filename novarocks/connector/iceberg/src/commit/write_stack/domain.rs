@@ -3722,6 +3722,12 @@ mod tests {
         let state_storage =
             ConnectorTableObjectId::try_new(bytes::Bytes::from_static(b"owner-storage-object"))
                 .unwrap();
+        let data_target = || {
+            IcebergSealedWriteTarget::new(
+                WriteTargetOrdinal::try_new(0).unwrap(),
+                IcebergWriteBranch::Data,
+            )
+        };
         let session = |declared: Option<i64>, admitted, sequence| {
             let (technique, shape, empty_input) = if declared.is_some() {
                 (
@@ -3752,6 +3758,13 @@ mod tests {
             )
             .for_aggregate_state(state_storage.clone(), declared)
             .unwrap();
+            let mut targets = vec![data_target()];
+            if shape == ConnectorManagedPublicationShape::RowMutation {
+                targets.push(IcebergSealedWriteTarget::new(
+                    WriteTargetOrdinal::try_new(1).unwrap(),
+                    IcebergWriteBranch::DeletionVector,
+                ));
+            }
             IcebergWriteCommitSession::try_new_sealed(
                 IcebergWriteSessionId::new(),
                 table_facts(admitted, sequence),
@@ -3766,7 +3779,7 @@ mod tests {
                         None,
                     )
                 },
-                vec![],
+                targets,
             )
             .unwrap()
         };
@@ -3826,7 +3839,7 @@ mod tests {
             IcebergWriteFlavor::Append,
             ConnectorWriteAdmissionPurpose::OrdinaryDml,
             None,
-            vec![],
+            vec![data_target()],
         )
         .unwrap();
         assert!(ordinary.with_source_metadata(advanced).is_err());

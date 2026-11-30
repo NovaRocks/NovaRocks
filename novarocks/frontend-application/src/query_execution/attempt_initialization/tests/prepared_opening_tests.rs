@@ -1532,17 +1532,28 @@ mod required_scope_opening {
             }
         }
         feedback.close();
+        drop((runner, original, initializing, rescue, probes));
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            with_original_driver(
+                &control,
+                &mut driver,
+                std::future::poll_fn(|cx| io.poll_actual_quiescent_continuing(cx)),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        // The actual children exited. The fixture must release its own
+        // cancellation view before the fixed backing can be reclaimed.
         drop((
-            runner,
-            original,
-            initializing,
             io,
             window,
             cohort,
             capacity,
             scope,
             supervisor,
-            rescue,
+            cancellation,
         ));
         creator
             .shutdown_until(Instant::now() + Duration::from_secs(5))

@@ -325,7 +325,7 @@ mod tests {
                 .iter()
                 .map(|declaration| (declaration.provider_id(), declaration.contract_revision()))
                 .collect::<Vec<_>>(),
-            vec![("iceberg", 19), ("paimon", 1)]
+            vec![("iceberg", 21), ("paimon", 1)]
         );
         assert!(
             declarations

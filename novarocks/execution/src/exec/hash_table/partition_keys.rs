@@ -1445,11 +1445,8 @@ mod tests {
             Some(0x2e6f_324b_d1b6_7293),
             Some(0x5a09_70ad_2c5d_d827),
         ];
-        for algorithm in [
-            PartitionHashAlgorithm::NativeExchangeV1,
-            PartitionHashAlgorithm::NativeExchangeV2,
-        ] {
-            let actual = persistent_group_hashes_observed(
+        let hash = |algorithm| {
+            persistent_group_hashes_observed(
                 algorithm,
                 &arrays,
                 &types,
@@ -1458,9 +1455,17 @@ mod tests {
                 owner.as_ref(),
                 &|| Ok(()),
             )
-            .unwrap();
-            assert_eq!(actual.as_slice(), &expected);
-        }
+        };
+        let actual = hash(PartitionHashAlgorithm::NativeExchangeV1).unwrap();
+        assert_eq!(actual.as_slice(), &expected);
+
+        let error = hash(PartitionHashAlgorithm::NativeExchangeV2)
+            .err()
+            .expect("the scalar tuple does not admit V2");
+        assert_eq!(
+            error.failure_fact(),
+            invariant(ValueViolation::Layout).failure_fact(),
+        );
     }
 
     #[test]

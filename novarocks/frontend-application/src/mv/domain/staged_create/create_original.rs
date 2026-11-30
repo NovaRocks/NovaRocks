@@ -2061,7 +2061,7 @@ mod original_stage_tests {
         use crate::mv::domain::application::{MvCreateStatement, MvCreateStorage};
         use crate::mv::domain::refresh::target::IcebergMvTarget;
         use crate::query_execution::mv_assembly::create_publication::CreateStorageDeclarations;
-        use novarocks_spi::connector::DdlPropertyValue;
+        use novarocks_spi::connector::{ConnectorDataType, DdlPropertyValue};
 
         let stop = ConnectorStopOwner::new();
         let context = ConnectorRequestContext::try_new(
@@ -2101,6 +2101,18 @@ mod original_stage_tests {
             primary_key: None,
         };
         let (plan, _) = plan_from_statement(&context, &statement, "iceberg", "db");
+        let expected_outputs = plan
+            .stateless_output_declarations()
+            .iter()
+            .map(|output| output.value_type().clone())
+            .collect::<Vec<_>>();
+        let state = plan.aggregate_state_layout.as_ref().unwrap();
+        assert!(
+            state
+                .state_columns
+                .iter()
+                .any(|column| column.ddl.name == "_mv_key_0")
+        );
         let CreatePublicationOutput::StageDeclarations {
             columns,
             storage:
@@ -2117,16 +2129,21 @@ mod original_stage_tests {
             panic!("typed stage declarations");
         };
         assert!(Arc::ptr_eq(&properties, &staged_properties));
-        assert!(stateless_output_declarations.is_none());
+        assert_eq!(stateless_output_declarations, Some(expected_outputs));
         let visible = visible_partition_sources
             .iter()
             .map(AsRef::as_ref)
             .collect::<Vec<_>>();
         assert_eq!(visible, ["id", "n"]);
-        assert!(
+        assert_eq!(
             columns
                 .iter()
-                .any(|column| !visible.contains(&column.name.as_ref()))
+                .map(|column| (column.name.as_ref(), &column.data_type, column.nullable))
+                .collect::<Vec<_>>(),
+            [
+                ("id", &ConnectorDataType::BigInt, true),
+                ("n", &ConnectorDataType::BigInt, false),
+            ]
         );
         assert!(!application_properties.contains_key("format-version"));
     }

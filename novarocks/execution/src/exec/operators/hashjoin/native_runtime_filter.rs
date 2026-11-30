@@ -136,8 +136,12 @@ impl NativeMembershipProducerBinding {
         if membership_schema.key_data_type() != &data_type
             || membership_schema.null_semantics() != expected_null_semantics
         {
+            let build_input = match input {
+                NativeMembershipInput::Key(ordinal) => format!("build key ordinal {ordinal}"),
+                NativeMembershipInput::BuildPresence => "the required build presence".into(),
+            };
             return Err(producer_contract(format!(
-                "native runtime-filter binding_id={binding_id} membership schema does not match the declared build input"
+                "native runtime-filter binding_id={binding_id} membership schema does not match {build_input}"
             )));
         }
         Ok(Self {
