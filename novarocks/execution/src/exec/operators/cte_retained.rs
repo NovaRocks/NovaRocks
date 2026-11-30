@@ -19,6 +19,8 @@
 //! acknowledge their positions independently. Cleanup remains lane-local and
 //! releases actual owners outside the lane lock, even after Work has stopped.
 
+// Design: ADR-0286 (docs/adr/ADR-0286-retained-cte-output-breaks-structural-waits.md)
+
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},

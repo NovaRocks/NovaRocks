@@ -181,6 +181,7 @@ mod tests {
         exit_started: AtomicBool,
         closes: AtomicUsize,
         ends: AtomicUsize,
+        activation_failure: Option<ExecutionFailure>,
     }
 
     impl BranchFacts {
@@ -200,6 +201,13 @@ mod tests {
     impl OperatorLifecycle for Branch {
         fn name(&self) -> &str {
             "Multicast branch fixture"
+        }
+
+        fn activate(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
+            if let Some(failure) = &self.0.activation_failure {
+                state.error_state().set_error(failure.clone());
+            }
+            Ok(())
         }
 
         fn begin_exit(&mut self) -> ExecutionResult<()> {
@@ -450,6 +458,185 @@ mod tests {
         }
         assert_eq!(state.lane(0).snapshot(None).unwrap().cursor_capacity, 0);
         assert_eq!(state.lane(1).snapshot(None).unwrap().cursor_capacity, 0);
+    }
+
+    #[test]
+    fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
+        use crate::exec::pipeline::{
+            driver::PipelineDriver,
+            driver_step::TurnWork,
+            global_driver_executor::{
+                DriverGroupCompletion, DriverGroupStoppedFact, DriverRunner, GlobalDriverExecutor,
+                completion_custody::Callback,
+            },
+            task_context::TaskContext,
+        };
+        use crate::runtime::query_memory::QueryMemoryBinding;
+        use novarocks_functions::KernelFailure;
+        use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority};
+        use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
+        use std::{num::NonZeroU64, sync::mpsc};
+
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        enum SiblingStep {
+            Output,
+            Exit,
+        }
+
+        struct Sibling {
+            lane: Arc<RetainedLane>,
+            first_step: Option<mpsc::Sender<(SiblingStep, u64, usize)>>,
+        }
+        impl Sibling {
+            fn record(&mut self, step: SiblingStep) -> ExecutionResult<()> {
+                if let Some(first_step) = self.first_step.take() {
+                    let generation = self.lane.cleanup_events().generation();
+                    let remaining = self.lane.snapshot(None)?.queued_batches;
+                    let _ = first_step.send((step, generation, remaining));
+                }
+                Ok(())
+            }
+        }
+        impl OperatorLifecycle for Sibling {
+            fn name(&self) -> &str {
+                "Retained cleanup sibling"
+            }
+
+            fn begin_exit(&mut self) -> ExecutionResult<()> {
+                self.record(SiblingStep::Exit)
+            }
+        }
+        impl SourceKernel for Sibling {
+            fn poll_output(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+                self.record(SiblingStep::Output)?;
+                Ok(StepResult::new(None, NextStep::Finished, 0))
+            }
+        }
+
+        // The lane's physical cleanup quantum is much smaller than this
+        // backlog. Use one worker and put both original Task slots on the
+        // same FIFO so their relative execution needs no timing assumption.
+        const BACKLOG: usize = 512;
+        let timeout = Duration::from_secs(5);
+        for (ordinal, cancel) in [false, true].into_iter().enumerate() {
+            let fixture_id = 43_000 + ordinal as i64;
+            let authority = Arc::new(
+                MemoryAuthority::new(AuthorityConfig::new(1 << 30, 1 << 29, 1 << 29)).unwrap(),
+            );
+            let account = authority
+                .create_governed_work(ExternalRef::NONE, NonZeroU64::new(1 << 22).unwrap())
+                .unwrap();
+            let execution = QueryExecutionId::new(
+                QueryId::new(fixture_id, fixture_id),
+                AttemptId::new(1).unwrap(),
+            )
+            .unwrap();
+            let binding = QueryMemoryBinding::try_new(execution, authority, account).unwrap();
+            let runtime = Arc::new(RuntimeState::default().with_query_memory(Some(binding)));
+            let control = runtime.error_state();
+            let work = runtime.query_delivery_account().unwrap();
+            let state = RetainedMulticast::prepare(NonZeroUsize::MIN, 1, Some(work)).unwrap();
+            let lane = state.lane(0);
+            {
+                let input = typed_i32(vec![5, 8]);
+                let mut turn = TurnWork::new(NonZeroU64::MIN, 64);
+                let mut conversions = Default::default();
+                let mut step = DriverStep::new(&control, &mut turn, &mut conversions)
+                    .with_delivery_account(Some(work));
+                for _ in 0..BACKLOG {
+                    assert!(lane.append(&input, &[0], &mut step).unwrap());
+                }
+            }
+            let before = lane.cleanup_events().generation();
+            assert_eq!(lane.snapshot(Some(0)).unwrap().reader_lag, Some(BACKLOG));
+            // Leave the lane open. The original exit continuations must
+            // finish cleanup without another input, grant, or producer End.
+            let failure = cancel.then(|| ExecutionFailure::from(KernelFailure::Cancelled));
+            let branch = Arc::new(BranchFacts {
+                activation_failure: failure.clone(),
+                ..BranchFacts::default()
+            });
+            if !cancel {
+                branch.withdraw();
+            }
+            branch.finish_exit();
+
+            let task_key = Some((fixture_id, fixture_id + 1));
+            let context = Arc::new(TaskContext::new(
+                None,
+                runtime.clone(),
+                task_key,
+                None,
+                None,
+                None,
+            ));
+            let completion = DriverGroupCompletion::new_prepared(2, control);
+            let (stopped_tx, stopped_rx) = mpsc::channel();
+            let mut finisher: Option<Callback<DriverGroupStoppedFact>> =
+                Some(Box::new(move |stopped| {
+                    stopped_tx.send(stopped.clone()).is_ok()
+                }));
+            completion.bind_resources_finisher(&mut finisher).unwrap();
+            let runner = |id, operators| {
+                DriverRunner::new(
+                    PipelineDriver::new(id, operators, None, Vec::new(), runtime.clone(), task_key),
+                    completion.clone(),
+                    context.clone(),
+                    timeout,
+                )
+            };
+
+            let (sibling_tx, sibling_rx) = mpsc::channel();
+            let sibling = Source::new(Sibling {
+                lane: lane.clone(),
+                first_step: Some(sibling_tx),
+            });
+            let reader =
+                state.reader_factory(0, ExchangeEdgeId::from_physical_ordinal(4).unwrap(), 1);
+            let executor = GlobalDriverExecutor::new(1);
+            assert!(executor.submit(vec![
+                runner(
+                    0,
+                    vec![
+                        reader.create(1, 0),
+                        Box::new(Transform::hydrating(Branch(branch.clone())))
+                    ],
+                ),
+                runner(1, vec![Box::new(sibling)]),
+            ]));
+
+            let (step, generation, remaining) = sibling_rx
+                .recv_timeout(timeout)
+                .expect("same-worker sibling ran");
+            assert_eq!(
+                step,
+                if cancel {
+                    SiblingStep::Exit
+                } else {
+                    SiblingStep::Output
+                }
+            );
+            assert!(
+                generation > before,
+                "cleanup made progress before the sibling"
+            );
+            assert!(
+                (1..BACKLOG).contains(&remaining),
+                "sibling ran with {remaining} batches still retained"
+            );
+
+            let stopped = stopped_rx
+                .recv_timeout(timeout)
+                .expect("original Task drivers stopped");
+            assert_eq!(stopped.conclusion(), failure.map_or(Ok(()), Err));
+            assert!(lane.cleanup_events().generation() > generation);
+            let settled = lane.snapshot(None).unwrap();
+            assert_eq!(settled.queued_batches, 0);
+            assert_eq!(settled.directory_capacity, 0);
+            assert_eq!(settled.cursor_capacity, 0);
+            assert!(branch.rows.lock().unwrap().is_empty());
+            executor.shutdown().unwrap();
+        }
     }
 
     #[test]

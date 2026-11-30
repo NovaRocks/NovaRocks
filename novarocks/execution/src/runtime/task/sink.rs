@@ -208,6 +208,19 @@ struct MulticastRetention<'a> {
     account: Option<&'a novarocks_memory::Account>,
 }
 
+/// Exercise the production retention allocation and publication boundary in
+/// an isolated test process with the real attributing allocator installed.
+#[cfg(novarocks_dev_controls)]
+pub fn prepare_retained_multicast_for_test(
+    dop: NonZeroUsize,
+    readers: usize,
+    account: &novarocks_memory::Account,
+) -> Result<Box<dyn OperatorFactory>, LocalTaskLaunchError> {
+    let state =
+        RetainedMulticast::prepare(dop, readers, Some(account)).map_err(materialization_error)?;
+    Ok(state.append_factory(Arc::from([])))
+}
+
 fn materialize_multicast(
     program: &Arc<novarocks_local_program::LocalProgram>,
     root_layout: &novarocks_local_program::StaticLayout,

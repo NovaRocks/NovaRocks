@@ -898,7 +898,9 @@ impl Chunk {
             )
             .into());
         }
-        if ordinals.len() == self.columns().len() && ordinals.iter().copied().eq(0..ordinals.len())
+        if !ordinals.is_empty()
+            && ordinals.len() == self.columns().len()
+            && ordinals.iter().copied().eq(0..ordinals.len())
         {
             return Ok(self.clone());
         }
