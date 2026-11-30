@@ -872,7 +872,11 @@ impl Retirement {
             match self.phases[2].run(
                 control,
                 ExecutionReason::DriverRetirementPendingFinish.code().get(),
-                || run_with_memory_observation(observation, || driver.has_pending_finish()),
+                || {
+                    run_with_memory_observation(observation, || {
+                        driver.has_pending_finish_on_worker()
+                    })
+                },
             ) {
                 Some(true) => {
                     self.phases[2].reset_observation();

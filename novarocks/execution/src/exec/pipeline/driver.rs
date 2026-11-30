@@ -242,6 +242,7 @@ pub struct PipelineDriver {
     blocked_since: Option<(Instant, DriverBlockedKind)>,
     closed: bool,
     exit_started: bool,
+    cleanup_unavailable: bool,
     cleanup_diagnostics: Vec<novarocks_execution_contract::SafeDetail>,
     cleanup_diagnostics_dropped: u64,
     activated: bool,
@@ -516,6 +517,7 @@ impl PipelineDriver {
             blocked_since: None,
             closed: false,
             exit_started: false,
+            cleanup_unavailable: false,
             cleanup_diagnostics: Vec::new(),
             cleanup_diagnostics_dropped: 0,
             activated: false,
@@ -617,6 +619,19 @@ impl PipelineDriver {
         pending
     }
 
+    pub(crate) fn has_pending_finish_on_worker(&mut self) -> bool {
+        let Some(memory) = self.cleanup_memory.clone() else {
+            return self.has_pending_finish();
+        };
+        match memory.run(|| self.has_pending_finish()) {
+            Ok(pending) => pending,
+            Err(cause) => {
+                self.cleanup_scope_unavailable(cause);
+                true
+            }
+        }
+    }
+
     /// Consume authored events once, while retaining every physical wait.
     /// A ready sibling may close without waiting for another unresolved owner.
     fn observe_operator_exit(&mut self, index: usize) -> Vec<FinishWatch> {
@@ -689,6 +704,26 @@ impl PipelineDriver {
     /// the driver's before its owner is asked again, so a completion between
     /// the two questions is observed directly and one after them notifies.
     pub(crate) fn pending_finish_wait_on_worker(
+        &mut self,
+    ) -> Result<Option<PendingFinishWait>, crate::runtime::observable::ObservableCapacityError>
+    {
+        let Some(memory) = self.cleanup_memory.clone() else {
+            return self.pending_finish_wait_in_scope();
+        };
+        match memory.run(|| self.pending_finish_wait_in_scope()) {
+            Ok(wait) => wait,
+            Err(cause) => {
+                self.cleanup_scope_unavailable(cause);
+                Ok(Some(PendingFinishWait {
+                    generation: self.finish_observable.generation(),
+                    observable: self.finish_observable.clone(),
+                    recheck_at: None,
+                }))
+            }
+        }
+    }
+
+    fn pending_finish_wait_in_scope(
         &mut self,
     ) -> Result<Option<PendingFinishWait>, crate::runtime::observable::ObservableCapacityError>
     {
@@ -1379,10 +1414,13 @@ impl PipelineDriver {
         &mut self,
         cause: novarocks_memory::WorkPublicationError,
     ) -> DriverState {
-        let cause = super::driver_step::work_failure(cause);
-        let control = self.runtime_state.error_state();
-        control.report_cleanup(&cause);
-        control.report_unresolved_exit(&cause);
+        if !self.cleanup_unavailable {
+            self.cleanup_unavailable = true;
+            let cause = super::driver_step::work_failure(cause);
+            let control = self.runtime_state.error_state();
+            control.report_cleanup(&cause);
+            control.report_unresolved_exit(&cause);
+        }
         self.state = DriverState::PendingFinish;
         self.state.clone()
     }
