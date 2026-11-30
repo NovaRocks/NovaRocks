@@ -1719,10 +1719,6 @@ pub fn compile_final_dml_change_stream(
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The seal consumes separate frozen producer, route, statistics, and policy facts."
-)]
 pub(crate) fn seal_final_change_stream_producer(
     mut producer: crate::optimizer::OptimizedOperatorNode,
     query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
@@ -5402,9 +5398,7 @@ mod tests {
                 .unwrap()
                 .into_pending()
                 .unwrap();
-                let request =
-                    SqlOptimizeRequest::new(analyzed, &statistics, SqlCompileControl::unbounded());
-                request
+                SqlOptimizeRequest::new(analyzed, &statistics, SqlCompileControl::unbounded())
             };
             let source = super::compile_ctas_source(request(SqlCompileIntent::Query)).unwrap();
             assert_eq!(source.constant_policy, constant_policy);

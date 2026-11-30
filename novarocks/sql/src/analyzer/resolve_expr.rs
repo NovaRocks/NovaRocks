@@ -2494,20 +2494,20 @@ impl<'a> super::AnalyzerContext<'a> {
                     func.span,
                 ));
             }
-            if matches!(name.as_str(), "lead" | "lag") {
-                if let ast::Window::Specification(specification) = window_type {
-                    if specification.order_by.is_none() {
-                        return Err(AnalyzeError::missing_order_by(
-                            format!("{name} requires an ORDER BY window clause"),
-                            specification.span,
-                        ));
-                    }
-                    if let Some(frame) = &specification.window_frame {
-                        return Err(AnalyzeError::invalid_window_frame(
-                            format!("Cannot specify a window frame for {name}"),
-                            frame.span,
-                        ));
-                    }
+            if matches!(name.as_str(), "lead" | "lag")
+                && let ast::Window::Specification(specification) = window_type
+            {
+                if specification.order_by.is_none() {
+                    return Err(AnalyzeError::missing_order_by(
+                        format!("{name} requires an ORDER BY window clause"),
+                        specification.span,
+                    ));
+                }
+                if let Some(frame) = &specification.window_frame {
+                    return Err(AnalyzeError::invalid_window_frame(
+                        format!("Cannot specify a window frame for {name}"),
+                        frame.span,
+                    ));
                 }
             }
             let (partition_by, order_by, window_frame) =

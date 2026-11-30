@@ -1685,13 +1685,19 @@ mod map64_planning_worker_tests {
         assert_eq!(result.fields.len(), 1);
         let value = &result.fields[0].ty;
         assert_eq!(value.value_type().depth(), 64);
-        assert!(
-            novarocks_type_contract::validate_arrow_layout_structure_observed::<
-                novarocks_type_contract::ValueTypeError,
-            >(value.data_type(), |_| Ok(()))
-            .is_err(),
-            "the raw physical policy remains unchanged"
-        );
+        let mut physical_depth = 0;
+        novarocks_type_contract::visit_arrow_layout_events_observed::<
+            novarocks_type_contract::ValueTypeError,
+        >(
+            value.data_type(),
+            novarocks_type_contract::ArrowTypeProfile::Physical,
+            |_, depth| {
+                physical_depth = physical_depth.max(depth.physical());
+                Ok(())
+            },
+        )
+        .expect("the canonical MAP layout must satisfy the physical depth policy");
+        assert_eq!(physical_depth, 2 * value.value_type().depth() - 1);
         novarocks_physical_plan::validate_plan(completed.plan()).unwrap();
         // Validation and final deep-plan destruction use the same production
         // CPU worker owner; no deep plan is returned to the Rust test thread.
@@ -1700,8 +1706,7 @@ mod map64_planning_worker_tests {
     }
 
     #[tokio::test]
-    async fn public_sql_derived_map64_compiles_without_widening_raw_constant_or_provider_profiles()
-    {
+    async fn public_sql_derived_map64_validates_on_original_planning_worker() {
         let (mut owners, supervisor) =
             crate::task_execution::blocking_io::tests::original_executors(
                 tokio::runtime::Handle::current(),
