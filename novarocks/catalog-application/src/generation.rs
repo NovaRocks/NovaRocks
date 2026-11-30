@@ -110,6 +110,33 @@ struct OwnerState<T> {
     retired_runtime_ids: BTreeSet<ConnectorControlRuntimeId>,
 }
 
+impl<T> OwnerState<T> {
+    fn insert_current(
+        &mut self,
+        prepared: PreparedCatalogGeneration<T>,
+    ) -> ConnectorControlRuntimeId {
+        let runtime_id = prepared.runtime_id;
+        if let Some(handle) = &prepared.handle {
+            self.by_handle
+                .entry(handle.clone())
+                .or_default()
+                .insert(runtime_id);
+        }
+        self.current.insert(prepared.name.clone(), runtime_id);
+        self.generations.insert(
+            runtime_id,
+            Generation {
+                name: prepared.name,
+                handle: prepared.handle,
+                runtime: prepared.runtime,
+                state: GenerationState::Current,
+                pins: 0,
+            },
+        );
+        runtime_id
+    }
+}
+
 struct Generation<T> {
     name: ConnectorInstanceId,
     handle: Option<CatalogHandle>,
@@ -160,39 +187,20 @@ impl<T> CatalogGenerationOwner<T> {
         prepared: PreparedCatalogGeneration<T>,
     ) -> Result<ConnectorControlRuntimeId, CatalogGenerationError> {
         let mut state = self.lock()?;
-        let name = prepared.name.clone();
         if state.generations.contains_key(&prepared.runtime_id)
             || state.retired_runtime_ids.contains(&prepared.runtime_id)
         {
             return Err(CatalogGenerationError::DuplicateRuntime);
         }
 
-        let previous_id = state.current.get(&name).copied();
+        let previous_id = state.current.get(&prepared.name).copied();
         if let Some(previous_id) = previous_id
             && !state.generations.contains_key(&previous_id)
         {
             return Err(CatalogGenerationError::CorruptOwner);
         }
 
-        let runtime_id = prepared.runtime_id;
-        if let Some(handle) = &prepared.handle {
-            state
-                .by_handle
-                .entry(handle.clone())
-                .or_default()
-                .insert(runtime_id);
-        }
-        state.generations.insert(
-            runtime_id,
-            Generation {
-                name: prepared.name,
-                handle: prepared.handle,
-                runtime: prepared.runtime,
-                state: GenerationState::Current,
-                pins: 0,
-            },
-        );
-        state.current.insert(name, runtime_id);
+        let runtime_id = state.insert_current(prepared);
         if let Some(previous_id) = previous_id {
             state
                 .generations
@@ -204,6 +212,36 @@ impl<T> CatalogGenerationOwner<T> {
             self.notify_retirement(retired);
         }
         Ok(runtime_id)
+    }
+
+    /// Install an entire prepared static batch without replacing a live generation.
+    /// Reject collisions before publishing any member of the batch, leaving the
+    /// prepared bindings with the caller if installation fails.
+    pub fn install_static(
+        &self,
+        prepared: &mut Vec<PreparedCatalogGeneration<T>>,
+    ) -> Result<(), CatalogGenerationError> {
+        let mut state = self.lock()?;
+        let mut names = BTreeSet::new();
+        let mut runtime_ids = BTreeSet::new();
+        for generation in prepared.iter() {
+            if state.current.contains_key(&generation.name)
+                || !names.insert(generation.name.clone())
+            {
+                return Err(CatalogGenerationError::DuplicateName);
+            }
+            if state.generations.contains_key(&generation.runtime_id)
+                || state.retired_runtime_ids.contains(&generation.runtime_id)
+                || !runtime_ids.insert(generation.runtime_id)
+            {
+                return Err(CatalogGenerationError::DuplicateRuntime);
+            }
+        }
+
+        for generation in prepared.drain(..) {
+            state.insert_current(generation);
+        }
+        Ok(())
     }
 
     /// Resolve the current generation during initial Catalog admission.
@@ -422,6 +460,7 @@ impl<T> Drop for CatalogGenerationPin<T> {
 pub enum CatalogGenerationError {
     NotFound,
     DuplicateRuntime,
+    DuplicateName,
     LeaseOverflow,
     CorruptOwner,
     OwnerUnavailable,
@@ -432,6 +471,7 @@ impl Display for CatalogGenerationError {
         formatter.write_str(match self {
             Self::NotFound => "Catalog generation is not available",
             Self::DuplicateRuntime => "Catalog runtime identity was already published",
+            Self::DuplicateName => "Catalog name appears more than once during static installation",
             Self::LeaseOverflow => "Catalog generation lease limit is exhausted",
             Self::CorruptOwner => "Catalog generation owner is inconsistent",
             Self::OwnerUnavailable => "Catalog generation owner is unavailable",
@@ -456,6 +496,68 @@ mod tests {
 
     fn prepared<T>(handle: CatalogHandle, runtime: T) -> PreparedCatalogGeneration<T> {
         PreparedCatalogGeneration::new(ConnectorControlRuntimeId::new(), handle, runtime)
+    }
+
+    #[test]
+    fn static_install_rejects_a_batch_without_publishing_any_member() {
+        let owner = CatalogGenerationOwner::new();
+        let lake = name("lake");
+        let warehouse = name("warehouse");
+        let lake_handle = handle(&lake, 1);
+        let warehouse_handle = handle(&warehouse, 1);
+        let lake_runtime = ConnectorControlRuntimeId::new();
+
+        let mut duplicate_runtime = vec![
+            PreparedCatalogGeneration::new(lake_runtime, lake_handle.clone(), "lake"),
+            PreparedCatalogGeneration::new(lake_runtime, warehouse_handle.clone(), "warehouse"),
+        ];
+        assert_eq!(
+            owner.install_static(&mut duplicate_runtime),
+            Err(CatalogGenerationError::DuplicateRuntime),
+        );
+        let mut duplicate_name = vec![
+            prepared(lake_handle.clone(), "lake"),
+            prepared(handle(&lake, 2), "replacement"),
+        ];
+        assert_eq!(
+            owner.install_static(&mut duplicate_name),
+            Err(CatalogGenerationError::DuplicateName),
+        );
+        assert_eq!(owner.retained_generation_count().unwrap(), 0);
+        assert_eq!(duplicate_name.len(), 2);
+
+        owner
+            .install_static(&mut vec![
+                PreparedCatalogGeneration::new(lake_runtime, lake_handle.clone(), "lake"),
+                prepared(warehouse_handle, "warehouse"),
+            ])
+            .unwrap();
+        assert_eq!(
+            owner
+                .acquire_exact(&lake_handle, lake_runtime)
+                .unwrap()
+                .runtime(),
+            &"lake",
+        );
+        assert_eq!(
+            owner.acquire_current(&warehouse).unwrap().runtime(),
+            &"warehouse"
+        );
+
+        let unrelated = name("unrelated");
+        let mut conflicting_install = vec![
+            prepared(handle(&unrelated, 1), "unrelated"),
+            prepared(handle(&lake, 2), "replacement"),
+        ];
+        assert_eq!(
+            owner.install_static(&mut conflicting_install),
+            Err(CatalogGenerationError::DuplicateName),
+        );
+        assert!(matches!(
+            owner.acquire_current(&unrelated),
+            Err(CatalogGenerationError::NotFound),
+        ));
+        assert_eq!(owner.acquire_current(&lake).unwrap().runtime(), &"lake");
     }
 
     #[test]

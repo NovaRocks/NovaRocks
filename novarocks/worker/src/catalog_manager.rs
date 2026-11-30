@@ -29,13 +29,102 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::CatalogManagerConfig;
-use novarocks_spi::connector::{CatalogHandle, CatalogProperties, ConnectorProviderId};
+use novarocks_spi::connector::{
+    CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+};
 use novarocks_spi::connector::{
     ConnectorExecutionRoleBinding, ConnectorExecutionRoleBindingFactory,
     ConnectorMaterializationError, ConnectorMaterializationErrorClass,
     ConnectorMaterializationRetryDisposition, NormalizedCatalogProperties,
 };
 use novarocks_types::QueryExecutionId;
+
+/// Immutable role-local definitions used by both membership and Task admission.
+pub struct StaticCatalogDefinitions<T> {
+    by_name: BTreeMap<ConnectorInstanceId, (CatalogVersion, T)>,
+}
+
+impl<T> StaticCatalogDefinitions<T> {
+    pub fn try_new(
+        prepared: impl IntoIterator<Item = (CatalogHandle, T)>,
+    ) -> Result<Self, StaticCatalogDefinitionError> {
+        use std::collections::btree_map::Entry;
+        let mut by_name = BTreeMap::new();
+        for (catalog, definition) in prepared {
+            match by_name.entry(catalog.catalog_name().clone()) {
+                Entry::Vacant(entry) => {
+                    entry.insert((catalog.version(), definition));
+                }
+                Entry::Occupied(entry) => {
+                    return Err(StaticCatalogDefinitionError::DuplicateName(
+                        entry.key().clone(),
+                    ));
+                }
+            }
+        }
+        Ok(Self { by_name })
+    }
+
+    pub fn handles(&self) -> impl ExactSizeIterator<Item = CatalogHandle> + '_ {
+        self.by_name
+            .iter()
+            .map(|(name, (version, _))| CatalogHandle::new(name.clone(), *version))
+    }
+
+    pub fn get(&self, handle: &CatalogHandle) -> Result<&T, StaticCatalogDefinitionError> {
+        let (local_version, definition) = self
+            .by_name
+            .get(handle.catalog_name())
+            .ok_or_else(|| StaticCatalogDefinitionError::Missing(handle.clone()))?;
+        if *local_version != handle.version() {
+            return Err(StaticCatalogDefinitionError::VersionMismatch {
+                required: handle.clone(),
+                local_version: *local_version,
+            });
+        }
+        Ok(definition)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StaticCatalogDefinitionError {
+    DuplicateName(ConnectorInstanceId),
+    Missing(CatalogHandle),
+    VersionMismatch {
+        required: CatalogHandle,
+        local_version: CatalogVersion,
+    },
+}
+
+impl fmt::Display for StaticCatalogDefinitionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DuplicateName(name) => write!(
+                formatter,
+                "duplicate static catalog definition for {}",
+                name.as_str()
+            ),
+            Self::Missing(required) => write!(
+                formatter,
+                "no static catalog is installed for {}@{}",
+                required.catalog_name().as_str(),
+                required.version().short_hex()
+            ),
+            Self::VersionMismatch {
+                required,
+                local_version,
+            } => write!(
+                formatter,
+                "static catalog {} requires version {}, local version is {}",
+                required.catalog_name().as_str(),
+                required.version().short_hex(),
+                local_version.short_hex()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for StaticCatalogDefinitionError {}
 
 /// Startup-sealed execution-role factories keyed by the closed catalog family.
 /// Each selected factory constructs the entire immutable BE capability binding
@@ -891,7 +980,8 @@ mod tests {
 
     use super::{
         CatalogManager, CatalogManagerError, CatalogPruneResult,
-        ConnectorExecutionRoleBindingFactorySet, remove_ready_candidate_if_current,
+        ConnectorExecutionRoleBindingFactorySet, StaticCatalogDefinitionError,
+        StaticCatalogDefinitions, remove_ready_candidate_if_current,
     };
     use crate::CatalogManagerConfig;
 
@@ -931,6 +1021,50 @@ mod tests {
             ConnectorExecutionRoleBinding::try_new(properties.clone(), None, None)
                 .map_err(Into::into)
         }
+    }
+
+    #[test]
+    fn static_catalog_definitions_manifest_and_lookup_use_the_same_exact_handles() {
+        let handle = |name, byte| {
+            CatalogHandle::new(
+                ConnectorInstanceId::try_from_canonical(name).unwrap(),
+                CatalogVersion::from_bytes([byte; 32]),
+            )
+        };
+        let first = handle(" café.catalog ", 1);
+        let second = handle("orders", 2);
+        let exact = StaticCatalogDefinitions::try_new([
+            (second.clone(), "orders-settings"),
+            (first.clone(), "cafe-settings"),
+        ])
+        .unwrap();
+
+        assert_eq!(
+            exact.handles().collect::<Vec<_>>(),
+            [first.clone(), second.clone()],
+        );
+        assert_eq!(exact.get(&first), Ok(&"cafe-settings"));
+
+        let wrong = handle("orders", 3);
+        assert_eq!(
+            exact.get(&wrong),
+            Err(StaticCatalogDefinitionError::VersionMismatch {
+                required: wrong.clone(),
+                local_version: second.version(),
+            }),
+        );
+        let missing = handle("missing", 2);
+        assert_eq!(
+            exact.get(&missing),
+            Err(StaticCatalogDefinitionError::Missing(missing.clone())),
+        );
+        let duplicate = StaticCatalogDefinitions::try_new([(second.clone(), ()), (wrong, ())]);
+        assert_eq!(
+            duplicate.err(),
+            Some(StaticCatalogDefinitionError::DuplicateName(
+                second.catalog_name().clone(),
+            )),
+        );
     }
 
     #[test]

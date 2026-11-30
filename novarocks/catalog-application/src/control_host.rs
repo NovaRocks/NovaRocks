@@ -233,19 +233,53 @@ impl ConnectorControlHost {
         self.register_generation(role_binding.control_arc(), Some(role_binding))
     }
 
+    /// Install the startup batch of prepared role bindings before the frontend
+    /// accepts catalog requests.
+    pub fn install_static_role_bindings(
+        &self,
+        role_bindings: Vec<ConnectorControlRoleBinding>,
+    ) -> Result<(), ConnectorError> {
+        let mut legacy_keys = BTreeMap::new();
+        let mut prepared = Vec::with_capacity(role_bindings.len());
+        for role_binding in role_bindings {
+            let role_binding = Arc::new(role_binding);
+            let (generation, key) =
+                prepare_control_generation(role_binding.control_arc(), Some(role_binding));
+            if legacy_keys.insert(key, generation.runtime_id()).is_some() {
+                return Err(invalid(
+                    "connector legacy effect generation is already registered",
+                ));
+            }
+            prepared.push(generation);
+        }
+
+        let _lifecycle = self.lock_lifecycle()?;
+        let mut compatibility = self.lock_compatibility()?;
+        if legacy_keys
+            .keys()
+            .any(|key| compatibility.legacy_execution_index.contains_key(key))
+        {
+            return Err(invalid(
+                "connector legacy effect generation is already registered",
+            ));
+        }
+        self.generations
+            .install_static(&mut prepared)
+            .map_err(map_generation_error)?;
+        compatibility
+            .legacy_execution_index
+            .append(&mut legacy_keys);
+        Ok(())
+    }
+
     fn register_generation(
         &self,
         binding: Arc<ConnectorControlBinding>,
         role_binding: Option<Arc<ConnectorControlRoleBinding>>,
     ) -> Result<(), ConnectorError> {
         let _lifecycle = self.lock_lifecycle()?;
-        let legacy_execution_key = ConnectorProviderBindingKey {
-            instance_id: binding.descriptor().instance_id.clone(),
-            incarnation: binding.incarnation(),
-        };
         let control_runtime_id = binding.control_runtime_id();
         let instance_id = binding.descriptor().instance_id.clone();
-        let catalog_handle = binding.execution_catalog_handle().cloned();
         match self.generations.acquire_current(&instance_id) {
             Ok(current) => {
                 if current.runtime_id() == control_runtime_id {
@@ -261,6 +295,7 @@ impl ConnectorControlHost {
             Err(error) => return Err(map_generation_error(error)),
         }
         let mut compatibility = self.lock_compatibility()?;
+        let (prepared, legacy_execution_key) = prepare_control_generation(binding, role_binding);
         if compatibility
             .legacy_execution_index
             .contains_key(&legacy_execution_key)
@@ -269,27 +304,12 @@ impl ConnectorControlHost {
                 "connector legacy effect generation is already registered",
             ));
         }
-        let generation = ControlGeneration {
-            binding,
-            role_binding,
-            legacy_execution_key: legacy_execution_key.clone(),
-        };
-        let prepared = match catalog_handle {
-            Some(catalog_handle) => {
-                PreparedCatalogGeneration::new(control_runtime_id, catalog_handle, generation)
-            }
-            None => PreparedCatalogGeneration::without_execution_handle(
-                control_runtime_id,
-                instance_id,
-                generation,
-            ),
-        };
         self.generations
             .publish(prepared)
             .map_err(map_generation_error)?;
         compatibility
             .legacy_execution_index
-            .insert(legacy_execution_key.clone(), control_runtime_id);
+            .insert(legacy_execution_key, control_runtime_id);
         Ok(())
     }
 
@@ -970,6 +990,37 @@ impl std::fmt::Debug for ConnectorWriteStackPin {
     }
 }
 
+fn prepare_control_generation(
+    binding: Arc<ConnectorControlBinding>,
+    role_binding: Option<Arc<ConnectorControlRoleBinding>>,
+) -> (
+    PreparedCatalogGeneration<ControlGeneration>,
+    ConnectorProviderBindingKey,
+) {
+    let legacy_execution_key = ConnectorProviderBindingKey {
+        instance_id: binding.descriptor().instance_id.clone(),
+        incarnation: binding.incarnation(),
+    };
+    let runtime_id = binding.control_runtime_id();
+    let catalog_handle = binding.execution_catalog_handle().cloned();
+    let generation = ControlGeneration {
+        binding,
+        role_binding,
+        legacy_execution_key: legacy_execution_key.clone(),
+    };
+    let prepared = match catalog_handle {
+        Some(catalog_handle) => {
+            PreparedCatalogGeneration::new(runtime_id, catalog_handle, generation)
+        }
+        None => PreparedCatalogGeneration::without_execution_handle(
+            runtime_id,
+            legacy_execution_key.instance_id.clone(),
+            generation,
+        ),
+    };
+    (prepared, legacy_execution_key)
+}
+
 fn invalid(message: impl Into<String>) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::InvalidRequest, message)
 }
@@ -977,7 +1028,9 @@ fn invalid(message: impl Into<String>) -> ConnectorError {
 fn map_generation_error(error: CatalogGenerationError) -> ConnectorError {
     let kind = match error {
         CatalogGenerationError::NotFound => ConnectorErrorKind::NotFound,
-        CatalogGenerationError::DuplicateRuntime => ConnectorErrorKind::InvalidRequest,
+        CatalogGenerationError::DuplicateRuntime | CatalogGenerationError::DuplicateName => {
+            ConnectorErrorKind::InvalidRequest
+        }
         CatalogGenerationError::LeaseOverflow => ConnectorErrorKind::ResourceExhausted,
         CatalogGenerationError::CorruptOwner | CatalogGenerationError::OwnerUnavailable => {
             ConnectorErrorKind::Internal
@@ -1208,6 +1261,59 @@ pub(crate) mod tests {
             .acquire_exact_write_stack(planning_pin.control_runtime_id())
             .expect_err("StarRocks has no distributed write capability");
         assert_eq!(typed_error.kind(), ConnectorErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn static_role_installation_is_atomic_at_the_control_host() {
+        use novarocks_spi::connector::{
+            CatalogProperties, CatalogVersion, NormalizedCatalogProperties,
+        };
+
+        let prepared = |catalog: &str, marker: u8| {
+            let name = ConnectorInstanceId::try_from_canonical(catalog).unwrap();
+            let handle = CatalogHandle::new(name.clone(), CatalogVersion::from_bytes([marker; 32]));
+            let properties = CatalogProperties::new(
+                handle.clone(),
+                ConnectorProviderId::parse("iceberg").unwrap(),
+                1,
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap();
+            let control = test_control_binding_for(name, marker)
+                .with_catalog_properties(properties.clone())
+                .unwrap();
+            let binding = ConnectorControlRoleBinding::try_new(
+                NormalizedCatalogProperties::try_new(properties).unwrap(),
+                Arc::new(control),
+                None,
+                None,
+            )
+            .unwrap();
+            (handle, binding)
+        };
+
+        let host = ConnectorControlHost::new();
+        let (existing, binding) = prepared("existing", 1);
+        host.install_static_role_bindings(vec![binding]).unwrap();
+
+        let (candidate, new_binding) = prepared("new", 2);
+        let (_, replacement) = prepared("existing", 3);
+        assert_eq!(
+            host.install_static_role_bindings(vec![new_binding, replacement])
+                .unwrap_err()
+                .kind(),
+            ConnectorErrorKind::InvalidRequest,
+        );
+        assert!(host.has_current_definition(&existing).unwrap());
+        assert_eq!(
+            host.has_current_definition(&candidate).unwrap_err().kind(),
+            ConnectorErrorKind::NotFound,
+        );
+
+        let (_, binding) = prepared("new", 2);
+        host.install_static_role_bindings(vec![binding]).unwrap();
+        assert!(host.has_current_definition(&candidate).unwrap());
     }
 
     #[test]
