@@ -22,6 +22,7 @@ mod properties;
 mod references;
 
 mod catalog_files;
+mod catalog_scope_files;
 mod declarations;
 mod iceberg;
 mod impact;
@@ -32,6 +33,9 @@ mod resource;
 mod value;
 
 pub use catalog_files::{CatalogDeploymentConfig, CatalogDeploymentFiles, CatalogFiles};
+pub use catalog_scope_files::{
+    ICEBERG_DATA_SCOPE_FILE, ICEBERG_METADATA_SCOPE_FILE, prepare_iceberg_ecs_scopes,
+};
 pub use declarations::{
     DeclarationRegistry, DefaultPolicy, Policy, PropertyDeclaration, RegistryError, Roles,
     ValueSyntax,
