@@ -805,7 +805,9 @@ impl Fixture {
         } else {
             let mut builder = self.root.try_segment().unwrap().unwrap();
             builder.output()[..frame.len()].copy_from_slice(frame);
-            self.root.publish_segment(builder, frame.len(), true).unwrap();
+            self.root
+                .publish_segment(builder, frame.len(), true)
+                .unwrap();
         }
         assert!(producer.finish_encoder().is_none());
         self.host

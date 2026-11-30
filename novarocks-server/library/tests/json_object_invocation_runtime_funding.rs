@@ -25,7 +25,7 @@
 mod support;
 
 use arrow::{
-    array::{Array, LargeBinaryArray, StringArray},
+    array::{Array, LargeBinaryArray, StringArray, StringViewArray},
     datatypes::DataType,
 };
 use novarocks_execution::runtime::{
@@ -38,6 +38,7 @@ use novarocks_functions::{
     DataFailureReason, EvaluatedArgument, KernelFailure, Selection,
     json_value::{Kind, Node},
 };
+use novarocks_memory::attribution::ATTRIBUTION_THRESHOLD_BYTES;
 use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, TopUpPolicy};
 use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
 use std::{
@@ -216,7 +217,7 @@ fn query_and_residual_tagged_bytes() -> i128 {
 }
 
 #[test]
-fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
+fn selected_json_text_releases_each_view_backing_under_the_original_funding() {
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -235,7 +236,7 @@ fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
             &parse,
             vec![Arc::new(StringArray::from(
                 (0..4096)
-                    .map(|row| (row % 3 != 0).then_some("{\"key\": null}"))
+                    .map(|row| (row % 3 != 0).then_some("{\"external_key\": null}"))
                     .collect::<Vec<_>>(),
             ))],
         );
@@ -265,7 +266,7 @@ fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
         )
         .unwrap();
         let output = publish_driver_step(&binding, || formatter.evaluate(&format_input).unwrap());
-        let strings = output.as_any().downcast_ref::<StringArray>().unwrap();
+        let strings = output.as_any().downcast_ref::<StringViewArray>().unwrap();
         assert_eq!(strings.len(), 4096);
         for row in 0..strings.len() {
             if row % 3 == 0 {
@@ -273,16 +274,14 @@ fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
             } else {
                 assert!(matches!(
                     strings.value(row),
-                    "{\"key\":null}" | "{\"key\": null}"
+                    "{\"external_key\":null}" | "{\"external_key\": null}"
                 ));
             }
         }
-        let mut aliases = vec![
-            strings.values().clone(),
-            strings.offsets().inner().inner().clone(),
-            strings.nulls().unwrap().buffer().clone(),
-        ];
-        assert!(aliases.iter().all(|buffer| buffer.len() >= 512));
+        assert!(!strings.data_buffers().is_empty());
+        let mut aliases = strings.data_buffers().to_vec();
+        aliases.push(strings.views().inner().clone());
+        aliases.push(strings.nulls().unwrap().buffer().clone());
         drop(output);
         drop(formatter);
         drop(format_input);
@@ -306,15 +305,21 @@ fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
         if reversed {
             aliases.reverse();
         }
+        let mut live_bytes = visible_bytes;
         for alias in aliases {
             let before_free = query_and_residual_tagged_bytes();
             let before_commitment = binding.account().work_committed_bytes().unwrap();
             let bytes = alias.len() as u64;
             std::thread::spawn(move || drop(alias)).join().unwrap();
             let physical_drop = before_free - query_and_residual_tagged_bytes();
-            let refunded = before_commitment - binding.account().work_committed_bytes().unwrap();
-            assert!(refunded >= bytes);
-            assert!(physical_drop >= i128::from(refunded));
+            if bytes >= ATTRIBUTION_THRESHOLD_BYTES as u64 {
+                assert!(physical_drop >= i128::from(bytes));
+            }
+            live_bytes -= bytes;
+            // Byte views share the original structural grant until the last
+            // backing alias exits. Their backing releases can arrive earlier.
+            let committed = binding.account().work_committed_bytes().unwrap();
+            assert!(committed >= live_bytes && committed <= before_commitment);
         }
         assert_eq!(binding.account().work_committed_bytes(), Some(0));
     }
