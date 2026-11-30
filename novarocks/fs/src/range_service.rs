@@ -1079,7 +1079,7 @@ impl FileRangeService {
         } = admission;
         // The shared index and scheduling queues outlive this operation. The
         // request's backing and result pair above were created in its Work.
-        self.observation.run(|| {
+        let finish_now = self.observation.run(|| {
             state.requests.insert(
                 id,
                 RequestState {
@@ -1103,15 +1103,18 @@ impl FileRangeService {
                     holds: Vec::new(),
                 },
             );
-            if !state.requests[&id].work.has_pending() {
-                self.finish_locked(&mut state, id);
-            } else {
+            let finish_now = !state.requests[&id].work.has_pending();
+            if !finish_now {
                 match class {
                     FileRangeClass::Demand => state.demand.push_back(id),
                     FileRangeClass::Prefetch => state.prefetch.push_back(id),
                 };
             }
+            finish_now
         });
+        if finish_now {
+            self.finish_locked(&mut state, id);
+        }
         drop(state);
         self.dispatch();
         Ok(Queued::Started(FileRangeRequest {
