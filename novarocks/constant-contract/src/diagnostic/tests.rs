@@ -188,7 +188,7 @@ fn diagnostic_keeps_typed_null_json_and_provider_metadata() {
         ty.clone(),
         metadata,
     );
-    assert_eq!(diagnostic(&p.value(0).unwrap()), "0120");
+    assert_eq!(diagnostic(&p.value(0).unwrap()), "0220");
     assert_eq!(diagnostic(&p.value(1).unwrap()), "NULL");
     assert_eq!(p.value_type(), &ty);
     assert_eq!(p.field().metadata().get("provider.id").unwrap(), "42");

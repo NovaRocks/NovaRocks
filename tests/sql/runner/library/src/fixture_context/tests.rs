@@ -803,19 +803,25 @@ fn existing_variant_dml_cases_bind_the_original_producer_namespace_before_writes
     ] {
         assert_eq!(
             namespace_declarations(source).unwrap(),
-            BTreeSet::from(["iru9_${uuid0}".into()])
+            BTreeSet::from(["${case_db}".into()])
         );
         let vars =
             crate::config::case_placeholder_variables(&test_variables(&[case]), case).unwrap();
+        let namespace = &vars["case_db"];
         let rendered = render_expected(source, &vars);
-        let old = format!("iru9_{}", vars["uuid0"]);
-        let map = namespace_mapping(&rendered, &vars).unwrap();
-        let expected = &map[&old];
-        assert!(expected.starts_with(&format!("{}_", vars["run_id"])) && expected.len() <= 63);
-        let rewritten = rewrite_namespaces(&rendered, &vars).unwrap();
-        assert!(rewritten.contains(&format!("--namespace {expected} --table")));
-        assert!(!rewritten.contains(&format!("--namespace {old} --table")));
-        assert!(rewritten.contains(&format!(".{expected}.")));
+        let (rewritten, mapping) = prepare_trino_namespaces(&rendered, &vars).unwrap();
+        assert!(mapping.is_empty(), "{case} must reuse its owned namespace");
+        let create = rewritten
+            .find(&format!(
+                "CREATE SCHEMA IF NOT EXISTS ice_rest.{namespace};"
+            ))
+            .expect("the REST schema is established by the case");
+        let produce = rewritten
+            .find(&format!("--namespace {namespace} --table"))
+            .expect("the original producer uses the case schema");
+        assert!(create < produce, "{case} must own the schema before writes");
+        assert!(rewritten.contains(&format!("ice_rest.{namespace}.")));
+        assert!(rewritten.contains(&format!("DROP SCHEMA ice_rest.{namespace};")));
     }
 }
 #[test]
