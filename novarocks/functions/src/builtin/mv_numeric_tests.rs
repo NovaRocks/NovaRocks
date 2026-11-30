@@ -1414,7 +1414,7 @@ fn mv_repair_rows_receipt_prepares_without_an_ordinary_aggregate() {
 
 #[test]
 fn mv_trino_hll_selected_state_matches_ordinary_across_exchange_and_cold_finalize() {
-    use arrow_array::{BinaryArray, new_null_array};
+    use arrow_array::{BinaryViewArray, new_null_array};
     let catalog = sealed();
     let policy = DecimalOverflowPolicy::ReportError;
     let arguments = [value(DataType::Int64, true)];
@@ -1429,6 +1429,16 @@ fn mv_trino_hll_selected_state_matches_ordinary_across_exchange_and_cold_finaliz
         .unwrap();
     let maintenance =
         AggregateMaintenanceContract::for_binding(&ordinary, false, policy, None).unwrap();
+    assert_eq!(
+        maintenance.components()[0].value_type,
+        FunctionValueType::new(DataType::BinaryView, false)
+    );
+    let ordinary_partial = prepare_aggregate(
+        &catalog,
+        ordinary.clone(),
+        &arguments,
+        AggregateKernelPhase::Partial,
+    );
     let ordinary = prepare_aggregate(&catalog, ordinary, &arguments, AggregateKernelPhase::Single);
     let select = |kernel: MvSketchKernel, args: &[FunctionArgument]| {
         kernel
@@ -1452,7 +1462,10 @@ fn mv_trino_hll_selected_state_matches_ordinary_across_exchange_and_cold_finaliz
     let single = builder(AggregateKernelPhase::Single);
     let partial = builder(AggregateKernelPhase::Partial);
     let final_stage = builder(AggregateKernelPhase::Final);
-    let read_args = [value(DataType::Binary, false), value(DataType::Int64, true)];
+    let read_args = [
+        value(DataType::BinaryView, false),
+        value(DataType::Int64, true),
+    ];
     let union = prepare_aggregate(
         &catalog,
         select(MvSketchKernel::TrinoUnion, &read_args),
@@ -1466,17 +1479,18 @@ fn mv_trino_hll_selected_state_matches_ordinary_across_exchange_and_cold_finaliz
         let slice = input.slice(offset, size);
         let expected = run_build(&ordinary, &[slice.clone()], size);
         let single_payload = run_build(&single, &[slice.clone()], size);
+        let original_payload = run_build(&ordinary_partial, &[slice.clone()], size);
         let split = size.min(32);
         let left = run_build(&partial, &[slice.slice(0, split)], split);
         let right = run_build(&partial, &[slice.slice(split, size - split)], size - split);
-        let pair = Arc::new(BinaryArray::from_vec(vec![
+        let pair = Arc::new(BinaryViewArray::from(vec![
             left.as_any()
-                .downcast_ref::<BinaryArray>()
+                .downcast_ref::<BinaryViewArray>()
                 .unwrap()
                 .value(0),
             right
                 .as_any()
-                .downcast_ref::<BinaryArray>()
+                .downcast_ref::<BinaryViewArray>()
                 .unwrap()
                 .value(0),
         ])) as ArrayRef;
@@ -1485,13 +1499,19 @@ fn mv_trino_hll_selected_state_matches_ordinary_across_exchange_and_cold_finaliz
         let payload_of = |array: &ArrayRef| {
             array
                 .as_any()
-                .downcast_ref::<BinaryArray>()
+                .downcast_ref::<BinaryViewArray>()
                 .unwrap()
                 .value(0)
                 .to_vec()
         };
-        assert_eq!(payload_of(&distributed), payload_of(&single_payload));
-        assert_eq!(payload_of(&united), payload_of(&single_payload));
+        let original_bytes = original_payload
+            .as_any()
+            .downcast_ref::<arrow_array::BinaryArray>()
+            .unwrap()
+            .value(0);
+        assert_eq!(payload_of(&single_payload), original_bytes);
+        assert_eq!(payload_of(&distributed), original_bytes);
+        assert_eq!(payload_of(&united), original_bytes);
         let finish = |payload| {
             run_scalar_bound(
                 &catalog,
@@ -1517,7 +1537,7 @@ fn mv_trino_hll_selected_state_matches_ordinary_across_exchange_and_cold_finaliz
 
         let mut wrong_precision = payload_of(&united);
         wrong_precision[3] = 10;
-        let corrupt = Arc::new(BinaryArray::from_vec(vec![wrong_precision.as_slice()])) as ArrayRef;
+        let corrupt = Arc::new(BinaryViewArray::from(vec![wrong_precision.as_slice()])) as ArrayRef;
         assert!(finish(corrupt).is_err());
     }
 
@@ -1530,8 +1550,20 @@ fn mv_trino_hll_selected_state_matches_ordinary_across_exchange_and_cold_finaliz
         ),
         Err(FunctionBindingError::HiddenFunction),
     ));
+    let wrong_carrier = [value(DataType::Binary, false), value(DataType::Int64, true)];
+    assert!(
+        MvSketchKernel::TrinoFinish
+            .bind(
+                catalog.metadata(),
+                &maintenance,
+                request(&wrong_carrier),
+                policy,
+                &Control
+            )
+            .is_err()
+    );
     let wrong_recipe = [
-        value(DataType::Binary, false),
+        value(DataType::BinaryView, false),
         value(DataType::Date32, true),
     ];
     assert!(
@@ -1594,7 +1626,7 @@ fn trino_hll_test_accuracy(accuracy: f64) -> (FunctionArgument, ArrayRef) {
 
 #[test]
 fn mv_trino_hll_selected_explicit_accuracy_checks_original_precision_on_cold_read() {
-    use arrow_array::{BinaryArray, new_null_array};
+    use arrow_array::{BinaryViewArray, new_null_array};
     let catalog = sealed();
     let policy = DecimalOverflowPolicy::ReportError;
     let (accuracy, accuracy_value) = trino_hll_test_accuracy(0.1);
@@ -1630,12 +1662,12 @@ fn mv_trino_hll_selected_explicit_accuracy_checks_original_precision_on_cold_rea
     let expected = run_build(&ordinary, &source, observed.len());
     let bytes = payload
         .as_any()
-        .downcast_ref::<BinaryArray>()
+        .downcast_ref::<BinaryViewArray>()
         .unwrap()
         .value(0);
     assert_eq!(&bytes[..5], &[b'N', b'H', 2, 7, 2]);
     let args = [
-        value(DataType::Binary, false),
+        value(DataType::BinaryView, false),
         value(DataType::Int64, true),
         accuracy,
     ];
@@ -1672,7 +1704,7 @@ fn mv_trino_hll_selected_explicit_accuracy_checks_original_precision_on_cold_rea
 
 #[test]
 fn mv_trino_hll_signed_delta_preserves_positive_bytes_and_flags_only_nonnull_retractions() {
-    use arrow_array::BinaryArray;
+    use arrow_array::BinaryViewArray;
     let catalog = sealed();
     let policy = DecimalOverflowPolicy::ReportError;
     let ordinary_args = [value(DataType::Int64, true)];
@@ -1746,7 +1778,7 @@ fn mv_trino_hll_signed_delta_preserves_positive_bytes_and_flags_only_nonnull_ret
     let actual = row
         .column(0)
         .as_any()
-        .downcast_ref::<BinaryArray>()
+        .downcast_ref::<BinaryViewArray>()
         .unwrap()
         .value(0);
     assert!(actual.len() <= extent);
@@ -1767,13 +1799,13 @@ fn mv_trino_hll_signed_delta_preserves_positive_bytes_and_flags_only_nonnull_ret
         AggregateKernelPhase::Single,
     );
     let complete = run_build(&build, &[values(vec![Some(5), Some(7)])], 2);
-    let expected = complete.as_any().downcast_ref::<BinaryArray>().unwrap();
+    let expected = complete.as_any().downcast_ref::<BinaryViewArray>().unwrap();
     assert_eq!(actual, expected.value(0));
 }
 
 #[test]
 fn mv_trino_hll_append_reuses_frozen_union_and_refuses_retractions() {
-    use arrow_array::{BinaryArray, new_null_array};
+    use arrow_array::{BinaryViewArray, new_null_array};
     use std::error::Error;
 
     let catalog = sealed();
@@ -1821,7 +1853,7 @@ fn mv_trino_hll_append_reuses_frozen_union_and_refuses_retractions() {
     let positive = run_build(&delta, &[inserted, integers(vec![Some(1); 650])], 650);
     let expected = run_build(&build, &[integers((0..800).map(Some).collect())], 800);
     let append_args = [
-        value(DataType::Binary, true),
+        value(DataType::BinaryView, true),
         value(positive.data_type().clone(), false),
         value(DataType::Int64, true),
         value(DataType::Int64, false),
@@ -1845,7 +1877,7 @@ fn mv_trino_hll_append_reuses_frozen_union_and_refuses_retractions() {
     let bytes = |array: &ArrayRef| {
         array
             .as_any()
-            .downcast_ref::<BinaryArray>()
+            .downcast_ref::<BinaryViewArray>()
             .unwrap()
             .value(0)
             .to_vec()
@@ -1853,7 +1885,7 @@ fn mv_trino_hll_append_reuses_frozen_union_and_refuses_retractions() {
     let actual = run(old.clone(), positive.clone(), Some(200), 0).unwrap();
     assert_eq!(bytes(&actual), bytes(&expected));
     let fresh = run(
-        new_null_array(&DataType::Binary, 1),
+        new_null_array(&DataType::BinaryView, 1),
         positive.clone(),
         None,
         0,
@@ -1872,7 +1904,7 @@ fn mv_trino_hll_append_reuses_frozen_union_and_refuses_retractions() {
     assert!(run(old.clone(), positive.clone(), None, 0).is_err());
     assert!(
         run(
-            new_null_array(&DataType::Binary, 1),
+            new_null_array(&DataType::BinaryView, 1),
             positive.clone(),
             Some(200),
             0
@@ -1905,7 +1937,7 @@ fn mv_trino_hll_append_reuses_frozen_union_and_refuses_retractions() {
 
 #[test]
 fn mv_trino_hll_explicit_transitions_preserve_precision_and_check_runtime_accuracy() {
-    use arrow_array::{BinaryArray, new_null_array};
+    use arrow_array::{BinaryViewArray, new_null_array};
 
     let catalog = sealed();
     let policy = DecimalOverflowPolicy::ReportError;
@@ -1974,7 +2006,7 @@ fn mv_trino_hll_explicit_transitions_preserve_precision_and_check_runtime_accura
     };
     let row = |payload: ArrayRef, signing| {
         let mut args = vec![
-            value(DataType::Binary, true),
+            value(DataType::BinaryView, true),
             value(payload.data_type().clone(), false),
             value(DataType::Int64, true),
             value(DataType::Int64, false),
@@ -1988,7 +2020,7 @@ fn mv_trino_hll_explicit_transitions_preserve_precision_and_check_runtime_accura
     let bytes = |array: &ArrayRef| {
         array
             .as_any()
-            .downcast_ref::<BinaryArray>()
+            .downcast_ref::<BinaryViewArray>()
             .unwrap()
             .value(0)
             .to_vec()
@@ -2055,7 +2087,7 @@ fn mv_trino_hll_explicit_transitions_preserve_precision_and_check_runtime_accura
     assert!(signed(foreign_accuracy.clone()).is_err());
 
     let output_args = [
-        value(DataType::Binary, true),
+        value(DataType::BinaryView, true),
         value(DataType::Int64, true),
         accuracy,
     ];
@@ -2079,7 +2111,7 @@ fn mv_trino_hll_explicit_transitions_preserve_precision_and_check_runtime_accura
     assert!(
         output(
             selected_accuracy,
-            Arc::new(BinaryArray::from_vec(vec![foreign_payload.as_slice()]))
+            Arc::new(BinaryViewArray::from(vec![foreign_payload.as_slice()]))
         )
         .is_err()
     );
@@ -2087,7 +2119,7 @@ fn mv_trino_hll_explicit_transitions_preserve_precision_and_check_runtime_accura
 
 #[test]
 fn mv_trino_hll_signed_apply_checks_the_old_payload_before_authorizing_repair() {
-    use arrow_array::{BinaryArray, new_null_array};
+    use arrow_array::{BinaryViewArray, new_null_array};
     let catalog = sealed();
     let policy = DecimalOverflowPolicy::ReportError;
     let value_args = [value(DataType::Int64, true)];
@@ -2132,7 +2164,7 @@ fn mv_trino_hll_signed_apply_checks_the_old_payload_before_authorizing_repair() 
     let removed = run_build(&delta, &[ints(vec![Some(1)]), ints(vec![Some(-1)])], 1);
     let null_removed = run_build(&delta, &[ints(vec![None]), ints(vec![Some(-1)])], 1);
     let signed_args = [
-        value(DataType::Binary, true),
+        value(DataType::BinaryView, true),
         value(removed.data_type().clone(), false),
         value(DataType::Int64, true),
         value(DataType::Int64, false),
@@ -2169,13 +2201,13 @@ fn mv_trino_hll_signed_apply_checks_the_old_payload_before_authorizing_repair() 
         let bytes = lanes
             .column(0)
             .as_any()
-            .downcast_ref::<BinaryArray>()
+            .downcast_ref::<BinaryViewArray>()
             .unwrap();
         assert_eq!(
             bytes.value(0),
             empty
                 .as_any()
-                .downcast_ref::<BinaryArray>()
+                .downcast_ref::<BinaryViewArray>()
                 .unwrap()
                 .value(0)
         );
@@ -2193,7 +2225,7 @@ fn mv_trino_hll_signed_apply_checks_the_old_payload_before_authorizing_repair() 
     assert!(signed(old, removed.clone(), Some(2), 0, 2).is_err());
     assert!(
         signed(
-            new_null_array(&DataType::Binary, 1),
+            new_null_array(&DataType::BinaryView, 1),
             removed.clone(),
             None,
             1,
@@ -2201,10 +2233,13 @@ fn mv_trino_hll_signed_apply_checks_the_old_payload_before_authorizing_repair() 
         )
         .is_err()
     );
-    let corrupt = Arc::new(BinaryArray::from_vec(vec![b"broken".as_slice()])) as ArrayRef;
+    let corrupt = Arc::new(BinaryViewArray::from(vec![b"broken".as_slice()])) as ArrayRef;
     assert!(signed(corrupt.clone(), removed, Some(2), 1, 1).is_err());
 
-    let output_args = [value(DataType::Binary, true), value(DataType::Int64, true)];
+    let output_args = [
+        value(DataType::BinaryView, true),
+        value(DataType::Int64, true),
+    ];
     let checked = |bytes| {
         run_scalar_bound(
             &catalog,
@@ -2216,5 +2251,5 @@ fn mv_trino_hll_signed_apply_checks_the_old_payload_before_authorizing_repair() 
     };
     assert!(checked(empty).is_ok());
     assert!(checked(corrupt).is_err());
-    assert!(checked(new_null_array(&DataType::Binary, 1)).is_err());
+    assert!(checked(new_null_array(&DataType::BinaryView, 1)).is_err());
 }

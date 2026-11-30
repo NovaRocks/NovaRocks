@@ -20,7 +20,7 @@ use crate::aggregate_scalar::BinaryResultBuilder;
 use crate::kernel_control::{compile_failure, internal, invalid};
 use crate::*;
 use arrow_array::{
-    Array, ArrayRef, BinaryArray, BooleanArray, Float64Array, Int64Array, StructArray,
+    Array, ArrayRef, BinaryViewArray, BooleanArray, Float64Array, Int64Array, StructArray,
     builder::{BooleanBuilder, Int64Builder},
 };
 use novarocks_type_contract::{CompilePhase, PureCompileControl};
@@ -51,12 +51,26 @@ fn input_payload(
 }
 
 fn payload_at(array: &ArrayRef, index: usize) -> Result<&[u8], KernelFailure> {
-    array
-        .as_any()
-        .downcast_ref::<BinaryArray>()
-        .filter(|array| index < array.len() && !array.is_null(index))
-        .map(|array| array.value(index))
+    optional_payload_at(array, index)?
         .ok_or_else(|| KernelFailure::from_domain(AggregateStateInconsistency::IncompatibleSketch))
+}
+
+fn optional_payload_at(array: &ArrayRef, index: usize) -> Result<Option<&[u8]>, KernelFailure> {
+    let array = array
+        .as_any()
+        .downcast_ref::<BinaryViewArray>()
+        .filter(|array| index < array.len())
+        .ok_or_else(|| {
+            KernelFailure::from_domain(AggregateStateInconsistency::IncompatibleSketch)
+        })?;
+    Ok((!array.is_null(index)).then(|| array.value(index)))
+}
+
+fn finish_payloads(output: &mut BinaryResultBuilder) -> Result<ArrayRef, KernelFailure> {
+    // The ordinary encoder appends into checked 32-bit Binary offsets.
+    // Arrow reuses those payload bytes as the backing buffer for long views.
+    let encoded = output.finish()?;
+    Ok(Arc::new(BinaryViewArray::from(&encoded)))
 }
 
 fn verify_accuracy(
@@ -113,7 +127,10 @@ impl MvSketchBuild {
             control.checkpoint(0)?;
             let result = StructArray::try_new(
                 fields.clone(),
-                vec![Arc::new(output.finish()?), Arc::new(retractions.finish())],
+                vec![
+                    finish_payloads(&mut output)?,
+                    Arc::new(retractions.finish()),
+                ],
                 None,
             )
             .map_err(|_| internal("MV signed sketch emitted a foreign receipt layout"))?;
@@ -125,7 +142,7 @@ impl MvSketchBuild {
                 .map_err(maintenance_failure)?;
         }
         control.checkpoint(0)?;
-        Ok(Arc::new(output.finish()?))
+        finish_payloads(&mut output)
     }
 }
 
@@ -523,7 +540,7 @@ impl ScalarKernelInstance for MvSketchTransitionInstance {
             }
         }
         control.checkpoint(0)?;
-        let payload = Arc::new(output.finish()?) as ArrayRef;
+        let payload = finish_payloads(&mut output)?;
         let result = match (repairs, self.prepared.contract.result_type().data_type()) {
             (Some(mut repairs), arrow_schema::DataType::Struct(fields)) => {
                 let row = StructArray::try_new(
@@ -534,7 +551,7 @@ impl ScalarKernelInstance for MvSketchTransitionInstance {
                 .map_err(|_| internal("MV sketch transition returned a foreign ROW layout"))?;
                 Arc::new(row) as ArrayRef
             }
-            (None, arrow_schema::DataType::Binary) => payload,
+            (None, arrow_schema::DataType::BinaryView) => payload,
             _ => return Err(internal("MV sketch transition lost its selected result")),
         };
         SelectedValues::try_new(
@@ -569,16 +586,7 @@ fn optional_payload(
     ordinal: usize,
     row: usize,
 ) -> Result<Option<&[u8]>, KernelFailure> {
-    let index = argument.value_row(ordinal, row);
-    let array = argument
-        .array()
-        .as_any()
-        .downcast_ref::<BinaryArray>()
-        .filter(|array| index < array.len())
-        .ok_or_else(|| {
-            KernelFailure::from_domain(AggregateStateInconsistency::IncompatibleSketch)
-        })?;
-    Ok((!array.is_null(index)).then(|| array.value(index)))
+    optional_payload_at(argument.array(), argument.value_row(ordinal, row))
 }
 
 #[derive(Clone, Debug)]
@@ -648,7 +656,7 @@ impl ScalarKernelInstance for MvSketchRequireBinary {
         SelectedValues::try_new(
             rows,
             self.contract.result_type().data_type(),
-            Arc::new(output.finish()?),
+            finish_payloads(&mut output)?,
             Box::default(),
         )
         .map_err(|_| internal("MV sketch repair output changed its selected layout"))

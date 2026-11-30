@@ -43,7 +43,7 @@ pub(super) fn supports(call: &SqlMvAggregateStateCall) -> bool {
         }
         && matches!(call.contract.components(), [component]
         if component.role == AggregateMaintenanceRole::Sketch
-            && component.value_type.data_type() == &DataType::Binary
+            && component.value_type.data_type() == &DataType::BinaryView
             && !component.value_type.nullable()
             && matches!(component.encoding, AggregateMaintenanceEncoding::Sketch {
                 hash_identity: "trino-xxhash64-type-recipe-v2",

@@ -919,11 +919,20 @@ fn components(
             count(ExtremumCount),
             count(NonNullCount),
         ]),
-        Operation::ApproximateDistinct | Operation::LegacyNdv => Box::new([stored(
-            Sketch,
-            FunctionValueType::new(DataType::Binary, false),
-            sketch.expect("approximate distinct maintenance has a frozen sketch recipe"),
-        )]),
+        Operation::ApproximateDistinct | Operation::LegacyNdv => {
+            let carrier = if operation == Operation::ApproximateDistinct {
+                // Match the Iceberg native read carrier without changing
+                // the persisted Binary domain or the original sketch bytes.
+                DataType::BinaryView
+            } else {
+                DataType::Binary
+            };
+            Box::new([stored(
+                Sketch,
+                FunctionValueType::new(carrier, false),
+                sketch.expect("approximate distinct maintenance has a frozen sketch recipe"),
+            )])
+        }
         Operation::Recompute => Box::new([stored(PreviousResult, result.clone(), IcebergValueV1)]),
     }
 }

@@ -45,13 +45,11 @@ pub(super) fn author_candidate(
     let [state_slot] = declaration.columns.as_slice() else {
         return Err(invalid("scoped sketch lost its original state slot"));
     };
-    if layout
-        .state_columns
-        .get(*state_slot)
-        .is_none_or(|column| column.value_type != FunctionValueType::new(DataType::Binary, false))
-    {
+    if layout.state_columns.get(*state_slot).is_none_or(|column| {
+        column.value_type != FunctionValueType::new(DataType::BinaryView, false)
+    }) {
         return Err(invalid(
-            "scoped sketch requires its exact required Binary storage",
+            "scoped sketch requires its exact required BinaryView carrier",
         ));
     }
     let (output, grouped, raw) = original_grouped_input(input)?;
@@ -230,7 +228,10 @@ fn stitch(
         .map(|field| author.output(&field.name, field.value_type.clone()))
         .collect::<Vec<_>>();
     let ints = FunctionValueType::new(DataType::Int64, true);
-    let binary = FunctionValueType::new(DataType::Binary, true);
+    let binary = layout.state_columns[state_slot]
+        .value_type
+        .with_nullable(true)
+        .map_err(|cause| invalid(cause.to_string()))?;
     let empty = |value_type: &FunctionValueType| TypedExpr {
         kind: ExprKind::Literal(LiteralValue::Null),
         value_type: value_type.clone(),

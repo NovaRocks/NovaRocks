@@ -79,13 +79,13 @@ impl MvSketchKernel {
 
     pub const fn overload_id(self) -> &'static str {
         match self {
-            Self::TrinoBuild => "builtin.aggregate/__mv_trino_hll_build/derived-v1",
-            Self::TrinoDelta => "builtin.aggregate/__mv_trino_hll_delta/derived-v1",
-            Self::TrinoUnion => "builtin.aggregate/__mv_trino_hll_union/derived-v1",
-            Self::TrinoAppendApply => "builtin.scalar/__mv_trino_hll_append_apply/derived-v1",
-            Self::TrinoSignedApply => "builtin.scalar/__mv_trino_hll_signed_apply/derived-v1",
-            Self::TrinoRequireBinary => "builtin.scalar/__mv_trino_hll_require_binary/derived-v1",
-            Self::TrinoFinish => "builtin.scalar/__mv_trino_hll_finish/derived-v1",
+            Self::TrinoBuild => "builtin.aggregate/__mv_trino_hll_build/derived-v2",
+            Self::TrinoDelta => "builtin.aggregate/__mv_trino_hll_delta/derived-v2",
+            Self::TrinoUnion => "builtin.aggregate/__mv_trino_hll_union/derived-v2",
+            Self::TrinoAppendApply => "builtin.scalar/__mv_trino_hll_append_apply/derived-v2",
+            Self::TrinoSignedApply => "builtin.scalar/__mv_trino_hll_signed_apply/derived-v2",
+            Self::TrinoRequireBinary => "builtin.scalar/__mv_trino_hll_require_binary/derived-v2",
+            Self::TrinoFinish => "builtin.scalar/__mv_trino_hll_finish/derived-v2",
         }
     }
 
@@ -146,7 +146,7 @@ impl MvSketchKernel {
                 FunctionArgument::Value { value_type, .. } => Ok(value_type),
                 _ => Err(no_match()),
             };
-            if !physical(value(0)?, &DataType::Binary, true)
+            if !physical(value(0)?, &DataType::BinaryView, true)
                 || value(1)? != &signed_delta_type()
                 || !physical(value(2)?, &DataType::Int64, true)
                 || !physical(value(3)?, &DataType::Int64, false)
@@ -171,7 +171,7 @@ impl MvSketchKernel {
             else {
                 return Err(no_match());
             };
-            if !physical(chosen, &DataType::Binary, true)
+            if !physical(chosen, &DataType::BinaryView, true)
                 || !physical(witness, &DataType::Int64, true)
             {
                 return Err(no_match());
@@ -181,7 +181,7 @@ impl MvSketchKernel {
         let [FunctionArgument::Value { value_type, .. }, witness, ..] = request.arguments else {
             return Err(no_match());
         };
-        if !required_binary(value_type)
+        if !required_sketch(value_type)
             || !matches!(witness, FunctionArgument::Value { value_type, .. } if value_type.nullable())
         {
             return Err(no_match());
@@ -268,15 +268,15 @@ fn physical(value: &FunctionValueType, data_type: &DataType, nullable: bool) -> 
         && value.nullable() == nullable
 }
 
-fn required_binary(value: &FunctionValueType) -> bool {
-    physical(value, &DataType::Binary, false)
+fn required_sketch(value: &FunctionValueType) -> bool {
+    physical(value, &DataType::BinaryView, false)
 }
 
 fn signed_delta_type() -> FunctionValueType {
     FunctionValueType::new(
         DataType::Struct(
             [
-                Arc::new(Field::new("_sketch", DataType::Binary, false)),
+                Arc::new(Field::new("_sketch", DataType::BinaryView, false)),
                 Arc::new(Field::new("_needs_repair", DataType::Boolean, false)),
             ]
             .into(),
@@ -430,7 +430,7 @@ impl MvSketchOwner {
         let name = variant.name();
         let exchange = aggregate
             .then(|| {
-                AggregateStateFormatIdentity::try_new(format!("novarocks/mv/{name}/exchange-v1"))
+                AggregateStateFormatIdentity::try_new(format!("novarocks/mv/{name}/exchange-v2"))
                     .map_err(registration_error)
             })
             .transpose()?;
@@ -492,7 +492,7 @@ impl MvSketchOwner {
             implementations: [PureImplementationDeclaration {
                 overload,
                 implementation: PureImplementationId::try_new(format!(
-                    "{namespace}/{name}/selected-v1"
+                    "{namespace}/{name}/selected-v2"
                 ))?,
                 abi: if aggregate {
                     PureKernelAbi::AggregateV1
@@ -506,7 +506,7 @@ impl MvSketchOwner {
                     signed_delta_type()
                 }
                 MvSketchKernel::TrinoFinish => FunctionValueType::new(DataType::Int64, false),
-                _ => FunctionValueType::new(DataType::Binary, false),
+                _ => FunctionValueType::new(DataType::BinaryView, false),
             },
         })
     }
@@ -791,7 +791,7 @@ impl FunctionEffectOwner for MvSketchOwner {
 }
 
 impl PureAggregateImplementation for MvSketchOwner {
-    crate::register_checked_pure_preparation!(aggregate, "mv-trino-sketch-build-v1");
+    crate::register_checked_pure_preparation!(aggregate, "mv-trino-sketch-build-v2");
     type Kernel = MvSketchBuild;
 
     fn installed_state_format(
@@ -844,7 +844,7 @@ impl PureAggregateImplementation for MvSketchOwner {
 }
 
 impl PureScalarImplementation for MvSketchOwner {
-    crate::register_checked_pure_preparation!(scalar, "mv-trino-sketch-finish-v1");
+    crate::register_checked_pure_preparation!(scalar, "mv-trino-sketch-finish-v2");
 
     fn prepare_scalar(
         &self,

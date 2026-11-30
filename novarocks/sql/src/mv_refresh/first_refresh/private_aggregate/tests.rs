@@ -966,7 +966,11 @@ fn explicit_trino_sketch_replays_the_exact_original_double_literal() {
     };
     assert_eq!(
         layout.state_columns[*state].value_type,
-        FunctionValueType::new(DataType::Binary, false)
+        FunctionValueType::new(DataType::BinaryView, false)
+    );
+    assert_eq!(
+        layout.state_columns[*state].ddl.data_type,
+        novarocks_types::schema::SqlType::Binary
     );
     let other = novarocks_parser::parser::parse_query(
         "SELECT k, approx_distinct(value, DOUBLE '0.024') AS n FROM ice.db.fact GROUP BY k",
