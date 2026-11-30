@@ -24,10 +24,10 @@
 use novarocks_proto_models::novarocks;
 use novarocks_spi::connector::{
     CatalogCredentialMode, CatalogCredentialPurpose, CredentialConsumerRole,
-    CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider,
-    CredentialLoadTableDelegation, CredentialRenewalPath, CredentialRoutingContext,
-    MAX_CREDENTIAL_LEASE_ID_BYTES, MAX_CREDENTIAL_LEASE_PREFIXES, MAX_CREDENTIAL_LEASES_PER_QUERY,
-    StorageAccessDomainId, StorageCredentialScopePrefix,
+    CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider, CredentialRenewalPath,
+    CredentialRoutingContext, CredentialTableIdentity, MAX_CREDENTIAL_LEASE_ID_BYTES,
+    MAX_CREDENTIAL_LEASE_PREFIXES, MAX_CREDENTIAL_LEASES_PER_QUERY, StorageAccessDomainId,
+    StorageCredentialScopePrefix,
 };
 
 use crate::catalog::{CatalogSet, decode_catalog_handle, encode_catalog_handle};
@@ -59,26 +59,34 @@ pub fn encode_credential_lease_descriptor(
 fn encode_renewal_path(path: &CredentialRenewalPath) -> novarocks::CredentialRenewalPath {
     novarocks::CredentialRenewalPath {
         path: Some(match path {
-            CredentialRenewalPath::CredentialsEndpoint(routing) => {
-                novarocks::credential_renewal_path::Path::CredentialsEndpoint(
-                    encode_routing_context(routing),
+            CredentialRenewalPath::CredentialsEndpoint { routing, table } => {
+                novarocks::credential_renewal_path::Path::TableCredentialsEndpoint(
+                    novarocks::CredentialTableEndpoint {
+                        routing: Some(encode_routing_context(routing)),
+                        table: Some(encode_table_identity(table)),
+                    },
                 )
             }
             CredentialRenewalPath::LoadTableDelegation { routing, table } => {
+                let table = encode_table_identity(table);
                 novarocks::credential_renewal_path::Path::LoadTable(
                     novarocks::CredentialLoadTableDelegation {
-                        namespace: table
-                            .namespace()
-                            .iter()
-                            .map(|level| level.as_ref().to_owned())
-                            .collect(),
-                        table: table.table().to_owned(),
-                        table_uuid: table.table_uuid().to_owned(),
+                        namespace: table.namespace,
+                        table: table.table,
+                        table_uuid: table.table_uuid,
                         routing: Some(encode_routing_context(routing)),
                     },
                 )
             }
         }),
+    }
+}
+
+fn encode_table_identity(table: &CredentialTableIdentity) -> novarocks::CredentialTableIdentity {
+    novarocks::CredentialTableIdentity {
+        namespace: table.namespace().iter().map(ToString::to_string).collect(),
+        table: table.table().to_owned(),
+        table_uuid: table.table_uuid().to_owned(),
     }
 }
 
@@ -161,31 +169,54 @@ fn decode_renewal_path(
         )
     })?;
     match path {
-        novarocks::credential_renewal_path::Path::CredentialsEndpoint(routing) => {
-            decode_routing_context(Some(routing), root.field("credentials_endpoint"))
-                .map(|routing| Some(CredentialRenewalPath::CredentialsEndpoint(routing)))
+        novarocks::credential_renewal_path::Path::TableCredentialsEndpoint(endpoint) => {
+            let root = root.field("table_credentials_endpoint");
+            let routing = decode_routing_context(endpoint.routing, root.field("routing"))?;
+            let table = endpoint.table.ok_or_else(|| {
+                missing(
+                    root.field("table"),
+                    "credential endpoint requires an exact table",
+                )
+            })?;
+            let table = decode_table_identity(table, root.field("table"))?;
+            Ok(Some(CredentialRenewalPath::CredentialsEndpoint {
+                routing,
+                table,
+            }))
         }
         novarocks::credential_renewal_path::Path::LoadTable(delegation) => {
             let root = root.field("load_table");
             let routing =
                 decode_routing_context(delegation.routing, root.clone().field("routing"))?;
-            let namespace = delegation
-                .namespace
-                .into_iter()
-                .map(std::sync::Arc::from)
-                .collect();
-            let table = CredentialLoadTableDelegation::try_new(
-                namespace,
-                std::sync::Arc::from(delegation.table),
-                std::sync::Arc::from(delegation.table_uuid),
-            )
-            .map_err(|error| invalid(root, error.to_string()))?;
+            let table = decode_table_identity(
+                novarocks::CredentialTableIdentity {
+                    namespace: delegation.namespace,
+                    table: delegation.table,
+                    table_uuid: delegation.table_uuid,
+                },
+                root,
+            )?;
             Ok(Some(CredentialRenewalPath::LoadTableDelegation {
                 routing,
                 table,
             }))
         }
     }
+}
+
+fn decode_table_identity(
+    raw: novarocks::CredentialTableIdentity,
+    root: FieldPath,
+) -> Result<CredentialTableIdentity, ProtocolError> {
+    CredentialTableIdentity::try_new(
+        raw.namespace
+            .into_iter()
+            .map(std::sync::Arc::from)
+            .collect(),
+        raw.table.into(),
+        raw.table_uuid.into(),
+    )
+    .map_err(|error| invalid(root, error.to_string()))
 }
 
 pub fn decode_credential_lease_descriptor(
@@ -399,11 +430,20 @@ mod tests {
     use novarocks_proto_models::novarocks;
     use novarocks_spi::connector::{
         CatalogHandle, CatalogVersion, ConnectorInstanceId, CredentialLeaseDescriptor,
-        CredentialLeaseId, CredentialLeaseProvider, CredentialLoadTableDelegation,
-        CredentialRenewalPath, CredentialRoutingContext, StorageAccessDomainId,
+        CredentialLeaseId, CredentialLeaseProvider, CredentialRenewalPath,
+        CredentialRoutingContext, CredentialTableIdentity, StorageAccessDomainId,
         StorageCredentialScopePrefix,
     };
     use std::sync::Arc;
+
+    fn credential_table() -> novarocks_spi::connector::CredentialTableIdentity {
+        novarocks_spi::connector::CredentialTableIdentity::try_new(
+            vec![std::sync::Arc::from("sales")],
+            std::sync::Arc::from("orders"),
+            std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
+        )
+        .expect("table identity")
+    }
 
     fn routing(url: &str, headers: &[(&str, &str)]) -> CredentialRoutingContext {
         CredentialRoutingContext::try_new(
@@ -439,7 +479,7 @@ mod tests {
     fn load_table_path(routing: CredentialRoutingContext) -> CredentialRenewalPath {
         CredentialRenewalPath::LoadTableDelegation {
             routing,
-            table: CredentialLoadTableDelegation::try_new(
+            table: CredentialTableIdentity::try_new(
                 vec![Arc::from("sales")],
                 Arc::from("orders"),
                 Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
@@ -498,10 +538,10 @@ mod tests {
             ],
             99,
             true,
-            Some(CredentialRenewalPath::CredentialsEndpoint(routing(
-                "https://rest/v1/credentials",
-                &[],
-            ))),
+            Some(CredentialRenewalPath::CredentialsEndpoint {
+                routing: routing("https://rest/v1/credentials", &[]),
+                table: credential_table(),
+            }),
             StorageAccessDomainId::from_bytes([8; 32]),
         )
         .expect("descriptor");
@@ -592,7 +632,10 @@ mod tests {
             ],
         );
         for path in [
-            CredentialRenewalPath::CredentialsEndpoint(routing.clone()),
+            CredentialRenewalPath::CredentialsEndpoint {
+                routing: routing.clone(),
+                table: credential_table(),
+            },
             load_table_path(routing.clone()),
         ] {
             let descriptor = announcing(path);
@@ -603,7 +646,9 @@ mod tests {
                 .and_then(|path| path.path.as_ref())
                 .expect("encoded path")
             {
-                novarocks::credential_renewal_path::Path::CredentialsEndpoint(routing) => routing,
+                novarocks::credential_renewal_path::Path::TableCredentialsEndpoint(endpoint) => {
+                    endpoint.routing.as_ref().expect("encoded routing")
+                }
                 novarocks::credential_renewal_path::Path::LoadTable(delegation) => {
                     delegation.routing.as_ref().expect("encoded routing")
                 }
@@ -627,6 +672,10 @@ mod tests {
                 decoded.renewal_path().map(|path| path.routing()),
                 Some(&routing)
             );
+            assert_eq!(
+                decoded.renewal_path().map(|path| path.table_identity()),
+                Some(&credential_table())
+            );
             assert!(!format!("{decoded:?}").contains("canary"));
         }
     }
@@ -634,8 +683,6 @@ mod tests {
     type RoutingEdit = dyn Fn(&mut Option<novarocks::CredentialRoutingContext>);
 
     /// Encodes `path`, then lets `edit` tamper with the wire routing context.
-    /// The endpoint variant holds its context directly, so an edit that drops
-    /// it leaves the empty message a producer would have sent.
     fn with_wire_routing(
         path: CredentialRenewalPath,
         edit: impl Fn(&mut Option<novarocks::CredentialRoutingContext>),
@@ -647,16 +694,38 @@ mod tests {
             .and_then(|path| path.path.as_mut())
             .expect("encoded path")
         {
-            novarocks::credential_renewal_path::Path::CredentialsEndpoint(routing) => {
-                let mut slot = Some(std::mem::take(routing));
-                edit(&mut slot);
-                *routing = slot.unwrap_or_default();
+            novarocks::credential_renewal_path::Path::TableCredentialsEndpoint(endpoint) => {
+                edit(&mut endpoint.routing);
             }
             novarocks::credential_renewal_path::Path::LoadTable(delegation) => {
                 edit(&mut delegation.routing);
             }
         }
         raw
+    }
+
+    #[test]
+    fn direct_endpoint_without_the_original_table_is_refused() {
+        let path = CredentialRenewalPath::CredentialsEndpoint {
+            routing: routing("https://rest/v1/credentials", &[]),
+            table: credential_table(),
+        };
+        let mut raw = encode_credential_lease_descriptor(&announcing(path));
+        let Some(novarocks::credential_renewal_path::Path::TableCredentialsEndpoint(endpoint)) =
+            raw.renewal_path
+                .as_mut()
+                .and_then(|path| path.path.as_mut())
+        else {
+            panic!("expected direct endpoint");
+        };
+        endpoint.table = None;
+        let error = decode_credential_lease_descriptor(raw, FieldPath::root("descriptor"))
+            .expect_err("a direct endpoint needs the original table");
+        assert!(
+            error
+                .to_string()
+                .contains("table_credentials_endpoint.table")
+        );
     }
 
     #[test]
@@ -693,7 +762,10 @@ mod tests {
         ];
         for (case, edit) in &edits {
             for path in [
-                CredentialRenewalPath::CredentialsEndpoint(base.clone()),
+                CredentialRenewalPath::CredentialsEndpoint {
+                    routing: base.clone(),
+                    table: credential_table(),
+                },
                 load_table_path(base.clone()),
             ] {
                 let raw = with_wire_routing(path, edit);
@@ -708,10 +780,10 @@ mod tests {
     #[test]
     fn a_header_value_never_appears_in_a_decode_error() {
         let raw = with_wire_routing(
-            CredentialRenewalPath::CredentialsEndpoint(routing(
-                "https://rest/v1/credentials",
-                &[("x-project-id", "p1")],
-            )),
+            CredentialRenewalPath::CredentialsEndpoint {
+                routing: routing("https://rest/v1/credentials", &[("x-project-id", "p1")]),
+                table: credential_table(),
+            },
             |routing| {
                 routing.as_mut().expect("routing").headers[0].value =
                     "value-canary\r\nx-injected: yes".into()

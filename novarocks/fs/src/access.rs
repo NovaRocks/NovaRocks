@@ -4742,6 +4742,12 @@ mod tests {
                 StorageCredentialScopePrefix::try_from_normalized("s3://warehouse/sales/orders/")
                     .unwrap(),
                 AuthorityCapabilityPath::CredentialsEndpoint {
+                    table: novarocks_spi::connector::CredentialTableIdentity::try_new(
+                        vec![std::sync::Arc::from("sales")],
+                        std::sync::Arc::from("orders"),
+                        std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
+                    )
+                    .unwrap(),
                     principal: StaticCredentialReference::try_new("executor", "v1").unwrap(),
                     routing: novarocks_spi::connector::CredentialRoutingContext::try_new(
                         "http://127.0.0.1:1/v1/credentials",
@@ -4908,6 +4914,12 @@ mod tests {
             AuthorityCapabilityPath::SeededWithoutRenewal { grant: None }
         } else {
             AuthorityCapabilityPath::CredentialsEndpoint {
+                table: novarocks_spi::connector::CredentialTableIdentity::try_new(
+                    vec![std::sync::Arc::from("sales")],
+                    std::sync::Arc::from("orders"),
+                    std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
+                )
+                .unwrap(),
                 principal: StaticCredentialReference::try_new("executor", "v1").unwrap(),
                 routing: novarocks_spi::connector::CredentialRoutingContext::try_new(
                     "http://127.0.0.1:1/v1/credentials",

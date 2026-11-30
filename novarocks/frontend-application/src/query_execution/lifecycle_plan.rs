@@ -373,7 +373,7 @@ impl ConnectorVendedCredentialLeaseSink for AttemptCredentialLeaseCollector {
             .map(|property| CatalogNonSecretProperty::try_new(property.key(), property.value()))
             .collect::<Result<Vec<_>, _>>()?;
         // The acquisition path is non-secret -- the coordinator's frozen
-        // routing context and, for load-table, the table identity -- and it is
+        // routing context and exact table identity -- and it is
         // the one fact a consumer needs to acquire for itself, so it rides the
         // descriptor beside the scope it applies to (CAD-1 D1, D2; IRU-13a L15).
         let (entries, renewal_path, provider_refresher) = contribution.into_parts_with_refresher();
@@ -1281,13 +1281,19 @@ mod tests {
             let properties = vended_catalog_properties();
             let provider: Arc<dyn ConnectorVendedS3CredentialLeaseRefresher> =
                 Arc::new(ProviderLocalRefresher);
-            let path = novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint(
-                novarocks_spi::connector::CredentialRoutingContext::try_new(
+            let path = novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint {
+                routing: novarocks_spi::connector::CredentialRoutingContext::try_new(
                     "https://catalog.example/credentials",
                     [],
                 )
                 .unwrap(),
-            );
+                table: novarocks_spi::connector::CredentialTableIdentity::try_new(
+                    vec![std::sync::Arc::from("sales")],
+                    std::sync::Arc::from("orders"),
+                    std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
+                )
+                .unwrap(),
+            };
             // A fresh, broader grant must not replace this exact expired
             // selection. Both enter through the real contribution receiver.
             collector

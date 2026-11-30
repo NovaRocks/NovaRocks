@@ -93,6 +93,7 @@ pub enum AuthorityCapabilityPath {
     CredentialsEndpoint {
         principal: StaticCredentialReference,
         routing: CredentialRoutingContext,
+        table: novarocks_spi::connector::CredentialTableIdentity,
     },
     /// Renew through load-table delegation. The table identity is part of the
     /// capability: this path has to know which table to load, which is why it

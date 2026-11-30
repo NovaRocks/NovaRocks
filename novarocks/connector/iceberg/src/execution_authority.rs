@@ -51,7 +51,10 @@ use crate::rest_protocol::auth::{PersistentRestConfig, RestAuthOwner};
 #[derive(Clone, Debug)]
 pub(crate) enum ExecutionNodeAcquisitionPath {
     /// The scope's credentials are served from this address.
-    CredentialsEndpoint { routing: CredentialRoutingContext },
+    CredentialsEndpoint {
+        routing: CredentialRoutingContext,
+        table: novarocks_spi::connector::CredentialTableIdentity,
+    },
     /// The catalog vends only inside a load-table response for this table.
     LoadTableDelegation {
         routing: CredentialRoutingContext,
@@ -83,10 +86,20 @@ impl ExecutionNodeAcquisitionPath {
                 })
             },
         )?;
+        let identity = announced.table_identity();
+        let expected_table_uuid = uuid::Uuid::parse_str(identity.table_uuid()).map_err(|_| {
+            ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "announced credential table identity must contain a UUID",
+            )
+        })?;
         match announced {
-            novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint(_) => {
-                Ok(Self::CredentialsEndpoint { routing })
-            }
+            novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint {
+                table, ..
+            } => Ok(Self::CredentialsEndpoint {
+                routing,
+                table: table.clone(),
+            }),
             novarocks_spi::connector::CredentialRenewalPath::LoadTableDelegation {
                 table: delegation,
                 ..
@@ -104,13 +117,6 @@ impl ExecutionNodeAcquisitionPath {
                         format!("announced load-table namespace is not usable: {error}"),
                     )
                 })?;
-                let expected_table_uuid =
-                    uuid::Uuid::parse_str(delegation.table_uuid()).map_err(|error| {
-                        ConnectorError::new(
-                            ConnectorErrorKind::InvalidRequest,
-                            format!("announced load-table uuid is not a uuid: {error}"),
-                        )
-                    })?;
                 Ok(Self::LoadTableDelegation {
                     routing,
                     table: crate::iceberg::TableIdent::new(
@@ -125,9 +131,8 @@ impl ExecutionNodeAcquisitionPath {
 
     pub(crate) fn routing(&self) -> &CredentialRoutingContext {
         match self {
-            Self::CredentialsEndpoint { routing } | Self::LoadTableDelegation { routing, .. } => {
-                routing
-            }
+            Self::CredentialsEndpoint { routing, .. }
+            | Self::LoadTableDelegation { routing, .. } => routing,
         }
     }
 }
@@ -152,7 +157,7 @@ impl std::fmt::Debug for ExecutionNodeCredentialsEndpointRefresher {
         let mut rendered = formatter.debug_struct("ExecutionNodeCredentialsEndpointRefresher");
         rendered.field("catalog_name", &self.catalog_name);
         match &self.path {
-            ExecutionNodeAcquisitionPath::CredentialsEndpoint { routing } => {
+            ExecutionNodeAcquisitionPath::CredentialsEndpoint { routing, .. } => {
                 rendered.field("routing", routing);
             }
             ExecutionNodeAcquisitionPath::LoadTableDelegation { routing, table, .. } => {
@@ -357,7 +362,7 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use novarocks_spi::connector::{
-        CredentialLoadTableDelegation, CredentialRenewalPath, CredentialRoutingContext,
+        CredentialRenewalPath, CredentialRoutingContext, CredentialTableIdentity,
         VendedS3CredentialRefreshDispatch, VendedS3CredentialRefreshDispatchGuard,
     };
 
@@ -408,6 +413,15 @@ mod tests {
         )
     }
 
+    fn credential_table() -> novarocks_spi::connector::CredentialTableIdentity {
+        novarocks_spi::connector::CredentialTableIdentity::try_new(
+            vec![std::sync::Arc::from("sales")],
+            std::sync::Arc::from("orders"),
+            std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
+        )
+        .expect("table identity")
+    }
+
     fn routing(server: &TestServer, path: &str) -> CredentialRoutingContext {
         CredentialRoutingContext::try_new(
             format!("{}{path}", server.url()),
@@ -419,7 +433,7 @@ mod tests {
     fn load_table_path(server: &TestServer, uuid: &str) -> ExecutionNodeAcquisitionPath {
         ExecutionNodeAcquisitionPath::project(&CredentialRenewalPath::LoadTableDelegation {
             routing: routing(server, TABLE_PATH),
-            table: CredentialLoadTableDelegation::try_new(
+            table: CredentialTableIdentity::try_new(
                 vec![Arc::from("sales")],
                 Arc::from("orders"),
                 Arc::from(uuid),
@@ -430,10 +444,10 @@ mod tests {
     }
 
     fn endpoint_path(server: &TestServer) -> ExecutionNodeAcquisitionPath {
-        ExecutionNodeAcquisitionPath::project(&CredentialRenewalPath::CredentialsEndpoint(routing(
-            server,
-            "/credentials",
-        )))
+        ExecutionNodeAcquisitionPath::project(&CredentialRenewalPath::CredentialsEndpoint {
+            routing: routing(server, "/credentials"),
+            table: credential_table(),
+        })
         .expect("projected path")
     }
 
@@ -624,10 +638,12 @@ mod tests {
             std::iter::empty(),
         )
         .expect("syntactically valid");
-        let error = ExecutionNodeAcquisitionPath::project(
-            &CredentialRenewalPath::CredentialsEndpoint(routing),
-        )
-        .expect_err("a query string is not a route");
+        let error =
+            ExecutionNodeAcquisitionPath::project(&CredentialRenewalPath::CredentialsEndpoint {
+                routing: routing,
+                table: credential_table(),
+            })
+            .expect_err("a query string is not a route");
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
     }
 }

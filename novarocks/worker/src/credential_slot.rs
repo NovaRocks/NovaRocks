@@ -275,6 +275,15 @@ mod tests {
         announcing_lease(seed, epoch, prefixes, None)
     }
 
+    fn credential_table() -> novarocks_spi::connector::CredentialTableIdentity {
+        novarocks_spi::connector::CredentialTableIdentity::try_new(
+            vec![std::sync::Arc::from("sales")],
+            std::sync::Arc::from("orders"),
+            std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
+        )
+        .expect("table identity")
+    }
+
     fn routing(url: &str) -> CredentialRoutingContext {
         CredentialRoutingContext::try_new(url, [(Arc::from("x-project-id"), Arc::from("p1"))])
             .expect("legal routing context")
@@ -296,7 +305,10 @@ mod tests {
             // execution node acquires its own material and never reads it.
             1,
             true,
-            endpoint.map(|endpoint| CredentialRenewalPath::CredentialsEndpoint(routing(endpoint))),
+            endpoint.map(|endpoint| CredentialRenewalPath::CredentialsEndpoint {
+                routing: routing(endpoint),
+                table: credential_table(),
+            }),
             StorageAccessDomainId::from_bytes([8; 32]),
         )
         .expect("legal descriptor")
@@ -433,9 +445,10 @@ mod tests {
         // must reach the catalog the coordinator observed (IRU-13a L15).
         assert_eq!(
             announcing.renewal_path(),
-            Some(&CredentialRenewalPath::CredentialsEndpoint(routing(
-                "https://rest/v1/a/credentials"
-            )))
+            Some(&CredentialRenewalPath::CredentialsEndpoint {
+                routing: routing("https://rest/v1/a/credentials"),
+                table: credential_table(),
+            })
         );
 
         // Absence is the seeded-without-renewal shape, and it must stay

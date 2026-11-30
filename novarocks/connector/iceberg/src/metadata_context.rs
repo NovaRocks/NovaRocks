@@ -29,7 +29,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorRequestContext,
     ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedS3CredentialLeaseRefresher,
-    CredentialLoadTableDelegation, CredentialRenewalPath, MaterializationContext,
+    CredentialRenewalPath, MaterializationContext,
 };
 use novarocks_types::naming::normalize_identifier;
 
@@ -1755,7 +1755,9 @@ impl IcebergMetadataContext {
         table: &TableIdent,
         expected_table_uuid: uuid::Uuid,
     ) -> Result<CredentialRenewalPath, ConnectorError> {
-        use crate::rest_protocol::routing::{RouteTarget, route_for_lease};
+        use crate::rest_protocol::routing::{
+            RouteTarget, credential_table_identity, route_for_lease,
+        };
         let endpoints = self
             .novarocks_catalog
             .vended_credential_refresh_catalog()
@@ -1772,6 +1774,7 @@ impl IcebergMetadataContext {
             )
         })?;
         let admission = endpoints.route_admission();
+        let identity = credential_table_identity(table, expected_table_uuid)?;
         match renewal {
             IcebergVendedS3RenewalCapability::CredentialsEndpoint(scope) => {
                 let routing = route_for_lease(
@@ -1779,23 +1782,16 @@ impl IcebergMetadataContext {
                     &admission,
                     RouteTarget::CredentialsEndpoint(scope.endpoint()),
                 )?;
-                Ok(CredentialRenewalPath::CredentialsEndpoint(routing))
+                Ok(CredentialRenewalPath::CredentialsEndpoint {
+                    routing,
+                    table: identity,
+                })
             }
             IcebergVendedS3RenewalCapability::LoadTableDelegation(_) => {
                 let routing = route_for_lease(&binding, &admission, RouteTarget::LoadTable(table))?;
-                let delegation = CredentialLoadTableDelegation::try_new(
-                    table
-                        .namespace()
-                        .as_ref()
-                        .iter()
-                        .map(|level| Arc::from(level.as_str()))
-                        .collect(),
-                    Arc::from(table.name()),
-                    Arc::from(expected_table_uuid.to_string().as_str()),
-                )?;
                 Ok(CredentialRenewalPath::LoadTableDelegation {
                     routing,
-                    table: delegation,
+                    table: identity,
                 })
             }
         }

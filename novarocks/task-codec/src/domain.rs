@@ -1015,7 +1015,15 @@ mod tests {
                 ],
                 99,
                 true,
-                Some(CredentialRenewalPath::CredentialsEndpoint(routing)),
+                Some(CredentialRenewalPath::CredentialsEndpoint {
+                    routing: routing,
+                    table: novarocks_spi::connector::CredentialTableIdentity::try_new(
+                        vec![std::sync::Arc::from("sales")],
+                        std::sync::Arc::from("orders"),
+                        std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
+                    )
+                    .unwrap(),
+                }),
                 StorageAccessDomainId::from_bytes([8; 32]),
             )
             .expect("descriptor"),

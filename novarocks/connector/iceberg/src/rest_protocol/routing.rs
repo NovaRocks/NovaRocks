@@ -29,7 +29,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, CredentialRoutingContext, MAX_CREDENTIALS_ENDPOINT_BYTES,
+    ConnectorError, ConnectorErrorKind, CredentialRoutingContext, CredentialTableIdentity,
+    MAX_CREDENTIALS_ENDPOINT_BYTES,
 };
 
 use crate::catalog_config::REST_SERVER_ROUTING_HEADERS_PROPERTY;
@@ -55,6 +56,22 @@ pub(crate) struct RouteAdmission<'a> {
 
 /// One public routing header as it is forwarded: lowercase name and value.
 type RouteHeader = (Arc<str>, Arc<str>);
+
+pub(crate) fn credential_table_identity(
+    table: &TableIdent,
+    uuid: uuid::Uuid,
+) -> Result<CredentialTableIdentity, ConnectorError> {
+    CredentialTableIdentity::try_new(
+        table
+            .namespace()
+            .as_ref()
+            .iter()
+            .map(|level| Arc::from(level.as_str()))
+            .collect(),
+        Arc::from(table.name()),
+        Arc::from(uuid.to_string()),
+    )
+}
 
 /// Check everything about a route that does not depend on the response:
 /// the execution node's acquisition identity and every bound header. CTAS

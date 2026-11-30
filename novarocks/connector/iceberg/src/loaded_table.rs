@@ -109,10 +109,7 @@ impl IcebergLoadedTable {
     /// Catalog control may inspect immutable identity without collecting any
     /// storage delegation or constructing request-scoped FileIO.
     pub(crate) fn metadata(&self) -> &crate::iceberg::spec::TableMetadata {
-        match &self.materialization {
-            IcebergLoadedTableMaterialization::Materialized(table) => table.metadata(),
-            IcebergLoadedTableMaterialization::DeferredRest(table) => table.metadata(),
-        }
+        self.materialization.metadata()
     }
     pub(crate) fn metadata_location(&self) -> Option<&str> {
         match &self.materialization {
@@ -145,6 +142,23 @@ impl Debug for IcebergLoadedTable {
 }
 
 impl IcebergLoadedTableMaterialization {
+    fn metadata(&self) -> &crate::iceberg::spec::TableMetadata {
+        match self {
+            Self::Materialized(table) => table.metadata(),
+            Self::DeferredRest(table) => table.metadata(),
+        }
+    }
+
+    pub(crate) fn credential_table_identity(
+        &self,
+    ) -> Result<novarocks_spi::connector::CredentialTableIdentity, ConnectorError> {
+        let identifier = match self {
+            Self::Materialized(table) => table.identifier(),
+            Self::DeferredRest(table) => table.identifier(),
+        };
+        crate::rest_protocol::routing::credential_table_identity(identifier, self.metadata().uuid())
+    }
+
     /// Bind a table's immutable response metadata to the exact request-local
     /// resolver after its vended lease has entered the attempt collector.
     pub(crate) fn materialize_for_request(
@@ -2228,7 +2242,15 @@ mod tests {
             )
             .unwrap();
             let original_path =
-                novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint(routed);
+                novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint {
+                    routing: routed,
+                    table: novarocks_spi::connector::CredentialTableIdentity::try_new(
+                        vec![std::sync::Arc::from("sales")],
+                        std::sync::Arc::from("orders"),
+                        std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
+                    )
+                    .unwrap(),
+                };
             let make = || {
                 let observed = seed(Some(&endpoint));
                 let scope = observed.refresh_scope().unwrap();

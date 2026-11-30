@@ -1329,9 +1329,11 @@ impl VendedRenewalIdentity {
         match &self.path {
             crate::execution_authority::ExecutionNodeAcquisitionPath::CredentialsEndpoint {
                 routing,
+                table,
             } => AuthorityCapabilityPath::CredentialsEndpoint {
                 principal: self.reference.clone(),
                 routing: routing.clone(),
+                table: table.clone(),
             },
             crate::execution_authority::ExecutionNodeAcquisitionPath::LoadTableDelegation {
                 routing,
@@ -1570,9 +1572,10 @@ mod tests {
                 Some(SelectionDifference::Domain) => domain = [0x32; 32],
                 Some(SelectionDifference::Prefix) => prefix = "s3://warehouse/table/b",
                 Some(SelectionDifference::RenewalPath) => {
-                    path = Some(CredentialRenewalPath::CredentialsEndpoint(routing(
-                        "https://rest/v2/credentials",
-                    )))
+                    path = Some(CredentialRenewalPath::CredentialsEndpoint {
+                        routing: routing("https://rest/v2/credentials"),
+                        table: credential_table(),
+                    })
                 }
                 Some(SelectionDifference::MissingRenewalPath) => path = None,
                 None => {}
@@ -1835,6 +1838,15 @@ mod tests {
         .expect("catalog properties")
     }
 
+    fn credential_table() -> novarocks_spi::connector::CredentialTableIdentity {
+        novarocks_spi::connector::CredentialTableIdentity::try_new(
+            vec![std::sync::Arc::from("sales")],
+            std::sync::Arc::from("orders"),
+            std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
+        )
+        .expect("table identity")
+    }
+
     fn routing(url: &str) -> novarocks_spi::connector::CredentialRoutingContext {
         novarocks_spi::connector::CredentialRoutingContext::try_new(
             url,
@@ -1844,7 +1856,10 @@ mod tests {
     }
 
     fn endpoint_path() -> CredentialRenewalPath {
-        CredentialRenewalPath::CredentialsEndpoint(routing("https://rest/v1/credentials"))
+        CredentialRenewalPath::CredentialsEndpoint {
+            routing: routing("https://rest/v1/credentials"),
+            table: credential_table(),
+        }
     }
 
     /// A resolver that answers the vending question the way one exact role
@@ -2007,7 +2022,7 @@ mod tests {
         let reference = StaticCredentialReference::try_new("executor", "v1").expect("reference");
         let announced = CredentialRenewalPath::LoadTableDelegation {
             routing: routing("https://rest/v1/namespaces/sales%1Feu/tables/orders"),
-            table: novarocks_spi::connector::CredentialLoadTableDelegation::try_new(
+            table: novarocks_spi::connector::CredentialTableIdentity::try_new(
                 vec![Arc::from("sales"), Arc::from("eu")],
                 Arc::from("orders"),
                 Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
@@ -2058,7 +2073,7 @@ mod tests {
         );
         let announced = CredentialRenewalPath::LoadTableDelegation {
             routing: routing("https://rest/v1/namespaces/sales/tables/orders"),
-            table: novarocks_spi::connector::CredentialLoadTableDelegation::try_new(
+            table: novarocks_spi::connector::CredentialTableIdentity::try_new(
                 vec![Arc::from("sales")],
                 Arc::from("orders"),
                 Arc::from("not-a-uuid"),
@@ -2097,6 +2112,7 @@ mod tests {
             owner,
             scope,
             AuthorityCapabilityPath::CredentialsEndpoint {
+                table: credential_table(),
                 principal: StaticCredentialReference::try_new("executor", "v1").expect("reference"),
                 routing: routing("https://rest/v1/credentials"),
             },

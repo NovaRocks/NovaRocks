@@ -107,7 +107,7 @@ impl TargetIntent {
     fn matches(&self, id: &StorageAuthorityId) -> bool {
         id.catalog().catalog_name() == &self.catalog
             && id.scope() == &self.scope
-            && matches!(id.capability(), AuthorityCapabilityPath::CredentialsEndpoint { principal, routing }
+            && matches!(id.capability(), AuthorityCapabilityPath::CredentialsEndpoint { principal, routing, .. }
                 if principal == &self.principal && routing.url() == self.endpoint.as_str())
     }
 }

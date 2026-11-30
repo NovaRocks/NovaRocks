@@ -283,12 +283,25 @@ message CredentialLeaseDescriptor {
 // selects exactly one and never probes the other after a failure. Both carry
 // the routing context the coordinator froze from its one catalog session.
 message CredentialRenewalPath {
+  reserved 1;
+  reserved "credentials_endpoint";
   oneof path {
-    // The address this scope's credentials are served from directly.
-    CredentialRoutingContext credentials_endpoint = 1;
     // A catalog that vends only through load-table responses.
     CredentialLoadTableDelegation load_table = 2;
+    // The address this exact table's scoped credentials are served from.
+    CredentialTableEndpoint table_credentials_endpoint = 3;
   }
+}
+
+message CredentialTableEndpoint {
+  CredentialRoutingContext routing = 1;
+  CredentialTableIdentity table = 2;
+}
+
+message CredentialTableIdentity {
+  repeated string namespace = 1;  // 1..=16 non-empty levels
+  string table = 2;
+  string table_uuid = 3;
 }
 
 // Public routing context: the complete request address and the public routing
