@@ -297,10 +297,6 @@ pub(super) fn prepare_build(
     Ok(artifact)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Each branch uses the same original state and compilation owners"
-)]
 pub(super) fn rewrite(
     input: &LogicalPlanNode,
     layout: &SqlMvAggregateStateTableLayout,

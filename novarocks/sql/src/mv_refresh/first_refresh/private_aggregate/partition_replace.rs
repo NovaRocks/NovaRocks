@@ -39,10 +39,6 @@ pub(crate) struct PartitionReplacement {
     pub(in crate::mv_refresh::first_refresh) affected: ConnectorExactSourcePartitionSlice,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The native rebuild and signed state publication share the original independent planning owners"
-)]
 pub(super) fn rewrite(
     input: &LogicalPlanNode,
     layout: &SqlMvAggregateStateTableLayout,

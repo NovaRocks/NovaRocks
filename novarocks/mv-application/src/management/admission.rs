@@ -3161,7 +3161,7 @@ fn record_unknown_effect_with_evidence(
         else {
             unreachable!("CommitUnknown yields an unsettled effect");
         };
-        unknown.publication_recovery = publication_recovery;
+        unknown.publication_recovery = publication_recovery.map(Box::new);
         target
             .unsettled
             .entry(responsibility.identity())

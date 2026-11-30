@@ -127,7 +127,7 @@ pub enum CatalogRequestEvent {
         method: String,
         path: String,
         action: Option<PublicationAction>,
-        mv_commit: Option<MvCommitObservation>,
+        mv_commit: Option<Box<MvCommitObservation>>,
     },
     Forwarded,
     DownstreamResponse {
@@ -154,6 +154,8 @@ pub struct MvCommitObservation {
     pub aggregate_state_update: Option<AggregateStateUpdate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aggregate_publication: Option<AggregatePublicationObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_refresh_stages: Option<FullRefreshStages>,
     pub set_marker_keys: Vec<String>,
     pub removed_marker_keys: Vec<String>,
 }
@@ -173,6 +175,71 @@ pub struct AggregatePublicationObservation {
     pub publication_id: [u8; 16],
     pub prepared_at_ms: i64,
     pub ordered_inputs_sha256: String,
+}
+
+/// Exact ordered Delete/Append stage edges, linked by the frozen delete witness.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct FullRefreshStages {
+    pub delete_snapshot: i64,
+    pub append_snapshot: i64,
+    pub asserted_parent: Option<i64>,
+    pub witness_sha256: String,
+}
+
+impl FullRefreshStages {
+    pub fn observe(
+        uuid: &str,
+        asserted_parent: Option<i64>,
+        selected_append: i64,
+        delete: &Value,
+        append: &Value,
+    ) -> Option<Self> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Witness {
+            version: u8,
+            table_uuid: String,
+            #[serde(rename = "operation_id")]
+            _operation_id: [u8; 16],
+            #[serde(rename = "attempt_ordinal")]
+            _attempt_ordinal: u32,
+            #[serde(rename = "attempt_nonce")]
+            _attempt_nonce: [u8; 16],
+            asserted_parent: Option<i64>,
+            delete_snapshot: i64,
+            append_snapshot: i64,
+        }
+
+        let delete_snapshot = delete["snapshot-id"].as_i64()?;
+        let witness_text = delete["summary"]["novarocks.mv.full-refresh-stage.v1"].as_str()?;
+        let witness: Witness = serde_json::from_str(witness_text).ok()?;
+        let actual_parent = match delete.get("parent-snapshot-id") {
+            None | Some(Value::Null) => None,
+            Some(parent) => Some(parent.as_i64()?),
+        };
+        if delete["summary"]["operation"] != "delete"
+            || append["summary"]["operation"] != "append"
+            || actual_parent != asserted_parent
+            || append["parent-snapshot-id"].as_i64() != Some(delete_snapshot)
+            || append["snapshot-id"].as_i64() != Some(selected_append)
+            || delete_snapshot == selected_append
+            || asserted_parent == Some(delete_snapshot)
+            || asserted_parent == Some(selected_append)
+            || witness.version != 1
+            || witness.table_uuid != uuid
+            || witness.asserted_parent != asserted_parent
+            || witness.delete_snapshot != delete_snapshot
+            || witness.append_snapshot != selected_append
+        {
+            return None;
+        }
+        Some(Self {
+            delete_snapshot,
+            append_snapshot: selected_append,
+            asserted_parent,
+            witness_sha256: format!("{:x}", Sha256::digest(witness_text)),
+        })
+    }
 }
 
 struct CatalogRequestRecording {
@@ -1768,7 +1835,7 @@ fn record_catalog_request(
     let request_id = recording.next_request_id;
     recording.next_request_id += 1;
     let mv_commit = if action == Some(PublicationAction::TableCommit) {
-        observe_mv_commit(body)
+        observe_mv_commit(body).map(Box::new)
     } else {
         None
     };
@@ -1843,6 +1910,22 @@ fn observe_mv_commit(body: &[u8]) -> Option<MvCommitObservation> {
         .map(str::to_owned)
         .collect();
     let new_main_snapshot = new_main_snapshot(updates);
+    let full_refresh_stages = (|| {
+        let mut added = updates
+            .iter()
+            .filter(|update| update["action"] == "add-snapshot")
+            .map(|update| &update["snapshot"]);
+        let (Some(delete), Some(append), None) = (added.next(), added.next(), added.next()) else {
+            return None;
+        };
+        FullRefreshStages::observe(
+            expected_table_uuid.as_deref()?,
+            expected_main.as_i64(),
+            new_main_snapshot?,
+            delete,
+            append,
+        )
+    })();
     let snapshot_summary = new_main_snapshot.and_then(|id| {
         updates
             .iter()
@@ -1878,6 +1961,7 @@ fn observe_mv_commit(body: &[u8]) -> Option<MvCommitObservation> {
         snapshot_record_sha256,
         aggregate_state_update,
         aggregate_publication,
+        full_refresh_stages,
         set_marker_keys,
         removed_marker_keys,
     })
@@ -2146,6 +2230,49 @@ fn forbidden_not_dispatched(message: impl Into<String>) -> Response {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn full_refresh_stage_facts_require_the_exact_linked_delete_and_append() {
+        let table_uuid = "01010101-0101-0101-0101-010101010101";
+        let operation_id = [1_u8; 16];
+        let attempt_nonce = [2_u8; 16];
+        let witness = json!({
+            "version": 1,
+            "table_uuid": table_uuid,
+            "operation_id": operation_id,
+            "attempt_ordinal": 0,
+            "attempt_nonce": attempt_nonce,
+            "asserted_parent": 5,
+            "delete_snapshot": 6,
+            "append_snapshot": 7,
+        })
+        .to_string();
+        let delete = json!({
+            "snapshot-id": 6,
+            "parent-snapshot-id": 5,
+            "summary": {
+                "operation": "delete",
+                "novarocks.mv.full-refresh-stage.v1": witness,
+            },
+        });
+        let append = json!({
+            "snapshot-id": 7,
+            "parent-snapshot-id": 6,
+            "summary": {"operation": "append"},
+        });
+        let observed = FullRefreshStages::observe(table_uuid, Some(5), 7, &delete, &append)
+            .expect("a full write contains its exact ordered witness");
+        assert_eq!(observed.delete_snapshot, 6);
+        assert_eq!(observed.append_snapshot, 7);
+        assert_eq!(observed.asserted_parent, Some(5));
+        assert!(FullRefreshStages::observe(table_uuid, Some(4), 7, &delete, &append).is_none());
+        assert!(FullRefreshStages::observe("wrong", Some(5), 7, &delete, &append).is_none());
+        assert!(FullRefreshStages::observe(table_uuid, Some(5), 8, &delete, &append).is_none());
+        let mut wrong_append = append;
+        wrong_append["parent-snapshot-id"] = json!(5);
+        assert!(
+            FullRefreshStages::observe(table_uuid, Some(5), 7, &delete, &wrong_append).is_none()
+        );
+    }
 
     /// Consume the complete bounded request before the downstream fixture replies.
     /// TCP may split either headers or body across arbitrary reads.

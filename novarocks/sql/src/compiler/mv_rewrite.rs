@@ -3660,25 +3660,30 @@ pub(super) fn completion_statistics_tables(
         .collect()
 }
 
+pub(super) struct SqlMvCandidateNormalization {
+    pub(super) settings: crate::optimizer::options::SessionOptimizerSettings,
+    pub(super) decimal_overflow_policy: novarocks_type_contract::DecimalOverflowPolicy,
+    pub(super) sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+}
+
 /// Prepare optional MV rewrite candidates from one immutable, repository-order
 /// definition index. This is deliberately SQL-owned: application admission
 /// freezes definitions and base-table observations, while parse/analyze,
 /// descriptor construction and catalog materialization happen before the
 /// application freezes request-local statistics. Statistics attachment and
 /// warn-and-skip selection are deliberately deferred to the seal phase.
-pub(crate) fn analyze_candidates(
+pub(super) fn analyze_candidates(
     definitions: &MvRewriteDefinitionIndex,
     analyzer_catalog: &dyn PlannerTableProvider,
-    current_database: &str,
     logical: &LogicalPlanNode,
     factory: &ColumnRefFactory,
-    functions: &dyn SqlFunctionCatalog,
-    optimizer_settings: &crate::optimizer::options::SessionOptimizerSettings,
+    functions: &Arc<dyn SqlFunctionCatalog>,
+    normalization: &SqlMvCandidateNormalization,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
     consumer_has_non_default_computation_semantics: bool,
 ) -> Result<SqlMvRewriteAnalysis, crate::compiler::SqlCompileError> {
-    if !optimizer_settings.mv_rewrite_enabled() {
+    if !normalization.settings.mv_rewrite_enabled() {
         return Ok(SqlMvRewriteAnalysis::empty(constant_policy));
     }
 
@@ -3751,10 +3756,10 @@ pub(crate) fn analyze_candidates(
         };
         match build_candidate(
             analyzer_catalog,
-            current_database,
             definition,
             &candidate_factory,
             functions,
+            normalization,
             constant_policy,
             control,
         ) {
@@ -3830,10 +3835,10 @@ pub(crate) fn attach_candidate_statistics(
 
 fn build_candidate(
     analyzer_catalog: &dyn PlannerTableProvider,
-    _current_database: &str,
     definition: &MvRewriteDefinition,
     factory: &ColumnRefFactory,
-    functions: &dyn SqlFunctionCatalog,
+    functions: &Arc<dyn SqlFunctionCatalog>,
+    normalization: &SqlMvCandidateNormalization,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<Option<AnalyzedMvRewriteCandidate>, crate::compiler::SqlCompileError> {
@@ -3851,7 +3856,7 @@ fn build_candidate(
         &catalog,
         &definition.resolution.default_namespace,
         factory.clone(),
-        functions,
+        functions.as_ref(),
         constant_policy,
         control,
     )
@@ -3875,11 +3880,37 @@ fn build_candidate(
         .map_err(SqlCompileError::Compilation)?;
     let mut mv_scalars =
         crate::optimizer::scalar::ScalarArena::with_constant_policy(constant_policy);
+    // The original query and stored definition use the same installed scalar
+    // effects when deciding which predicate operands can be reordered.
+    mv_scalars.bind_effect_environment(Arc::clone(functions), control)?;
     let mv_opt_expr = crate::planner::optimizer_bridge::logical::try_to_optimizer_expr(
         &mv_logical,
         &mut mv_scalars,
         control,
     )?;
+    // The consumer reaches the memo after constant folding. Compare against
+    // the same fold of the stored definition, with its original bindings and
+    // the same enabled rules and installed functions. This tree is for matching.
+    use crate::optimizer::rewrite::{
+        context::RewriteContext, pipeline::RewritePipeline, registry::query_constant_fold_stage,
+    };
+    use std::{cell::RefCell, rc::Rc};
+    let arena = Rc::new(RefCell::new(mv_scalars));
+    let mv_opt_expr = {
+        let mut context = RewriteContext::for_query_with_settings(
+            normalization.settings.clone(),
+            normalization.decimal_overflow_policy,
+            control,
+        );
+        context.set_function_catalog(Arc::clone(functions));
+        context.set_sealed_functions(Arc::clone(&normalization.sealed_functions));
+        context.set_scalar_arena(Rc::clone(&arena));
+        RewritePipeline::from_stages(vec![query_constant_fold_stage()])
+            .rewrite(mv_opt_expr, &mut context)?
+    };
+    let mut mv_scalars = Rc::try_unwrap(arena)
+        .expect("candidate folding released its scalar arena")
+        .into_inner();
     let mv = SpjgDescriptor::from_opt_expr(&mv_opt_expr, &mut mv_scalars, control)?;
     if mv.joins.is_some() {
         return Ok(None);
@@ -4140,6 +4171,15 @@ mod tests {
         query.clone()
     }
 
+    fn test_candidate_normalization() -> SqlMvCandidateNormalization {
+        SqlMvCandidateNormalization {
+            settings: crate::optimizer::options::SessionOptimizerSettings::default(),
+            decimal_overflow_policy: crate::sql_mode::SqlMode::default().decimal_overflow_policy(),
+            sealed_functions:
+                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        }
+    }
+
     #[test]
     fn unsupported_consumer_semantics_make_only_mv_candidate_ineligible() {
         let catalog = CandidateCatalog::new();
@@ -4148,11 +4188,10 @@ mod tests {
         let analysis = analyze_candidates(
             &candidate_index(),
             &catalog,
-            "db",
             &logical,
             &factory,
-            crate::functions::builtin_sql_function_catalog(),
-            &crate::optimizer::options::SessionOptimizerSettings::default(),
+            &crate::functions::test_function_catalog_snapshot(),
+            &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
             true,
@@ -4183,11 +4222,10 @@ mod tests {
         let analysis = analyze_candidates(
             &index,
             &catalog,
-            "db",
             &logical,
             &factory,
-            crate::functions::builtin_sql_function_catalog(),
-            &crate::optimizer::options::SessionOptimizerSettings::default(),
+            &crate::functions::test_function_catalog_snapshot(),
+            &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
             false,
@@ -4687,6 +4725,188 @@ mod tests {
     }
 
     #[test]
+    fn native_computed_aggregate_rewrite_matches_definition_shape() {
+        use crate::optimizer::{
+            Memo,
+            cascades_rules::mv_rewrite::rule::MvRewriteRule,
+            memo_copy::opt_expr_to_memo,
+            operator::Operator,
+            rewrite::{context::RewriteContext, registry::query_rewrite_pipeline},
+            rule::Rule,
+            stats_input::StatsRef,
+        };
+        use arrow::datatypes::DataType::{Float64, Int32, Int64, Utf8};
+        use std::{cell::RefCell, rc::Rc};
+
+        struct BaseCatalog(crate::planner::table::TableDef);
+        impl PlannerTableProvider for BaseCatalog {
+            fn resolve_table_for_analysis(
+                &self,
+                catalog: Option<&str>,
+                db: &str,
+                table: &str,
+            ) -> Result<crate::catalog::ResolvedAnalyzerTable, String> {
+                assert_eq!((catalog, db, table), (Some("iceberg"), "db", "base"));
+                Ok(crate::catalog::ResolvedAnalyzerTable::from_planner(
+                    catalog,
+                    db,
+                    self.0.clone(),
+                ))
+            }
+        }
+        fn field(
+            name: &str,
+            data_type: arrow::datatypes::DataType,
+            nullable: bool,
+        ) -> novarocks_types::schema::ColumnDef {
+            novarocks_types::schema::ColumnDef {
+                name: name.into(),
+                data_type,
+                nullable,
+                write_default: None,
+                logical_type: None,
+            }
+        }
+        let cases = [
+            (
+                vec![
+                    field("k1", Utf8, true),
+                    field("k6", Int32, true),
+                    field("k9", Int64, true),
+                ],
+                vec![
+                    field("k1", Utf8, true),
+                    field("k6", Int32, true),
+                    field("s_if", Int64, true),
+                    field("s_case", Int64, true),
+                    field("s9", Int64, true),
+                    field("c9", Int64, false),
+                    field("a9", Float64, true),
+                ],
+                "SELECT k1,k6,SUM(IF(k6 > 1,k9,0)) AS s_if,SUM(CASE WHEN k6 > 1 THEN k9 ELSE 0 END) AS s_case,SUM(k9) AS s9,COUNT(k9) AS c9,AVG(k9) AS a9 FROM iceberg.db.base GROUP BY k1,k6",
+                "SELECT k1,k6,SUM(IF(k6 > 1,k9,0)),SUM(CASE WHEN k6 > 1 THEN k9 ELSE 0 END),AVG(k9) FROM iceberg.db.base GROUP BY k1,k6",
+                "base",
+            ),
+            (
+                vec![
+                    field("k2", Utf8, true),
+                    field("k3", Int64, true),
+                    field("k4", Utf8, true),
+                    field("v1", Int64, true),
+                ],
+                vec![
+                    field("sv", Int64, true),
+                    field("month", Utf8, true),
+                    field("k3", Int64, true),
+                ],
+                "SELECT SUM(a.v1) AS sv,substring(a.k4,1,7) AS month,a.k3 FROM iceberg.db.base a WHERE a.k2 = 'a' GROUP BY a.k3,substring(a.k4,1,7)",
+                "SELECT k3,substring(k4,1,7),SUM(v1) FROM iceberg.db.base WHERE k2 = 'a' GROUP BY k3,substring(k4,1,7)",
+                "a",
+            ),
+        ];
+        for (source_columns, target_columns, definition, query, qualifier) in cases {
+            let mut base = CandidateCatalog::table("base", 1);
+            base.columns = source_columns;
+            let catalog = BaseCatalog(base);
+            let mut definitions = candidate_index();
+            let stored = &mut definitions.definitions[0];
+            stored.select_query = test_query(definition);
+            stored.sources[0].qualifier_at_binding = qualifier.into();
+            Arc::make_mut(stored.target_scan.as_mut().unwrap()).columns = target_columns;
+            for fold in [false, true] {
+                let control = crate::compiler::SqlCompileControl::unbounded();
+                let functions = crate::functions::test_function_catalog_snapshot();
+                let policy = crate::constant::test_constant_policy();
+                let (resolved, ctes, mut factory) = crate::analyzer::analyze_with_function_catalog(
+                    &test_query(query),
+                    &catalog,
+                    "db",
+                    functions.as_ref(),
+                    policy,
+                    &control,
+                )
+                .unwrap();
+                let logical =
+                    crate::planner::plan_query(resolved, ctes, &mut factory, &control).unwrap();
+                let mut normalization = test_candidate_normalization();
+                if !fold {
+                    normalization
+                        .settings
+                        .disabled_rules
+                        .push("FoldConstant".into());
+                }
+                let analysis = analyze_candidates(
+                    &definitions,
+                    &catalog,
+                    &logical,
+                    &factory,
+                    &functions,
+                    &normalization,
+                    policy,
+                    &control,
+                    false,
+                )
+                .unwrap();
+                let [SqlMvRewriteAnalysisEntry::Candidate(candidate)] = analysis.entries.as_slice()
+                else {
+                    panic!("the published candidate must survive SQL analysis");
+                };
+                let mut arena = crate::optimizer::scalar::ScalarArena::with_constant_policy(policy);
+                arena
+                    .bind_effect_environment(Arc::clone(&functions), &control)
+                    .unwrap();
+                let plan = crate::planner::optimizer_bridge::logical::try_to_optimizer_expr(
+                    &logical, &mut arena, &control,
+                )
+                .unwrap();
+                let arena = Rc::new(RefCell::new(arena));
+                let factory = Rc::new(RefCell::new(candidate.factory_after_analysis.clone()));
+                let mut context = RewriteContext::for_query_with_settings(
+                    normalization.settings,
+                    normalization.decimal_overflow_policy,
+                    &control,
+                );
+                context.set_query_stats_input(
+                    crate::optimizer::stats_input::OptimizerStatsInput::from_test_table_statistics(
+                        &std::collections::HashMap::new(),
+                    ),
+                );
+                context.set_function_catalog(Arc::clone(&functions));
+                context.set_sealed_functions(normalization.sealed_functions);
+                context.set_scalar_arena(Rc::clone(&arena));
+                context.set_column_ref_factory(Rc::clone(&factory));
+                let plan = query_rewrite_pipeline()
+                    .rewrite(plan, &mut context)
+                    .unwrap();
+                let mut memo = Memo::with_scalar_arena(arena.borrow().clone());
+                memo.factory = factory.borrow().clone();
+                memo.function_catalog = Some(functions);
+                let r = opt_expr_to_memo(&plan, &mut memo, &control).unwrap();
+                let expr = memo
+                    .groups
+                    .iter()
+                    .take(r + 1)
+                    .filter_map(|group| group.logical_exprs.first())
+                    .find(|expr| matches!(expr.op, Operator::LogicalAggregate(_)))
+                    .unwrap()
+                    .clone();
+                let rule = MvRewriteRule::new(vec![MvRewriteCandidate {
+                    mv_name: candidate.mv_name.clone(),
+                    mv: candidate.mv.clone(),
+                    output_targets: candidate.output_targets.clone(),
+                    mv_scalars: candidate.mv_scalars.clone(),
+                    target_database: candidate.target_database.clone(),
+                    target_table: candidate.target_table.clone(),
+                    target_stats_ref: StatsRef::new(1),
+                    selection: candidate.selection.clone(),
+                }]);
+                let alternatives = rule.apply(&expr, &mut memo, &control).unwrap();
+                assert_eq!(alternatives.len(), 1, "{query}, FoldConstant={fold}");
+            }
+        }
+    }
+
+    #[test]
     fn candidate_and_query_signed_integer_ranges_survive_fold_policy() {
         use crate::compiler::{
             SqlAnalyzeRequest, SqlAuthoredScalarUnit, SqlCompiler, SqlFoldDependencyObserver,
@@ -4893,10 +5113,10 @@ mod tests {
         definition.select_query = test_query("SELECT K FROM iceberg.db.base");
         let candidate = build_candidate(
             &catalog,
-            "caller_db",
             &definition,
             &ColumnRefFactory::new(),
-            crate::functions::builtin_sql_function_catalog(),
+            &crate::functions::test_function_catalog_snapshot(),
+            &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -4913,10 +5133,10 @@ mod tests {
         assert!(
             build_candidate(
                 &catalog,
-                "another_database",
                 &definition,
                 &ColumnRefFactory::new(),
-                crate::functions::builtin_sql_function_catalog(),
+                &crate::functions::test_function_catalog_snapshot(),
+                &test_candidate_normalization(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -5003,6 +5223,85 @@ mod tests {
     }
 
     #[test]
+    fn prepared_spj_or_uses_the_original_function_effects() {
+        use crate::optimizer::cascades_rules::mv_rewrite::predicate_split::check_ordered_containment;
+
+        let catalog = CandidateCatalog::new();
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        let functions = crate::functions::test_function_catalog_snapshot();
+        let constant_policy = crate::constant::test_constant_policy();
+        // This test gives both descriptors their original, unfolded query trees.
+        let mut normalization = test_candidate_normalization();
+        normalization
+            .settings
+            .disabled_rules
+            .push("FoldConstant".into());
+        let mut index = candidate_index();
+        index.definitions[0].select_query =
+            test_query("SELECT k FROM iceberg.db.base WHERE k > 10003 OR k < 2");
+
+        for sql in [
+            "SELECT k FROM iceberg.db.base WHERE k > 10003 OR k < 2",
+            "SELECT k FROM iceberg.db.base WHERE k < 2 OR k > 10003",
+        ] {
+            let (query, ctes, mut factory) = crate::analyzer::analyze_with_function_catalog(
+                &test_query(sql),
+                &catalog,
+                "db",
+                functions.as_ref(),
+                constant_policy,
+                &control,
+            )
+            .unwrap();
+            let logical = crate::planner::plan_query(query, ctes, &mut factory, &control).unwrap();
+            let analysis = analyze_candidates(
+                &index,
+                &catalog,
+                &logical,
+                &factory,
+                &functions,
+                &normalization,
+                constant_policy,
+                &control,
+                false,
+            )
+            .unwrap();
+            let [SqlMvRewriteAnalysisEntry::Candidate(candidate)] = analysis.entries.as_slice()
+            else {
+                panic!("the real stored definition must prepare exactly one candidate");
+            };
+
+            let mut query_scalars =
+                crate::optimizer::scalar::ScalarArena::with_constant_policy(constant_policy);
+            let query_opt = crate::planner::optimizer_bridge::logical::try_to_optimizer_expr(
+                &logical,
+                &mut query_scalars,
+                &control,
+            )
+            .unwrap();
+            query_scalars
+                .bind_effect_environment(Arc::clone(&functions), &control)
+                .unwrap();
+            let query = SpjgDescriptor::from_opt_expr(&query_opt, &mut query_scalars, &control)
+                .expect("original query is SPJ");
+            assert_eq!(query.predicates.len(), 1);
+            assert_eq!(candidate.mv.predicates.len(), 1);
+            let matched = check_ordered_containment(
+                &query.predicates,
+                &query_scalars,
+                &candidate.mv.predicates,
+                &candidate.mv_scalars,
+                &query.base_name_of(),
+                &candidate.mv.base_name_of(),
+                &control,
+            )
+            .unwrap()
+            .expect("the prepared stored OR has the same safe effects as the original query");
+            assert!(matched.compensation.is_empty());
+        }
+    }
+
+    #[test]
     fn phase_one_keeps_the_exact_mv_target_without_a_second_catalog_lookup() {
         let catalog = CandidateCatalog::new();
         let (logical, factory) = main_candidate_query(&catalog);
@@ -5010,11 +5309,10 @@ mod tests {
         let analysis = analyze_candidates(
             &candidate_index(),
             &catalog,
-            "db",
             &logical,
             &factory,
-            crate::functions::builtin_sql_function_catalog(),
-            &crate::optimizer::options::SessionOptimizerSettings::default(),
+            &crate::functions::test_function_catalog_snapshot(),
+            &test_candidate_normalization(),
             constant_policy,
             &crate::compiler::SqlCompileControl::unbounded(),
             false,
@@ -5070,11 +5368,10 @@ mod tests {
         let analysis = analyze_candidates(
             &candidate_index(),
             &catalog,
-            "db",
             &logical,
             &factory,
-            crate::functions::builtin_sql_function_catalog(),
-            &crate::optimizer::options::SessionOptimizerSettings::default(),
+            &crate::functions::test_function_catalog_snapshot(),
+            &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
             false,
@@ -5117,11 +5414,10 @@ mod tests {
         let analysis = analyze_candidates(
             &index,
             &catalog,
-            "db",
             &logical,
             &factory,
-            crate::functions::builtin_sql_function_catalog(),
-            &crate::optimizer::options::SessionOptimizerSettings::default(),
+            &crate::functions::test_function_catalog_snapshot(),
+            &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
             false,
@@ -5197,11 +5493,10 @@ mod tests {
         let analysis = analyze_candidates(
             &index,
             &catalog,
-            "db",
             &logical,
             &factory,
-            crate::functions::builtin_sql_function_catalog(),
-            &crate::optimizer::options::SessionOptimizerSettings::default(),
+            &crate::functions::test_function_catalog_snapshot(),
+            &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
             false,

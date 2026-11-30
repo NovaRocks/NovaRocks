@@ -122,10 +122,6 @@ pub(super) enum SignedSource<'a> {
     FanIn(&'a [join_delta_source::SqlMvPrivateAggregateSourceWindow]),
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The original request retains its independent planning owners"
-)]
 pub(super) fn rewrite(
     input: &LogicalPlanNode,
     layout: &SqlMvAggregateStateTableLayout,
@@ -147,10 +143,6 @@ pub(super) fn rewrite(
     .build(input, layout, source, target, None)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Each signed UNION arm retains the original provider, state and compile owners"
-)]
 pub(super) fn rewrite_union(
     input: &LogicalPlanNode,
     layout: &SqlMvAggregateStateTableLayout,
@@ -213,10 +205,6 @@ pub(super) fn rewrite_union(
 /// Candidate entry for a future exact scoped-write owner. This function
 /// returns a logical claim only and is not a refresh strategy admission.
 #[allow(dead_code)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The original request retains its independent planning owners"
-)]
 pub(super) fn rewrite_scoped_distinct_candidate(
     input: &LogicalPlanNode,
     layout: &SqlMvAggregateStateTableLayout,
@@ -692,7 +680,7 @@ impl Author<'_> {
                 let id = original
                     .source
                     .projected_argument(0)
-                    .or_else(|| {
+                    .or({
                         if let ExprKind::ColumnRef { column_id, .. } = &argument.kind {
                             Some(*column_id)
                         } else {

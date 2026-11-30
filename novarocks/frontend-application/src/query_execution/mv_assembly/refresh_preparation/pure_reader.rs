@@ -1484,7 +1484,7 @@ pub(crate) async fn prepare_aggregate_result(
             artifact,
             sources,
             AggregateDeltaKind::Result {
-                stored: private.result.clone(),
+                stored: Box::new(private.result.clone()),
                 schema: private.result_schema.clone(),
             },
             &table.namespace,

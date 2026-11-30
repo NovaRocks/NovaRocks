@@ -2439,6 +2439,15 @@ impl SqlCompiler {
             ))));
         }
 
+        let function_catalog = request
+            .function_catalog()
+            .ok_or_else(|| {
+                SqlCompileError::InvalidRequest(
+                    "SQL optimization requires an immutable function catalog".to_string(),
+                )
+            })?
+            .snapshot();
+
         let mv_rewrite = if let Some(definitions) = request.mv_rewrite {
             let catalog = request
                 .catalog
@@ -2448,19 +2457,17 @@ impl SqlCompiler {
                     )
                 })?
                 .planner_table_provider();
-            let functions = request.function_catalog().ok_or_else(|| {
-                SqlCompileError::InvalidRequest(
-                    "MV rewrite analysis requires a function catalog".to_string(),
-                )
-            })?;
             mv_rewrite::analyze_candidates(
                 definitions,
                 catalog,
-                &request.session.current_database,
                 &logical_plan,
                 &factory,
-                functions,
-                &settings,
+                &function_catalog,
+                &mv_rewrite::SqlMvCandidateNormalization {
+                    settings: settings.clone(),
+                    decimal_overflow_policy,
+                    sealed_functions: Arc::clone(&request.sealed_functions),
+                },
                 request.constant_policy,
                 &request.control,
                 consumer_requires_semantic_snapshot,
@@ -2469,14 +2476,6 @@ impl SqlCompiler {
             mv_rewrite::SqlMvRewriteAnalysis::empty(request.constant_policy)
         };
         request.check_control()?;
-        let function_catalog = request
-            .function_catalog()
-            .ok_or_else(|| {
-                SqlCompileError::InvalidRequest(
-                    "SQL optimization requires an immutable function catalog".to_string(),
-                )
-            })?
-            .snapshot();
 
         Ok(Some(SqlAnalyzeOutput::Pending(SqlAnalyzedQuery {
             root_semantics,

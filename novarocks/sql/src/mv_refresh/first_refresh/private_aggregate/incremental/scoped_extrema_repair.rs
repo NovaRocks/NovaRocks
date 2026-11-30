@@ -328,8 +328,8 @@ fn stitch(
             "scoped extrema checked tuple has a different declaration",
         ));
     };
-    let pairs = witnesses.chunks_exact(2);
-    if pairs.len() != state_slots.len() || !pairs.remainder().is_empty() {
+    let (pairs, remainder) = witnesses.as_chunks::<2>();
+    if pairs.len() != state_slots.len() || !remainder.is_empty() {
         return Err(invalid(
             "scoped extrema does not carry all checked witness lanes",
         ));
@@ -370,9 +370,7 @@ fn stitch(
         ),
     ];
     for ((_, slot), pair) in state_slots.iter().zip(pairs) {
-        let [prior, ready] = pair else {
-            unreachable!("checked pairs have two columns")
-        };
+        let [prior, ready] = pair;
         let repaired = &repaired_columns[*slot];
         payload.extend([
             (prior.name.clone(), column(prior), null(&prior.value_type)?),
@@ -428,8 +426,8 @@ fn stitch(
             "scoped extrema has a different repair receipt layout",
         ));
     };
-    let lanes = states.chunks_exact(3);
-    if lanes.len() != state_slots.len() || !lanes.remainder().is_empty() {
+    let (lanes, remainder) = states.as_chunks::<3>();
+    if lanes.len() != state_slots.len() || !remainder.is_empty() {
         return Err(invalid(
             "scoped extrema has a different reconstructed witness layout",
         ));
@@ -463,9 +461,7 @@ fn stitch(
     old[relation.row_count_column] = Some(old_rows.clone());
     new[relation.row_count_column] = Some(new_rows.clone());
     for ((component, slot), columns) in state_slots.into_iter().zip(lanes) {
-        let [prior, ready, computed] = columns else {
-            unreachable!("checked witness lanes have three columns")
-        };
+        let [prior, ready, computed] = columns;
         old[slot] = Some(prior.clone());
         let declaration = &layout.state_columns[slot].value_type;
         // The group choice applies to every call, including one whose signed

@@ -402,15 +402,15 @@ impl NormalizedDelta {
                 let (call, row) = author.aggregate(kernel.name(), args, binding)?;
                 sketch_delta = Some(row.clone());
                 calls.push((call, row));
-            } else if let Some(family) = AppendExtremum::for_call(declaration) {
-                if let Entry::Vacant(entry) = extrema_deltas.entry((value, family)) {
-                    let args = self.signed_arguments(author, value)?;
-                    let kernel = family.delta();
-                    let binding = author.typed_extremum(kernel, &args)?;
-                    let (call, row) = author.aggregate(kernel.name(), args, binding)?;
-                    entry.insert(row.clone());
-                    calls.push((call, row));
-                }
+            } else if let Some(family) = AppendExtremum::for_call(declaration)
+                && let Entry::Vacant(entry) = extrema_deltas.entry((value, family))
+            {
+                let args = self.signed_arguments(author, value)?;
+                let kernel = family.delta();
+                let binding = author.typed_extremum(kernel, &args)?;
+                let (call, row) = author.aggregate(kernel.name(), args, binding)?;
+                entry.insert(row.clone());
+                calls.push((call, row));
             }
         }
         let plan = author.group(self.plan, &self.keys, calls);

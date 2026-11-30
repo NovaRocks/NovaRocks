@@ -880,13 +880,13 @@ fn local_required_scope_fixture() -> (Fragment, RuntimeFilter, NodeId) {
         encoded(&read.binding, ConnectorCodecCategory::ReadTable, 1),
         encoded(&read.binding, ConnectorCodecCategory::ReadView, 2),
     );
-    *relation = Box::new(Relation::Data(crate::DataRelation {
+    **relation = Relation::Data(crate::DataRelation {
         read,
         selection_digest: metadata.selection_digest,
         schema: metadata.schema.clone(),
         predicate_guarantees: metadata.predicate_guarantees.clone(),
         provided_properties: metadata.provided_properties.clone(),
-    }));
+    });
     producer.target = RuntimeFilterProducerTarget::JoinBuildPresence;
     producer.endpoint.values = Box::default();
     let witness = producer.witness;

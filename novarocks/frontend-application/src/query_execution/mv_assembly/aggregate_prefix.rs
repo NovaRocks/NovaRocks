@@ -373,7 +373,7 @@ pub(super) async fn capture(
     let current_database = resolution.default_namespace.clone();
     let captured = capture_catalog(
         MvCatalogCaptureInput {
-            query: MvCatalogCaptureQuery::FirstSql(artifact),
+            query: MvCatalogCaptureQuery::FirstSql(Box::new(artifact)),
             ports: input.ports,
             current_catalog: current_catalog.clone(),
             current_database: current_database.clone(),
@@ -392,7 +392,7 @@ pub(super) async fn capture(
     };
     Ok(CapturedAggregatePrefix {
         bindings: captured.bindings,
-        artifact,
+        artifact: *artifact,
         target,
         catalog: captured.catalog,
         current_catalog,

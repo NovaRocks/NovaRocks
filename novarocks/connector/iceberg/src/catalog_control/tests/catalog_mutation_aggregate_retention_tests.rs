@@ -96,7 +96,10 @@ fn aggregate_state_keyed_expiry_retains_ref_layouts_and_leaves_s_publication_in_
     let original_s = document_lease
         .observe_full_keyed_documents(s_request.clone())
         .unwrap();
-    assert_eq!(original_s.current.current_records, [original_p.clone()]);
+    assert_eq!(
+        original_s.current.current_records,
+        std::slice::from_ref(&original_p)
+    );
 
     let original = document_lease
         .observe_full_keyed_documents(t_request.clone())
@@ -220,7 +223,7 @@ fn aggregate_state_keyed_expiry_retains_ref_layouts_and_leaves_s_publication_in_
     ));
     assert_eq!(
         result_before_expiry.snapshots[0].records,
-        [original_p.clone()]
+        std::slice::from_ref(&original_p)
     );
     assert!(
         result_before_expiry

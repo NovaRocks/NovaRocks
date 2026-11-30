@@ -329,18 +329,23 @@ pub(crate) async fn plan_private_aggregate_refresh(
         None => AggregateRefreshBaseline::for_replacement(),
     };
     let mut exact_state = if let Some(observed) = observation.as_ref() {
-        let state = io
-            .target_binding_with_lease(
-                source.storage_observation(),
-                &TableIdentity::new(
-                    state_table.instance_id.as_str(),
-                    &state_table.namespace,
-                    &state_table.table,
-                ),
-                input.target_binding.planning_pin().clone(),
-                context,
+        let planning = input.target_binding.planning_pin();
+        // The original T binding also supplies reads of the held From→To
+        // window. Prepare the historical snapshots before freezing that binding.
+        let metadata = io
+            .source_table_metadata(
+                planning,
+                context.clone(),
+                &state_table.namespace,
+                &state_table.table,
             )
             .await?;
+        let state = crate::mv::domain::refresh::target_binding::complete_target_binding(
+            source.storage_observation(),
+            planning.clone(),
+            metadata,
+            context,
+        )?;
         let documents = documents
             .project_keyed_documents_from_observed(state.metadata(), context.clone())
             .map_err(|error| document_error(MvDocumentError::KeyedStorage(error)))?;

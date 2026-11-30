@@ -40,7 +40,6 @@ use crate::mv::domain::application::{
 use crate::mv::domain::lifecycle::RefreshPlan;
 use crate::mv::domain::model::{MvStorageEngine, RefreshMode};
 use crate::mv::domain::readiness::MvReadinessPort;
-use crate::mv::domain::refresh::apply_key::ApplyKeyContract;
 use crate::mv::domain::refresh::capabilities::{RefreshCapabilities, RefreshIdentity};
 use crate::mv::domain::refresh::definition::{
     mv_definition_fingerprint, read_stored_mv_query, stored_mv_identity,
@@ -655,7 +654,9 @@ pub(crate) fn union_branch_inner_apply_key(
 /// derive their physical (state-shaped) layout from the representative
 /// aggregate sub-query.
 #[cfg(test)]
-fn create_apply_key_source_property(apply_key: &ApplyKeyContract) -> &'static str {
+fn create_apply_key_source_property(
+    apply_key: &crate::mv::domain::refresh::apply_key::ApplyKeyContract,
+) -> &'static str {
     mv_apply_key_source_from_column_name(apply_key.column_name)
         .expect("known Iceberg MV apply-key column")
         .table_property_value()
@@ -1990,15 +1991,6 @@ mod join_delta_append_only_fast_path_tests {
     fn parse_query(sql: &str) -> ast::Query {
         novarocks_parser::parser::parse_query(sql).expect("parse")
     }
-}
-
-#[derive(Clone, Copy)]
-#[allow(
-    dead_code,
-    reason = "Retained for staged materialized-view integration and recovery wiring."
-)]
-struct RewriteMergeRefreshOptions {
-    apply_key: ApplyKeyContract,
 }
 
 pub(crate) fn validate_drop_readiness(

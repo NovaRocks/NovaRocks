@@ -585,7 +585,7 @@ impl MaterializedViewFactPort for FrontendMaterializedViewFacts {
                     .map_err(|cause| {
                         CatalogResolutionError::from_connector(cause).into_compile()
                     })?;
-                return Err(SqlCompileError::InvalidRequest(error.into()));
+                return Err(SqlCompileError::InvalidRequest(error));
             }
             facts.push(fact);
         }

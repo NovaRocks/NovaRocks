@@ -44,7 +44,7 @@ use novarocks_sql::planning::mv::first_refresh::SqlMvFirstRefreshArtifact;
 /// Its private query AST remains owned by the original SQL author.
 pub(crate) enum MvCatalogCaptureQuery {
     Query(Box<novarocks_parser::ast::Query>),
-    FirstSql(SqlMvFirstRefreshArtifact),
+    FirstSql(Box<SqlMvFirstRefreshArtifact>),
 }
 pub(crate) struct MvCatalogCaptureInput {
     pub(crate) query: MvCatalogCaptureQuery,
@@ -65,7 +65,7 @@ pub(crate) enum MvRefreshPreparationOutput {
     Create(Arc<crate::mv::domain::iceberg_refresh::IcebergMvCreatePlan>),
     Explain(Vec<String>),
     Refresh(Box<super::pure_reader::MvRefreshPrepared>),
-    AggregateResult(super::super::refresh_handoff::PreparedMvRefreshWork),
+    AggregateResult(Box<super::super::refresh_handoff::PreparedMvRefreshWork>),
     AggregatePrefixRechecked,
     ReplacementState(Box<super::super::aggregate_state_write::ReplacementStateBinding>),
     WriteAnalysis(Box<super::super::activation_preparation::MvWriteAnalysisPrepared>),
@@ -172,7 +172,7 @@ impl MvRefreshPreparationOriginal {
                         &context,
                     )
                     .await
-                    .map(MvRefreshPreparationOutput::AggregateResult)
+                    .map(|work| MvRefreshPreparationOutput::AggregateResult(Box::new(work)))
                     .map_err(|error| error.0)
                 })),
                 result: None,

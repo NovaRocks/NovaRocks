@@ -591,13 +591,13 @@ fn mv_numeric_conditional_decimal_average_proves_exact_complete_group_count() {
     let partial = build_aggregate(
         &catalog,
         MvNumericKernel::AvgDecimalState,
-        &[original.clone()],
+        std::slice::from_ref(&original),
         AggregateKernelPhase::Partial,
     );
     let finalizer = build_aggregate(
         &catalog,
         MvNumericKernel::AvgDecimalState,
-        &[original.clone()],
+        std::slice::from_ref(&original),
         AggregateKernelPhase::Final,
     );
     let decimal = |values| {
@@ -1477,9 +1477,9 @@ fn mv_trino_hll_selected_state_matches_ordinary_across_exchange_and_cold_finaliz
     )) as ArrayRef;
     for (offset, size) in [(0, 0), (0, 1), (0, 4096), (4096, 4097)] {
         let slice = input.slice(offset, size);
-        let expected = run_build(&ordinary, &[slice.clone()], size);
-        let single_payload = run_build(&single, &[slice.clone()], size);
-        let original_payload = run_build(&ordinary_partial, &[slice.clone()], size);
+        let expected = run_build(&ordinary, std::slice::from_ref(&slice), size);
+        let single_payload = run_build(&single, std::slice::from_ref(&slice), size);
+        let original_payload = run_build(&ordinary_partial, std::slice::from_ref(&slice), size);
         let split = size.min(32);
         let left = run_build(&partial, &[slice.slice(0, split)], split);
         let right = run_build(&partial, &[slice.slice(split, size - split)], size - split);

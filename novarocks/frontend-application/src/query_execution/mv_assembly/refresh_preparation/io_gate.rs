@@ -132,7 +132,7 @@ enum Request {
     },
 }
 enum Response {
-    InstallNamedCurrent(Result<StoredKeyedMvProjection, MvApplicationError>),
+    InstallNamedCurrent(Box<Result<StoredKeyedMvProjection, MvApplicationError>>),
     LoadReady(Box<Result<Option<LoadedKeyedMvProjection>, MvApplicationError>>),
     ObserveCurrent(Box<Result<MvKeyedObservedCurrentDocuments, MvApplicationError>>),
     ObserveFull(
@@ -546,7 +546,7 @@ impl MvRefreshPreparationIo {
                             Ok(projection)
                         }
                         .await;
-                        Response::InstallNamedCurrent(result)
+                        Response::InstallNamedCurrent(Box::new(result))
                     }
                     Request::LoadReady { source, target } => {
                         let view = source
@@ -946,7 +946,7 @@ impl MvRefreshPreparationIo {
             })
             .await
         {
-            Response::InstallNamedCurrent(result) => result,
+            Response::InstallNamedCurrent(result) => *result,
             _ => panic!("named MV Current installation response changed kind"),
         }
     }

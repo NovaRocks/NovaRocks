@@ -32,6 +32,14 @@ pub(crate) fn default_rewrite_phases() -> Vec<RewritePhase> {
     ]
 }
 
+pub(crate) fn query_constant_fold_stage() -> RewriteStage {
+    RewriteStage::new(
+        "ConstantFold",
+        RewritePhase::LogicalNormalize,
+        rules::fold_constant_rules(),
+    )
+}
+
 pub(crate) fn query_rewrite_pipeline() -> RewritePipeline {
     RewritePipeline::from_stages(vec![
         RewriteStage::new(
@@ -42,11 +50,7 @@ pub(crate) fn query_rewrite_pipeline() -> RewritePipeline {
         // Constant folding must precede every structural rewrite: predicate
         // pushdown's static-predicate extraction only sees a bare literal if
         // `Cast(Literal)` has already collapsed by then.
-        RewriteStage::new(
-            "ConstantFold",
-            RewritePhase::LogicalNormalize,
-            rules::fold_constant_rules(),
-        ),
+        query_constant_fold_stage(),
         RewriteStage::new(
             "SubqueryRewrite",
             RewritePhase::StructuralRewrite,

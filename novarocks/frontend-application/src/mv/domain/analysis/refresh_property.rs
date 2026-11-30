@@ -17,12 +17,15 @@
 
 //! Core mapping for SQL-owned Iceberg IMV refresh facts.
 
+#[cfg(test)]
 use crate::mv::domain::refresh::apply_key::ApplyKeyContract;
+#[cfg(test)]
 use crate::mv::domain::refresh::contract::{
     AggregateRefreshContract, BranchRefreshContract, ImvBaseRelationOccurrence, ImvRefreshContract,
     JoinRefreshContract,
 };
 pub(crate) use novarocks_sql::planning::mv::{RefreshFragmentProperty, TargetIdentity};
+#[cfg(test)]
 use novarocks_sql::planning::mv::{SqlImvRefreshContractFacts, SqlImvRefreshShape};
 
 pub fn derive_fragment_property(
@@ -32,6 +35,7 @@ pub fn derive_fragment_property(
     analysis.refresh_input.refresh_property(control)
 }
 
+#[cfg(test)]
 pub(crate) fn map_sql_imv_refresh_contract(
     value: SqlImvRefreshContractFacts,
 ) -> ImvRefreshContract {

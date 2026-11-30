@@ -203,7 +203,7 @@ fn aggregate_maintenance_decimal_sum_persists_wide_negative_and_overflowing_valu
     else {
         panic!("the ordinary strict SUM overflow policy still applies");
     };
-    let ordinary_overflow = evaluate("sum", &[input.clone()], &[0, 1]).unwrap_err();
+    let ordinary_overflow = evaluate("sum", std::slice::from_ref(&input), &[0, 1]).unwrap_err();
     assert_eq!(
         maintained_overflow.failure_fact(),
         ordinary_overflow.failure_fact()
@@ -243,7 +243,7 @@ fn aggregate_maintenance_avg_keeps_original_floating_order_and_decimal_rounding(
             AggregateReproducibility::FloatingAverageOrder
         )
     );
-    let ordinary = evaluate("avg", &[integers.clone()], &[0, 1]).unwrap();
+    let ordinary = evaluate("avg", std::slice::from_ref(&integers), &[0, 1]).unwrap();
     assert_eq!(
         ordinary
             .as_any()
@@ -405,8 +405,8 @@ fn aggregate_maintenance_signed_zero_witnesses_preserve_visible_bits() {
                 AggregateReproducibility::ExtremumRepresentative
             )
         );
-        let initial = evaluate(name, &[input.clone()], &[0, 1]).unwrap();
-        let opposite_order = evaluate(name, &[reversed.clone()], &[0, 1]).unwrap();
+        let initial = evaluate(name, std::slice::from_ref(&input), &[0, 1]).unwrap();
+        let opposite_order = evaluate(name, std::slice::from_ref(&reversed), &[0, 1]).unwrap();
         assert_eq!(real_bits(&opposite_order, 0), 0x0000_0000);
         let mut mixture = bound.extremum_delta().unwrap();
         mixture.add(value(&input, 0), 1, &Control).unwrap();
@@ -430,7 +430,7 @@ fn aggregate_maintenance_signed_zero_witnesses_preserve_visible_bits() {
                 delta.apply(old, 2, 1, &Control).unwrap(),
                 AggregateMaintenanceUpdate::NeedsRecompute
             ));
-            let result = evaluate(name, &[input.clone()], &[1 - removed]).unwrap();
+            let result = evaluate(name, std::slice::from_ref(&input), &[1 - removed]).unwrap();
             let expected = if removed == 0 { 0 } else { 0x8000_0000 };
             assert_eq!(real_bits(&result, 0), expected);
         }
@@ -452,7 +452,7 @@ fn aggregate_maintenance_signed_zero_witnesses_preserve_visible_bits() {
             panic!("known new representative after the only old representative was withdrawn");
         };
         let replacement = new.value.unwrap();
-        let ordinary = evaluate(name, &[input.clone()], &[1]).unwrap();
+        let ordinary = evaluate(name, std::slice::from_ref(&input), &[1]).unwrap();
         assert_eq!(real_bits(&ordinary, 0), 0x0000_0000);
         assert_eq!(
             real_bits(replacement.array(), replacement.row()),

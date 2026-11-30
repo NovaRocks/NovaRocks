@@ -98,10 +98,6 @@ pub(in super::super) fn admits_layout(layout: &SqlMvAggregateStateTableLayout) -
 /// Internal authoring only. Do not advertise this candidate before the
 /// exact physical presence attachment, FE gate, and checked scalar exist.
 #[allow(dead_code)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The original source and optional slice have independent binding identities"
-)]
 pub(in super::super) fn author_candidate(
     author: &mut Author<'_>,
     input: &LogicalPlanNode,

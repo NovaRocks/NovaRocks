@@ -765,7 +765,7 @@ fn aggregate_maintenance_sketch_matches_ordinary_distinct_across_positive_window
     };
     let oracle = evaluate(
         "approx_distinct",
-        &[input.clone()],
+        std::slice::from_ref(&input),
         &(0..input.len()).collect::<Vec<_>>(),
     )
     .unwrap();

@@ -949,15 +949,15 @@ impl ProductionSourceOpening {
             *outcome = Some(Ok(Err(error)));
             return Poll::Ready(());
         }
-        if self.open_result.is_none() {
-            if let Err(error) = std::task::ready!(self.poll_select_metadata_preparation(cx)) {
-                self.open_result = Some(Err(error));
-            }
+        if self.open_result.is_none()
+            && let Err(error) = std::task::ready!(self.poll_select_metadata_preparation(cx))
+        {
+            self.open_result = Some(Err(error));
         }
-        if self.open_result.is_none() {
-            if let Err(error) = std::task::ready!(self.poll_access(cx)) {
-                self.open_result = Some(Err(error));
-            }
+        if self.open_result.is_none()
+            && let Err(error) = std::task::ready!(self.poll_access(cx))
+        {
+            self.open_result = Some(Err(error));
         }
         if self.open_future.is_none() && self.open_result.is_none() {
             let recipe = &self.recipe.as_ref().unwrap().recipe;

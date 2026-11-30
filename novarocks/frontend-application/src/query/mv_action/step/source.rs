@@ -1367,7 +1367,7 @@ impl Body {
                 "MV aggregate result reader returned another operation's outcome",
             ));
         };
-        match work {
+        match *work {
             PreparedMvRefreshWork::DataProducing { write, admitted } => {
                 self.require_aggregate_verification = write.requires_aggregate_verification();
                 self.intent = Some(write.publication_intent().clone());

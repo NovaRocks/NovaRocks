@@ -66,7 +66,7 @@ pub(crate) struct MvWriteAnalysisContext {
 
 pub(crate) enum MvWriteAnalysisInput {
     AggregateDelta {
-        source: SqlMvFirstRefreshArtifact,
+        source: Box<SqlMvFirstRefreshArtifact>,
         target: novarocks_sql::compiler::SqlMvContentApplyTarget,
         mode: AggregateDeltaAnalysis,
         context: MvWriteAnalysisContext,
@@ -182,6 +182,7 @@ impl MvWriteAnalysisInput {
                     constant_policy: c.constant_policy,
                     control: c.control,
                 };
+                let source = *source;
                 let analyzed = match mode {
                     AggregateDeltaAnalysis::StateWindow { table, from, to } => {
                         analyze_private_aggregate_state_incremental(

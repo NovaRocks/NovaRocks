@@ -314,10 +314,16 @@ fn node_runtime_filter_bindings(kind: &ProgramNodeKind) -> Vec<u32> {
         ProgramNodeKind::Join {
             runtime_filters,
             runtime_filter_consumers,
+            runtime_filter_build_presence,
             ..
-        } => runtime_filters
+        } => runtime_filter_build_presence
             .iter()
-            .map(|filter| filter.producer.binding_id())
+            .map(|producer| producer.binding_id())
+            .chain(
+                runtime_filters
+                    .iter()
+                    .map(|filter| filter.producer.binding_id()),
+            )
             .chain(
                 runtime_filter_consumers
                     .iter()

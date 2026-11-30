@@ -403,7 +403,10 @@ fn verify_legacy_encoding(
         HllPayloadRecipe::Empty if bytes.len() == 1 => Ok(()),
         HllPayloadRecipe::Sparse(_) => {
             let mut previous = None;
-            for entry in bytes[5..].chunks_exact(3) {
+            let (entries, []) = bytes[5..].as_chunks::<3>() else {
+                return Err(incompatible().into());
+            };
+            for entry in entries {
                 let index = u16::from_le_bytes([entry[0], entry[1]]);
                 if usize::from(index) >= legacy::HLL_REGISTERS_COUNT
                     || previous.is_some_and(|previous| previous >= index)

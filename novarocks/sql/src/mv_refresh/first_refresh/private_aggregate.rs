@@ -832,10 +832,6 @@ pub(crate) enum DistinctRepairSource<'a> {
     Join(&'a [join_delta_source::SqlMvPrivateAggregateSourceWindow]),
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The original request retains independent planning owners"
-)]
 pub(crate) fn rewrite_distinct_repair_candidate(
     input: &LogicalPlanNode,
     layout: &SqlMvAggregateStateTableLayout,
@@ -1400,10 +1396,6 @@ fn complete_component(
     scalar(binding, "__row_field", args, overflow)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "SQL authoring retains independent binding, layout, control, and declaration owners"
-)]
 fn build_state(
     input: &LogicalPlanNode,
     layout: &SqlMvAggregateStateTableLayout,
@@ -1418,10 +1410,6 @@ fn build_state(
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "An exact UNION ALL leaf adds its branch identity to the original state author"
-)]
 fn build_state_branch(
     input: &LogicalPlanNode,
     layout: &SqlMvAggregateStateTableLayout,

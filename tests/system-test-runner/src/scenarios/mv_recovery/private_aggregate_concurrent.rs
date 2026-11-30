@@ -27,7 +27,8 @@ use crate::scenarios::mv_uea7_documents::{
 };
 use novarocks_cluster_harness::{
     publication_catalog::{
-        AggregateStateUpdate, CatalogRequestEvent, CatalogRequestObservation, MvCommitObservation,
+        AggregateStateUpdate, CatalogRequestEvent, CatalogRequestObservation, FullRefreshStages,
+        MvCommitObservation,
     },
     s3_write_fault::{S3Operation, S3WriteEvent},
 };
@@ -287,10 +288,6 @@ pub(super) fn verify_state_commit_races(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Each original FE and its SQL session supplies independently recorded evidence."
-)]
 fn verify_shifted_same_state_base(
     context: &mut ScenarioContext,
     primary: &mut SqlSession,
@@ -1105,16 +1102,20 @@ fn verify_late_full(
         ensure!(replacement != race.state && replacement_uuid != race.state_uuid);
         let new_t = load_metadata(context, rest, "ns", &replacement)?;
         let t = window_snapshot(&new_t)?;
+        let stages =
+            verify_result_topology(&rebuilt, race.original_s, s, ResultPublicationShape::Full)?;
         ensure!(
-            snapshot_parent(&rebuilt, s)? == race.original_s
-                && new_t["table-uuid"].as_str() == Some(replacement_uuid.as_str())
+            new_t["table-uuid"].as_str() == Some(replacement_uuid.as_str())
                 && publication_points(summary(&rebuilt, s)?)? == (t, to)
         );
         let winner_trace = actor_b.trace(b_offset)?;
         let (request_id, request) =
             one_commit(&winner_trace, &race.target, RetainedMvCommit::Publication)?;
         ensure!(
-            response(&winner_trace, request_id)? == 200 && request.new_main_snapshot == Some(s)
+            response(&winner_trace, request_id)? == 200
+                && request.expected_main_snapshot == Some(race.original_s)
+                && request.new_main_snapshot == Some(s)
+                && request.full_refresh_stages == stages
         );
         ensure!(
             request.snapshot_record_sha256.get(RECORD)
@@ -1171,6 +1172,7 @@ fn verify_late_full(
             historical_state: None,
             source: to,
             update: 2,
+            result_shape: ResultPublicationShape::Full,
             east: (4, 67),
         },
     )?;
@@ -1225,6 +1227,7 @@ fn verify_late_full(
             historical_state,
             source: race.source_endpoint,
             update: 2,
+            result_shape: ResultPublicationShape::Full,
             east: (3, 60),
         },
     )?;
@@ -1267,6 +1270,7 @@ fn verify_late_full(
             historical_state: None,
             source: to,
             update: 2,
+            result_shape: ResultPublicationShape::Full,
             east: (4, 67),
         },
     )?;
@@ -1427,13 +1431,10 @@ struct Publication {
     record_sha256: String,
     t_record_sha256: String,
     ordered_inputs_sha256: String,
+    full_refresh_stages: Option<FullRefreshStages>,
     bag: Vec<(String, i64, i64)>,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Exact frozen parents, endpoint, and oracle are independent race inputs."
-)]
 fn prove_publication(
     context: &mut ScenarioContext,
     reader: &mut SqlSession,
@@ -1456,9 +1457,15 @@ fn prove_publication(
             historical_state: None,
             source,
             update: 1,
+            result_shape: ResultPublicationShape::Direct,
             east,
         },
     )
+}
+
+enum ResultPublicationShape {
+    Direct,
+    Full,
 }
 
 struct ExpectedPublication<'a> {
@@ -1468,6 +1475,7 @@ struct ExpectedPublication<'a> {
     historical_state: Option<&'a Value>,
     source: i64,
     update: u8,
+    result_shape: ResultPublicationShape,
     east: (i64, i64),
 }
 
@@ -1485,6 +1493,7 @@ fn prove_expected_publication(
         historical_state,
         source,
         update,
+        result_shape,
         east,
     } = expected;
     let metadata = load_metadata(context, rest, "ns", &race.target)?;
@@ -1495,15 +1504,16 @@ fn prove_expected_publication(
         None => window_snapshot(&state)?,
     };
     let state_evidence = historical_state.unwrap_or(&state);
+    let full_refresh_stages = verify_result_topology(&metadata, parent_s, s, result_shape)?;
     ensure!(
-        snapshot_parent(&metadata, s)? == parent_s
-            && snapshot_parent(state_evidence, t)? == parent_t
+        snapshot_parent(state_evidence, t)? == parent_t
+            && children(state_evidence, parent_t)? == [t],
+        "private state snapshot {t} must be the only direct child of {parent_t}"
     );
     ensure!(
         state["table-uuid"].as_str() == Some(race.state_uuid.as_str())
             && state_evidence["table-uuid"] == state["table-uuid"]
     );
-    ensure!(children(state_evidence, parent_t)? == [t] && children(&metadata, parent_s)? == [s]);
     let s_summary = summary(&metadata, s)?;
     let t_summary = summary(state_evidence, t)?;
     ensure!(publication_points(s_summary)? == (t, source));
@@ -1544,8 +1554,52 @@ fn prove_expected_publication(
             "{:x}",
             Sha256::digest(&payload[if payload[33] == 1 { 42 } else { 34 }..])
         ),
+        full_refresh_stages,
         bag,
     })
+}
+
+fn verify_result_topology(
+    metadata: &Value,
+    parent: i64,
+    selected: i64,
+    shape: ResultPublicationShape,
+) -> Result<Option<FullRefreshStages>> {
+    let immediate = snapshot_parent(metadata, selected)?;
+    match shape {
+        ResultPublicationShape::Direct => {
+            ensure!(
+                immediate == parent && children(metadata, parent)? == [selected],
+                "result snapshot {selected} must be the only direct child of {parent}, observed parent {immediate}"
+            );
+            Ok(None)
+        }
+        ResultPublicationShape::Full => {
+            let snapshots = metadata["snapshots"]
+                .as_array()
+                .context("result has no snapshot history")?;
+            let get = |id| {
+                snapshots
+                    .iter()
+                    .find(|snapshot| snapshot["snapshot-id"].as_i64() == Some(id))
+                    .with_context(|| format!("missing result snapshot {id}"))
+            };
+            let delete = get(immediate)?;
+            let append = get(selected)?;
+            let uuid = metadata["table-uuid"]
+                .as_str()
+                .context("result has no table UUID")?;
+            let stages = FullRefreshStages::observe(uuid, Some(parent), selected, delete, append)
+                .with_context(|| format!("result refresh must attach witnessed Delete {immediate} and Append {selected} to parent {parent}"))?;
+            ensure!(
+                children(metadata, parent)? == [immediate]
+                    && children(metadata, immediate)? == [selected]
+                    && delete["summary"].get(RECORD).is_none(),
+                "the actual result parent must have a single full replacement with P only on its Append"
+            );
+            Ok(Some(stages))
+        }
+    }
 }
 
 fn verify_visible_bag(
@@ -1690,7 +1744,7 @@ fn one_commit(
     else {
         unreachable!()
     };
-    Ok((event.request_id, commit.clone()))
+    Ok((event.request_id, commit.as_ref().clone()))
 }
 
 fn response(trace: &Trace, request: u64) -> Result<u16> {
@@ -1761,6 +1815,7 @@ fn assert_publication_request(
     ensure!(
         request.expected_table_uuid.as_deref() == Some(published.s_uuid.as_str())
             && request.new_main_snapshot == Some(published.s)
+            && request.full_refresh_stages == published.full_refresh_stages
             && observed.binding == published.binding
             && observed.state_snapshot == published.t
             && observed.prepared_at_ms == published.prepared_ms

@@ -209,7 +209,7 @@ pub(crate) async fn prepare_analysis(
                 .map_err(contract_error)?;
             let capture = capture_catalog(
                 MvCatalogCaptureInput {
-                    query: MvCatalogCaptureQuery::FirstSql(prepared.source),
+                    query: MvCatalogCaptureQuery::FirstSql(Box::new(prepared.source)),
                     ports: input.ports,
                     current_catalog: Some(request.target_catalog.clone()),
                     current_database: request.target_namespace.clone(),
@@ -296,7 +296,7 @@ pub(crate) async fn prepare_analysis(
                         ),
                         None => source,
                     };
-                    (MvCatalogCaptureQuery::FirstSql(source), None)
+                    (MvCatalogCaptureQuery::FirstSql(Box::new(source)), None)
                 }
                 MvFirstRefreshExecutionArtifact::Logical(logical) => {
                     if replacement_reads.is_some() {
@@ -397,7 +397,7 @@ pub(crate) async fn prepare_analysis(
             };
             let analysis = match (query, rewrite) {
                 (MvCatalogCaptureQuery::FirstSql(source), None) => MvWriteAnalysisInput::FirstSql {
-                    source,
+                    source: *source,
                     context,
                     sink,
                     required,
