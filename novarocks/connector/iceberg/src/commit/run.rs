@@ -558,6 +558,12 @@ mod keyed_publication_trace_tests {
     fn document_storage_lease(
         fixture: &Fixture,
     ) -> novarocks_spi::connector::ConnectorDocumentStorage {
+        document_control_planning_pin(fixture)
+            .derive_document_storage_lease()
+            .expect("document storage lease")
+    }
+
+    fn document_control_planning_pin(fixture: &Fixture) -> ConnectorControlPlanningPin {
         let descriptor = fixture.provider.descriptor().clone();
         let incarnation = fixture.provider.incarnation();
         let storage = Arc::new(crate::document_storage::IcebergDocumentStorage::new(
@@ -608,8 +614,6 @@ mod keyed_publication_trace_tests {
         .and_then(|binding| binding.try_with_document_storage(Some(document_storage)))
         .expect("control binding");
         ConnectorControlPlanningPin::new(Arc::new(binding), || {})
-            .derive_document_storage_lease()
-            .expect("document storage lease")
     }
 
     fn data_input() -> ConnectorWriteInputRequest {

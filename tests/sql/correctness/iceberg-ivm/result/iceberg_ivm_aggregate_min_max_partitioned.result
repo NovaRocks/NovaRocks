@@ -1,12 +1,12 @@
 -- query 3
--- legacy
+-- types	varchar	bigint	bigint	bigint
 region	mn	mx	c
 LA	7	47	5
 NY	11	55	5
 SF	10	50	5
 
 -- query 5
--- legacy
+-- types	varchar	bigint	bigint	bigint
 region	mn	mx	c
 LA	7	47	5
 NY	22	55	4

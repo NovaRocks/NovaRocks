@@ -34,7 +34,7 @@ id	region	amount	category
 7	east	70	books
 
 -- query 13
--- legacy
+-- types	varchar	bigint	bigint
 region	c	s
 east	1	70
 north	2	6
@@ -50,7 +50,7 @@ south	1	8
 west	2	60
 
 -- query 16
--- legacy
+-- types	bigint	varchar	bigint
 id	region	amount
 101	east	100
 102	west	200

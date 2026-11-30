@@ -154,13 +154,12 @@ async fn prepare_refresh_inner(
             "MV refresh target binding changed after session settings were resolved",
         )));
     }
-    let unchanged_aggregate = refresh.aggregate_state.as_ref().is_some_and(|private| {
-        private.effects.publication
-            == novarocks_mv_application::aggregate_refresh::AggregateResultPublication::NoChange
-    });
+    let private_aggregate = refresh.aggregate_state.is_some();
     let mut base_table_object_ids = BTreeMap::new();
     for base in &plan.contract.base_refs {
-        let object = if unchanged_aggregate {
+        // A private continuation already holds each original source object.
+        // It can publish from T without preparing a base-table scan.
+        let object = if private_aggregate {
             io.captured_sources().require(&base.table)?.object.clone()
         } else {
             let observed = io.schema(source, &base.table, connector_context).await?;

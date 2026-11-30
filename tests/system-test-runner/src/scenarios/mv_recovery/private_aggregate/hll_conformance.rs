@@ -456,8 +456,8 @@ fn observed_plan(
     let appended = after
         .strip_prefix(before)
         .context("FE plan log changed prefix")?;
-    let s = previous.s.to_string();
-    let t = previous.t.to_string();
+    let s = format!("Some({})", previous.s);
+    let t = format!("Some({})", previous.t);
     let matching = appended
         .lines()
         .filter(|line| {

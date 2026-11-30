@@ -30,9 +30,8 @@
 -- branch scope. Initial REFRESH populates the MV; cross-check via full
 -- recompute. Mutate both bases (INSERT + DELETE); REFRESH again; cross-check
 -- again (exercises the composed incremental delta path).
--- Scope: BranchUnionAggregate contract with BranchShape::Composed branches,
--- BranchUtf8 apply key, join-aggregate delta + relation aggregate merge +
--- IcebergMvTargetState refresh.
+-- Scope: Independent private state groups per aggregate branch,
+-- with a composed JOIN delta when the incremental strategy is selected.
 -- Note: branches are differentiated by aggregate input, NOT by a WHERE filter:
 -- the join-aggregate delta rule matches Aggregate(Join) directly, so a filter
 -- between the aggregate and the join (Aggregate(Filter(Join))) is a separate,
@@ -103,45 +102,22 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES
 
 -- query 6
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=IcebergVersionTable
--- @explain_contains=IcebergMvTargetState
-REFRESH MATERIALIZED VIEW ujoin_mv_${uuid0};
+-- @result_contains=Aggregate incremental scan bytes: Some(
+-- @result_contains=Aggregate complete scan bytes: Some(
+-- @result_contains_any=MV refresh: AggregateIncremental
+-- @result_contains_any=MV refresh: FullReplace
+EXPLAIN REFRESH MATERIALIZED VIEW ujoin_mv_${uuid0};
 
 -- query 7
-SELECT region, c, s
-FROM ujoin_mv_${uuid0}
-ORDER BY region, s;
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW ujoin_mv_${uuid0};
 
 -- query 8
-SELECT d.region, COUNT(*) AS c, SUM(f.amount) AS s
-FROM ice_rest.ns_${uuid0}.fact AS f
-JOIN ice_rest.ns_${uuid0}.dim AS d ON f.dim_id = d.id
-GROUP BY d.region
-UNION ALL
-SELECT d.region, COUNT(*) AS c, SUM(d.amount) AS s
-FROM ice_rest.ns_${uuid0}.fact AS f
-JOIN ice_rest.ns_${uuid0}.dim AS d ON f.dim_id = d.id
-GROUP BY d.region
+SELECT region, c, s
+FROM ujoin_mv_${uuid0}
 ORDER BY region, s;
 
 -- query 9
--- @skip_result_check=true
-DELETE FROM ice_rest.ns_${uuid0}.fact WHERE id = 1;
-
--- query 10
--- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=IcebergVersionTable
--- @explain_contains=IcebergMvTargetState
-REFRESH MATERIALIZED VIEW ujoin_mv_${uuid0};
-
--- query 11
-SELECT region, c, s
-FROM ujoin_mv_${uuid0}
-ORDER BY region, s;
-
--- query 12
 SELECT d.region, COUNT(*) AS c, SUM(f.amount) AS s
 FROM ice_rest.ns_${uuid0}.fact AS f
 JOIN ice_rest.ns_${uuid0}.dim AS d ON f.dim_id = d.id
@@ -153,7 +129,40 @@ JOIN ice_rest.ns_${uuid0}.dim AS d ON f.dim_id = d.id
 GROUP BY d.region
 ORDER BY region, s;
 
+-- query 10
+-- @skip_result_check=true
+DELETE FROM ice_rest.ns_${uuid0}.fact WHERE id = 1;
+
+-- query 11
+-- @skip_result_check=true
+-- @result_contains=Aggregate incremental scan bytes: Some(
+-- @result_contains=Aggregate complete scan bytes: Some(
+-- @result_contains_any=MV refresh: AggregateIncremental
+-- @result_contains_any=MV refresh: FullReplace
+EXPLAIN REFRESH MATERIALIZED VIEW ujoin_mv_${uuid0};
+
+-- query 12
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW ujoin_mv_${uuid0};
+
 -- query 13
+SELECT region, c, s
+FROM ujoin_mv_${uuid0}
+ORDER BY region, s;
+
+-- query 14
+SELECT d.region, COUNT(*) AS c, SUM(f.amount) AS s
+FROM ice_rest.ns_${uuid0}.fact AS f
+JOIN ice_rest.ns_${uuid0}.dim AS d ON f.dim_id = d.id
+GROUP BY d.region
+UNION ALL
+SELECT d.region, COUNT(*) AS c, SUM(d.amount) AS s
+FROM ice_rest.ns_${uuid0}.fact AS f
+JOIN ice_rest.ns_${uuid0}.dim AS d ON f.dim_id = d.id
+GROUP BY d.region
+ORDER BY region, s;
+
+-- query 15
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW ujoin_mv_${uuid0};

@@ -4968,9 +4968,10 @@ impl<'a> ContractLoweringVisitor<'a> {
                         .target
                         .fields
                         .get(route_input_ordinal)
+                        .filter(|field| field.token == input.token())
                         .ok_or_else(|| {
-                        invalid_write("change-stream route has no original target field".into())
-                    })?;
+                            invalid_write("change-stream route has no original target field".into())
+                        })?;
                     let input_column = route
                         .sink
                         .contract

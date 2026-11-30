@@ -252,16 +252,25 @@ pub(super) fn verify_state_commit_races(
     a: &mut SqlSession,
     b: &mut SqlSession,
     rest: &str,
-    mut actor_a: Actor<'_>,
+    actor_a_route: (Actor<'_>, &FixtureControl),
     actor_b: Actor<'_>,
     object_exists: &dyn Fn(&str) -> Result<bool>,
 ) -> Result<()> {
+    let (mut actor_a, forwarding_a) = actor_a_route;
     a.execute("SET SESSION enable_materialized_view_rewrite = false")?;
     b.execute("SET SESSION enable_materialized_view_rewrite = false")?;
     verify_calibration(context, a, b, rest, &actor_a, &actor_b)?;
     verify_known_race(context, a, b, rest, &actor_a, &actor_b, "a_first")?;
     verify_known_race(context, b, a, rest, &actor_b, &actor_a, "b_first")?;
-    verify_unknown_race(context, a, b, rest, &actor_a, &actor_b, object_exists)?;
+    verify_unknown_race(
+        context,
+        a,
+        b,
+        rest,
+        (&actor_a, forwarding_a),
+        &actor_b,
+        object_exists,
+    )?;
     for variant in [
         LateFullBasis::Retained,
         LateFullBasis::Expired,
@@ -793,16 +802,20 @@ fn verify_unknown_race(
     a: &mut SqlSession,
     b: &mut SqlSession,
     rest: &str,
-    actor_a: &Actor<'_>,
+    actor_a_route: (&Actor<'_>, &FixtureControl),
     actor_b: &Actor<'_>,
     object_exists: &dyn Fn(&str) -> Result<bool>,
 ) -> Result<()> {
+    let (actor_a, forwarding_a) = actor_a_route;
     let race = Race::prepare(context, a, rest, actor_a, "incomplete_history")?;
     let a_offset = actor_a.offset()?;
+    let forwarding_offset = forwarding_a.request_observations()?.len();
     let b_offset = actor_b.offset()?;
     let fe_before = context.handle().fe_server_info_log()?;
     let original;
-    let lose = actor_a.proxy.fault_mv_commit(
+    // The forwarding proxy owns the real catalog's 409. The entry proxy
+    // independently holds the original FE's first exact readback.
+    let lose = forwarding_a.fault_mv_commit(
         "ns",
         &race.state,
         RetainedMvCommit::AggregateState,
@@ -837,7 +850,7 @@ fn verify_unknown_race(
     )?;
     let mut read = actor_a.proxy.arm_next_for_table(
         PublicationAction::TableLoad.as_str(),
-        PublicationFault::BeforeRequirementCheckHoldForConcurrentShell.as_str(),
+        PublicationFault::BeforeDispatchHoldForConcurrentShell.as_str(),
         "ns",
         &race.state,
     )?;
@@ -891,11 +904,29 @@ fn verify_unknown_race(
         "prune-losing-state-request-ancestor-path",
     )?;
     let a_before_observation = actor_a.trace(a_offset)?;
-    let (_, request) = one_commit(
+    let (entry_id, request) = one_commit(
         &a_before_observation,
         &race.state,
         RetainedMvCommit::AggregateState,
     )?;
+    let mut state_readbacks = a_before_observation.catalog.iter().filter(|event| {
+        event.request_id > entry_id
+            && matches!(&event.event, CatalogRequestEvent::Received {
+                method, path, action: Some(PublicationAction::TableLoad), ..
+            } if method == "GET" && path == &format!("/v1/namespaces/ns/tables/{}", race.state))
+    });
+    let readback_id = state_readbacks
+        .next()
+        .context("the original FE did not request the private state readback")?
+        .request_id;
+    ensure!(
+        state_readbacks.next().is_none()
+            && !a_before_observation.catalog.iter().any(|event| {
+                event.request_id == readback_id
+                    && matches!(event.event, CatalogRequestEvent::Forwarded)
+            }),
+        "the original FE's first exact readback must remain unforwarded through ancestry expiry"
+    );
     ensure!(request.expected_main_snapshot == Some(race.original_t));
     ensure!(
         window_snapshot(&t_pruned)? == second.t && snapshot_parent(&t_pruned, second.t)? == first.t
@@ -943,8 +974,28 @@ fn verify_unknown_race(
                 == Some("InvalidatedUndetermined"),
         "actual original observer reported a different outcome: {decision}"
     );
+    let readback = read.finish()?;
     let a_trace = actor_a.trace(a_offset)?;
-    prove_same_parent(&race, &b_first, &a_trace, &first, 503)?;
+    let a_forwarded = Trace {
+        catalog: forwarding_a
+            .request_observations()?
+            .split_off(forwarding_offset),
+        objects: Vec::new(),
+    };
+    let (_, forwarded_request) =
+        one_commit(&a_forwarded, &race.state, RetainedMvCommit::AggregateState)?;
+    let (final_entry_id, final_entry_request) =
+        one_commit(&a_trace, &race.state, RetainedMvCommit::AggregateState)?;
+    ensure!(
+        final_entry_id == entry_id
+            && final_entry_request == request
+            && forwarded_request == request
+            && response(&a_trace, entry_id)? == 503
+            && client_response(&a_trace, entry_id)? == 503
+            && response(&a_trace, readback_id)? == 200,
+        "the two proxy receipts must preserve the original commit, lost response, and released readback"
+    );
+    prove_same_parent(&race, &b_first, &a_forwarded, &first, 503)?;
     require_no_other_publication(&race, &a_trace)?;
     ensure!(
         !a_trace
@@ -964,6 +1015,8 @@ fn verify_unknown_race(
             "original": a_trace, "first_winner": b_first, "second_winner": b_second,
             "state_uuid": race.state_uuid, "observed_head": second.t, "missing_ancestors": [first.t, race.original_t],
             "actual_catalog_409_and_lost_response": actual.trace(), "original_terminal": uncertain,
+            "original_catalog_forwarding": a_forwarded, "original_readback": readback.trace(),
+            "original_readback_id": readback_id, "entry_before_readback_release": a_before_observation,
             "original_adjudication": decision,
             "staged_original_objects": staged, "first_publication": first, "second_publication": second,
             "winner_terminal_pages": terminal.pages, "observed_missing_positive_and_negative_evidence": true,

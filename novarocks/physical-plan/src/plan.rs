@@ -1824,6 +1824,25 @@ pub struct RuntimeFilterConsumer {
     pub target: RuntimeFilterConsumerTarget,
 }
 
+impl RuntimeFilterConsumer {
+    /// This scan waits for frontend authorization before opening its split source.
+    /// Its original cut names the scan, with no provider column or task-local
+    /// consumer binding.
+    pub const fn is_required_scope_scan(&self) -> bool {
+        matches!(
+            self.target,
+            RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
+        )
+    }
+
+    /// Exclude source activation gates from the connector's column projection.
+    /// The ordinary filter's exact endpoint width is checked by its consumers.
+    pub const fn constrains_provider_scan_value(&self) -> bool {
+        matches!(self.apply_point, RuntimeFilterApplyPoint::ScanSource)
+            && !self.is_required_scope_scan()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RuntimeFilterPolicy {
     /// Maximum accepted bytes from one producer contribution.

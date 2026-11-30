@@ -1,15 +1,15 @@
 -- query 3
--- legacy
+-- types	varchar	bigint
 region	c
 east	5
 
 -- query 5
--- legacy
+-- types	varchar	bigint
 region	c
 east	4
 
 -- query 7
--- legacy
+-- types	varchar	bigint
 region	c
 east	3
 

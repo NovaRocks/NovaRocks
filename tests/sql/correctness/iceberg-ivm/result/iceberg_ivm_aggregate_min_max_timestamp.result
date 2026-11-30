@@ -1,5 +1,5 @@
 -- query 3
--- legacy
+-- types	varchar	timestamp(6)	timestamp(6)	bigint
 region	mn	mx	c
 east	2026-01-15 08:30:00.123456	2026-12-25 00:00:01.000001	5
 
@@ -9,7 +9,7 @@ region	mn	mx	c
 east	2026-01-15 08:30:00.123456	2026-12-25 00:00:01.000001	5
 
 -- query 6
--- legacy
+-- types	varchar	timestamp(6)	timestamp(6)	bigint
 region	mn	mx	c
 east	2026-03-22 14:45:30.654321	2026-12-25 00:00:01.000001	4
 
@@ -19,7 +19,7 @@ region	mn	mx	c
 east	2026-03-22 14:45:30.654321	2026-12-25 00:00:01.000001	4
 
 -- query 9
--- legacy
+-- types	varchar	timestamp(6)	timestamp(6)	bigint
 region	mn	mx	c
 east	2026-03-22 14:45:30.654321	2026-09-10 23:59:59.999999	3
 

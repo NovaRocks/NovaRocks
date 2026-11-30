@@ -146,7 +146,8 @@ pub(super) fn run_manifest_oracle<T>(
     managed
         .arg(&path)
         .env("NOVA_ENV_REST_ENV_FILE", &environment)
-        .env("NOVAROCKS_WORKSPACE_ROOT", workspace);
+        .env("NOVAROCKS_WORKSPACE_ROOT", workspace)
+        .observe_group_exit_until(context.deadline());
     fs::write(
         artifact.join("oracle-command.json"),
         serde_json::to_vec_pretty(&json!({

@@ -157,12 +157,12 @@ JOIN ice_rest.ns_${uuid0}.customers c
 ORDER BY o.id;
 
 -- query 18
--- @expect_error=UnsupportedRepartitionShape
+-- @skip_result_check=true
 CREATE TABLE ice_rest.ns_${uuid0}.orders_extra (
   id BIGINT NOT NULL,
-  region STRING,
+  region VARCHAR,
   amount BIGINT,
-  category STRING
+  category VARCHAR
 ) WITH (format_version = 3);
 INSERT INTO ice_rest.ns_${uuid0}.orders_extra VALUES
   ROW(201, 'east', 11, 'books'),
@@ -175,9 +175,12 @@ SELECT region, COUNT(*) AS c, SUM(amount) AS s
 FROM ice_rest.ns_${uuid0}.orders_extra
 GROUP BY region;
 REFRESH MATERIALIZED VIEW unsupported_repart_mv_${uuid0};
-ALTER MATERIALIZED VIEW unsupported_repart_mv_${uuid0} SET PROPERTIES partitioning = ARRAY['truncate(region, 2)'];
 
 -- query 19
+-- @expect_error=UnsupportedRepartitionShape
+ALTER MATERIALIZED VIEW unsupported_repart_mv_${uuid0} SET PROPERTIES partitioning = ARRAY['truncate(region, 2)'];
+
+-- query 20
 -- @result_contains=MV_AGGREGATE_REPARTITION_COMMITTED
 shell: set -eu
 target='${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables/agg_repart_mv_${uuid0}'
@@ -214,7 +217,7 @@ assert {s["snapshot-id"] for s in metadata["snapshots"] if record in s["summary"
 print("MV_AGGREGATE_REPARTITION_COMMITTED")
 PYTHON
 
--- query 20
+-- query 21
 -- @cleanup=true
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};

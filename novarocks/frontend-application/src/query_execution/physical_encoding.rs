@@ -966,7 +966,7 @@ fn completed_plan_scan_facts(
             continue;
         };
         let consumer = &plan.runtime_filters()[&binding.filter].consumers[index];
-        if consumer.apply_point != novarocks_physical_plan::RuntimeFilterApplyPoint::ScanSource {
+        if !consumer.constrains_provider_scan_value() {
             continue;
         }
         let [value] = consumer.endpoint.values.as_ref() else {

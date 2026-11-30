@@ -93,7 +93,7 @@ pub(super) fn verify(
     let c;
     let mut hold_right = b.proxy.arm_next_for_table(
         PublicationAction::TableLoad.as_str(),
-        PublicationFault::BeforeRequirementCheckHoldForConcurrentShell.as_str(),
+        PublicationFault::BeforeDispatchHoldForConcurrentShell.as_str(),
         "ns",
         RIGHT,
     )?;

@@ -337,7 +337,8 @@ pub(super) fn spark_rewrite(
     command
         .arg(&scala)
         .env("NOVA_ENV_REST_ENV_FILE", &env)
-        .env("NOVAROCKS_WORKSPACE_ROOT", workspace);
+        .env("NOVAROCKS_WORKSPACE_ROOT", workspace)
+        .observe_group_exit_until(context.deadline());
     write_json(
         artifacts,
         "spark-command.json",

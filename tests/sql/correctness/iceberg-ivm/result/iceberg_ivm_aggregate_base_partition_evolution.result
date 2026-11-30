@@ -1,11 +1,11 @@
 -- query 3
--- legacy
+-- types	varchar	bigint	bigint
 region	c	s
 east	1	10
 west	1	5
 
 -- query 6
--- legacy
+-- types	varchar	bigint	bigint
 region	c	s
 east	2	30
 north	1	7

@@ -929,6 +929,20 @@ fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
         errors.into_vec()
     };
     assert!(diagnostics(&fragment, &filter).is_empty());
+    let consumer = &filter.consumers[0];
+    assert!(consumer.is_required_scope_scan());
+    assert!(!consumer.constrains_provider_scan_value());
+
+    let mut ordinary_column = consumer.clone();
+    ordinary_column.target = RuntimeFilterConsumerTarget::ScanField {
+        equality: RuntimeFilterEqualityWitnessId::new(101),
+        lineage: Box::default(),
+    };
+    // An ordinary malformed zero-width consumer must reach the original
+    // width check; the predicate is about its authored target, not its width.
+    assert!(ordinary_column.endpoint.values.is_empty());
+    assert!(!ordinary_column.is_required_scope_scan());
+    assert!(ordinary_column.constrains_provider_scan_value());
 
     let mut field_filter = filter.clone();
     field_filter.consumers[0].endpoint.values = Box::new([fragment.nodes()

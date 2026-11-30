@@ -34,9 +34,11 @@ const RESULT_RECORD: &str = "novarocks.doc.v2.record.novarocks.mv~publication";
 const LAYOUT_ROOT: &str = "novarocks.doc.v2.root.novarocks.mv.aggregate-state";
 const CASES: [(&str, &str); 4] = [
     ("int", "SELECT k, COUNT(*) AS n FROM hash_source GROUP BY k"),
+    // The floating key belongs to the persistent group. The visible result
+    // omits its order-dependent representative for equal signed zeros.
     (
         "pair",
-        "SELECT d, k, COUNT(*) AS n FROM hash_source GROUP BY d, k",
+        "SELECT k, COUNT(*) AS n FROM hash_source GROUP BY d, k",
     ),
     (
         "list",
@@ -461,7 +463,8 @@ fn spark_oracle(
     command
         .arg(&scala)
         .env("NOVA_ENV_REST_ENV_FILE", &environment)
-        .env("NOVAROCKS_WORKSPACE_ROOT", workspace);
+        .env("NOVAROCKS_WORKSPACE_ROOT", workspace)
+        .observe_group_exit_until(context.deadline());
     write_json(
         artifacts,
         "spark-command.json",

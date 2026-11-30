@@ -468,7 +468,8 @@ fn verify_physical_scope(
     command
         .arg(&scala)
         .env("NOVA_ENV_REST_ENV_FILE", &environment)
-        .env("NOVAROCKS_WORKSPACE_ROOT", workspace);
+        .env("NOVAROCKS_WORKSPACE_ROOT", workspace)
+        .observe_group_exit_until(context.deadline());
     fs::write(
         artifacts.join("oracle-command.json"),
         serde_json::to_vec_pretty(&json!({

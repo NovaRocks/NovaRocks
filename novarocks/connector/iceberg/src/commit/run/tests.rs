@@ -153,7 +153,8 @@ async fn verify_aggregate_layout_retention(fixture: Fixture) {
 
     let storage =
         crate::document_storage::observation::table_object_id(fixture.table.metadata()).unwrap();
-    let lease = document_storage_lease(&fixture);
+    let planning = document_control_planning_pin(&fixture);
+    let lease = planning.derive_document_storage_lease().unwrap();
     let name = aggregate_state_table_name(ConnectorMutationOperationId::from_bytes(
         LakePublicationId::new_v7().to_bytes(),
     ));
@@ -502,7 +503,7 @@ async fn verify_aggregate_layout_retention(fixture: Fixture) {
     }
     verify_compacted_layout_retention(
         &fixture,
-        &lease,
+        &planning,
         &storage,
         observation_request,
         &after,
@@ -567,7 +568,7 @@ impl crate::commit::staging::Preparer for CompactFixtureState {
 
 async fn verify_compacted_layout_retention(
     fixture: &Fixture,
-    lease: &novarocks_spi::connector::ConnectorDocumentStorage,
+    planning: &ConnectorControlPlanningPin,
     storage: &ConnectorTableObjectId,
     request: novarocks_spi::connector::KeyedDocumentObservationRequest,
     before: &Table,
@@ -589,12 +590,13 @@ async fn verify_compacted_layout_retention(
     use crate::iceberg::spec::{ManifestContentType, ManifestStatus, Operation};
     use novarocks_spi::connector::{
         AGGREGATE_STATE_DOCUMENT_OWNER as OWNER, AGGREGATE_STATE_RECORD_NAME,
-        ConnectorAggregateStateHead, ConnectorAggregateStateHistory, ConnectorCatalogMutation,
-        ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
-        ConnectorCatalogMutationRequest, ConnectorErrorKind, ConnectorTableObjectBindingFailure,
-        KeyedDocumentReadError, KeyedExpiry, KeyedMutation, KeyedMutationIntent,
+        ConnectorAggregateStateHead, ConnectorAggregateStateHistory,
+        ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorErrorKind,
+        ConnectorTableObjectBindingFailure, KeyedDocumentReadError, KeyedExpiry, KeyedMutation,
+        KeyedMutationIntent,
     };
 
+    let lease = planning.derive_document_storage_lease().unwrap();
     let runtime = fixture.provider.runtime();
     let source = before.metadata();
     let source_snapshot = source.current_snapshot().unwrap();
@@ -890,6 +892,7 @@ async fn verify_compacted_layout_retention(
     assert_eq!(expired.snapshots[0].parent, Some(t6));
     assert!(expired.current.versions.contains_key(&l1.identity()));
     let operation_id = ConnectorMutationOperationId::new();
+    let context = context();
     let admission = lease
         .admit_management(
             ConnectorDocumentManagementAdmissionRequest::try_new(
@@ -899,47 +902,50 @@ async fn verify_compacted_layout_retention(
                 request.target.clone(),
                 Some(request.object_id.clone()),
                 ConnectorDocumentManagementOperation::SingleTargetUpdate,
-                context(),
+                context.clone(),
             )
             .unwrap(),
         )
         .unwrap();
     assert_eq!(expired.current.current_snapshot, Some(t7));
+    let mutation = planning.derive_mutation_lease().unwrap();
     let receiving = ConnectorCatalogMutationReceiving::new();
-    let reclamation = fixture
-        .provider
-        .execute_async(
-            ConnectorCatalogMutationRequest {
-                operation_id,
-                target: lease.owner().clone(),
-                context: context(),
-                operation: ConnectorCatalogMutationOperation::KeyedDocuments {
-                    intent: KeyedMutationIntent {
-                        admission,
-                        expected_metadata: expired.current.metadata_version,
-                        expected_snapshot: expired.current.current_snapshot,
-                        mutation: KeyedMutation::Expiry(KeyedExpiry {
-                            observation: expired.token,
-                            remove_snapshots: BTreeSet::new(),
-                        }),
-                    },
+    mutation
+        .execute_operation_async_in(
+            operation_id,
+            ConnectorCatalogMutationOperation::KeyedDocuments {
+                intent: KeyedMutationIntent {
+                    admission,
+                    expected_metadata: expired.current.metadata_version,
+                    expected_snapshot: expired.current.current_snapshot,
+                    mutation: KeyedMutation::Expiry(KeyedExpiry {
+                        observation: expired.token,
+                        remove_snapshots: BTreeSet::new(),
+                    }),
                 },
             },
+            context,
             &receiving,
         )
         .await
         .unwrap();
-    assert!(
-        matches!(
-            reclamation,
-            ExternalMutationOutcome::KnownCommitted {
-                effect: ExternalMutationEffect::Applied,
-                finalization: ExternalMutationFinalization::Complete,
-                ..
-            }
-        ),
-        "{reclamation:?}"
-    );
+    {
+        let observed = receiving.observation();
+        assert_eq!(observed.operation_id(), Some(operation_id));
+        assert!(observed.dispatched());
+        assert!(observed.provider_exited());
+        let reclamation = observed.validated_outcome();
+        let Some(Ok(ExternalMutationOutcome::KnownCommitted {
+            effect: ExternalMutationEffect::Applied,
+            receipt,
+            finalization: ExternalMutationFinalization::Complete,
+            ..
+        })) = reclamation
+        else {
+            panic!("{reclamation:?}");
+        };
+        assert_eq!(observed.applied_receipt(), Some(receipt));
+    }
 
     let final_table = load_static_fixture_table(runtime.as_ref(), before.identifier()).await;
     let final_metadata = final_table.metadata();
