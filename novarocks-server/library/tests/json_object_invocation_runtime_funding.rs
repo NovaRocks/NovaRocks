@@ -222,6 +222,8 @@ fn query_and_residual_tagged_bytes() -> i128 {
 
 #[test]
 fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
+    use arrow::array::StringViewArray;
+
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -240,7 +242,7 @@ fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
             &parse,
             vec![Arc::new(StringArray::from(
                 (0..4096)
-                    .map(|row| (row % 3 != 0).then_some("{\"key\": null}"))
+                    .map(|row| (row % 3 != 0).then_some("{\"funded_payload\": null}"))
                     .collect::<Vec<_>>(),
             ))],
         );
@@ -270,7 +272,8 @@ fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
         )
         .unwrap();
         let output = publish_driver_step(&binding, || formatter.evaluate(&format_input).unwrap());
-        let strings = output.as_any().downcast_ref::<StringArray>().unwrap();
+        assert_eq!(output.data_type(), &DataType::Utf8View);
+        let strings = output.as_any().downcast_ref::<StringViewArray>().unwrap();
         assert_eq!(strings.len(), 4096);
         for row in 0..strings.len() {
             if row % 3 == 0 {
@@ -278,16 +281,24 @@ fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
             } else {
                 assert!(matches!(
                     strings.value(row),
-                    "{\"key\":null}" | "{\"key\": null}"
+                    "{\"funded_payload\":null}" | "{\"funded_payload\": null}"
                 ));
             }
         }
-        let mut aliases = vec![
-            strings.values().clone(),
-            strings.offsets().inner().inner().clone(),
+        assert!(!strings.data_buffers().is_empty());
+        let mut aliases = strings.data_buffers().to_vec();
+        aliases.extend([
+            strings.views().inner().clone(),
             strings.nulls().unwrap().buffer().clone(),
-        ];
+        ]);
         assert!(aliases.iter().all(|buffer| buffer.len() >= 512));
+        for (index, buffer) in aliases.iter().enumerate() {
+            assert!(
+                aliases[..index]
+                    .iter()
+                    .all(|prior| prior.data_ptr() != buffer.data_ptr())
+            );
+        }
         drop(output);
         drop(formatter);
         drop(format_input);

@@ -325,8 +325,8 @@ fn json_path_preserves_dynamic_parameters_and_default_argument_guards() {
         })
     };
     let bound = bind(
-        "JSON_VALUE(doc, 'lax $P + 1' PASSING 2 AS p DEFAULT 'empty' ON EMPTY DEFAULT 'err' ON ERROR)",
-        &[text(), FunctionValueType::new(DataType::Int32, false)],
+        "JSON_VALUE(doc, 'lax $P + 1' PASSING '2' FORMAT JSON AS p DEFAULT 'empty' ON EMPTY DEFAULT 'err' ON ERROR)",
+        &[text(), text()],
         None,
         &mut recipe,
         &mut reject_unexpected_regex,

@@ -650,6 +650,14 @@ mod tests {
                 JsonPathInputFormat::Native,
             ),
         ] {
+            let (result_type, expected_output) = if format == JsonPathInputFormat::Native {
+                (input_type.clone(), JsonPathOutput::Native)
+            } else {
+                (
+                    FunctionValueType::new(DataType::Utf8View, true),
+                    JsonPathOutput::Text { omit_quotes: false },
+                )
+            };
             let mut scope = ctx.new_scope();
             let id = scope.add_column(None, "document", input_type.clone());
             let node = plain(
@@ -677,20 +685,14 @@ mod tests {
                 binding.selected.result_type,
                 FunctionResultType::Scalar(actual.value_type.clone())
             );
-            assert_eq!(
-                actual.value_type,
-                FunctionValueType::new(DataType::Utf8View, true)
-            );
+            assert_eq!(actual.value_type, result_type);
             let path = binding.json_path().unwrap();
             assert_eq!(path.parts().inputs[0].format, format);
             assert_eq!(path.parts().nodes.len(), 3);
-            assert!(matches!(
-                path.parts().policy,
-                JsonPathPolicy::Query {
-                    output: JsonPathOutput::Text { omit_quotes: false },
-                    ..
-                }
-            ));
+            let JsonPathPolicy::Query { output, .. } = path.parts().policy else {
+                panic!("bound JSON_QUERY lost its output policy");
+            };
+            assert_eq!(output, expected_output);
         }
     }
 

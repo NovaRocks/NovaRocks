@@ -29,9 +29,9 @@ use novarocks_function_contract::kernel_failure::{
 };
 use novarocks_functions::DataFailureReason;
 use novarocks_functions::json_path::{
-    PathBuffer, PathDataError, PathEvaluationError, PathInput, PathItem, PathOutputError,
-    PathScalarResult, PreparedJsonPath, materialize_path_results, prepare_path_input,
-    serialize_path_empty, serialize_path_query,
+    JsonPathOutputHost, PathBuffer, PathDataError, PathEvaluationError, PathInput, PathItem,
+    PathOutputError, PathScalarResult, PreparedJsonPath, materialize_path_results,
+    prepare_path_input, serialize_path_empty, serialize_path_query,
 };
 use novarocks_functions::json_value::{JsonError, JsonWork, Node};
 use novarocks_functions::opaque_memory::OpaqueRetainedCharge;
@@ -141,11 +141,18 @@ impl TreeDriver<'_, '_> {
         };
         let host = &host;
         let charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
+        let output_construction = (!Arc::ptr_eq(host, original))
+            .then(|| JsonPathOutputHost::try_new(original, host))
+            .transpose()?;
+        let output_host: Arc<dyn AggregateStateAllocator> = match &output_construction {
+            Some(owner) => owner.clone(),
+            None => Arc::clone(original),
+        };
         let row_count = rows.len();
         let mut work = RowWork {
             core: work,
             charge: &charge,
-            host,
+            host: &output_host,
         };
         let _results_hold = work.reserve(mapped::bytes::<ResultCell>(row_count)?)?;
         let mut results = mapped::buffer(row_count)?;
@@ -155,7 +162,12 @@ impl TreeDriver<'_, '_> {
             .ok_or(KernelFailure::ResourceExhausted)?;
         let mut mapped = has_defaults
             .then(|| {
-                mapped::MappedValues::new(target.data_type(), source_cap, row_count, Some(host))
+                mapped::MappedValues::new(
+                    target.data_type(),
+                    source_cap,
+                    row_count,
+                    Some(&output_host),
+                )
             })
             .transpose()?;
         let default_rows = if has_defaults { row_count } else { 0 };
@@ -253,7 +265,7 @@ impl TreeDriver<'_, '_> {
             }
         }
         work.core.flush()?;
-        let output = materialize_path_results(target, results, host, work.core.control)?;
+        let output = materialize_path_results(target, results, &output_host, work.core.control)?;
         work.core.flush()?;
         let _compact = if errors.len() == errors.capacity() {
             None
@@ -261,7 +273,7 @@ impl TreeDriver<'_, '_> {
             Some(work.reserve(mapped::bytes::<RowDataError>(errors.len())?)?)
         };
         let errors = errors.into_boxed_slice();
-        if let Some(mut mapped) = mapped
+        let value = if let Some(mut mapped) = mapped
             && default_cells.iter().any(Option::is_some)
         {
             let source = mapped.push_source(output)?;
@@ -269,15 +281,18 @@ impl TreeDriver<'_, '_> {
                 work.step()?;
                 mapped.push(cell.or(Some((source, ordinal))))?;
             }
-            return Ok(
-                OwnedValue::Mapped(mapped.with_errors(errors)).retaining_children(
-                    continuations,
-                    Some(host),
-                    work.core.control,
-                )?,
-            );
+            OwnedValue::Mapped(mapped.with_errors(errors)).retaining_children(
+                continuations,
+                Some(&output_host),
+                work.core.control,
+            )?
+        } else {
+            OwnedValue::Selected(output, errors)
+        };
+        if let Some(construction) = output_construction {
+            construction.finish_construction();
         }
-        Ok(OwnedValue::Selected(output, errors))
+        Ok(value)
     }
 
     #[allow(clippy::too_many_arguments)]
