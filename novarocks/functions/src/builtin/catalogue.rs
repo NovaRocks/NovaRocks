@@ -674,6 +674,7 @@ fn builtin_aggregate_output_nullable(name: &str) -> bool {
     !matches!(
         name,
         "count"
+            | novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME
             | "count_if"
             | "multi_distinct_count"
             | "count_state_signed"
@@ -687,7 +688,8 @@ fn builtin_aggregate_output_nullable(name: &str) -> bool {
 }
 
 fn builtin_aggregate_intermediate_nullable(name: &str) -> bool {
-    builtin_aggregate_output_nullable(name)
+    name == novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME
+        || builtin_aggregate_output_nullable(name)
 }
 
 fn builtin_supports_ordered_update_channels(name: &str) -> bool {
@@ -725,6 +727,7 @@ fn builtin_overload_identity(
 }
 
 const INTERNAL_ONE_ARG_AGGREGATES: &[&str] = &[
+    novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME,
     "count_distinct_state",
     "count_distinct_state_merge",
     "approx_count_distinct_state_merge",
@@ -1092,9 +1095,9 @@ fn scalar_result_nullable_from_types(
                     || first_value.is_some_and(FunctionValueType::nullable))
         }
         // Invalid JSON and integer negation overflow are required Data failures.
-        "__json_canonical_key" | super::negation_owner::NAME => {
-            first_value.is_some_and(FunctionValueType::nullable)
-        }
+        crate::json_canonical::FUNCTION_NAME
+        | crate::json_canonical::VIEW_FUNCTION_NAME
+        | super::negation_owner::NAME => first_value.is_some_and(FunctionValueType::nullable),
         super::array_element_at_owner::SUBSCRIPT_NAME => {
             let child_nullable = first_value
                 .and_then(|list| list.value_type().child_type_at(0))
@@ -1419,7 +1422,7 @@ impl BuiltinScalarResolver {
                 .ok_or(FunctionBindingError::NoMatchingOverload)?;
             if operation
                 .relation()
-                .validate_type_observed(item, |_| work.step())?
+                .validate_type_with_json_observed(item, |_| work.step())?
                 .is_err()
             {
                 return Err(FunctionBindingError::UnavailableImplementation(
@@ -1611,9 +1614,7 @@ impl BuiltinScalarResolver {
         } else {
             None
         };
-        // The hidden JSON equality key has a private Binary result contract.
-        let exact_physical = (self.function_id.as_str() == crate::json_canonical::FUNCTION_ID)
-            .then_some(DataType::Binary);
+        let exact_physical = crate::json_canonical::projection_carrier(self.function_id.as_str());
         Ok(FixedScalarResultDecision {
             source,
             exact_physical,
@@ -3106,7 +3107,7 @@ impl BuiltinDynamicScalarResolver {
                 .child_type_at(0)
                 .ok_or(FunctionBindingError::NoMatchingOverload)?;
             if novarocks_type_contract::KeyRelation::Identical
-                .validate_type_observed(item, |_| work.step())?
+                .validate_type_with_json_observed(item, |_| work.step())?
                 .is_err()
             {
                 return Err(
@@ -3383,7 +3384,9 @@ fn scalar_overload_effects(
         name if let Some(operation) = super::json_sql::JsonFunction::from_name(name) => {
             Some(super::parse_json_owner::effects(operation))
         }
-        "__json_canonical_key" => Some(super::json_canonical_owner::effects()),
+        crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
+            Some(super::json_canonical_owner::effects())
+        }
         super::like_escape_owner::BOOLEAN_NOT | super::like_escape_owner::LIKE => {
             Some(super::like_escape_owner::effects(name, signature))
         }
@@ -3890,8 +3893,8 @@ pub fn contribute_builtin_functions(
             name if let Some(operation) = super::json_sql::JsonFunction::from_name(name) => {
                 super::parse_json_owner::definition(operation, declaration, resolver)?
             }
-            "__json_canonical_key" => {
-                super::json_canonical_owner::definition(declaration, resolver)?
+            crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
+                super::json_canonical_owner::definition(&name, declaration, resolver)?
             }
             name @ (super::like_escape_owner::BOOLEAN_NOT | super::like_escape_owner::LIKE) => {
                 super::like_escape_owner::definition(name, declaration, resolver)?
@@ -4054,7 +4057,9 @@ pub fn contribute_builtin_functions(
                 "map_agg" => Some(super::aggregate_map_owner::effects()),
                 "count" => Some(super::aggregate_count_owner::effects()),
                 "multi_distinct_count" => Some(super::aggregate_count_distinct_owner::effects()),
-                "any_value" => Some(super::aggregate_any_value_owner::effects()),
+                "any_value" | novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME => {
+                    Some(super::aggregate_any_value_owner::effects())
+                }
                 "percentile_approx" | "percentile_approx_weighted" => {
                     Some(super::aggregate_approx_percentile_owner::effects())
                 }
@@ -4195,7 +4200,10 @@ pub fn contribute_builtin_functions(
             )?)?;
             continue;
         }
-        if declaration.name == "any_value" {
+        if matches!(
+            declaration.name,
+            "any_value" | novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME
+        ) {
             register(super::aggregate_any_value_owner::definition(
                 declaration.name,
                 binding_declaration,

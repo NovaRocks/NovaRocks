@@ -811,7 +811,7 @@ fn split_join_condition(
             Some((BinOp::Eq, [left, right]))
                 if [left, right].into_iter().all(|operand| {
                     crate::common::binary_operator::permits_equality_substitution(
-                        arena.data_type(operand),
+                        arena.value_type(operand),
                     )
                 }) =>
             {

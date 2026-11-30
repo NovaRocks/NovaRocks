@@ -24,7 +24,7 @@ use novarocks_failure_contract::kernel_reason::MAP_KEY_INDETERMINATE;
 use novarocks_type_contract::{
     CompileCheckpoints, CompilePhase, ExpressionEffectContext, ExpressionEffects,
     FunctionValueType, KeyComparison, KeyRelation, OperatorFunction, PureCompileControl, ValueKind,
-    ValueTypeRef, key_domains_match_observed,
+    ValueLogicalType, ValueTypeRef, key_domains_match_observed,
 };
 use novarocks_value_arrays::{
     ValueFailure,
@@ -36,6 +36,7 @@ use crate::{
     AggregateStateAllocator, DataFailureReason, EvaluatedArgument, KernelEvaluationControl,
     KernelFailure, RowDataError, ScopedExpressionEffects,
     aggregate_host_allocator::HostAggregateAllocator,
+    json_canonical::JsonPreparedKeys,
     kernel_control::{internal, invalid},
     kernel_input::{EvaluationCheckpoints, validate_type_observed},
 };
@@ -51,6 +52,12 @@ impl ComparisonAllocator {
     pub(crate) const fn retained_bytes() -> usize {
         HostAggregateAllocator::metadata_allocation_bytes()
     }
+}
+
+/// The two input arrays stay live throughout this comparison batch.
+pub struct ComparisonKeyScope<'a> {
+    allocator: &'a HostAggregateAllocator,
+    json: Option<JsonPreparedKeys<'a>>,
 }
 
 /// Final outcome of one demanded composite predicate. Key indeterminacy remains
@@ -122,6 +129,10 @@ impl PreparedCompositeComparisonRecipe {
         )
     }
 
+    pub fn uses_typed_key_relation(ty: &FunctionValueType) -> bool {
+        ty.logical_type() == ValueLogicalType::Json || Self::is_composite(ty)
+    }
+
     pub(crate) fn uses_integer_array_equality(
         operator: OperatorFunction,
         operands: [&FunctionValueType; 2],
@@ -142,7 +153,7 @@ impl PreparedCompositeComparisonRecipe {
         control: &dyn PureCompileControl,
     ) -> Result<Option<Self>, ComparisonPrepareError> {
         if Self::uses_integer_array_equality(operator, operands)
-            || !operands.into_iter().any(Self::is_composite)
+            || !operands.into_iter().any(Self::uses_typed_key_relation)
         {
             return Ok(None);
         }
@@ -164,7 +175,7 @@ impl PreparedCompositeComparisonRecipe {
         let result = (|| {
             validate_type_observed(left, &mut work).map_err(ComparisonPrepareError::Kernel)?;
             validate_type_observed(right, &mut work).map_err(ComparisonPrepareError::Kernel)?;
-            if !Self::is_composite(left) && !Self::is_composite(right) {
+            if !Self::uses_typed_key_relation(left) && !Self::uses_typed_key_relation(right) {
                 return Err(ComparisonPrepareError::Unsupported);
             }
             if !key_domains_match_observed::<ComparisonPrepareError>(
@@ -182,7 +193,7 @@ impl PreparedCompositeComparisonRecipe {
                 facts.may_raise_row_error = false;
             }
             let mut prepare = |ty| {
-                PreparedKeyOperations::prepare_observed(ty, relation, &mut |units| {
+                PreparedKeyOperations::prepare_with_json_observed(ty, relation, &mut |units| {
                     observe_compile(&mut work, units)
                 })
                 .map_err(|failure| match failure {
@@ -190,9 +201,12 @@ impl PreparedCompositeComparisonRecipe {
                     KeyPreparationFailure::Unsupported(_) => ComparisonPrepareError::Unsupported,
                 })
             };
+            let left_keys = prepare(left)?;
+            let right_keys = prepare(right)?;
+            facts.requires_allocator |= left_keys.has_json_leaves();
             Ok(Self {
-                left_keys: prepare(left)?,
-                right_keys: prepare(right)?,
+                left_keys,
+                right_keys,
                 left: left.clone(),
                 right: right.clone(),
                 facts,
@@ -243,6 +257,20 @@ impl PreparedCompositeComparisonRecipe {
         self.facts.requires_allocator
     }
 
+    pub fn key_scope<'a>(
+        &self,
+        allocator: &'a ComparisonAllocator,
+        control: &'a dyn KernelEvaluationControl,
+    ) -> ComparisonKeyScope<'a> {
+        ComparisonKeyScope {
+            allocator: &allocator.0,
+            json: self
+                .left_keys
+                .has_json_leaves()
+                .then(|| JsonPreparedKeys::new(&allocator.0, control)),
+        }
+    }
+
     pub fn own_effects(&self, context: ExpressionEffectContext) -> ScopedExpressionEffects {
         ScopedExpressionEffects::primitive(context, self.static_own_effects())
     }
@@ -255,7 +283,7 @@ impl PreparedCompositeComparisonRecipe {
     }
 
     /// The caller supplies one demanded pair and excludes inherited row errors.
-    /// An allocator is needed only when this pair actually constructs MAP scratch.
+    /// A key scope supplies JSON keys and MAP scratch within the caller's batch.
     #[allow(clippy::too_many_arguments)]
     pub fn compare_rows(
         &self,
@@ -265,7 +293,7 @@ impl PreparedCompositeComparisonRecipe {
         right: EvaluatedArgument<'_>,
         right_ordinal: usize,
         right_batch_row: usize,
-        allocator: Option<&ComparisonAllocator>,
+        scope: Option<&mut ComparisonKeyScope<'_>>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<CompositeComparisonResult, KernelFailure> {
         control.checkpoint(0)?;
@@ -277,16 +305,37 @@ impl PreparedCompositeComparisonRecipe {
             let right = bind(&self.right_keys, &self.right, right, r, &mut work)?;
             work.flush()?;
             let mut observe = |units| observe_evaluation(&mut work, units);
-            let comparison = if let Some(allocator) = allocator {
-                self.left_keys
-                    .compare_in_observed(&left, &right, (l, r), &allocator.0, &mut observe)
-                    .map_err(|cause| {
-                        allocator
-                            .0
-                            .take_recorded_failure()
-                            .unwrap_or_else(|| value_failure(cause))
-                    })?
+            let comparison = if let Some(scope) = scope {
+                let result = if let Some(json) = &mut scope.json {
+                    self.left_keys.compare_with_json_in_observed(
+                        &left,
+                        &right,
+                        (l, r),
+                        scope.allocator,
+                        json,
+                        &mut observe,
+                    )
+                } else {
+                    self.left_keys.compare_in_observed(
+                        &left,
+                        &right,
+                        (l, r),
+                        scope.allocator,
+                        &mut observe,
+                    )
+                };
+                result.map_err(|cause| {
+                    scope
+                        .allocator
+                        .take_recorded_failure()
+                        .unwrap_or_else(|| value_failure(cause))
+                })?
             } else {
+                if self.left_keys.has_json_leaves() {
+                    return Err(invalid(
+                        "JSON comparison requires its original allocation host",
+                    ));
+                }
                 self.left_keys
                     .compare_observed(
                         &left,
@@ -396,6 +445,9 @@ fn observe_evaluation(
     work: &mut EvaluationCheckpoints<'_>,
     units: usize,
 ) -> Result<(), KernelFailure> {
+    if units == 0 {
+        return work.flush();
+    }
     for _ in 0..units {
         work.step()?;
     }

@@ -1029,6 +1029,7 @@ pub(crate) fn validate_node_semantics(
                     "NULL-aware membership value keys require grouping equality",
                 ));
             }
+            let mut json_key_positions = [BTreeSet::new(), BTreeSet::new()];
             for key in keys
                 .iter()
                 .chain(condition.scope_keys().into_iter().flatten())
@@ -1043,14 +1044,34 @@ pub(crate) fn validate_node_semantics(
                             "hash join key pair does not have one exact execution data type",
                         ));
                     }
-                    if !key.match_relation.supports(
-                        left.ty.data_type(),
-                        left.ty.logical_type(),
-                        key.null_safe,
-                    ) {
+                    if !key
+                        .match_relation
+                        .supports_value_type(&left.ty, key.null_safe)
+                    {
                         errors.push(ValidationError::new(
                             path,
                             "hash join key match relation does not admit its frozen type or NULL mode",
+                        ));
+                    }
+                    if key.match_relation == novarocks_type_contract::JoinKeyMatch::JsonCanonical
+                        && (condition.is_null_aware()
+                            || [left, right].into_iter().zip(&mut json_key_positions).any(
+                                |(root, positions)| {
+                                    root.kind.input_value().is_none_or(|value| {
+                                        !positions.insert(value)
+                                            || crate::json_join_key_source(fragment, value).is_none()
+                                            || node.output.columns.contains(&value)
+                                            || null_extended.iter().any(|extended| {
+                                                matches!(fragment.values().get(extended).map(|value| &value.origin),
+                                                    Some(ValueOrigin::NullExtended { of, .. }) if *of == value)
+                                            })
+                                    })
+                                },
+                            ))
+                    {
+                        errors.push(ValidationError::new(
+                            path,
+                            "ordinary JSON hash matching requires two private prepared key positions",
                         ));
                     }
                 }
@@ -1330,6 +1351,23 @@ pub(crate) fn validate_node_semantics(
             kind,
             input_mappings,
         } => {
+            if *kind != crate::SetOperationKind::UnionAll {
+                for (ordinal, output) in node.output.columns.iter().enumerate() {
+                    if fragment
+                        .values()
+                        .get(output)
+                        .is_some_and(|value| value.ty.value_type().contains_json_leaf())
+                    {
+                        errors.push(ValidationError::new(
+                            path,
+                            format!(
+                                "{kind:?} output column {} has an unsupported JSON key type",
+                                ordinal + 1
+                            ),
+                        ));
+                    }
+                }
+            }
             if input_mappings.len() != node.inputs.len()
                 || input_mappings
                     .iter()
@@ -2369,6 +2407,20 @@ pub(crate) fn validate_partition_ordering(
             path,
             "partitioned ordering requires at least one partition key",
         ));
+    }
+    for (ordinal, key) in partition_by.iter().enumerate() {
+        if fragment
+            .root_expression(node.id, key.expr)
+            .is_some_and(|expression| expression.ty.value_type().contains_json_leaf())
+        {
+            errors.push(ValidationError::new(
+                path,
+                format!(
+                    "Partition ordering key {} contains a JSON value",
+                    ordinal + 1
+                ),
+            ));
+        }
     }
     validate_ordering_expressions(fragment, node, indexes, partition_by, path, errors);
 }
@@ -3550,6 +3602,15 @@ fn validate_aggregate_contract(
         ));
     }
     for (expression_id, output) in group_by {
+        if fragment
+            .root_expression(node.id, *expression_id)
+            .is_some_and(|expression| expression.ty.value_type().contains_json_leaf())
+        {
+            errors.push(ValidationError::new(
+                path,
+                "Aggregate grouping requires prepared keys for JSON values",
+            ));
+        }
         match (
             fragment.root_expression(node.id, *expression_id),
             fragment.values().get(output),
@@ -3581,6 +3642,26 @@ fn validate_aggregate_contract(
         .first()
         .map(|call| call.binding.phase.produces_final_result());
     for call in calls {
+        if call.binding.function.function_id.as_str()
+            == novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_ID
+            && (group_by.is_empty()
+                || call.filter_root.is_some()
+                || call.distinct
+                || !call.order_by.is_empty()
+                || !matches!(call.arguments.as_ref(), [tuple]
+                if fragment.root_expression(node.id, *tuple).is_some_and(|input| {
+                    input.kind.input_value().is_some()
+                        && matches!(input.ty.value_type().kind(),
+                            novarocks_type_contract::ValueKind::Struct(fields)
+                                if fields.len() == group_by.len())
+                        && (!call.binding.phase.consumes_logical_arguments() || !input.ty.nullable())
+                })))
+        {
+            errors.push(ValidationError::new(
+                path,
+                "Group representative requires a nonempty grouping key and its original unfiltered row tuple",
+            ));
+        }
         if !ids.insert(call.id) {
             errors.push(ValidationError::new(
                 path,

@@ -116,6 +116,7 @@ code-anchors:
 
 ### join-execution
 
+- [ADR-0286](ADR-0286-json-relations-use-canonical-keys-and-original-representatives.md) — JSON 关系为何共用同一规范键、按原求值域提键，并按真实输入元组交付分组代表（active）
 - [ADR-0255](ADR-0255-collection-calls-and-relational-sequence.md) — 不相关复合 IN 如何用实际左右关系、普通等值和可空标记保留三值及原需要求（active）
 - [ADR-0250](ADR-0250-standard-numeric-operator-semantics.md) — 冻结的键匹配如何保留普通浮点谓词、空值安全等值、成员资格和原需用范围（active）
 
@@ -346,6 +347,8 @@ code-anchors:
 - ADR-0114 — participant 分类为何以载荷为唯一权威表示，删除自证式派生的 participant_roles 字段（superseded → ADR-0135）
 - ADR-0135 — 分布式工作为何以 task 为单位创建、驱动与终结，而不是 query-wide participant 状态机（superseded → ADR-0146）
 ### sql-compiler
+
+- [ADR-0286](ADR-0286-json-relations-use-canonical-keys-and-original-representatives.md) — JSON 关系为何共用规范键，GROUP BY 如何在分布式合并后交付实际输入元组（active）
 
 - [ADR-0285](ADR-0285-checked-function-installations-own-execution-admission.md) — 实际受检注册怎样与应装声明对账，并让 FE 准入、BE 准备与 Native 兼容身份使用同一封存（active，承接 ADR-0185 的独立安装证据）
 - [ADR-0281](ADR-0281-argument-demand-preserves-sql-errors.md) — 位置级实参需求、布尔行域、首行错误、Let 及有序候选怎样贯穿 FE、BE 和关系删行（active，部分替代 ADR-0272 的同一父行尾部提前批处理）

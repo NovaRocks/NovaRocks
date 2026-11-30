@@ -519,6 +519,19 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
             .resolve_json_canonical_key_binding(argument, control)?;
         self.admit(binding, std::slice::from_ref(argument), control)
     }
+    fn resolve_json_canonical_key_view_binding(
+        &self,
+        argument: &novarocks_functions::FunctionArgument,
+        control: &dyn novarocks_type_contract::PureCompileControl,
+    ) -> Result<
+        novarocks_functions::ResolvedFunctionBinding,
+        novarocks_functions::FunctionBindingError,
+    > {
+        let binding = self
+            .original
+            .resolve_json_canonical_key_view_binding(argument, control)?;
+        self.admit(binding, std::slice::from_ref(argument), control)
+    }
     fn resolve_window_binding(
         &self,
         _name: &str,

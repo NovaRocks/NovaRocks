@@ -23,7 +23,7 @@ use allocator_api2::vec::Vec as AllocatedVec;
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Decimal256Array,
     FixedSizeBinaryArray, FixedSizeListArray, Float32Array, Float64Array, Int8Array, Int16Array,
-    Int32Array, Int64Array, LargeListArray, ListArray, MapArray, StructArray,
+    Int32Array, Int64Array, LargeBinaryArray, LargeListArray, ListArray, MapArray, StructArray,
     TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
     TimestampSecondArray,
 };
@@ -31,7 +31,7 @@ use arrow_schema::{DataType, TimeUnit};
 use novarocks_type_contract::{
     CarrierNullabilityPolicy, FunctionValueType, KeyComparison, KeyLeaf, KeyRelation,
     UnsupportedKeyType, ValueKind, ValueTypeRef, canonical_f32_bits, canonical_f64_bits,
-    key_character_bytes_observed, key_domains_match_observed, key_leaf,
+    key_character_bytes_observed, key_domains_match_observed, key_leaf_with_json,
     value_layout_matches_carrier_with_nullability_observed,
 };
 
@@ -65,12 +65,38 @@ pub enum KeyRows<'a> {
 pub struct PreparedKeyOperations {
     declaration: FunctionValueType,
     relation: KeyRelation,
+    has_json: bool,
 }
 
 pub struct BoundKeyArray<'a> {
     operations: &'a PreparedKeyOperations,
     array: &'a ArrayRef,
     rows: KeyRows<'a>,
+}
+
+/// A reachable non-NULL JSON leaf in the caller's current input scope.
+#[derive(Clone, Copy)]
+pub struct JsonKeyInput<'a> {
+    array: &'a LargeBinaryArray,
+    row: usize,
+}
+
+impl<'a> JsonKeyInput<'a> {
+    /// Use this coordinate only while the input arrays remain in scope.
+    pub fn location(self) -> (usize, usize) {
+        (std::ptr::from_ref(self.array).addr(), self.row)
+    }
+
+    pub fn bytes(self) -> &'a [u8] {
+        self.array.value(self.row)
+    }
+}
+
+/// The caller owns actual key preparation and its storage for one input scope.
+/// Value Arrays supplies typed coordinates and compares the complete key bytes.
+pub trait JsonKeyStorage<E> {
+    fn prepare(&mut self, input: JsonKeyInput<'_>) -> Result<(), E>;
+    fn prepared(&self, input: JsonKeyInput<'_>) -> Option<&[u8]>;
 }
 
 /// The search result keeps absence separate from evaluated uncertainty.
@@ -94,7 +120,30 @@ impl PreparedKeyOperations {
         Ok(Self {
             declaration: declaration.clone(),
             relation,
+            has_json: false,
         })
+    }
+
+    /// This recipe must receive the caller's JSON key storage whenever an
+    /// operation consumes a JSON leaf.
+    pub fn prepare_with_json_observed<E>(
+        declaration: &FunctionValueType,
+        relation: KeyRelation,
+        work: &mut Work<'_, E>,
+    ) -> Result<Self, KeyPreparationFailure<E>> {
+        let has_json = relation
+            .validate_type_with_json_observed(declaration.value_type(), &mut *work)
+            .map_err(KeyPreparationFailure::Caller)?
+            .map_err(KeyPreparationFailure::Unsupported)?;
+        Ok(Self {
+            declaration: declaration.clone(),
+            relation,
+            has_json,
+        })
+    }
+
+    pub const fn has_json_leaves(&self) -> bool {
+        self.has_json
     }
 
     pub fn bind_observed<'a, E>(
@@ -148,6 +197,7 @@ impl PreparedKeyOperations {
             growth,
             work,
             allocator: &Global,
+            json: None,
         }
         .compare(left, right)
     }
@@ -162,12 +212,37 @@ impl PreparedKeyOperations {
         allocator: &A,
         work: &mut Work<'_, E>,
     ) -> Result<KeyComparison, ValueFailure<E>> {
+        self.compare_in(left, right, rows, allocator, None, work)
+    }
+
+    pub fn compare_with_json_in_observed<A: Allocator + Clone, E>(
+        &self,
+        left: &BoundKeyArray<'_>,
+        right: &BoundKeyArray<'_>,
+        rows: (usize, usize),
+        allocator: &A,
+        json: &mut dyn JsonKeyStorage<E>,
+        work: &mut Work<'_, E>,
+    ) -> Result<KeyComparison, ValueFailure<E>> {
+        self.compare_in(left, right, rows, allocator, Some(json), work)
+    }
+
+    fn compare_in<A: Allocator + Clone, E>(
+        &self,
+        left: &BoundKeyArray<'_>,
+        right: &BoundKeyArray<'_>,
+        rows: (usize, usize),
+        allocator: &A,
+        json: Option<&mut dyn JsonKeyStorage<E>>,
+        work: &mut Work<'_, E>,
+    ) -> Result<KeyComparison, ValueFailure<E>> {
         self.check_pair(left, right, work)?;
         ComparisonWork {
             relation: self.relation,
             growth: &mut |_| Ok(()),
             work,
             allocator,
+            json,
         }
         .compare(left.position(rows.0)?, right.position(rows.1)?)
     }
@@ -189,6 +264,7 @@ impl PreparedKeyOperations {
             growth,
             work,
             allocator: &Global,
+            json: None,
         };
         for (&(left_row, right_row), output) in pairs.iter().zip(&mut output) {
             *output = comparison.compare(left.position(left_row)?, right.position(right_row)?)?;
@@ -213,9 +289,10 @@ impl PreparedKeyOperations {
             growth,
             work,
             allocator: &Global,
+            json: None,
         };
         let mut uncertain = false;
-        let mut scan = |operation: &mut ComparisonWork<'_, '_, '_, E, Global>,
+        let mut scan = |operation: &mut ComparisonWork<'_, '_, '_, '_, E, Global>,
                         row|
          -> Result<Option<KeyLookup>, ValueFailure<E>> {
             let candidate = candidates.position(row)?;
@@ -269,7 +346,31 @@ impl PreparedKeyOperations {
         work: &mut Work<'_, E>,
     ) -> Result<u64, ValueFailure<E>> {
         self.check_input(values, work)?;
-        hash(values.position(row)?, work)
+        hash(values.position(row)?, None, work)
+    }
+
+    pub fn prepare_json_leaves_observed<E>(
+        &self,
+        values: &BoundKeyArray<'_>,
+        row: usize,
+        json: &mut dyn JsonKeyStorage<E>,
+        work: &mut Work<'_, E>,
+    ) -> Result<(), ValueFailure<E>> {
+        self.check_input(values, work)?;
+        prepare_json_leaves(values.position(row)?, json, work)
+    }
+
+    /// Hashing itself has no allocation authority. The supplied storage must
+    /// already own the keys for this selected position.
+    pub fn hash_prepared_json_observed<E>(
+        &self,
+        values: &BoundKeyArray<'_>,
+        row: usize,
+        json: &dyn JsonKeyStorage<E>,
+        work: &mut Work<'_, E>,
+    ) -> Result<u64, ValueFailure<E>> {
+        self.check_input(values, work)?;
+        hash(values.position(row)?, Some(json), work)
     }
 
     /// Proves absence of reachable NULL. A false result does not imply that a
@@ -291,6 +392,7 @@ impl PreparedKeyOperations {
     ) -> Result<u64, ValueFailure<E>> {
         hash(
             Position::retained(self.declaration.value_type(), Some(value)),
+            None,
             work,
         )
     }
@@ -310,6 +412,7 @@ impl PreparedKeyOperations {
             growth: &mut |_| Ok(()),
             work,
             allocator,
+            json: None,
         }
         .compare(
             Position::retained(declaration, Some(left)),
@@ -454,7 +557,7 @@ impl<'a> Position<'a> {
                 downcast::<$array>(array)?.value(row)
             };
         }
-        let leaf = key_leaf(ty).map_err(|_| invalid(ValueViolation::Carrier))?;
+        let leaf = key_leaf_with_json(ty).map_err(|_| invalid(ValueViolation::Carrier))?;
         Ok(match leaf {
             Some(KeyLeaf::Null) => return self.null().map_err(Into::into),
             Some(KeyLeaf::Float32) => Value::Float32(primitive!(Float32Array)),
@@ -466,6 +569,10 @@ impl<'a> Position<'a> {
             Some(KeyLeaf::FixedBytes) => {
                 Value::Bytes(downcast::<FixedSizeBinaryArray>(array)?.value(row))
             }
+            Some(KeyLeaf::Json) => Value::Json(JsonKeyInput {
+                array: downcast(array)?,
+                row,
+            }),
             Some(KeyLeaf::Temporal(declaration)) => {
                 let input =
                     PreparedTemporalArray::bind(declaration, array.as_ref(), ty.nullable())?;
@@ -618,6 +725,7 @@ enum Value<'a> {
     Float64(f64),
     Inline([u8; 32], usize),
     Bytes(&'a [u8]),
+    Json(JsonKeyInput<'a>),
     Sequence(Sequence<'a>),
     Map(MapValue<'a>),
 }
@@ -725,7 +833,11 @@ fn determinate<E>(position: Position<'_>, work: &mut Work<'_, E>) -> Result<bool
                 }
             }
         }
-        Value::Float32(_) | Value::Float64(_) | Value::Inline(..) | Value::Bytes(_) => {}
+        Value::Float32(_)
+        | Value::Float64(_)
+        | Value::Inline(..)
+        | Value::Bytes(_)
+        | Value::Json(_) => {}
     }
     Ok(true)
 }
@@ -745,25 +857,64 @@ fn hash_bytes<E>(bytes: &[u8], work: &mut Work<'_, E>) -> Result<u64, ValueFailu
     Ok(seed)
 }
 
-fn hash<E>(position: Position<'_>, work: &mut Work<'_, E>) -> Result<u64, ValueFailure<E>> {
+fn prepare_json_leaves<E>(
+    position: Position<'_>,
+    json: &mut dyn JsonKeyStorage<E>,
+    work: &mut Work<'_, E>,
+) -> Result<(), ValueFailure<E>> {
+    match position.read(work)? {
+        Value::Json(input) => {
+            work(0).map_err(ValueFailure::Caller)?;
+            json.prepare(input).map_err(ValueFailure::Caller)?;
+        }
+        Value::Sequence(sequence) => {
+            for index in 0..sequence.len() {
+                prepare_json_leaves(sequence.at(index), json, work)?;
+            }
+        }
+        Value::Map(map) => {
+            for row in map.rows.clone() {
+                prepare_json_leaves(map.value(row), json, work)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn json_key<'a, E>(
+    storage: Option<&'a dyn JsonKeyStorage<E>>,
+    input: JsonKeyInput<'_>,
+) -> Result<&'a [u8], ValueFailure<E>> {
+    storage
+        .and_then(|storage| storage.prepared(input))
+        .ok_or_else(|| invalid(ValueViolation::UndefinedRow).into())
+}
+
+fn hash<E>(
+    position: Position<'_>,
+    json: Option<&dyn JsonKeyStorage<E>>,
+    work: &mut Work<'_, E>,
+) -> Result<u64, ValueFailure<E>> {
     Ok(match position.read(work)? {
         Value::Null => 0x7d8a_f0e6_1988_75fa,
         Value::Float32(value) => hash_bytes(&canonical_f32_bits(value).to_le_bytes(), work)?,
         Value::Float64(value) => hash_bytes(&canonical_f64_bits(value).to_le_bytes(), work)?,
         Value::Inline(bytes, len) => hash_bytes(&bytes[..len], work)?,
         Value::Bytes(bytes) => hash_bytes(bytes, work)?,
+        Value::Json(input) => hash_bytes(json_key(json, input)?, work)?,
         Value::Sequence(sequence) => {
             let mut state = mix(HASH_SEED, sequence.len() as u64);
             for index in 0..sequence.len() {
-                state = mix(state, hash(sequence.at(index), work)?);
+                state = mix(state, hash(sequence.at(index), json, work)?);
             }
             state
         }
         Value::Map(map) => {
             let mut state = mix(HASH_SEED, map.rows.len() as u64);
             for row in map.rows.clone() {
-                let key = hash(map.key(row), work)?;
-                let value = hash(map.value(row), work)?;
+                let key = hash(map.key(row), None, work)?;
+                let value = hash(map.value(row), json, work)?;
                 // Order-independent accumulation over directional key-value pairs.
                 state = state.wrapping_add(mix(key, value));
             }
@@ -772,11 +923,12 @@ fn hash<E>(position: Position<'_>, work: &mut Work<'_, E>) -> Result<u64, ValueF
     })
 }
 
-struct ComparisonWork<'a, 'g, 'w, E, A> {
+struct ComparisonWork<'a, 'g, 'w, 'json, E, A> {
     relation: KeyRelation,
     growth: &'a mut Growth<'g, E>,
     work: &'a mut Work<'w, E>,
     allocator: &'a A,
+    json: Option<&'json mut dyn JsonKeyStorage<E>>,
 }
 
 fn merge(left: KeyComparison, right: KeyComparison) -> KeyComparison {
@@ -789,7 +941,7 @@ fn merge(left: KeyComparison, right: KeyComparison) -> KeyComparison {
     }
 }
 
-impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, E, A> {
+impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, E, A> {
     fn compare(
         &mut self,
         left: Position<'_>,
@@ -815,6 +967,21 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, E, A> {
             },
             (Value::Inline(a, a_len), Value::Inline(b, b_len)) => (a[..a_len] == b[..b_len]).into(),
             (Value::Bytes(a), Value::Bytes(b)) => equal_bytes(a, b, self.work)?.into(),
+            (Value::Json(left), Value::Json(right)) => {
+                let json = self
+                    .json
+                    .as_deref_mut()
+                    .ok_or(invalid(ValueViolation::Layout))?;
+                (self.work)(0).map_err(ValueFailure::Caller)?;
+                json.prepare(left).map_err(ValueFailure::Caller)?;
+                json.prepare(right).map_err(ValueFailure::Caller)?;
+                equal_bytes(
+                    json_key(Some(json), left)?,
+                    json_key(Some(json), right)?,
+                    self.work,
+                )?
+                .into()
+            }
             (Value::Sequence(a), Value::Sequence(b)) => {
                 if a.len() != b.len() {
                     return Ok(False);
@@ -891,7 +1058,7 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, E, A> {
         map: &MapValue<'_>,
         index: &MatchIndex<A>,
     ) -> Result<KeyLookup, ValueFailure<E>> {
-        let hash = hash(key, self.work)?;
+        let hash = hash(key, None, self.work)?;
         let mut slot = index.slot(hash);
         while let Some(candidate) = index.slots[slot] {
             (self.work)(1).map_err(ValueFailure::Caller)?;
@@ -1009,7 +1176,7 @@ impl<A: Allocator + Clone> MatchIndex<A> {
             if relation == KeyRelation::Equal && index.determinate {
                 index.determinate = determinate(key, work)?;
             }
-            let hash = hash(key, work)?;
+            let hash = hash(key, None, work)?;
             let mut slot = index.slot(hash);
             while index.slots[slot].is_some() {
                 work(1).map_err(ValueFailure::Caller)?;

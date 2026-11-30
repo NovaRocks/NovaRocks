@@ -202,6 +202,9 @@ impl CompiledJoinFrame {
         };
         let mode = |key: &novarocks_local_program::ProgramJoinKey| match key.match_relation {
             novarocks_type_contract::JoinKeyMatch::IeeeFloat => KeyEquality::IeeeFloat,
+            novarocks_type_contract::JoinKeyMatch::JsonCanonical => {
+                KeyEquality::SqlGrouping(NullPolicy::Unmatchable)
+            }
             novarocks_type_contract::JoinKeyMatch::Grouping => {
                 KeyEquality::SqlGrouping(if key.null_safe {
                     NullPolicy::Equal

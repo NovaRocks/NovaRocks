@@ -459,6 +459,162 @@ fn capability_is_static_exact_and_does_not_expand_from_null_only_data_or_nominal
 }
 
 #[test]
+fn recursive_json_identity_and_equality_preserve_sql_null_and_original_capacity_failure() {
+    use crate::comparison::{
+        ComparisonAllocator, CompositeComparisonResult, PreparedCompositeComparisonRecipe,
+    };
+    use crate::{
+        AggregateStateAllocator, KernelCapacityRefusal, UnaccountedAggregateStateAllocator,
+    };
+    use arrow_array::{LargeBinaryArray, ListArray};
+    use arrow_buffer::{NullBuffer, OffsetBuffer};
+    use novarocks_failure_contract::{FailureReason, domain};
+    use novarocks_type_contract::{
+        KeyRelation, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
+    };
+    use std::{
+        alloc::Layout,
+        num::NonZeroU16,
+        ptr::NonNull,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    struct MetadataOnlyHost {
+        attempts: AtomicUsize,
+        releases: AtomicUsize,
+        refusal: KernelFailure,
+    }
+
+    impl AggregateStateAllocator for MetadataOnlyHost {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<u8>, KernelFailure> {
+            match self.attempts.fetch_add(1, Ordering::SeqCst) {
+                0 => UnaccountedAggregateStateAllocator.allocate(layout),
+                1 => Err(self.refusal.clone()),
+                _ => panic!("JSON payload requested allocations after its first refusal"),
+            }
+        }
+
+        unsafe fn release(&self, block: NonNull<u8>, layout: Layout) {
+            // SAFETY: the only successful allocation uses the same original layout.
+            unsafe { UnaccountedAggregateStateAllocator.release(block, layout) };
+            self.releases.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let list = |items: &[Option<&[u8]>]| -> ArrayRef {
+        Arc::new(ListArray::new(
+            Arc::new(Field::new("item", DataType::LargeBinary, true)),
+            OffsetBuffer::from_lengths([1; 6]),
+            Arc::new(LargeBinaryArray::from(items.to_vec())),
+            Some(NullBuffer::from(vec![false, true, true, true, true, true])),
+        ))
+    };
+    let malformed = [0xff];
+    let json_null = [0x01, 0x20];
+    let integer_one = [0x01, 0x4a, 1, 0, 0, 0];
+    let mut double_one = [0x01, 0x50, 0, 0, 0, 0, 0, 0, 0, 0];
+    double_one[2..].copy_from_slice(&1.0_f64.to_le_bytes());
+    let left = list(&[
+        Some(&malformed),
+        None,
+        Some(&json_null),
+        None,
+        Some(&integer_one),
+        Some(&json_null),
+    ]);
+    let right = list(&[
+        Some(&malformed),
+        Some(&json_null),
+        Some(&json_null),
+        None,
+        Some(&double_one),
+        Some(&integer_one),
+    ]);
+    let storage = ValueTypeStorageLifetime::pure();
+    let item = ValueTypeRef::try_new(
+        ValueKind::Nominal(ValueLogicalType::Json),
+        true,
+        storage.clone(),
+    )
+    .unwrap();
+    let ty = FunctionValueType::try_from_value(
+        ValueTypeRef::try_new(ValueKind::List(item), true, storage.clone()).unwrap(),
+        ValueLayout::try_new(left.data_type(), storage).unwrap(),
+    )
+    .unwrap();
+    let compile = CompileControl::default();
+    let identity =
+        PreparedCompositeComparisonRecipe::try_new(KeyRelation::Identical, &ty, &ty, &compile)
+            .unwrap();
+    let equality =
+        PreparedCompositeComparisonRecipe::try_new(KeyRelation::Equal, &ty, &ty, &compile).unwrap();
+    assert!(!identity.nullable_result());
+    assert!(equality.nullable_result());
+    let control = Control::default();
+    let compare = |recipe: &PreparedCompositeComparisonRecipe,
+                   row,
+                   scope: &mut crate::comparison::ComparisonKeyScope<'_>| {
+        recipe.compare_rows(
+            EvaluatedArgument::Column(&left),
+            row,
+            row,
+            EvaluatedArgument::Column(&right),
+            row,
+            row,
+            Some(scope),
+            &control,
+        )
+    };
+    let memory =
+        ComparisonAllocator::try_new(Arc::new(UnaccountedAggregateStateAllocator)).unwrap();
+    for (recipe, expected) in [
+        (
+            &identity,
+            [
+                Some(true),
+                Some(false),
+                Some(true),
+                Some(true),
+                Some(true),
+                Some(false),
+            ],
+        ),
+        (
+            &equality,
+            [None, None, Some(true), None, Some(true), Some(false)],
+        ),
+    ] {
+        let mut keys = recipe.key_scope(&memory, &control);
+        for (row, expected) in expected.into_iter().enumerate() {
+            assert_eq!(
+                compare(recipe, row, &mut keys),
+                Ok(CompositeComparisonResult::Value(expected))
+            );
+        }
+    }
+
+    let refusal = KernelFailure::Capacity(KernelCapacityRefusal::new(
+        FailureReason::new(domain::MEMORY, NonZeroU16::new(1).unwrap()),
+        16,
+        8,
+        16,
+    ));
+    let host = Arc::new(MetadataOnlyHost {
+        attempts: AtomicUsize::new(0),
+        releases: AtomicUsize::new(0),
+        refusal: refusal.clone(),
+    });
+    let memory = ComparisonAllocator::try_new(host.clone()).unwrap();
+    {
+        let mut keys = identity.key_scope(&memory, &control);
+        assert_eq!(compare(&identity, 4, &mut keys), Err(refusal));
+    }
+    drop(memory);
+    assert_eq!(host.attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(host.releases.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn constant_pool_ordinal_and_scalar_column_compact_slice_addresses_stay_independent() {
     let t = ty(DataType::Int64, true);
     let pool = ConstantPool::try_new(

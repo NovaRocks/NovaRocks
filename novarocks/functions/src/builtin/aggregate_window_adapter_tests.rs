@@ -1069,13 +1069,30 @@ fn tracked_window(
     order: &[EvaluatedArgument<'_>],
     distinct: bool,
 ) -> Arc<dyn PreparedWindowKernel> {
+    tracked_window_with_first_argument(name, logical, order, distinct, None)
+}
+
+fn tracked_window_with_first_argument(
+    name: &str,
+    logical: &[EvaluatedArgument<'_>],
+    order: &[EvaluatedArgument<'_>],
+    distinct: bool,
+    first_argument: Option<&FunctionValueType>,
+) -> Arc<dyn PreparedWindowKernel> {
     let catalog = super::super::catalogue::build_builtin_engine_function_catalog().unwrap();
     let control = CompileControl::default();
     let arguments: Vec<_> = logical
         .iter()
         .chain(order)
-        .map(|arg| FunctionArgument::Value {
-            value_type: nullable(arg.array()),
+        .enumerate()
+        .map(|(index, arg)| FunctionArgument::Value {
+            value_type: if index == 0 {
+                first_argument
+                    .cloned()
+                    .unwrap_or_else(|| nullable(arg.array()))
+            } else {
+                nullable(arg.array())
+            },
             constant: None,
         })
         .collect();
@@ -1307,6 +1324,57 @@ fn tracked_array_distinct_retains_map_entry_order_until_first_representation_lea
     drop(partition);
     assert!(host.live() > 0);
     drop(array);
+    assert_eq!(host.live(), 0);
+}
+
+#[test]
+fn tracked_array_distinct_json_keeps_the_first_actual_value_in_each_frame() {
+    use arrow_array::{LargeBinaryArray, ListArray};
+
+    let json = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        true,
+        ValueLogicalType::Json,
+    )
+    .unwrap();
+    let one = [0x01, 0x4a, 1, 0, 0, 0];
+    let mut equal = [0x01, 0x50, 0, 0, 0, 0, 0, 0, 0, 0];
+    equal[2..].copy_from_slice(&1.0_f64.to_le_bytes());
+    let json_null = [0x01, 0x20];
+    let unreachable = [0xff];
+    let source: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
+        Some(one.as_slice()),
+        Some(equal.as_slice()),
+        Some(equal.as_slice()),
+        None,
+        Some(json_null.as_slice()),
+        Some(unreachable.as_slice()),
+    ]));
+    let logical = [EvaluatedArgument::Column(&source)];
+    let frames = ranges(&[(0, 1), (0, 2), (1, 3), (2, 4), (3, 5), (4, 5)]);
+    let kernel = tracked_window_with_first_argument("array_agg", &logical, &[], true, Some(&json));
+    let host = Arc::new(TrackedHost::default());
+    let mut partition = begin_tracked(kernel, &logical, &[], &frames, Arc::clone(&host)).unwrap();
+    let control = Control::default();
+    let array = partition.evaluate(Selection::all(6), 6, &control).unwrap();
+    let result = array.values().as_any().downcast_ref::<ListArray>().unwrap();
+    for (row, expected) in [
+        vec![Some(one.as_slice())],
+        vec![Some(one.as_slice())],
+        vec![Some(equal.as_slice())],
+        vec![Some(equal.as_slice()), None],
+        vec![None, Some(json_null.as_slice())],
+        vec![Some(json_null.as_slice())],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let value = result.value(row);
+        let json = value.as_any().downcast_ref::<LargeBinaryArray>().unwrap();
+        assert_eq!(json.iter().collect::<Vec<_>>(), expected);
+    }
+    partition.finish(&control).unwrap();
+    drop((partition, array));
     assert_eq!(host.live(), 0);
 }
 

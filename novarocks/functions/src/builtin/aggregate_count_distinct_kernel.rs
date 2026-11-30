@@ -21,12 +21,14 @@ use super::aggregate_count_distinct_core::{
 };
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::aggregate_scalar::{ScalarStateAllocator, ScalarWork};
+use crate::json_canonical::normalize_json_key_in;
 use crate::kernel_control::{KernelControlObservation, compile_failure, internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::*;
 use allocator_api2::vec::Vec as HostVec;
-use arrow_array::{Array, ArrayRef, BinaryArray, builder::Int64Builder};
+use arrow_array::{Array, ArrayRef, BinaryArray, LargeBinaryArray, builder::Int64Builder};
 use arrow_schema::DataType;
+use novarocks_type_contract::ValueLogicalType;
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -146,6 +148,27 @@ impl PreparedAggregateKernel for CountDistinctKernel {
                 .ok_or_else(|| invalid("COUNT DISTINCT selected ordinal is out of bounds"))?;
             work.step()?;
             let allocator = state.values.allocator.clone();
+            if json_source(&self.contract) {
+                let argument = &input.logical_arguments()[0];
+                let address = argument.value_row(ordinal, row);
+                let array = argument
+                    .array()
+                    .as_any()
+                    .downcast_ref::<LargeBinaryArray>()
+                    .ok_or_else(|| internal("COUNT DISTINCT JSON carrier is not LargeBinary"))?;
+                if address >= array.len() {
+                    return Err(internal("COUNT DISTINCT JSON address is out of bounds"));
+                }
+                if !array.is_null(address) {
+                    work.flush()?;
+                    let key =
+                        normalize_json_key_in(array.value(address), allocator, work.control())?;
+                    state
+                        .values
+                        .insert_with_work(key.as_bytes(), &mut ScalarWork::new(Some(work)))?;
+                }
+                return Ok(());
+            }
             let buffer = SelectedCountKey::new(allocator.clone());
             let key = if input.logical_arguments().len() == 1 {
                 let argument = &input.logical_arguments()[0];
@@ -396,20 +419,33 @@ fn nested_supported(
         _ => false,
     })
 }
+fn json_source(contract: &AggregateCallContract) -> bool {
+    let [FunctionArgumentType::Value(value)] = contract.call().selected().argument_types.as_ref()
+    else {
+        return false;
+    };
+    value.logical_type() == ValueLogicalType::Json && value.data_type() == &DataType::LargeBinary
+}
+
 pub(super) fn validate_contract(
     contract: &AggregateCallContract,
     work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
-    use novarocks_type_contract::ValueLogicalType;
     let selected = contract.call().selected();
     if selected.argument_types.is_empty() {
         return Err(invalid("COUNT DISTINCT requires value arguments"));
     }
     let tuple = selected.argument_types.len() > 1;
+    // The exact selected source participates in the producer/consumer state
+    // identity. The existing length-prefixed set codec carries either domain.
     for source in &selected.argument_types {
         let FunctionArgumentType::Value(source) = source else {
             return Err(invalid("COUNT DISTINCT requires canonical value arguments"));
         };
+        if json_source(contract) {
+            work.step().map_err(compile_failure)?;
+            continue;
+        }
         if source.logical_type() != ValueLogicalType::Physical
             && !(tuple
                 && source.logical_type() == ValueLogicalType::LargeInt

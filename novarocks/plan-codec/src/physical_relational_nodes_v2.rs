@@ -328,6 +328,9 @@ fn encode_join_keys(
                 novarocks_type_contract::JoinKeyMatch::IeeeFloat => {
                     wire::JoinKeyMatch::IeeeFloat as i32
                 }
+                novarocks_type_contract::JoinKeyMatch::JsonCanonical => {
+                    wire::JoinKeyMatch::JsonCanonical as i32
+                }
             },
         });
         w.step()?;
@@ -348,6 +351,12 @@ fn decode_join_keys(
             }
             Ok(wire::JoinKeyMatch::IeeeFloat) => {
                 return Err(invalid("IEEE hash equality cannot be null-safe"));
+            }
+            Ok(wire::JoinKeyMatch::JsonCanonical) if !key.null_safe => {
+                novarocks_type_contract::JoinKeyMatch::JsonCanonical
+            }
+            Ok(wire::JoinKeyMatch::JsonCanonical) => {
+                return Err(invalid("JSON canonical join equality cannot be null-safe"));
             }
             _ => return Err(invalid("missing or unknown hash join key match relation")),
         };

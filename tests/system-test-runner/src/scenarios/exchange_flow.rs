@@ -217,7 +217,7 @@ pub(super) fn await_flow_idle(context: &mut ScenarioContext) -> Result<Vec<FlowS
     }
 }
 
-fn retain(context: &ScenarioContext, name: &str, value: &impl Serialize) -> Result<()> {
+pub(super) fn retain(context: &ScenarioContext, name: &str, value: &impl Serialize) -> Result<()> {
     std::fs::write(
         context.scenario_root().join(name),
         serde_json::to_vec_pretty(value)?,
@@ -505,9 +505,9 @@ enum Outcome {
     Cancelled,
 }
 
-type FileGeometryRow = (i32, String, String, i64, i64);
+pub(super) type FileGeometryRow = (i32, String, String, i64, i64);
 
-fn file_geometry(result: &StatementResult) -> Result<Vec<FileGeometryRow>> {
+pub(super) fn file_geometry(result: &StatementResult) -> Result<Vec<FileGeometryRow>> {
     ensure!(
         result.is_result_set() && result.columns.len() == 5,
         "Exchange file geometry must be the original five-column result set"
@@ -648,7 +648,7 @@ fn broadcast_join_sql() -> String {
     format!("SELECT p.k FROM {TABLE} p LEFT JOIN {BROADCAST_BUILD} b ON p.k=b.k")
 }
 
-fn settings(partitioned: bool, seconds: u64) -> Vec<String> {
+pub(super) fn settings(partitioned: bool, seconds: u64) -> Vec<String> {
     vec![
         format!("SET SESSION query_timeout = {seconds}"),
         format!(
@@ -870,7 +870,7 @@ impl Scenario for ExchangeFlow {
 }
 
 #[derive(Serialize)]
-struct ExplainedPlan {
+pub(super) struct ExplainedPlan {
     physical_tree: String,
     contract: String,
 }
@@ -909,7 +909,7 @@ impl ExplainedPlan {
         receiver_contract(&self.contract, singleton_receiver_node(&self.contract)?)
     }
 
-    fn build_receiver(&self, partitioned: bool) -> Result<ExplainedReceiver> {
+    fn require_join_distribution(&self, partitioned: bool) -> Result<()> {
         let label = if partitioned {
             "HASH JOIN (PARTITIONED,"
         } else {
@@ -920,16 +920,198 @@ impl ExplainedPlan {
             "join distribution differs from the required physical tree/Contract: {}",
             self.physical_tree
         );
+        Ok(())
+    }
+
+    fn build_receiver(&self, partitioned: bool) -> Result<ExplainedReceiver> {
+        self.require_join_distribution(partitioned)?;
         receiver_contract(&self.contract, build_receiver_node(&self.contract)?)
+    }
+
+    /// The bound source handoff observes the EdgeId as well as the original
+    /// receiver node, so its consumers can keep repeated local NodeIds.
+    pub(super) fn exact_join_receiver(
+        &self,
+        partitioned: bool,
+        build: bool,
+    ) -> Result<ExplainedReceiver> {
+        self.require_join_distribution(partitioned)?;
+        receiver_contract_on(&self.contract, &join_receiver_node(&self.contract, build)?)
+    }
+
+    pub(super) fn partial_group_receiver(&self) -> Result<ExplainedReceiver> {
+        let nodes = plan_nodes(&self.contract)?;
+        let mut selected = None;
+        for (index, node) in nodes.iter().enumerate() {
+            if !node.header.trim_start().starts_with("HASH EXCHANGE (") {
+                continue;
+            }
+            let edge = receiver_contract_on(&self.contract, node)?;
+            let local = nodes
+                .iter()
+                .find(|source| source.fragment == edge.source_fragment);
+            let global = nodes[..index].iter().rfind(|parent| {
+                parent.fragment == edge.destination_fragment && parent.depth < node.depth
+            });
+            if local.is_some_and(|node| {
+                node.header
+                    .trim_start()
+                    .starts_with("HASH AGGREGATE (LOCAL)")
+            }) && global.is_some_and(|parent| {
+                parent.depth + 1 == node.depth
+                    && parent
+                        .header
+                        .trim_start()
+                        .starts_with("HASH AGGREGATE (GLOBAL)")
+            }) {
+                ensure!(
+                    selected.is_none(),
+                    "group has more than one local-to-global hash edge"
+                );
+                selected = Some(edge);
+            }
+        }
+        selected.context("group has no actual local-to-global hash edge")
+    }
+
+    pub(super) fn require_canonical_json_group_key(&self, edge: &ExplainedReceiver) -> Result<()> {
+        let (source, destination) = self
+            .edge_text(edge)?
+            .split_once(" destination={")
+            .context("group edge omitted its frozen destination")?;
+        let hash_key = |side: &str| -> Result<u32> {
+            let key = side
+                .split_once("distribution=hash(keys=[")
+                .and_then(|(_, tail)| tail.split_once("], space="))
+                .context("group edge omitted its frozen hash key")?
+                .0;
+            contract_value_id(key)
+        };
+        let source_key = hash_key(source)?;
+        let destination_key = hash_key(destination)?;
+        let source_fragment = fragment_contract(&self.contract, edge.source_fragment)?;
+        let target_fragment = fragment_contract(&self.contract, edge.destination_fragment)?;
+
+        let cut = format!(
+            "inbound edge{} kind=stream source=f{} destination=n{} imports=[",
+            edge.edge, edge.source_fragment, edge.node
+        );
+        let import = format!("v{source_key}:BinaryView/nullable->v{destination_key}");
+        ensure!(
+            target_fragment.lines().any(|line| {
+                line.trim_start()
+                    .strip_prefix(&cut)
+                    .and_then(|rest| rest.split_once("] source-distribution="))
+                    .is_some_and(|(imports, _)| imports.split(',').any(|entry| entry == import))
+            }),
+            "group edge did not import its exact BinaryView key: {import}"
+        );
+
+        // Resolve the source ValueId through its original project root. The
+        // displayed name can follow the input expression through each phase.
+        let value = source_fragment
+            .lines()
+            .find_map(|line| {
+                let (value, declaration) = line.trim_start().split_once(" : ")?;
+                (contract_value_id(value).ok() == Some(source_key)).then_some(declaration)
+            })
+            .context("group source fragment omitted its hash key value definition")?;
+        let origin = value
+            .strip_prefix("BinaryView/nullable origin=expr(")
+            .context("group source hash key is not an expression-authored BinaryView")?;
+        let node = number_after::<i32>(origin, "node=n")?;
+        let root = number_after::<u32>(origin, "root=r")?;
+        let root_prefix = format!("n{node}:r{root} = n{node}:e");
+        let root_line = source_fragment
+            .lines()
+            .map(str::trim_start)
+            .find(|line| line.starts_with(&root_prefix))
+            .context("group source hash key omitted its original root definition")?;
+        let expression = number_after::<u32>(root_line, &root_prefix)?;
+        let canonical = format!(
+            "n{node}:e{expression} = {}@",
+            novarocks_type_contract::JSON_CANONICAL_VIEW_FUNCTION_ID
+        );
+        ensure!(
+            source_fragment.lines().any(|line| {
+                line.trim_start().starts_with(&canonical)
+                    && line.ends_with(" : BinaryView/nullable")
+            }),
+            "group source hash key did not originate from the exact canonical JSON function"
+        );
+        Ok(())
+    }
+
+    pub(super) fn require_contract_text(&self, text: &str) -> Result<()> {
+        ensure!(
+            self.contract.contains(text),
+            "EXPLAIN CONTRACT omitted {text}: {}",
+            self.contract
+        );
+        Ok(())
+    }
+
+    pub(super) fn require_edge_text(&self, edge: &ExplainedReceiver, text: &str) -> Result<()> {
+        ensure!(
+            self.edge_text(edge)?.contains(text),
+            "EXPLAIN CONTRACT edge {} omitted {text}",
+            edge.edge
+        );
+        Ok(())
+    }
+
+    pub(super) fn require_probe_scan(&self, build: &ExplainedReceiver, table: &str) -> Result<()> {
+        ensure!(
+            plan_nodes(&self.contract)?.iter().any(|node| {
+                node.fragment == build.destination_fragment
+                    && node.header.trim_start().starts_with("SCAN ")
+                    && node.header.contains(table)
+            }),
+            "broadcast join has no local probe scan for {table}"
+        );
+        Ok(())
+    }
+
+    pub(super) fn joined_result_receiver(
+        &self,
+        build: &ExplainedReceiver,
+    ) -> Result<ExplainedReceiver> {
+        let nodes = plan_nodes(&self.contract)?;
+        let mut selected = None;
+        for node in nodes
+            .iter()
+            .filter(|node| node.header.contains("(EXCHANGE ID:"))
+        {
+            let result = receiver_contract_on(&self.contract, node)?;
+            if result.source_fragment == build.destination_fragment
+                && self
+                    .edge_text(&result)?
+                    .split_once(" destination={")
+                    .is_some_and(|(_, dest)| {
+                        dest.contains("distribution=singleton, multiplicity=single-copy")
+                    })
+            {
+                ensure!(
+                    selected.is_none(),
+                    "join has multiple singleton result edges"
+                );
+                selected = Some(result);
+            }
+        }
+        selected.context("distributed join has no singleton result edge")
+    }
+
+    fn edge_text(&self, edge: &ExplainedReceiver) -> Result<&str> {
+        contract_edge_line(&self.contract, edge.edge)
     }
 }
 
 #[derive(Debug, Serialize)]
-struct ExplainedReceiver {
-    destination_fragment: u32,
-    node: i32,
-    edge: u32,
-    source_fragment: u32,
+pub(super) struct ExplainedReceiver {
+    pub(super) destination_fragment: u32,
+    pub(super) node: i32,
+    pub(super) edge: u32,
+    pub(super) source_fragment: u32,
 }
 
 fn receiver_contract(plan: &str, node: i32) -> Result<ExplainedReceiver> {
@@ -946,37 +1128,84 @@ fn receiver_contract(plan: &str, node: i32) -> Result<ExplainedReceiver> {
         receivers.len() == 1,
         "original receiver node is ambiguous across frozen fragments"
     );
-    let receiver = receivers[0];
-    let edge = number_after::<u32>(receiver.header, "(EXCHANGE ID: ")?;
-    let edges: Vec<_> = plan
+    receiver_contract_on(plan, receivers[0])
+}
+
+fn contract_edge_line(plan: &str, edge: u32) -> Result<&str> {
+    let edge_prefix = format!("edge{edge} kind=");
+    let mut edges = plan
         .lines()
-        .filter(|line| line.trim_start().starts_with(&format!("edge{edge} kind=")))
-        .collect();
+        .filter(|line| line.trim_start().starts_with(&edge_prefix));
+    let found = edges
+        .next()
+        .context("selected receiver has no original edge")?;
     ensure!(
-        edges.len() == 1,
-        "selected receiver has no unique original edge"
+        edges.next().is_none(),
+        "selected receiver repeats an original edge"
     );
-    let (source, destination) = edges[0]
+    Ok(found)
+}
+
+fn fragment_contract(plan: &str, fragment: u32) -> Result<&str> {
+    let header = format!("\nPLAN FRAGMENT {fragment}\n");
+    let (_, fragment) = plan
+        .split_once(&header)
+        .context("EXPLAIN omitted a group fragment")?;
+    Ok(fragment
+        .split_once("\nPLAN FRAGMENT ")
+        .map_or(fragment, |(body, _)| body))
+}
+
+fn contract_value_id(value: &str) -> Result<u32> {
+    let value = value
+        .strip_prefix('v')
+        .context("expected an original ValueId")?;
+    let extent = value
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(value.len());
+    let (id, label) = value.split_at(extent);
+    ensure!(
+        label.is_empty()
+            || label
+                .strip_prefix('{')
+                .and_then(|text| text.strip_suffix('}'))
+                .is_some_and(|text| !text.contains('}')),
+        "expected one original ValueId"
+    );
+    id.parse().context("invalid original ValueId")
+}
+
+fn receiver_contract_on(plan: &str, receiver: &PlanNode<'_>) -> Result<ExplainedReceiver> {
+    let edge = number_after::<u32>(receiver.header, "(EXCHANGE ID: ")?;
+    let (source, destination) = contract_edge_line(plan, edge)?
         .split_once(" destination={")
         .context("edge has no frozen destination")?;
     let destination_fragment = number_after(destination, "fragment=f")?;
     ensure!(
         destination_fragment == receiver.fragment
-            && number_after::<i32>(destination, "node=n")? == node,
+            && number_after::<i32>(destination, "node=n")? == receiver.node,
         "receiver node and frozen edge destination disagree"
     );
     Ok(ExplainedReceiver {
         destination_fragment,
-        node,
+        node: receiver.node,
         edge,
         source_fragment: number_after(source, "source={fragment=f")?,
     })
 }
 
 fn explain(context: &mut ScenarioContext, sql: &str, partitioned: bool) -> Result<ExplainedPlan> {
+    explain_with_settings(context, sql, &settings(partitioned, 120))
+}
+
+pub(super) fn explain_with_settings(
+    context: &mut ScenarioContext,
+    sql: &str,
+    settings: &[String],
+) -> Result<ExplainedPlan> {
     let mut control =
         SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-    for setting in settings(partitioned, 120) {
+    for setting in settings {
         control.execute(setting)?;
     }
     let physical_tree = plan_text(&control.execute(format!(
@@ -987,17 +1216,18 @@ fn explain(context: &mut ScenarioContext, sql: &str, partitioned: bool) -> Resul
     ))?)?;
     // Retain both original replies even if the subsequent format/identity
     // checks reject the fixture. No display ordinal is used as a wire ID.
-    let input = format!("{partitioned}:{sql}");
-    let digest = format!("{:x}", Sha256::digest(input.as_bytes()));
+    let input = serde_json::to_vec(&(settings, sql))?;
+    let digest = format!("{:x}", Sha256::digest(input));
     retain(
         context,
         &format!("exchange-explain-{digest}.json"),
-        &json!({"sql":sql,"settings":settings(partitioned,120),
+        &json!({"sql":sql,"settings":settings,
             "physical_tree":physical_tree,"contract":contract}),
     )?;
     ExplainedPlan::new(physical_tree, contract)
 }
 
+#[derive(Clone, Copy)]
 struct PlanNode<'a> {
     header: &'a str,
     line: usize,
@@ -1107,6 +1337,10 @@ where
 /// EXPLAIN is an independent shape oracle; the actor later binds the actual
 /// Task/query/BE identities. A node number alone never supplies Task authority.
 fn build_receiver_node(plan: &str) -> Result<i32> {
+    Ok(join_receiver_node(plan, true)?.node)
+}
+
+fn join_receiver_node(plan: &str, build: bool) -> Result<PlanNode<'_>> {
     let lines: Vec<_> = plan.lines().collect();
     let nodes = plan_nodes(plan)?;
     let joins: Vec<_> = nodes
@@ -1123,7 +1357,7 @@ fn build_receiver_node(plan: &str) -> Result<i32> {
         .get(join_index + 1)
         .context("hash join has no actual inputs")?;
     let detail = lines[join.line + 1..next.line].join("\n");
-    let ordinal = if detail.contains("build-side=right,") {
+    let build_ordinal = if detail.contains("build-side=right,") {
         1
     } else {
         ensure!(
@@ -1131,6 +1365,11 @@ fn build_receiver_node(plan: &str) -> Result<i32> {
             "hash join omitted its build side"
         );
         0
+    };
+    let ordinal = if build {
+        build_ordinal
+    } else {
+        1 - build_ordinal
     };
     let children: Vec<_> = nodes[join_index + 1..]
         .iter()
@@ -1148,11 +1387,11 @@ fn build_receiver_node(plan: &str) -> Result<i32> {
             *offset == 0 || (node.fragment == branch.fragment && node.depth > branch.depth)
         })
         .filter(|(_, node)| node.header.contains("(EXCHANGE ID:"))
-        .map(|(_, node)| node.node)
+        .map(|(_, node)| *node)
         .collect();
     ensure!(
         exchanges.len() == 1,
-        "build input is not one actual remote Exchange: {plan}"
+        "selected join input is not one actual remote Exchange: {plan}"
     );
     Ok(exchanges[0])
 }
@@ -2150,6 +2389,13 @@ mod tests {
                 selected.source_fragment
             ),
             (1, 1, 12, 3)
+        );
+        let probe = plan.exact_join_receiver(true, false).unwrap();
+        assert_eq!((probe.node, probe.edge, probe.source_fragment), (0, 11, 2));
+        let output = plan.joined_result_receiver(&selected).unwrap();
+        assert_eq!(
+            (output.node, output.edge, output.source_fragment),
+            (0, 10, 1)
         );
         assert!(plan.build_receiver(false).is_err());
         assert!(build_receiver_node(tree).is_err());

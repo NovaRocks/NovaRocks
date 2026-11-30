@@ -732,6 +732,7 @@ enum JoinKeyMatch {
   JOIN_KEY_MATCH_UNSPECIFIED = 0;
   JOIN_KEY_MATCH_GROUPING = 1;
   JOIN_KEY_MATCH_IEEE_FLOAT = 2;
+  JOIN_KEY_MATCH_JSON_CANONICAL = 3;
 }
 message OrdinaryHashJoinCondition {
   repeated JoinKey keys = 1;

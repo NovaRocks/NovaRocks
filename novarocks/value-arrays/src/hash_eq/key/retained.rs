@@ -59,7 +59,8 @@ pub(super) fn read<'a, E>(
     work: &mut Work<'_, E>,
 ) -> Result<Value<'a>, ValueFailure<E>> {
     use RetainedKeyContents as Contents;
-    let leaf = key_leaf(position.ty).map_err(|_| invalid(ValueViolation::Carrier))?;
+    let leaf = novarocks_type_contract::key_leaf(position.ty)
+        .map_err(|_| invalid(ValueViolation::Carrier))?;
     Ok(match (leaf, value.contents(leaf)?) {
         (Some(KeyLeaf::Boolean), Contents::Boolean(value)) => Value::fixed([u8::from(value)]),
         (Some(KeyLeaf::Signed), Contents::Signed(value)) => Value::fixed(value.to_le_bytes()),

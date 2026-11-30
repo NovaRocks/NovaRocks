@@ -27,12 +27,10 @@ use crate::*;
 use arrow_schema::DataType;
 use novarocks_type_contract::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
-    FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
-    PureCompileControl,
+    FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior,
+    JSON_GROUP_REPRESENTATIVE_NAME, ObservableEffects, PureCompileControl,
 };
 use std::sync::Arc;
-
-const STATE_FORMAT: &str = "novarocks/any_value/state-v1";
 
 pub(super) fn effects() -> FunctionEffectDeclaration {
     FunctionEffectDeclaration {
@@ -46,23 +44,38 @@ pub(super) fn effects() -> FunctionEffectDeclaration {
         environment_dependencies: Box::new([]),
     }
 }
+
+fn state_format(name: &str) -> &'static str {
+    if name == JSON_GROUP_REPRESENTATIVE_NAME {
+        "novarocks/__json_group_representative/state-v1"
+    } else {
+        "novarocks/any_value/state-v1"
+    }
+}
+
 pub(super) fn definition(
     name: &str,
     declaration: FunctionBindingDeclaration,
     resolver: Arc<BuiltinAggregateResolver>,
 ) -> Result<FunctionDefinition, FunctionCatalogError> {
     let owner = Arc::new(AnyValueOwner::new(name, declaration, resolver)?);
-    FunctionDefinition::try_new_pure_aggregate(name, FunctionVisibility::Public, owner).map_err(
-        |error| FunctionCatalogError::InvalidStableIdentity {
+    let visibility = if name == JSON_GROUP_REPRESENTATIVE_NAME {
+        FunctionVisibility::Hidden
+    } else {
+        FunctionVisibility::Public
+    };
+    FunctionDefinition::try_new_pure_aggregate(name, visibility, owner).map_err(|error| {
+        FunctionCatalogError::InvalidStableIdentity {
             subject: "builtin any_value aggregate pure owner",
             value: error.to_string().into(),
-        },
-    )
+        }
+    })
 }
 struct AnyValueOwner {
     resolver: Arc<BuiltinAggregateResolver>,
     declaration: FunctionBindingDeclaration,
     implementations: Box<[PureImplementationDeclaration]>,
+    state_format: &'static str,
 }
 impl AnyValueOwner {
     fn new(
@@ -71,7 +84,8 @@ impl AnyValueOwner {
         resolver: Arc<BuiltinAggregateResolver>,
     ) -> Result<Self, FunctionCatalogError> {
         let expected = effects();
-        let valid = name == "any_value"
+        let state_format = state_format(name);
+        let valid = matches!(name, "any_value" | JSON_GROUP_REPRESENTATIVE_NAME)
             && declaration.function_id().as_str() == format!("builtin.aggregate/{name}/v1")
             && declaration.kind() == FunctionKind::Aggregate
             && declaration.overloads().len() == 1
@@ -81,7 +95,7 @@ impl AnyValueOwner {
                     && overload
                         .aggregate
                         .as_ref()
-                        .is_some_and(|state| state.state_format.as_str() == STATE_FORMAT)
+                        .is_some_and(|state| state.state_format.as_str() == state_format)
             });
         if !valid {
             return Err(FunctionCatalogError::InvalidStableIdentity {
@@ -104,6 +118,7 @@ impl AnyValueOwner {
             resolver,
             declaration,
             implementations,
+            state_format,
         })
     }
     fn call_effects(&self, proof_scope: CallProofScope) -> CallEffects {
@@ -239,7 +254,7 @@ impl PureAggregateImplementation for AnyValueOwner {
         &self,
         _overload: &crate::FunctionOverloadId,
     ) -> Option<crate::AggregateStateFormatIdentity> {
-        crate::AggregateStateFormatIdentity::try_new(STATE_FORMAT).ok()
+        crate::AggregateStateFormatIdentity::try_new(self.state_format).ok()
     }
 
     type Kernel = AnyValueKernel;

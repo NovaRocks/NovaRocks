@@ -119,6 +119,15 @@ impl LogicalRewriteRule for PushDownPredicateAggregate {
 
         let arena_rc = ctx.scalar_arena();
         let mut arena = arena_rc.borrow_mut();
+        // A JSON grouping result publishes one actual input tuple. A
+        // predicate over that tuple must be evaluated after it is selected.
+        if agg
+            .group_by
+            .iter()
+            .any(|&key| arena.value_type(key).value_type().contains_json_leaf())
+        {
+            return Ok(RewriteResult::Unchanged);
+        }
         if agg.group_by.iter().any(|&key| {
             let effects = arena.effects(key);
             !effects.expression.permits_same_row_kernel_replay()

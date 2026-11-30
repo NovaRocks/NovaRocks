@@ -651,13 +651,13 @@ mod scalar_domain_tests {
 
     #[test]
     fn m07_scalar_nullif_comparator_does_not_supply_the_returned_domain() {
+        use novarocks_type_contract::ValueLogicalType;
+
         for sql in [
             "select nullif(h,b) from t",
             "select nullif(j,s) from t",
             "select nullif(s,j) from t",
             "select nullif(h,h) from t",
-            "select nullif(j,j) from t",
-            "select nullif(null,j) from t",
         ] {
             let error = super::super::analyze(&query(sql), &Catalog, "db").unwrap_err();
             assert!(
@@ -665,26 +665,69 @@ mod scalar_domain_tests {
                 "{sql}: {error}"
             );
         }
-        let expression = output_expressions("select nullif(null,bigint '1')").remove(0);
-        let ExprKind::FunctionCall { binding, args, .. } = &expression.kind else {
-            panic!("actual nullif owner");
-        };
-        let novarocks_functions::FunctionResultType::Scalar(result) = &binding.selected.result_type
-        else {
-            panic!("scalar");
-        };
-        assert_eq!(result, &expression.value_type);
-        assert_eq!(result.data_type(), &DataType::Null);
-        assert!(args[0].value_type.nullable());
-        assert!(
-            super::super::value_conversion::constant_is_null(
-                &args[0],
-                crate::constant::test_constant_policy(),
-                fixture_control()
-            )
-            .unwrap()
-        );
-        assert_eq!(args[1].value_type.data_type(), &DataType::Int64);
+        let json = (DataType::LargeBinary, ValueLogicalType::Json);
+        let unknown = (DataType::Null, ValueLogicalType::Physical);
+        for (sql, (left_carrier, left_domain), left_nullable, (right_carrier, right_domain)) in [
+            (
+                "select nullif(j,j) from t",
+                json.clone(),
+                true,
+                json.clone(),
+            ),
+            (
+                "select nullif(null,j) from t",
+                unknown.clone(),
+                true,
+                json.clone(),
+            ),
+            (
+                "select nullif(JSON '1.00', JSON '1')",
+                json.clone(),
+                false,
+                json,
+            ),
+            (
+                "select nullif(null,bigint '1')",
+                unknown,
+                true,
+                (DataType::Int64, ValueLogicalType::Physical),
+            ),
+        ] {
+            let expression = output_expressions(sql).remove(0);
+            let ExprKind::FunctionCall { binding, args, .. } = &expression.kind else {
+                panic!("the original NULLIF call for {sql}");
+            };
+            assert_eq!(binding.function_id.as_str(), "builtin.scalar/nullif/v1");
+            let novarocks_functions::FunctionResultType::Scalar(result) =
+                &binding.selected.result_type
+            else {
+                panic!("the NULLIF scalar result for {sql}");
+            };
+            let [left, right] = args.as_slice() else {
+                panic!("both original NULLIF arguments for {sql}");
+            };
+            assert_eq!(left.value_type.data_type(), &left_carrier, "{sql}");
+            assert_eq!(left.value_type.logical_type(), left_domain, "{sql}");
+            assert_eq!(left.value_type.nullable(), left_nullable, "{sql}");
+            assert_eq!(right.value_type.data_type(), &right_carrier, "{sql}");
+            assert_eq!(right.value_type.logical_type(), right_domain, "{sql}");
+            assert_eq!(
+                *result,
+                left.value_type.with_nullable(true).unwrap(),
+                "{sql}"
+            );
+            assert_eq!(result, &expression.value_type, "{sql}");
+            if left_carrier == DataType::Null {
+                assert!(
+                    super::super::value_conversion::constant_is_null(
+                        left,
+                        crate::constant::test_constant_policy(),
+                        fixture_control()
+                    )
+                    .unwrap()
+                );
+            }
+        }
     }
 
     #[test]

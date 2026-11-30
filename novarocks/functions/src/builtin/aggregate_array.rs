@@ -112,12 +112,20 @@ impl ArrayKernel {
                 }
                 checked.push(&state.values);
             }
-            core::build_array(
-                &self.config(),
-                checked.into_iter(),
-                intermediate,
-                &mut ScalarWork::new(Some(work)),
-            )
+            let spec = self.config();
+            let json_distinct = matches!(spec.kind, ArrayAggKind::Array { distinct: true, .. })
+                && self
+                    .contract
+                    .logical_argument_types()
+                    .next()
+                    .is_some_and(is_scalar_json);
+            let control = work.control();
+            let mut work = ScalarWork::new(Some(work));
+            if !intermediate && json_distinct {
+                core::build_json_distinct_array(&spec, checked.into_iter(), &mut work, control)
+            } else {
+                core::build_array(&spec, checked.into_iter(), intermediate, &mut work)
+            }
         })
     }
 }
@@ -376,9 +384,15 @@ pub(super) fn supports_argument<E>(
     value: &FunctionValueType,
     step: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<bool, E> {
-    let json_payload = (ordinal == 0 && matches!(operation, Operation::Array) && !distinct)
-        .then_some(value.value_type());
+    let json_payload = (ordinal == 0
+        && matches!(operation, Operation::Array)
+        && (!distinct || is_scalar_json(value)))
+    .then_some(value.value_type());
     supported(value.data_type(), json_payload, step)
+}
+
+pub(super) fn is_scalar_json(value: &FunctionValueType) -> bool {
+    value.logical_type() == ValueLogicalType::Json && value.data_type() == &DataType::LargeBinary
 }
 
 pub(super) fn validate_contract(
@@ -430,6 +444,11 @@ pub(super) fn validate_contract(
     let FunctionArgumentType::Value(value) = &arguments[0] else {
         unreachable!("validated value")
     };
+    if distinct && is_scalar_json(value) && order_count != 0 {
+        return Err(invalid(
+            "ARRAY_AGG DISTINCT JSON has no function ORDER BY profile",
+        ));
+    }
     if matches!(operation, Operation::Unique) && !matches!(value.data_type(), DataType::List(_)) {
         return Err(invalid(
             "array_unique_agg has no installed non-List input profile",
