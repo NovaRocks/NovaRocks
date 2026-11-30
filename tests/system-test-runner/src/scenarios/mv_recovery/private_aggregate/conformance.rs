@@ -24,6 +24,7 @@ enum ConformanceCase {
     PresentScope,
     Avg,
     Extrema,
+    Hll(hll_conformance::Overload),
 }
 
 pub(in crate::scenarios::mv_recovery) struct AggregateConformance {
@@ -58,6 +59,18 @@ impl AggregateConformance {
         Self::new(ConformanceCase::Extrema)
     }
 
+    pub(in crate::scenarios::mv_recovery) fn hll_default() -> Self {
+        Self::new(ConformanceCase::Hll(hll_conformance::Overload::Default))
+    }
+
+    pub(in crate::scenarios::mv_recovery) fn hll_explicit() -> Self {
+        Self::new(ConformanceCase::Hll(hll_conformance::Overload::Explicit))
+    }
+
+    pub(in crate::scenarios::mv_recovery) fn hll_explicit_p14() -> Self {
+        Self::new(ConformanceCase::Hll(hll_conformance::Overload::ExplicitP14))
+    }
+
     fn new(case: ConformanceCase) -> Self {
         Self {
             case,
@@ -78,6 +91,7 @@ impl Scenario for AggregateConformance {
             }
             ConformanceCase::Avg => "mv/private-aggregate-conformance/bigint-avg",
             ConformanceCase::Extrema => "mv/private-aggregate-conformance/integral-extrema",
+            ConformanceCase::Hll(overload) => overload.scenario(),
         }
     }
 
@@ -85,7 +99,10 @@ impl Scenario for AggregateConformance {
         crate::scenarios::declarations::for_module(
             "mv_recovery",
             self.name(),
-            matches!(self.case, ConformanceCase::JoinEmptyScope),
+            matches!(
+                self.case,
+                ConformanceCase::JoinEmptyScope | ConformanceCase::Hll(_)
+            ),
             false,
         )
     }
@@ -146,6 +163,9 @@ impl Scenario for AggregateConformance {
             ConformanceCase::Avg => avg_conformance::verify(context, conn, rest, &proxy, objects),
             ConformanceCase::Extrema => {
                 scoped_extrema::verify(context, conn, rest, &proxy, objects)
+            }
+            ConformanceCase::Hll(overload) => {
+                hll_conformance::verify(context, conn, rest, &proxy, objects, overload)
             }
         }
     }

@@ -513,7 +513,9 @@ impl MvRefreshStepOriginal {
             store,
             owner,
         };
+        // Transfer the prepared result kind once, before a result phase borrows the body.
         if let Some(aggregate) = self.aggregate.as_mut()
+            && !aggregate.result_prepared()
             && port.execution.published.is_none()
         {
             match aggregate.poll(&mut port, cx) {

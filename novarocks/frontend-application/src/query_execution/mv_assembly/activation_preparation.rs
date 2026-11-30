@@ -151,6 +151,12 @@ pub(crate) async fn prepare_analysis(
                         AggregateStateDeltaSource::Join(windows) => {
                             AggregateDeltaAnalysis::StateJoin(windows)
                         }
+                        AggregateStateDeltaSource::Union(windows) => {
+                            AggregateDeltaAnalysis::StateUnion(windows)
+                        }
+                        AggregateStateDeltaSource::FanIn(windows) => {
+                            AggregateDeltaAnalysis::StateFanIn(windows)
+                        }
                         AggregateStateDeltaSource::JoinDistinctRepair(windows) => {
                             AggregateDeltaAnalysis::StateJoinDistinctRepair(windows)
                         }

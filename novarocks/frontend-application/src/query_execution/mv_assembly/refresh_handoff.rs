@@ -119,6 +119,8 @@ pub(crate) enum AggregateStateDeltaSource {
         to: i64,
     },
     Join(Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>),
+    Union(Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateBranchWindow>),
+    FanIn(Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>),
     JoinDistinctRepair(
         Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>,
     ),

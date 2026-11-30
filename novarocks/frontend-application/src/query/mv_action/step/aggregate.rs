@@ -80,6 +80,10 @@ impl AggregatePhase {
         }
     }
 
+    pub(super) fn result_prepared(&self) -> bool {
+        matches!(self.phase, Phase::Done)
+    }
+
     pub(super) fn effect(&self) -> Option<StatementExternalEffectDisposition> {
         let publication = self.publication.as_ref()?;
         match publication.received_committed_effect() {

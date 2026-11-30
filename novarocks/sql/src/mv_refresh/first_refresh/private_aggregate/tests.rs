@@ -24,6 +24,7 @@ mod scoped_average_repair;
 mod scoped_distinct_repair;
 mod scoped_extrema_repair;
 mod scoped_sketch_repair;
+mod signed_fan_in;
 use crate::{
     analyze_error::AnalyzeError,
     catalog::{PlannerTableProvider, ResolvedAnalyzerTable},
@@ -43,7 +44,7 @@ struct Catalog {
 impl Catalog {
     fn build(&self, table: &str, version: SqlTableVersionSelector) -> ResolvedAnalyzerTable {
         let columns = match table {
-            "fact" => vec![
+            "fact" | "fact_east" | "fact_west" => vec![
                 field("k", DataType::Int64, true),
                 field("integer_key", DataType::Int32, true),
                 field("value", DataType::Int64, true),
@@ -80,8 +81,8 @@ impl PlannerTableProvider for Catalog {
         _: &str,
         table: &str,
     ) -> Result<ResolvedAnalyzerTable, String> {
-        assert_eq!(
-            table, "fact",
+        assert!(
+            matches!(table, "fact" | "fact_east" | "fact_west"),
             "a state result must use the exact T snapshot"
         );
         Ok(self.build(table, SqlTableVersionSelector::Current))
@@ -193,6 +194,75 @@ fn private_aggregate_build_uses_complete_witness_and_previous_result_roles() {
     )
     .unwrap();
     optimize(analyzed);
+}
+
+#[test]
+fn private_aggregate_fan_in_build_is_complete_over_both_original_inputs() {
+    let (query, catalog, layout) = fixture_with_sql(
+        "SELECT region, count(*) AS n, sum(value) AS total FROM (SELECT region, value FROM ice.db.fact_east UNION ALL SELECT region, value FROM ice.db.fact_west) u GROUP BY region",
+    );
+    assert_eq!(
+        private_aggregate_plan_availability(&query, &layout),
+        SqlMvPrivateAggregatePlanAvailability::Complete,
+    );
+    assert_eq!(layout.relations[0].group_keys.len(), 1);
+    let catalog = SqlPlannerTableSnapshot::new(&catalog);
+    let pin = SqlMvSnapshotPin::from_entries_for_tests(&[
+        (0, "ice.db.fact_east", 41, "east-incarnation"),
+        (1, "ice.db.fact_west", 61, "west-incarnation"),
+    ]);
+    let pinned =
+        prepare_private_aggregate_state_build(&query, &pin, &layout, Some("ice"), "db").unwrap();
+    let ast::SetExpr::Select(pinned_select) = pinned.physical.query.body.as_ref() else {
+        panic!("the top-level aggregate remains a SELECT");
+    };
+    let expected = novarocks_parser::parser::parse_query(
+        "SELECT region FROM (SELECT region, value FROM ice.db.fact_east FOR VERSION AS OF 41 UNION ALL SELECT region, value FROM ice.db.fact_west FOR VERSION AS OF 61) u",
+    )
+    .unwrap();
+    let ast::SetExpr::Select(expected) = expected.body.as_ref() else {
+        panic!("expected a SELECT");
+    };
+    use ast::SyntaxEq;
+    assert!(
+        pinned_select
+            .from
+            .as_ref()
+            .unwrap()
+            .syntax_eq(expected.from.as_ref().unwrap())
+    );
+
+    let artifact = prepare_private_aggregate_state_build(
+        &query,
+        &pin.with_captured_sources(),
+        &layout,
+        Some("ice"),
+        "db",
+    )
+    .unwrap();
+    let mut analyzed = super::super::analyze_private_aggregate_producer(
+        artifact.physical,
+        artifact.private_aggregate.unwrap(),
+        context(&catalog),
+    )
+    .unwrap();
+    fn collect_sources<'a>(node: &'a LogicalPlanNode, names: &mut Vec<&'a str>) {
+        if let LogicalPlanKind::Scan(scan) = &node.kind {
+            let ScanSource::Sql(source) = &scan.table.source;
+            names.push(source.table.table.as_str());
+        }
+        for child in &node.children {
+            collect_sources(child, names);
+        }
+    }
+    let mut sources = Vec::new();
+    collect_sources(
+        analyzed.logical_plan_mut_for_mv_partition_sources(),
+        &mut sources,
+    );
+    assert_eq!(sources, ["fact_east", "fact_west"]);
+    let optimized = optimize(analyzed);
+    crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
 }
 
 #[test]
@@ -793,11 +863,11 @@ fn check_frozen_sketch_accuracy(
     assert_eq!(actual, expected);
 }
 
-fn resolved_sketch_layout(
+fn resolved_sketch_input(
     query: &ast::Query,
     catalog: &Catalog,
     control: &SqlCompileControl,
-) -> Result<SqlMvAggregateStateTableLayout, SqlCompileError> {
+) -> Result<SqlResolvedMvRefreshInput, SqlCompileError> {
     let admitted = crate::analyzer::analyze_mv_definition(
         query,
         catalog,
@@ -806,19 +876,52 @@ fn resolved_sketch_layout(
         crate::constant::test_constant_policy(),
         control,
     )?;
-    let input = SqlResolvedMvRefreshInput::from_admitted_definition(admitted, query.span)?;
-    assert!(
-        input
-            .refresh_property(control)
-            .unwrap_err()
-            .to_string()
-            .contains("Iceberg IMV requires an installed persistent state author")
-    );
-    input
+    SqlResolvedMvRefreshInput::from_admitted_definition(admitted, query)
+}
+
+fn resolved_sketch_layout(
+    query: &ast::Query,
+    catalog: &Catalog,
+    control: &SqlCompileControl,
+) -> Result<SqlMvAggregateStateTableLayout, SqlCompileError> {
+    resolved_sketch_input(query, catalog, control)?
         .aggregate_state_table_layout(
             crate::sql_mode::SqlMode::default().decimal_overflow_policy(),
         )?
         .ok_or_else(|| invalid("expected the test's original sketch layout"))
+}
+
+#[test]
+fn public_trino_sketch_admits_only_the_exact_grouped_shape_and_selected_overload() {
+    let control = SqlCompileControl::unbounded();
+    let catalog = Catalog { state: Vec::new() };
+    for arguments in ["value", "value, DOUBLE '0.023'", "value, DOUBLE '0.01'"] {
+        let sql = format!(
+            "SELECT integer_key, approx_distinct({arguments}) AS n FROM ice.db.fact GROUP BY integer_key"
+        );
+        let syntax = novarocks_parser::parser::parse_query(&sql).unwrap();
+        let input = resolved_sketch_input(&syntax, &catalog, &control).unwrap();
+        assert!(input.refresh_property(&control).is_ok(), "{sql}");
+    }
+    for sql in [
+        "SELECT integer_key, approx_distinct(integer_key) AS n FROM ice.db.fact GROUP BY integer_key",
+        "SELECT integer_key, approx_distinct(value, CAST(value AS DOUBLE)) AS n FROM ice.db.fact GROUP BY integer_key",
+        "SELECT integer_key, approx_distinct(value, CAST(NULL AS DOUBLE)) AS n FROM ice.db.fact GROUP BY integer_key",
+        "SELECT integer_key, approx_distinct(value, DOUBLE '0.001') AS n FROM ice.db.fact GROUP BY integer_key",
+        "SELECT integer_key, approx_distinct(value) AS n FROM ice.db.fact WHERE integer_key > 0 GROUP BY integer_key",
+        "SELECT floating_key, approx_distinct(value) AS n FROM ice.db.fact GROUP BY floating_key",
+        "SELECT integer_key, approx_distinct(value) AS n, count(*) AS size FROM ice.db.fact GROUP BY integer_key",
+        "SELECT approx_distinct(value) AS n FROM ice.db.fact",
+        "SELECT integer_key, approx_distinct(value) AS n FROM ice.db.fact GROUP BY integer_key UNION ALL SELECT integer_key, approx_distinct(value) AS n FROM ice.db.fact GROUP BY integer_key",
+    ] {
+        let syntax = novarocks_parser::parser::parse_query(sql).unwrap();
+        let input = resolved_sketch_input(&syntax, &catalog, &control).unwrap();
+        let error = input.refresh_property(&control).unwrap_err().to_string();
+        assert!(
+            error.contains("Iceberg IMV requires an installed persistent state author"),
+            "{sql}: {error}"
+        );
+    }
 }
 
 #[test]

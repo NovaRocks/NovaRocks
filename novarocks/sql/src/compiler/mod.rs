@@ -1882,7 +1882,7 @@ pub fn analyze_mv_refresh_input(
         &control,
     )
     .map_err(SqlCompileError::from)?;
-    crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition(admitted, query.span)
+    crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition(admitted, &query)
 }
 
 /// Compile and render an IMV refresh EXPLAIN request without exposing its

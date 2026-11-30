@@ -17,7 +17,8 @@
 
 //! Exact native SQL artifacts for the private aggregate T and the visible S.
 
-mod branch_union;
+pub(super) mod branch_union;
+pub(super) mod fan_in;
 pub(super) mod incremental;
 pub(super) mod join_delta_source;
 pub(super) mod partition_replace;
@@ -95,6 +96,16 @@ pub(crate) enum PrivateAggregateComputation {
         target: SqlMvContentApplyTarget,
     },
     JoinIncremental {
+        layout: SqlMvAggregateStateTableLayout,
+        windows: Vec<join_delta_source::SqlMvPrivateAggregateSourceWindow>,
+        target: SqlMvContentApplyTarget,
+    },
+    UnionIncremental {
+        layout: SqlMvAggregateStateTableLayout,
+        windows: Vec<branch_union::SqlMvPrivateAggregateBranchWindow>,
+        target: SqlMvContentApplyTarget,
+    },
+    FanInIncremental {
         layout: SqlMvAggregateStateTableLayout,
         windows: Vec<join_delta_source::SqlMvPrivateAggregateSourceWindow>,
         target: SqlMvContentApplyTarget,
@@ -533,6 +544,8 @@ pub fn prepare_private_aggregate_state_build(
     if matches!(query.body.as_ref(), ast::SetExpr::SetOperation(_)) {
         return branch_union::prepare_build(query, pin, layout, current_catalog, current_database);
     }
+    let has_exact_aggregate_fan_in =
+        fan_in::private_aggregate_fan_in_incremental_available(query, layout);
     let mut query = query.clone();
     let ast::SetExpr::Select(select) = query.body.as_mut() else {
         return Err("aggregate state build requires a supported bound SELECT shape".into());
@@ -547,6 +560,7 @@ pub fn prepare_private_aggregate_state_build(
             .clone(),
     });
     artifact.captured_sources = pin.uses_captured_sources();
+    artifact.has_exact_aggregate_fan_in = has_exact_aggregate_fan_in;
     artifact.private_aggregate = Some(PrivateAggregateComputation::Build {
         layout: layout.clone(),
     });
@@ -633,7 +647,7 @@ fn prepare_private_aggregate_result(
         ast::SetExpr::Select(select) => {
             crate::planning::mv::classify_private_aggregate_select_outputs(select)?.2
         }
-        ast::SetExpr::SetOperation(_) if window.is_none() => {
+        ast::SetExpr::SetOperation(_) => {
             branch_union::complete_shape(query, layout)?.visible_outputs
         }
         _ => return Err("aggregate result projection requires an admitted complete shape".into()),
@@ -753,6 +767,28 @@ pub(crate) fn rewrite(
             input,
             &layout,
             incremental::SignedSource::Join(&windows),
+            &target,
+            factory,
+            installed,
+            overflow,
+            constants,
+            control,
+        ),
+        PrivateAggregateComputation::UnionIncremental {
+            layout,
+            windows,
+            target,
+        } => incremental::rewrite_union(
+            input, &layout, &windows, &target, factory, installed, overflow, constants, control,
+        ),
+        PrivateAggregateComputation::FanInIncremental {
+            layout,
+            windows,
+            target,
+        } => incremental::rewrite(
+            input,
+            &layout,
+            incremental::SignedSource::FanIn(&windows),
             &target,
             factory,
             installed,

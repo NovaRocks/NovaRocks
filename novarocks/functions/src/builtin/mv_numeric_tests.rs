@@ -68,6 +68,7 @@ fn sealed() -> PureEngineFunctionCatalog {
         ("__mv_group_count_apply", FunctionKind::Scalar),
         ("__mv_count_apply", FunctionKind::Scalar),
         ("__mv_distinct_repair_receipt", FunctionKind::Scalar),
+        ("__mv_repair_rows_receipt", FunctionKind::Scalar),
         ("__mv_min_state", FunctionKind::Aggregate),
         ("__mv_max_state", FunctionKind::Aggregate),
         ("__mv_avg_decimal_state", FunctionKind::Aggregate),

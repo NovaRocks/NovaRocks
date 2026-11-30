@@ -452,6 +452,10 @@ impl PreparedAggregateStateWrite {
                 AggregateStateDeltaSource::Partition(partition)
             } else if let Some(windows) = plan.join_distinct_repair.clone() {
                 AggregateStateDeltaSource::JoinDistinctRepair(windows)
+            } else if let Some(windows) = plan.union_windows.clone() {
+                AggregateStateDeltaSource::Union(windows)
+            } else if let Some(windows) = plan.fan_in_windows.clone() {
+                AggregateStateDeltaSource::FanIn(windows)
             } else if let Some(windows) = plan.join_windows.clone() {
                 AggregateStateDeltaSource::Join(windows)
             } else {

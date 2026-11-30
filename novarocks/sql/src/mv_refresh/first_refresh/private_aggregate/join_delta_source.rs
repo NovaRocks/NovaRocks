@@ -44,6 +44,27 @@ pub struct SqlMvPrivateAggregateSourceWindow {
     pub equivalent_context_from: Option<i64>,
 }
 
+impl SqlMvPrivateAggregateSourceWindow {
+    pub(super) fn validate(&self) -> Result<(), SqlCompileError> {
+        if self.from_snapshot < 0
+            || self.to_snapshot < 0
+            || self.qualifier.is_empty()
+            || (self.has_delta && self.from_snapshot == self.to_snapshot)
+            || (!self.has_delta
+                && self.from_snapshot != self.to_snapshot
+                && self.equivalent_context_from != Some(self.from_snapshot))
+            || self
+                .equivalent_context_from
+                .is_some_and(|from| from != self.from_snapshot)
+        {
+            return Err(invalid(
+                "private aggregate state has incomplete source window facts",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Reports the native two-occurrence signed producer shape. The application
 /// independently proves that both frozen context reads are available.
 pub fn private_aggregate_join_incremental_available(
@@ -216,21 +237,7 @@ pub(super) fn rewrite(
     };
     for window in windows {
         control.checkpoint(CompilePhase::Validate, 0)?;
-        if window.from_snapshot < 0
-            || window.to_snapshot < 0
-            || window.qualifier.is_empty()
-            || (window.has_delta && window.from_snapshot == window.to_snapshot)
-            || (!window.has_delta
-                && window.from_snapshot != window.to_snapshot
-                && window.equivalent_context_from != Some(window.from_snapshot))
-            || window
-                .equivalent_context_from
-                .is_some_and(|from| from != window.from_snapshot)
-        {
-            return Err(invalid(
-                "private JOIN state has incomplete source window facts",
-            ));
-        }
+        window.validate()?;
     }
     if left.occurrence == right.occurrence || windows.iter().all(|window| !window.has_delta) {
         return Err(invalid(
@@ -328,7 +335,7 @@ fn rewrite_prefix(
 }
 
 #[recursive::recursive]
-fn mark_original_occurrence<'p>(
+pub(super) fn mark_original_occurrence<'p>(
     plan: &'p mut LogicalPlanNode,
     window: &SqlMvPrivateAggregateSourceWindow,
     control: &dyn PureCompileControl,

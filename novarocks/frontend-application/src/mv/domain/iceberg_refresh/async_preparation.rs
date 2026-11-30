@@ -91,6 +91,10 @@ pub(crate) struct PlannedPrivateAggregateRefresh {
     pub(crate) partition_scan_bytes: Option<u128>,
     pub(crate) join_windows:
         Option<Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>>,
+    pub(crate) union_windows:
+        Option<Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateBranchWindow>>,
+    pub(crate) fan_in_windows:
+        Option<Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>>,
     pub(crate) join_distinct_repair:
         Option<Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>>,
     pub(crate) scoped_repair: Option<PreparedAggregateScopedRepair>,
@@ -149,6 +153,8 @@ pub(crate) struct RefreshBindingCandidate {
     query: Arc<ast::Query>,
     pub(crate) aggregate_sql_layout:
         Option<novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout>,
+    pub(crate) aggregate_union_branches:
+        Vec<novarocks_sql::planning::mv::SqlMvPersistenceUnionBranchFacts>,
     pub(crate) aggregate_partition_isolation:
         Option<novarocks_sql::planning::mv::SqlMvAggregatePartitionIsolation>,
     pub(crate) observed: crate::mv::domain::persistence::source_bindings::MvObservedBinding,
@@ -438,6 +444,7 @@ async fn prepare_refresh_binding_candidate_with_replay(
         RefreshBindingCandidate {
             query: Arc::new(query),
             aggregate_sql_layout,
+            aggregate_union_branches: sql.union_branches().to_vec(),
             aggregate_partition_isolation,
             observed,
             versions,

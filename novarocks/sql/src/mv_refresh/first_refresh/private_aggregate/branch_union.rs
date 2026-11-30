@@ -19,8 +19,9 @@
 
 use super::{
     LogicalPlanKind, LogicalPlanNode, MvFirstRefreshPhysicalQuery, SqlMvFirstRefreshArtifact,
-    SqlMvSnapshotPin, build_state_branch, column, complete_select_shape, invalid, pin_state_sql,
-    prepare_state_select, relation,
+    SqlMvSnapshotPin, build_state_branch, column, complete_select_shape, invalid,
+    join_delta_source::SqlMvPrivateAggregateSourceWindow, pin_state_sql, prepare_state_select,
+    relation,
 };
 use crate::{
     analysis::{ExprKind, LiteralValue, ProjectItem, TypedExpr},
@@ -29,6 +30,7 @@ use crate::{
     compiler::SqlCompileError,
     mv_refresh::VisibleAggregateOutput,
     planner::{logical::LogicalUnionNode, payload::PlanProjectNode},
+    planning::mv::{IncrementalMvShape, SqlMvPersistenceUnionBranchFacts},
     planning::mv_aggregate_layout::{
         AGGREGATE_UNION_BRANCH_COLUMN, SqlMvAggregateStateColumn, SqlMvAggregateStateTableLayout,
         aggregate_union_branch_identity,
@@ -36,8 +38,132 @@ use crate::{
 };
 use arrow::datatypes::DataType;
 use novarocks_functions::{ConstantValidation, PureEngineFunctionCatalog};
-use novarocks_parser::ast;
+use novarocks_parser::{ast, build};
 use novarocks_type_contract::{DecimalOverflowPolicy, FunctionValueType, PureCompileControl};
+
+/// One ordered aggregate arm's original source windows. Unchanged arms keep
+/// their occurrence census and produce no signed T rows.
+#[derive(Clone, Debug)]
+pub enum SqlMvPrivateAggregateBranchWindow {
+    Single(SqlMvPrivateAggregateSourceWindow),
+    Join([SqlMvPrivateAggregateSourceWindow; 2]),
+}
+
+impl SqlMvPrivateAggregateBranchWindow {
+    pub fn sources(&self) -> &[SqlMvPrivateAggregateSourceWindow] {
+        match self {
+            Self::Single(source) => std::slice::from_ref(source),
+            Self::Join(sources) => sources,
+        }
+    }
+
+    pub fn has_delta(&self) -> bool {
+        self.sources().iter().any(|source| source.has_delta)
+    }
+}
+
+/// Admit the original grouped numeric SELECT/INNER JOIN arms only when they
+/// match the exact bound UNION roster. Provider windows remain FE-owned.
+pub fn private_aggregate_union_incremental_available(
+    query: &ast::Query,
+    layout: &SqlMvAggregateStateTableLayout,
+    roster: &[SqlMvPersistenceUnionBranchFacts],
+) -> bool {
+    let Ok(shape) = complete_shape(query, layout) else {
+        return false;
+    };
+    let Ok(relation) = relation(layout) else {
+        return false;
+    };
+    let Ok(selects) = collect_selects(query) else {
+        return false;
+    };
+    if roster.len() != shape.branches
+        || relation.group_keys.len() <= 1
+        || relation.calls.iter().any(|call| {
+            !matches!(
+                call.ordinary.function.as_str(),
+                "builtin.aggregate/count/v1" | "builtin.aggregate/sum/v1"
+            ) || !super::incremental::admits_call(call)
+        })
+    {
+        return false;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    selects
+        .into_iter()
+        .zip(roster)
+        .enumerate()
+        .all(|(ordinal, (select, branch))| {
+            if usize::try_from(branch.branch_ordinal()).ok() != Some(ordinal)
+                || !branch
+                    .relation_occurrence_ids()
+                    .iter()
+                    .all(|occurrence| seen.insert(*occurrence))
+            {
+                return false;
+            }
+            let Some((calls, _)) = complete_select_shape(select, layout, relation, 1) else {
+                return false;
+            };
+            if !super::has_exact_incremental_operands(&calls, &relation.calls) {
+                return false;
+            }
+            match select.from.as_ref() {
+                Some(source) if branch.relation_occurrence_ids().len() == 1 => {
+                    crate::planning::mv::plain_table(source).is_some_and(|(table, _)| {
+                        table.query_period.is_none() && table.branch.is_none()
+                    })
+                }
+                Some(ast::Relation::Join(join))
+                    if branch.relation_occurrence_ids().len() == 2
+                        && join.kind == ast::JoinType::Inner =>
+                {
+                    let query =
+                        build::query(ast::SetExpr::Select(ast::AstBox::new(select.clone())));
+                    matches!(
+                        crate::planning::mv::classify_incremental_mv_query(&query),
+                        Ok(IncrementalMvShape::JoinAggregate(_)),
+                    )
+                }
+                _ => false,
+            }
+        })
+}
+
+pub(super) fn validate_windows(
+    windows: &[SqlMvPrivateAggregateBranchWindow],
+) -> Result<(), SqlCompileError> {
+    let mut seen = std::collections::BTreeSet::new();
+    if !windows
+        .iter()
+        .any(SqlMvPrivateAggregateBranchWindow::has_delta)
+        || !windows
+            .iter()
+            .flat_map(SqlMvPrivateAggregateBranchWindow::sources)
+            .all(|window| {
+                seen.insert(window.occurrence)
+                    && !window.qualifier.is_empty()
+                    && window.from_snapshot >= 0
+                    && window.to_snapshot >= 0
+                    && window
+                        .equivalent_context_from
+                        .is_none_or(|from| from == window.from_snapshot)
+                    && if window.has_delta {
+                        window.from_snapshot != window.to_snapshot
+                            && window.equivalent_context_from.is_none()
+                    } else {
+                        window.from_snapshot == window.to_snapshot
+                            || window.equivalent_context_from == Some(window.from_snapshot)
+                    }
+            })
+    {
+        return Err(invalid(
+            "private signed UNION lost its distinct original source windows",
+        ));
+    }
+    Ok(())
+}
 
 pub(super) struct CompleteShape {
     pub(super) branches: usize,
@@ -185,26 +311,7 @@ pub(super) fn rewrite(
     constants: ConstantValidation,
     control: &dyn PureCompileControl,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
-    let mut pending = vec![input];
-    let mut leaves = Vec::new();
-    while let Some(input) = pending.pop() {
-        match &input.kind {
-            LogicalPlanKind::Union(union) if union.all && input.children.len() >= 2 => {
-                pending.extend(input.children.iter().rev());
-            }
-            LogicalPlanKind::Project(_) => leaves.push(input),
-            _ => {
-                return Err(invalid(
-                    "private aggregate UNION ALL lost its bound SELECT branches",
-                ));
-            }
-        }
-    }
-    if leaves.len() != branches || branches < 2 {
-        return Err(invalid(
-            "private aggregate UNION ALL branch count changed during binding",
-        ));
-    }
+    let leaves = bound_leaves(input, branches)?;
     let children = leaves
         .into_iter()
         .enumerate()
@@ -225,22 +332,67 @@ pub(super) fn rewrite(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    // Each branch has independently checked every output against the same T
-    // declaration. Mint new slots for the bag union's positional outputs.
-    let output_columns = layout
-        .state_columns
-        .iter()
-        .map(|field| {
-            let name = field.ddl.name.clone();
-            let value_type = field.value_type.clone();
-            OutputColumn {
-                column_id: factory.create(None, name.clone(), value_type.clone()),
-                name,
-                value_type,
-                is_internal: false,
+    combine_bag(children, factory)
+}
+
+pub(super) fn bound_leaves(
+    input: &LogicalPlanNode,
+    branches: usize,
+) -> Result<Vec<&LogicalPlanNode>, SqlCompileError> {
+    let mut pending = vec![input];
+    let mut leaves = Vec::new();
+    while let Some(input) = pending.pop() {
+        match &input.kind {
+            LogicalPlanKind::Union(union) if union.all && input.children.len() >= 2 => {
+                pending.extend(input.children.iter().rev());
             }
-        })
-        .collect();
+            LogicalPlanKind::Project(_) => leaves.push(input),
+            _ => {
+                return Err(invalid(
+                    "private aggregate UNION ALL lost its bound SELECT branches",
+                ));
+            }
+        }
+    }
+    if leaves.len() != branches || branches < 2 {
+        return Err(invalid(
+            "private aggregate UNION ALL branch count changed during binding",
+        ));
+    }
+    Ok(leaves)
+}
+
+pub(super) fn combine_bag(
+    mut children: Vec<LogicalPlanNode>,
+    factory: &mut ColumnRefFactory,
+) -> Result<LogicalPlanNode, SqlCompileError> {
+    let Some(first) = children.first() else {
+        return Err(invalid("private aggregate UNION has no produced arm"));
+    };
+    let mut output_columns = crate::planner::plan_output_columns(first)?;
+    for child in &children[1..] {
+        let fields = crate::planner::plan_output_columns(child)?;
+        if fields.len() != output_columns.len()
+            || fields
+                .iter()
+                .zip(&output_columns)
+                .any(|(actual, expected)| {
+                    actual.name != expected.name
+                        || actual.value_type != expected.value_type
+                        || actual.is_internal != expected.is_internal
+                })
+        {
+            return Err(invalid(
+                "private aggregate UNION arms produced different exact rows",
+            ));
+        }
+    }
+    if children.len() == 1 {
+        return Ok(children.pop().expect("one arm already verified"));
+    }
+    for field in &mut output_columns {
+        field.column_id = factory.create(None, field.name.clone(), field.value_type.clone());
+    }
     Ok(LogicalPlanNode::new(
         LogicalPlanKind::Union(LogicalUnionNode {
             all: true,
@@ -249,6 +401,13 @@ pub(super) fn rewrite(
         children,
         None,
     ))
+}
+
+pub(super) fn branch_literal(key: &SqlMvAggregateStateColumn, ordinal: i32) -> TypedExpr {
+    TypedExpr {
+        kind: ExprKind::Literal(LiteralValue::Int(i64::from(ordinal))),
+        value_type: key.value_type.clone(),
+    }
 }
 
 pub(super) fn project_branch_key(
@@ -276,10 +435,7 @@ pub(super) fn project_branch_key(
     items.push(ProjectItem {
         output_column_id: declaration.column_id,
         output_name: declaration.name.clone(),
-        expr: TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::Int(i64::from(branch))),
-            value_type: declaration.value_type.clone(),
-        },
+        expr: branch_literal(key, branch),
     });
     Ok((
         LogicalPlanNode::new(

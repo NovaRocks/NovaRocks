@@ -22,6 +22,7 @@ pub(super) use conformance::AggregateConformance;
 mod distinct_all_null;
 mod distinct_fixture;
 mod distinct_present;
+mod hll_conformance;
 mod join_empty_scope;
 mod scoped_extrema;
 

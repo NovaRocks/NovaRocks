@@ -27,7 +27,7 @@ use novarocks_mv_application::aggregate_refresh::{
 };
 use novarocks_mv_application::persistence::{
     aggregate_state::{AggregateStateBinding, AggregateStateLayoutReference, AggregateStateUpdate},
-    codec::{BindingDocument, PublicationInput},
+    codec::{BindingDocument, BindingOccurrence, PublicationInput},
     documents::MvDocumentError,
     publication_facts::MvPublicationInputs,
 };
@@ -42,11 +42,14 @@ use novarocks_spi::connector::{
     },
 };
 use novarocks_sql::planning::mv::first_refresh::{
-    SqlMvPrivateAggregateSourceWindow, private_aggregate_append_only_extrema_available,
+    SqlMvPrivateAggregateBranchWindow, SqlMvPrivateAggregateSourceWindow,
+    private_aggregate_append_only_extrema_available,
     private_aggregate_append_only_sketch_available, private_aggregate_distinct_join_repair_operand,
-    private_aggregate_distinct_repair_operand_column, private_aggregate_join_incremental_available,
+    private_aggregate_distinct_repair_operand_column,
+    private_aggregate_fan_in_incremental_available, private_aggregate_join_incremental_available,
     private_aggregate_scoped_bigint_average_operand_column,
     private_aggregate_scoped_extrema_available, private_aggregate_scoped_sketch_available,
+    private_aggregate_union_incremental_available,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -374,6 +377,13 @@ pub(crate) async fn plan_private_aggregate_refresh(
         );
     let join_available =
         private_aggregate_join_incremental_available(candidate.canonical_query(), layout);
+    let union_available = private_aggregate_union_incremental_available(
+        candidate.canonical_query(),
+        layout,
+        &candidate.aggregate_union_branches,
+    );
+    let fan_in_available =
+        private_aggregate_fan_in_incremental_available(candidate.canonical_query(), layout);
     let join_repair_operand =
         private_aggregate_distinct_join_repair_operand(candidate.canonical_query(), layout);
     let (repair_kind, null_proof_operand) = if let Some(operand) =
@@ -431,6 +441,8 @@ pub(crate) async fn plan_private_aggregate_refresh(
                         && (availability.can_apply_incremental()
                             || append_kind.is_some()
                             || join_available
+                            || union_available
+                            || fan_in_available
                             || join_repair_operand.is_some()
                             || candidate.aggregate_partition_isolation.is_some())) =>
             {
@@ -474,6 +486,8 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let mut partition_replace = None;
     let mut partition_scan_bytes = None;
     let mut join_windows = None;
+    let mut union_windows = None;
+    let mut fan_in_windows = None;
     let mut join_distinct_repair = None;
     let mut scoped_repair = None;
     let mut append_only = None;
@@ -493,8 +507,13 @@ pub(crate) async fn plan_private_aggregate_refresh(
         let mut delta_source_bytes = incremental_source_bytes;
         let prepared_join =
             if (join_available || join_repair_operand.is_some()) && original_delta_volume {
-                let (prepared, context_bytes) =
-                    prepare_join_windows(io, source, binding, &source_baseline, context).await?;
+                let (prepared, context_bytes) = match binding.occurrences.as_slice() {
+                    [left, right] => {
+                        prepare_join_windows(io, source, [left, right], &source_baseline, context)
+                            .await?
+                    }
+                    _ => (None, None),
+                };
                 delta_source_bytes = delta_source_bytes
                     .zip(context_bytes)
                     .and_then(|(delta, context)| delta.checked_add(context));
@@ -505,6 +524,26 @@ pub(crate) async fn plan_private_aggregate_refresh(
             } else {
                 None
             };
+        if union_available && original_delta_volume {
+            let (prepared, context_bytes) = prepare_union_windows(
+                io,
+                source,
+                binding,
+                &candidate.aggregate_union_branches,
+                &source_baseline,
+                context,
+            )
+            .await?;
+            delta_source_bytes = delta_source_bytes
+                .zip(context_bytes)
+                .and_then(|(delta, context)| delta.checked_add(context));
+            if delta_source_bytes.is_some() {
+                union_windows = prepared;
+            }
+        }
+        if fan_in_available && original_delta_volume {
+            fan_in_windows = prepare_fan_in_windows(io, binding, &source_baseline, context)?;
+        }
         let single_source = if repair_kind.is_some() || append_kind.is_some() {
             prepare_private_aggregate_source_window(io, binding, &source_baseline, baseline.head)?
         } else {
@@ -520,16 +559,22 @@ pub(crate) async fn plan_private_aggregate_refresh(
         let delta_available = original_delta_volume
             && (availability.can_apply_incremental()
                 || join_windows.is_some()
+                || union_windows.is_some()
+                || fan_in_windows.is_some()
                 || append_window.is_some());
         let use_partition = scoped.as_ref().is_some_and(|scope| {
             !delta_available
                 || delta_source_bytes.is_some_and(|bytes| scope.volume.file_size_in_bytes < bytes)
+        });
+        let state_lookups = union_windows.as_ref().map_or(1, |windows| {
+            windows.iter().filter(|branch| branch.has_delta()).count()
         });
         let costs = aggregate_scan_costs(
             io,
             binding,
             &input.target_binding,
             state,
+            state_lookups,
             delta_source_bytes,
             scoped.as_ref().map(|scope| scope.volume.file_size_in_bytes),
             context,
@@ -730,6 +775,8 @@ pub(crate) async fn plan_private_aggregate_refresh(
             partition_replace,
             partition_scan_bytes,
             join_windows,
+            union_windows,
+            fan_in_windows,
             join_distinct_repair,
             scoped_repair,
             append_only,
@@ -852,62 +899,89 @@ impl PreparedAggregateJoinWindows {
     }
 }
 
+fn exact_branch_source_window(
+    inventory: &crate::query_execution::mv_assembly::refresh_preparation::captured_sources::CapturedRefreshSources,
+    occurrence: &BindingOccurrence,
+    baseline: &RefreshStateBaseline,
+) -> Result<
+    Option<(
+        SqlMvPrivateAggregateSourceWindow,
+        ConnectorPreparedSourceRead,
+    )>,
+    RefreshError,
+> {
+    let RefreshStateBaseline::SnapshotBacked {
+        previous_sources, ..
+    } = baseline;
+    let occurrence_id = SqlMvRelationOccurrenceId::new(occurrence.occurrence_id);
+    let Some(previous) = previous_sources
+        .iter()
+        .find(|entry| entry.occurrence_id == occurrence_id)
+    else {
+        return Ok(None);
+    };
+    let Some(ConnectorCanonicalReadPoint::Snapshot(Some(from))) =
+        previous.semantic_revision.canonical_read_point()
+    else {
+        return Ok(None);
+    };
+    if previous.table != occurrence_table(occurrence) {
+        return Err(RefreshError::user(
+            "Aggregate branch window lost its exact original occurrence",
+        ));
+    }
+    let current = inventory.require(&previous.table)?;
+    let Some(to) = current.snapshot else {
+        return Ok(None);
+    };
+    let Some(receipt) = current.receipt(Some(&previous.semantic_revision)) else {
+        return Ok(None);
+    };
+    let has_delta = match receipt.window_facts() {
+        Some(ConnectorChangeWindowFacts::Difference { .. })
+            if permits_private_aggregate_delta(&receipt) =>
+        {
+            true
+        }
+        Some(facts @ ConnectorChangeWindowFacts::NetZero(_))
+            if facts.permits(ConnectorReadSourceProjection::To) =>
+        {
+            false
+        }
+        _ => return Ok(None),
+    };
+    let window = SqlMvPrivateAggregateSourceWindow {
+        occurrence: occurrence_id,
+        table: current.table.clone(),
+        qualifier: occurrence.qualifier_at_binding.clone(),
+        from_snapshot: from,
+        to_snapshot: to,
+        has_delta,
+        equivalent_context_from: (!has_delta).then_some(from),
+    };
+    Ok(Some((window, receipt)))
+}
+
 async fn prepare_join_windows(
     io: &MvRefreshPreparationIo,
     source: &IcebergMvCorePorts,
-    binding: &BindingDocument,
+    occurrences: [&BindingOccurrence; 2],
     baseline: &RefreshStateBaseline,
     context: &ConnectorRequestContext,
 ) -> Result<(Option<PreparedAggregateJoinWindows>, Option<u128>), RefreshError> {
     use crate::query_execution::mv_assembly::refresh_cost::manifest_scan_bytes;
-    use novarocks_spi::connector::read_stack::{
-        ConnectorReadSourcePreparationRequest, ConnectorReadSourceProjection,
-    };
+    use novarocks_spi::connector::read_stack::ConnectorReadSourcePreparationRequest;
 
-    let RefreshStateBaseline::SnapshotBacked {
-        previous_sources, ..
-    } = baseline;
-    let [left, right] = binding.occurrences.as_slice() else {
-        return Ok((None, None));
-    };
     let inventory = io.captured_sources();
     let mut windows = Vec::new();
     let mut receipts = Vec::new();
-    for occurrence in [left, right] {
-        let occurrence_id = SqlMvRelationOccurrenceId::new(occurrence.occurrence_id);
-        let Some(previous) = previous_sources
-            .iter()
-            .find(|previous| previous.occurrence_id == occurrence_id)
+    for occurrence in occurrences {
+        let Some((window, receipt)) = exact_branch_source_window(&inventory, occurrence, baseline)?
         else {
             return Ok((None, None));
         };
-        let Some(ConnectorCanonicalReadPoint::Snapshot(Some(from))) =
-            previous.semantic_revision.canonical_read_point()
-        else {
-            return Ok((None, None));
-        };
-        let current = inventory.require(&previous.table)?;
-        let Some(to) = current.snapshot else {
-            return Ok((None, None));
-        };
-        let Some(receipt) = current.receipt(Some(&previous.semantic_revision)) else {
-            return Ok((None, None));
-        };
-        let has_delta = match receipt.window_facts() {
-            Some(ConnectorChangeWindowFacts::Difference { .. }) => true,
-            Some(ConnectorChangeWindowFacts::NetZero(_)) => false,
-            _ => return Ok((None, None)),
-        };
-        windows.push(SqlMvPrivateAggregateSourceWindow {
-            occurrence: occurrence_id,
-            table: current.table.clone(),
-            qualifier: occurrence.qualifier_at_binding.clone(),
-            from_snapshot: from,
-            to_snapshot: to,
-            has_delta,
-            equivalent_context_from: (!has_delta).then_some(from),
-        });
-        receipts.push((current, receipt));
+        receipts.push((inventory.require(&window.table)?, receipt));
+        windows.push(window);
     }
     let [left, right] = windows.as_slice() else {
         unreachable!("two ordered JOIN windows")
@@ -983,6 +1057,102 @@ async fn prepare_join_windows(
         }),
         bytes,
     ))
+}
+
+fn prepare_fan_in_windows(
+    io: &MvRefreshPreparationIo,
+    binding: &BindingDocument,
+    baseline: &RefreshStateBaseline,
+    context: &ConnectorRequestContext,
+) -> Result<Option<Vec<SqlMvPrivateAggregateSourceWindow>>, RefreshError> {
+    let inventory = io.captured_sources();
+    let mut windows = Vec::with_capacity(binding.occurrences.len());
+    for occurrence in &binding.occurrences {
+        context.original_operation_control().check_active()?;
+        let Some((window, _)) = exact_branch_source_window(&inventory, occurrence, baseline)?
+        else {
+            return Ok(None);
+        };
+        windows.push(window);
+    }
+    Ok(windows
+        .iter()
+        .any(|window| window.has_delta)
+        .then_some(windows))
+}
+
+async fn prepare_union_windows(
+    io: &MvRefreshPreparationIo,
+    source: &IcebergMvCorePorts,
+    binding: &BindingDocument,
+    roster: &[novarocks_sql::planning::mv::SqlMvPersistenceUnionBranchFacts],
+    baseline: &RefreshStateBaseline,
+    context: &ConnectorRequestContext,
+) -> Result<(Option<Vec<SqlMvPrivateAggregateBranchWindow>>, Option<u128>), RefreshError> {
+    if !roster
+        .iter()
+        .flat_map(|branch| branch.relation_occurrence_ids())
+        .map(|id| id.get())
+        .eq(binding
+            .occurrences
+            .iter()
+            .map(|occurrence| occurrence.occurrence_id))
+    {
+        return Err(RefreshError::user(
+            "Aggregate UNION branch roster differs from its original binding",
+        ));
+    }
+    let inventory = io.captured_sources();
+    let mut occurrences = binding.occurrences.iter();
+    let mut windows = Vec::with_capacity(roster.len());
+    let mut context_bytes = Some(0u128);
+    for branch in roster {
+        context.original_operation_control().check_active()?;
+        let ordered = occurrences
+            .by_ref()
+            .take(branch.relation_occurrence_ids().len())
+            .collect::<Vec<_>>();
+        let window = match ordered.as_slice() {
+            [occurrence] => {
+                let Some((window, _)) =
+                    exact_branch_source_window(&inventory, occurrence, baseline)?
+                else {
+                    return Ok((None, None));
+                };
+                SqlMvPrivateAggregateBranchWindow::Single(window)
+            }
+            [left, right] => {
+                let (prepared, bytes) =
+                    prepare_join_windows(io, source, [left, right], baseline, context).await?;
+                let Some(prepared) = prepared else {
+                    return Ok((None, None));
+                };
+                context_bytes = context_bytes
+                    .zip(bytes)
+                    .and_then(|(total, branch)| total.checked_add(branch));
+                let [left, right]: [SqlMvPrivateAggregateSourceWindow; 2] =
+                    prepared.windows.try_into().map_err(|_| {
+                        RefreshError::user(
+                            "Aggregate UNION JOIN requires its two exact original windows",
+                        )
+                    })?;
+                SqlMvPrivateAggregateBranchWindow::Join([left, right])
+            }
+            _ => {
+                return Err(RefreshError::user(
+                    "Aggregate UNION lost its original arm arity",
+                ));
+            }
+        };
+        windows.push(window);
+    }
+    if !windows
+        .iter()
+        .any(SqlMvPrivateAggregateBranchWindow::has_delta)
+    {
+        return Ok((None, None));
+    }
+    Ok((Some(windows), context_bytes))
 }
 
 fn permits_private_aggregate_delta(receipt: &ConnectorPreparedSourceRead) -> bool {
@@ -1300,6 +1470,7 @@ async fn aggregate_scan_costs(
     binding: &BindingDocument,
     result: &MvTargetBinding,
     state: &MvTargetBinding,
+    state_lookups: usize,
     delta_source_bytes: Option<u128>,
     partition_source_bytes: Option<u128>,
     context: &ConnectorRequestContext,
@@ -1310,16 +1481,23 @@ async fn aggregate_scan_costs(
         manifest_scan_bytes(io, state.planning_pin(), state.metadata(), context).await?;
     let result_bytes =
         manifest_scan_bytes(io, result.planning_pin(), result.metadata(), context).await?;
-    let common = state_bytes.zip(result_bytes).and_then(|(state, result)| {
-        // T contributes the old component lookup and the matching file-position scan.
-        state.checked_mul(2)?.checked_add(result)
+    let apply = state_bytes.zip(result_bytes).and_then(|(state, result)| {
+        // ContentApply matches file positions once across the complete signed bag.
+        state.checked_add(result)
     });
-    let delta = common
-        .zip(delta_source_bytes)
-        .and_then(|(extra, source)| source.checked_add(extra));
-    let partition = common
+    let delta =
+        apply
+            .zip(state_bytes)
+            .zip(delta_source_bytes)
+            .and_then(|((apply, state), source)| {
+                source
+                    .checked_add(apply)?
+                    .checked_add(state.checked_mul(state_lookups as u128)?)
+            });
+    let partition = apply
+        .zip(state_bytes)
         .zip(partition_source_bytes)
-        .and_then(|(extra, source)| source.checked_add(extra));
+        .and_then(|((apply, state), source)| source.checked_add(apply)?.checked_add(state));
     let captured = io.captured_sources();
     let mut source_bytes = Some(0u128);
     for occurrence in &binding.occurrences {

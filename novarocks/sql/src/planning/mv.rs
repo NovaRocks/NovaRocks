@@ -1152,23 +1152,28 @@ pub struct SqlResolvedMvRefreshInput(
     crate::analysis::ResolvedQuery,
     Box<[String]>,
     Box<[SqlMvViewDependency]>,
+    Option<novarocks_functions::FunctionOverloadId>,
 );
+
+const TRINO_APPROX_DISTINCT: &str = "builtin.aggregate/approx_distinct/v1";
 
 impl SqlResolvedMvRefreshInput {
     pub(crate) fn from_admitted_definition(
         definition: crate::analyzer::AdmittedMvDefinition,
-        span: novarocks_parser::Span,
+        query: &Query,
     ) -> Result<Self, SqlCompileError> {
         let (resolved, _, factory, view_dependencies) = definition.into_parts();
         let names = crate::analysis::schema::validate_definition_column_names(
             &resolved.output_columns,
-            span,
+            query.span,
         )?;
         validate_persistable_output(&resolved, &factory).map_err(SqlCompileError::Compilation)?;
+        let sketch_overload = public_trino_sketch_overload(query, &resolved, &names);
         Ok(Self(
             resolved,
             names.into_boxed_slice(),
             view_dependencies.into_boxed_slice(),
+            sketch_overload,
         ))
     }
 
@@ -1180,7 +1185,7 @@ impl SqlResolvedMvRefreshInput {
             &resolved.output_columns,
             None,
         )?;
-        Ok(Self(resolved, names.into_boxed_slice(), Box::new([])))
+        Ok(Self(resolved, names.into_boxed_slice(), Box::new([]), None))
     }
 
     pub fn refresh_property(
@@ -1198,7 +1203,7 @@ impl SqlResolvedMvRefreshInput {
     ) -> Result<RefreshFragmentProperty, SqlCompileError> {
         // Synthesize and compare internal branch layouts before exposing the
         // original root's names. Later UNION branches do not declare that root.
-        let mut property = derive_fragment_property(&self.0, work)?;
+        let mut property = derive_fragment_property(&self.0, self.3.as_ref(), work)?;
         let names = match &mut property.identity {
             TargetIdentity::GroupRowId(names) => Some(names),
             TargetIdentity::BranchScoped(inner) => match inner.as_mut() {
@@ -2561,7 +2566,10 @@ fn classify_union_all_mv_query(query: &Query) -> Result<UnionAllMvShape, String>
     })
 }
 
-fn flatten_union_all<'a>(body: &'a SetExpr, out: &mut Vec<&'a SetExpr>) -> Result<(), String> {
+pub(crate) fn flatten_union_all<'a>(
+    body: &'a SetExpr,
+    out: &mut Vec<&'a SetExpr>,
+) -> Result<(), String> {
     match body {
         SetExpr::SetOperation(ast::SetOperation {
             operator,
@@ -5416,6 +5424,62 @@ fn finish_refresh_identity<T>(
     result
 }
 
+/// Author public admission from the original top-level SQL and its bound
+/// direct call. A private append/repair producer must own this exact layout.
+fn public_trino_sketch_overload(
+    syntax: &Query,
+    query: &ResolvedQuery,
+    names: &[String],
+) -> Option<novarocks_functions::FunctionOverloadId> {
+    let QueryBody::Select(select) = &query.body else {
+        return None;
+    };
+    let [_, _] = select.projection.as_slice() else {
+        return None;
+    };
+    let [key] = select.group_by.as_slice() else {
+        return None;
+    };
+    if select.filter.is_some()
+        || !matches!(select.from, Some(Relation::Scan(_)))
+        || !matches!(
+            key.kind,
+            ExprKind::ColumnRef {
+                qualifier: None,
+                ..
+            }
+        )
+        || !select.projection.iter().any(|item| {
+            matches!(
+                &item.expr.kind, ExprKind::AggregateCall { resolved, .. }
+                    if resolved.function_id.as_str() == TRINO_APPROX_DISTINCT
+            )
+        })
+    {
+        return None;
+    }
+    // MV analysis freezes the ordinary default SQL semantics. A failure to
+    // establish this additional author preserves the existing typed refusal
+    // at the original call, including its selected overload and state format.
+    let layout = super::mv_persistence::project_aggregate_state_table_layout(
+        query,
+        names,
+        crate::sql_mode::SqlMode::default().decimal_overflow_policy(),
+    )
+    .ok()
+    .flatten()?;
+    if !first_refresh::private_aggregate_append_only_sketch_available(syntax, &layout) {
+        return None;
+    }
+    let [relation] = layout.relations.as_slice() else {
+        return None;
+    };
+    let [call] = relation.calls.as_slice() else {
+        return None;
+    };
+    Some(call.ordinary.overload.clone())
+}
+
 /// Synthesize the refresh-fragment property for an analyzed MV query.
 ///
 /// Recursively walks the query mirroring the structural validation of the flat
@@ -5424,12 +5488,13 @@ fn finish_refresh_identity<T>(
 /// for every shape the classifier rejects.
 fn derive_fragment_property(
     query: &ResolvedQuery,
+    sketch_overload: Option<&novarocks_functions::FunctionOverloadId>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<RefreshFragmentProperty, SqlCompileError> {
     work.flush()?;
     validate_query_wrapper(query)?;
     work.step()?;
-    derive_from_query_body(&query.body, work)
+    derive_from_query_body(&query.body, sketch_overload, work)
 }
 
 fn validate_query_wrapper(query: &ResolvedQuery) -> Result<(), String> {
@@ -5446,10 +5511,11 @@ fn validate_query_wrapper(query: &ResolvedQuery) -> Result<(), String> {
 
 fn derive_from_query_body(
     body: &QueryBody,
+    sketch_overload: Option<&novarocks_functions::FunctionOverloadId>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<RefreshFragmentProperty, SqlCompileError> {
     match body {
-        QueryBody::Select(select) => derive_from_select(select, work),
+        QueryBody::Select(select) => derive_from_select(select, sketch_overload, work),
         QueryBody::SetOperation(set_op) => derive_from_set_operation(set_op, work),
         QueryBody::Values(_) => {
             Err(("Iceberg IMV refresh contract does not support VALUES queries".to_string()).into())
@@ -5459,6 +5525,7 @@ fn derive_from_query_body(
 
 fn derive_from_select(
     select: &ResolvedSelect,
+    sketch_overload: Option<&novarocks_functions::FunctionOverloadId>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<RefreshFragmentProperty, SqlCompileError> {
     if select.distinct {
@@ -5482,7 +5549,7 @@ fn derive_from_select(
             validate_projection_filter_expr(group_key)?;
             work.step()?;
         }
-        let aggregate_count = count_aggregate_projection_outputs(select, work)?;
+        let aggregate_count = count_aggregate_projection_outputs(select, sketch_overload, work)?;
         if aggregate_count == 0 {
             return Err(
                 ("Iceberg IMV refresh contract requires at least one aggregate output".to_string())
@@ -5595,7 +5662,7 @@ fn derive_from_relation(
                 aggregate_input_shape: None,
             })
         }
-        Relation::Subquery { query, .. } => derive_fragment_property(query, work),
+        Relation::Subquery { query, .. } => derive_fragment_property(query, None, work),
         Relation::Join(join) => {
             if !matches!(join.join_type, JoinKind::Inner | JoinKind::Cross) {
                 return Err(
@@ -5671,7 +5738,7 @@ fn derive_from_set_operation(
     }
     let derived = branches
         .iter()
-        .map(|query| derive_fragment_property(query, work))
+        .map(|query| derive_fragment_property(query, None, work))
         .collect::<Result<Vec<_>, _>>()?;
     let branch_count = derived.len();
 
@@ -5942,6 +6009,7 @@ fn group_key_output_names(
 
 fn count_aggregate_projection_outputs(
     select: &ResolvedSelect,
+    sketch_overload: Option<&novarocks_functions::FunctionOverloadId>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<usize, SqlCompileError> {
     let mut aggregate_count = 0;
@@ -5984,7 +6052,13 @@ fn count_aggregate_projection_outputs(
                     );
                 }
                 work.flush()?;
-                if resolved.function_id.as_str() == "builtin.aggregate/approx_distinct/v1" {
+                if resolved.function_id.as_str() == TRINO_APPROX_DISTINCT {
+                    if sketch_overload == Some(&resolved.selected.overload) {
+                        validate_aggregate_argument_exprs(args)?;
+                        aggregate_count += 1;
+                        work.step()?;
+                        continue;
+                    }
                     let state = resolved
                         .selected
                         .aggregate

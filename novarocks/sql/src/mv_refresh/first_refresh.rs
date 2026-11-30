@@ -44,6 +44,10 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub use self::partition_sources::{SqlMvPartitionSourceBinding, bind_mv_partition_sources};
+pub use self::private_aggregate::branch_union::{
+    SqlMvPrivateAggregateBranchWindow, private_aggregate_union_incremental_available,
+};
+pub use self::private_aggregate::fan_in::private_aggregate_fan_in_incremental_available;
 pub use self::private_aggregate::join_delta_source::{
     SqlMvPrivateAggregateSourceWindow, private_aggregate_distinct_join_repair_operand,
     private_aggregate_join_incremental_available,
@@ -284,6 +288,7 @@ pub(crate) struct MvFirstRefreshPhysicalQuery {
 pub struct SqlMvFirstRefreshArtifact {
     physical: MvFirstRefreshPhysicalQuery,
     captured_sources: bool,
+    has_exact_aggregate_fan_in: bool,
     partition_sources: Option<Vec<SqlMvPartitionSourceBinding>>,
     private_aggregate: Option<private_aggregate::PrivateAggregateComputation>,
 }
@@ -293,6 +298,7 @@ impl SqlMvFirstRefreshArtifact {
         Self {
             physical,
             captured_sources: false,
+            has_exact_aggregate_fan_in: false,
             partition_sources: None,
             private_aggregate: None,
         }
@@ -908,6 +914,79 @@ pub fn analyze_private_aggregate_state_join_incremental(
     analyze_mv_preweighted_content_change_stream(analyzed, state_target, routes, &control)
 }
 
+/// Compute one fixed-parent signed T bag from its ordered original UNION ALL arms.
+pub fn analyze_private_aggregate_state_union_incremental(
+    artifact: SqlMvFirstRefreshArtifact,
+    windows: Vec<SqlMvPrivateAggregateBranchWindow>,
+    state_target: &crate::compiler::SqlMvContentApplyTarget,
+    routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
+    context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+) -> Result<SqlMvIncrementalRefreshAnalyzed, crate::compiler::SqlCompileError> {
+    let SqlMvFirstRefreshArtifact {
+        physical,
+        private_aggregate,
+        partition_sources,
+        ..
+    } = artifact;
+    let Some(private_aggregate::PrivateAggregateComputation::BuildUnion { layout, branches }) =
+        private_aggregate
+    else {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "private signed UNION requires its original aggregate artifact".into(),
+        ));
+    };
+    if partition_sources.is_some() || windows.len() != branches {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "private signed UNION differs from its original ordered branches".into(),
+        ));
+    }
+    let private = private_aggregate::PrivateAggregateComputation::UnionIncremental {
+        layout,
+        windows,
+        target: state_target.clone(),
+    };
+    let control = context.control.clone();
+    let analyzed = analyze_private_aggregate_producer(physical, private, context)?;
+    analyze_mv_preweighted_content_change_stream(analyzed, state_target, routes, &control)
+}
+
+/// Compute replacements for one original aggregate fed by the ordered
+/// difference windows of its direct UNION ALL inputs.
+pub fn analyze_private_aggregate_state_fan_in_incremental(
+    artifact: SqlMvFirstRefreshArtifact,
+    windows: &[SqlMvPrivateAggregateSourceWindow],
+    state_target: &crate::compiler::SqlMvContentApplyTarget,
+    routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
+    context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+) -> Result<SqlMvIncrementalRefreshAnalyzed, crate::compiler::SqlCompileError> {
+    let SqlMvFirstRefreshArtifact {
+        physical,
+        private_aggregate,
+        partition_sources,
+        has_exact_aggregate_fan_in,
+        ..
+    } = artifact;
+    let Some(private_aggregate::PrivateAggregateComputation::Build { layout }) = private_aggregate
+    else {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "private fan-in state requires its original aggregate artifact".into(),
+        ));
+    };
+    if !has_exact_aggregate_fan_in || partition_sources.is_some() {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "private fan-in state windows differ from its exact original UNION ALL".into(),
+        ));
+    }
+    let private = private_aggregate::PrivateAggregateComputation::FanInIncremental {
+        layout,
+        windows: windows.to_vec(),
+        target: state_target.clone(),
+    };
+    let control = context.control.clone();
+    let analyzed = analyze_private_aggregate_producer(physical, private, context)?;
+    analyze_mv_preweighted_content_change_stream(analyzed, state_target, routes, &control)
+}
+
 /// Original SQL and provider facts for one identity-partition rebuild.
 pub struct SqlMvPrivateAggregatePartitionReplaceInput<'a> {
     pub source_slices: &'a [SqlMvPartitionSourceBinding],
@@ -1017,6 +1096,8 @@ pub fn analyze_mv_first_refresh_connector_write(
         }) | Some(private_aggregate::PrivateAggregateComputation::Incremental { .. })
             | Some(private_aggregate::PrivateAggregateComputation::AppendOnlySketch { .. })
             | Some(private_aggregate::PrivateAggregateComputation::JoinIncremental { .. })
+            | Some(private_aggregate::PrivateAggregateComputation::UnionIncremental { .. })
+            | Some(private_aggregate::PrivateAggregateComputation::FanInIncremental { .. })
             | Some(private_aggregate::PrivateAggregateComputation::PartitionReplace { .. })
     ) {
         return Err(crate::compiler::SqlCompileError::InvalidRequest(

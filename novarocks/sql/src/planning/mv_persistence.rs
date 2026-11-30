@@ -460,6 +460,11 @@ pub(super) fn project_aggregate_state_table_layout(
         scan_occurrences: BTreeMap::new(),
     };
     register_query(query, &mut binding)?;
+    let fan_in = if is_union {
+        None
+    } else {
+        AggregateFanIn::from_select(select, &binding)?
+    };
     let visible_columns = query
         .output_columns
         .iter()
@@ -532,6 +537,11 @@ pub(super) fn project_aggregate_state_table_layout(
                 ));
             }
             nullable |= branch_group.value_type.nullable();
+            if let Some(fan_in) = &fan_in
+                && fan_in.write_group_identity(branch_group, &binding, &mut identity)?
+            {
+                continue;
+            }
             write_group_expression_identity(branch_group, &binding, &mut identity)?;
         }
         group_keys.push(SqlMvAggregateStateGroupKey {
@@ -679,6 +689,110 @@ fn unsupported_private_state(message: impl Into<String>) -> AnalyzeError {
     AnalyzeError::unsupported_query_shape(message, novarocks_parser::SYNTHETIC)
 }
 
+/// A UNION ALL below one aggregate contributes to the same group across
+/// leaves. Keep each leaf's original binding without adding a branch key.
+struct AggregateFanIn<'a> {
+    outputs: &'a [crate::analysis::AnalyzedOutputField],
+    leaves: Vec<(&'a ResolvedQuery, Vec<bool>)>,
+}
+
+impl<'a> AggregateFanIn<'a> {
+    fn from_select(
+        select: &'a crate::analysis::ResolvedSelect,
+        binding: &ProjectionBuilder,
+    ) -> Result<Option<Self>, AnalyzeError> {
+        let Some(Relation::Subquery {
+            query,
+            output_columns,
+            ..
+        }) = &select.from
+        else {
+            return Ok(None);
+        };
+        if !matches!(query.body, QueryBody::SetOperation(_)) {
+            return Ok(None);
+        }
+        let mut leaves = Vec::new();
+        collect_union_leaves(query, &mut leaves)?;
+        let Some(sources) = replacement_sources(query, &leaves, binding) else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            outputs: output_columns,
+            leaves: leaves
+                .into_iter()
+                .zip(sources.into_iter().map(|(_, direct)| direct))
+                .collect(),
+        }))
+    }
+
+    fn write_group_identity(
+        &self,
+        group: &TypedExpr,
+        binding: &ProjectionBuilder,
+        identity: &mut CanonicalFactWriter,
+    ) -> Result<bool, AnalyzeError> {
+        let group = unwrap_nested(group);
+        let ExprKind::ColumnRef { column_id, .. } = &group.kind else {
+            return Ok(false);
+        };
+        let Some(ordinal) = self
+            .outputs
+            .iter()
+            .filter(|output| !output.is_internal)
+            .position(|output| output.column_id == *column_id)
+        else {
+            return Ok(false);
+        };
+        let inexact = || {
+            unsupported_private_state(
+                "aggregate UNION ALL grouping column has no exact direct source on every input",
+            )
+        };
+        let group_type = group.value_type.typed_binding().borrowed();
+        identity.value_type(group.value_type.value_type());
+        identity.u32(8);
+        identity.sequence(self.leaves.len());
+        for (leaf, direct) in &self.leaves {
+            let output = leaf
+                .output_columns
+                .iter()
+                .filter(|output| !output.is_internal)
+                .nth(ordinal)
+                .ok_or_else(inexact)?;
+            if direct.get(ordinal) != Some(&true)
+                || output.value_type.nullable() && !group.value_type.nullable()
+                || !output
+                    .value_type
+                    .typed_binding()
+                    .borrowed()
+                    .same_physical_binding_ignoring_root_nullability_observed(group_type, || {
+                        Ok::<_, AnalyzeError>(())
+                    })?
+            {
+                return Err(inexact());
+            }
+            let field = column_lineage(output.column_id, binding)?
+                .fields
+                .first()
+                .ok_or_else(inexact)?;
+            identity.value_type(output.value_type.value_type());
+            write_group_source_identity(field, identity);
+        }
+        Ok(true)
+    }
+}
+
+fn write_group_source_identity(field: &FieldUse, identity: &mut CanonicalFactWriter) {
+    identity.u32(1);
+    identity.u32(field.occurrence_id.get());
+    identity.sequence(field.path.fields.len());
+    for coordinate in &field.path.fields {
+        identity.u32(coordinate.ordinal);
+        identity.text(&coordinate.name);
+    }
+}
+
 #[recursive::recursive]
 fn write_group_expression_identity(
     expression: &TypedExpr,
@@ -689,7 +803,6 @@ fn write_group_expression_identity(
     identity.value_type(expression.value_type.value_type());
     match &expression.kind {
         ExprKind::ColumnRef { column_id, .. } => {
-            identity.u32(1);
             let lineage = column_lineage(*column_id, binding)?;
             if !lineage.passthrough || lineage.fields.len() != 1 {
                 return Err(unsupported_private_state(
@@ -697,12 +810,7 @@ fn write_group_expression_identity(
                 ));
             }
             let field = lineage.fields.first().expect("checked one lineage path");
-            identity.u32(field.occurrence_id.get());
-            identity.sequence(field.path.fields.len());
-            for coordinate in &field.path.fields {
-                identity.u32(coordinate.ordinal);
-                identity.text(&coordinate.name);
-            }
+            write_group_source_identity(field, identity);
         }
         ExprKind::FunctionCall {
             binding: function,
@@ -2394,6 +2502,40 @@ mod tests {
                 .map(|field| (field.occurrence_id().get(), field.field_name()))
                 .collect::<Vec<_>>(),
             vec![(0, "amount"), (1, "amount")]
+        );
+    }
+
+    #[test]
+    fn aggregate_state_fan_in_keys_store_ordered_direct_fields_and_union_nullability() {
+        let layout =
+            |sql| input(sql).aggregate_state_table_layout(DecimalOverflowPolicy::ReportError);
+        let first = layout(
+            "SELECT k, count(*) AS n FROM (SELECT id AS k FROM east UNION ALL SELECT amount AS k FROM west) u GROUP BY k",
+        )
+        .unwrap()
+        .unwrap();
+        let swapped = layout(
+            "SELECT k, count(*) AS n FROM (SELECT amount AS k FROM east UNION ALL SELECT id AS k FROM west) u GROUP BY k",
+        )
+        .unwrap()
+        .unwrap();
+        let [relation] = first.relations.as_slice() else {
+            panic!("the outer aggregate has one state relation");
+        };
+        let [key] = relation.group_keys.as_slice() else {
+            panic!("the outer aggregate has one grouping key");
+        };
+        assert_eq!(first.state_columns[key.column].ddl.name, "_mv_key_0");
+        assert!(first.state_columns[key.column].value_type.nullable());
+        assert_ne!(
+            key.expression_identity,
+            swapped.relations[0].group_keys[0].expression_identity
+        );
+        assert!(
+            layout(
+                "SELECT k, count(*) AS n FROM (SELECT id AS k FROM east UNION ALL SELECT amount + 1 AS k FROM west) u GROUP BY k"
+            )
+            .is_err()
         );
     }
 

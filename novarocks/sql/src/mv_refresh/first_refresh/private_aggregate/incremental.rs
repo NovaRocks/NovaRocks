@@ -109,6 +109,7 @@ struct MatchedGroup {
 
 pub(super) enum SignedSource<'a> {
     Single(&'a StateWindow),
+    BranchSingle(&'a join_delta_source::SqlMvPrivateAggregateSourceWindow),
     AppendOnlyExtrema {
         window: &'a StateWindow,
         occurrence: crate::compiler::SqlMvRelationOccurrenceId,
@@ -118,6 +119,7 @@ pub(super) enum SignedSource<'a> {
         occurrence: crate::compiler::SqlMvRelationOccurrenceId,
     },
     Join(&'a [join_delta_source::SqlMvPrivateAggregateSourceWindow]),
+    FanIn(&'a [join_delta_source::SqlMvPrivateAggregateSourceWindow]),
 }
 
 #[expect(
@@ -142,7 +144,70 @@ pub(super) fn rewrite(
         constants,
         control,
     }
-    .build(input, layout, source, target)
+    .build(input, layout, source, target, None)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Each signed UNION arm retains the original provider, state and compile owners"
+)]
+pub(super) fn rewrite_union(
+    input: &LogicalPlanNode,
+    layout: &SqlMvAggregateStateTableLayout,
+    windows: &[branch_union::SqlMvPrivateAggregateBranchWindow],
+    target: &SqlMvContentApplyTarget,
+    factory: &mut ColumnRefFactory,
+    installed: &PureEngineFunctionCatalog,
+    overflow: DecimalOverflowPolicy,
+    constants: novarocks_functions::ConstantValidation,
+    control: &dyn PureCompileControl,
+) -> Result<LogicalPlanNode, SqlCompileError> {
+    use branch_union::SqlMvPrivateAggregateBranchWindow;
+    if relation(layout)?.group_keys.len() <= 1 {
+        return Err(invalid(
+            "private signed UNION must retain an original non-global group key",
+        ));
+    }
+    let leaves = branch_union::bound_leaves(input, windows.len())?;
+    branch_union::validate_windows(windows)?;
+    let mut author = Author {
+        factory,
+        installed,
+        overflow,
+        constants,
+        control,
+    };
+    let mut children = Vec::new();
+    for (ordinal, (leaf, window)) in leaves.into_iter().zip(windows).enumerate() {
+        if !window.has_delta() {
+            let [aggregate] = leaf.children.as_slice() else {
+                return Err(invalid("private signed UNION lost its original aggregate"));
+            };
+            let [raw] = aggregate.children.as_slice() else {
+                return Err(invalid("private signed UNION lost its original source"));
+            };
+            let mut raw = raw.clone();
+            // Validate the omitted arm against the original bound source too.
+            // No signed source or fixed T read is opened for a zero arm.
+            match window {
+                SqlMvPrivateAggregateBranchWindow::Single(window) => {
+                    join_delta_source::mark_original_occurrence(&mut raw, window, control)?;
+                }
+                SqlMvPrivateAggregateBranchWindow::Join(windows) => {
+                    join_delta_source::freeze_repair_to(&mut raw, windows, control)?;
+                }
+            }
+            continue;
+        }
+        let ordinal = i32::try_from(ordinal)
+            .map_err(|_| invalid("private signed UNION branch ordinal exceeds INTEGER"))?;
+        let source = match window {
+            SqlMvPrivateAggregateBranchWindow::Single(window) => SignedSource::BranchSingle(window),
+            SqlMvPrivateAggregateBranchWindow::Join(windows) => SignedSource::Join(windows),
+        };
+        children.push(author.build(leaf, layout, source, target, Some(ordinal))?);
+    }
+    branch_union::combine_bag(children, author.factory)
 }
 
 /// Candidate entry for a future exact scoped-write owner. This function
@@ -539,8 +604,10 @@ impl Author<'_> {
         layout: &SqlMvAggregateStateTableLayout,
         source: SignedSource<'_>,
         target: &SqlMvContentApplyTarget,
+        branch: Option<i32>,
     ) -> Result<LogicalPlanNode, SqlCompileError> {
         let relation = relation(layout)?;
+        let branch_key_count = usize::from(branch.is_some());
         let append_only_extrema = matches!(&source, SignedSource::AppendOnlyExtrema { .. });
         if append_only_extrema && !relation.calls.iter().any(admits_append_extremum) {
             return Err(invalid(
@@ -638,7 +705,7 @@ impl Author<'_> {
                 operands.insert(ordinal, id, argument, declared)?;
             }
         }
-        if original.group_by.len() != relation.group_keys.len() {
+        if original.group_by.len() + branch_key_count != relation.group_keys.len() {
             return Err(invalid(
                 "private signed state differs from its declared group key count",
             ));
@@ -647,6 +714,17 @@ impl Author<'_> {
             SignedSource::Single(window) => {
                 let mut raw = raw.clone();
                 let action = bind_window(&mut raw, window, self.factory, false)?;
+                (raw, action)
+            }
+            SignedSource::BranchSingle(window) => {
+                let mut raw = raw.clone();
+                join_delta_source::mark_original_occurrence(&mut raw, window, self.control)?;
+                let window = StateWindow {
+                    table: window.table.clone(),
+                    from: window.from_snapshot,
+                    to: window.to_snapshot,
+                };
+                let action = bind_window(&mut raw, &window, self.factory, false)?;
                 (raw, action)
             }
             SignedSource::AppendOnlyExtrema { window, occurrence }
@@ -659,11 +737,14 @@ impl Author<'_> {
             SignedSource::Join(windows) => {
                 join_delta_source::rewrite(raw.clone(), windows, self.factory, self.control)?
             }
+            SignedSource::FanIn(windows) => {
+                fan_in::rewrite(raw.clone(), windows, self.factory, self.control)?
+            }
         };
-        let raw_fields = original
+        let mut raw_fields = original
             .group_by
             .iter()
-            .zip(&relation.group_keys)
+            .zip(&relation.group_keys[branch_key_count..])
             .map(|(expr, key)| {
                 (
                     layout.state_columns[key.column].ddl.name.clone(),
@@ -671,6 +752,16 @@ impl Author<'_> {
                 )
             })
             .collect::<Vec<_>>();
+        if let Some(branch) = branch {
+            let key = &layout.state_columns[relation.group_keys[0].column];
+            raw_fields.insert(
+                0,
+                (
+                    key.ddl.name.clone(),
+                    branch_union::branch_literal(key, branch),
+                ),
+            );
+        }
         let normalized = if append_only_sketch {
             operands.normalized_append_only(self, raw, raw_fields, &action)?
         } else {
