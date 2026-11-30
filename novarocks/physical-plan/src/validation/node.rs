@@ -950,14 +950,12 @@ pub(crate) fn validate_node_semantics(
                                 fragment
                                     .root_expression(node.id, *id)
                                     .is_some_and(|expression| {
-                                        *expression.ty.data_type() == DataType::Binary
-                                        && expression.ty.logical_type()
-                                            == novarocks_type_contract::ValueLogicalType::Physical
+                                        key.match_relation.supports_hash_mark(&expression.ty)
                                     })
                             })
                     });
                 if !supported {
-                    errors.push(ValidationError::new(path, "left mark hash join requires one null-aware Binary key, a right build and singleton or broadcast placement"));
+                    errors.push(ValidationError::new(path, "left mark hash join requires one supported null-aware key, a right build and singleton or broadcast placement"));
                 }
             }
             let keys = condition.keys();

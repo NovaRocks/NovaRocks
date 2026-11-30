@@ -315,6 +315,18 @@ impl JoinKeyMatch {
     pub const fn supports_null_aware(self) -> bool {
         matches!(self, Self::Grouping | Self::VariantV1)
     }
+
+    /// A scalar hash mark needs exact true matches and a separate SQL NULL fact.
+    pub fn supports_hash_mark(self, input: &crate::FunctionValueType) -> bool {
+        match self {
+            Self::Grouping => {
+                input.data_type() == &DataType::Binary
+                    && input.logical_type() == crate::ValueLogicalType::Physical
+            }
+            Self::VariantV1 => self.supports_typed(input, false),
+            Self::IeeeFloat => false,
+        }
+    }
 }
 
 /// Complete identity of an ordered value comparison algorithm.
@@ -390,6 +402,29 @@ mod tests {
     use arrow_schema::DataType;
 
     use super::OrderedComparisonAlgorithm;
+
+    #[test]
+    fn hash_mark_requires_the_signed_scalar_key_domain() {
+        use super::JoinKeyMatch;
+        use crate::{FunctionValueType, ValueLogicalType};
+
+        let binary = FunctionValueType::new(DataType::Binary, true);
+        let large_binary = FunctionValueType::new(DataType::LargeBinary, true);
+        let variant = FunctionValueType::try_with_logical_type(
+            DataType::LargeBinary,
+            true,
+            ValueLogicalType::Variant,
+        )
+        .unwrap();
+        assert!(JoinKeyMatch::Grouping.supports_hash_mark(&binary));
+        assert!(!JoinKeyMatch::Grouping.supports_hash_mark(&variant));
+        assert!(JoinKeyMatch::VariantV1.supports_hash_mark(&variant));
+        assert!(!JoinKeyMatch::VariantV1.supports_hash_mark(&large_binary));
+        assert!(
+            !JoinKeyMatch::IeeeFloat
+                .supports_hash_mark(&FunctionValueType::new(DataType::Float64, true))
+        );
+    }
 
     #[test]
     fn complete_key_capability_keeps_known_unsupported_nominal_domains() {
