@@ -66,6 +66,72 @@ fn make(value: String, with_float: bool) -> ArrowClientRowEncoder {
     .unwrap()
 }
 #[test]
+fn wide_variant_streams_with_the_original_row_and_work_limits() {
+    use novarocks_result_contract::{ClientPresentationFamily, TrinoJsonFacts};
+
+    let text_bytes = 18_000_000u32;
+    let metadata = [1, 0, 0];
+    let payload_bytes = text_bytes + 5 + metadata.len() as u32;
+    let mut value = Vec::with_capacity(payload_bytes as usize + 4);
+    value.extend(payload_bytes.to_le_bytes());
+    value.extend(metadata);
+    value.push(16 << 2);
+    value.extend(text_bytes.to_le_bytes());
+    value.resize(payload_bytes as usize + 4, b'x');
+    let array = Arc::new(LargeBinaryArray::from(vec![value.as_slice()]));
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new(
+            "v",
+            DataType::LargeBinary,
+            false,
+        )])),
+        vec![array],
+    )
+    .unwrap();
+    let schema = Arc::new(
+        ClientRenderSchema::try_new(
+            ClientPresentationFamily::TrinoJson(TrinoJsonFacts {
+                variant: true,
+                ..Default::default()
+            }),
+            vec![RenderColumn {
+                source_ordinal: 0,
+                source_slot: None,
+                name: "v".into(),
+                field: RenderField {
+                    native_type: N::Variant,
+                    presentation: P::TrinoValue,
+                    nullable: false,
+                },
+            }],
+            1,
+        )
+        .unwrap(),
+    );
+
+    let mut encoder = ArrowClientRowEncoder::try_new(schema, batch).unwrap();
+    let mut out = [0; 32 * 1024];
+    let mut emitted = 0;
+    let mut rows = 0;
+    loop {
+        let turn = encoder.step(&mut out).unwrap();
+        assert!(turn.examined_bytes <= V::EMIT_BYTES_PER_TURN);
+        assert!(turn.visited_cells <= V::CELLS_PER_TURN);
+        if emitted == 0 && turn.emitted_bytes != 0 {
+            assert!(turn.emitted_bytes > 4);
+            assert_eq!(&out[..4], &(text_bytes + 4).to_le_bytes());
+            assert_eq!(&out[4..6], &[b'[', b'"']);
+        }
+        emitted += turn.emitted_bytes;
+        rows += turn.completed_rows;
+        if turn.status == RenderTurnStatus::InputComplete {
+            break;
+        }
+    }
+    assert_eq!(rows, 1);
+    assert_eq!(emitted, text_bytes as usize + 8);
+}
+#[test]
 fn exact_threshold_path_and_float_once() {
     for (n, large) in [(65531, false), (65532, false), (65533, true)] {
         let mut e = make("x".repeat(n), false);

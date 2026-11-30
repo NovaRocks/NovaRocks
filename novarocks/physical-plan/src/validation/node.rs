@@ -1020,13 +1020,13 @@ pub(crate) fn validate_node_semantics(
                 ));
             }
             if condition.is_null_aware()
-                && keys.iter().any(|key| {
-                    key.match_relation != novarocks_type_contract::JoinKeyMatch::Grouping
-                })
+                && keys
+                    .iter()
+                    .any(|key| !key.match_relation.supports_null_aware())
             {
                 errors.push(ValidationError::new(
                     path,
-                    "NULL-aware membership value keys require grouping equality",
+                    "NULL-aware membership value keys require a supported match relation",
                 ));
             }
             for key in keys
@@ -1043,11 +1043,7 @@ pub(crate) fn validate_node_semantics(
                             "hash join key pair does not have one exact execution data type",
                         ));
                     }
-                    if !key.match_relation.supports(
-                        left.ty.data_type(),
-                        left.ty.logical_type(),
-                        key.null_safe,
-                    ) {
+                    if !key.match_relation.supports_typed(&left.ty, key.null_safe) {
                         errors.push(ValidationError::new(
                             path,
                             "hash join key match relation does not admit its frozen type or NULL mode",
@@ -1069,6 +1065,9 @@ pub(crate) fn validate_node_semantics(
                     .iter()
                     .map(|key| crate::join_key_source_value(fragment, node.id, key.right))
                     .collect::<Option<Vec<_>>>();
+                let has_variant_key = keys.iter().any(|key| {
+                    key.match_relation == novarocks_type_contract::JoinKeyMatch::VariantV1
+                });
                 let compatible = match (
                     distribution,
                     &node.required_inputs[0],
@@ -1095,7 +1094,15 @@ pub(crate) fn validate_node_semantics(
                             ..
                         },
                     ) => {
-                        left_scheme == right_scheme
+                        let algorithm = left_scheme.definition.algorithm;
+                        let signed = if has_variant_key {
+                            algorithm
+                                == novarocks_type_contract::PartitionHashAlgorithm::NativeVariantV1
+                        } else {
+                            !algorithm.is_variant()
+                        };
+                        signed
+                            && left_scheme == right_scheme
                             && left_keys.as_deref() == Some(left.as_ref())
                             && right_keys.as_deref() == Some(right.as_ref())
                     }
@@ -1120,7 +1127,8 @@ pub(crate) fn validate_node_semantics(
                             ..
                         },
                     ) => {
-                        left_scheme == right_scheme
+                        !has_variant_key
+                            && left_scheme == right_scheme
                             && left_keys.as_deref() == Some(left.as_ref())
                             && right_keys.as_deref() == Some(right.as_ref())
                     }

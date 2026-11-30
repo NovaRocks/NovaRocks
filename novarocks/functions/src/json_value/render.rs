@@ -82,6 +82,10 @@ enum Token {
         bytes: &'static [u8],
         cursor: usize,
     },
+    SourceNumber {
+        span: Span,
+        cursor: usize,
+    },
     Number {
         digits: FixedText<200>,
         negative: bool,
@@ -169,6 +173,11 @@ impl<R> TextCursor<R> {
                     self.action = Action::Next;
                     if let Some(bytes) = node.string_bytes()? {
                         self.token = Token::Quoted(Quoted::new(Span::of(source, bytes)));
+                    } else if let Some(token) = node.number_token()? {
+                        self.token = Token::SourceNumber {
+                            span: Span::of(source, token.as_bytes()),
+                            cursor: 0,
+                        };
                     } else {
                         self.token = match node.kind()? {
                             Kind::Null => Token::Literal {
@@ -280,6 +289,7 @@ impl Token {
             Self::Empty => return Ok(None),
             Self::Fixed { text, cursor } => next_literal(text.as_str().as_bytes(), cursor),
             Self::Literal { bytes, cursor } => next_literal(bytes, cursor),
+            Self::SourceNumber { span, cursor } => next_literal(span.get(source)?, cursor),
             Self::Number {
                 digits,
                 negative,

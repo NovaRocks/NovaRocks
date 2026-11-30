@@ -1233,6 +1233,20 @@ fn register_json_fns(m: &mut HashMap<String, Vec<Signature>>) {
 // ---------------------------------------------------------------------------
 
 fn register_misc_fns(m: &mut HashMap<String, Vec<Signature>>) {
+    use crate::variant_value::access::{IS_NULL, SUBSCRIPT};
+    add(
+        m,
+        IS_NULL,
+        Signature::new(vec![TypeSpec::Variant], TypeSpec::Boolean),
+    );
+    for key in [TypeSpec::Utf8, TypeSpec::Int64] {
+        add(
+            m,
+            SUBSCRIPT,
+            Signature::new(vec![TypeSpec::Variant, key], TypeSpec::Variant)
+                .with_argument_coercion(),
+        );
+    }
     add(m, "version", Signature::new(vec![], TypeSpec::Utf8));
     add(m, "uuid", Signature::new(vec![], TypeSpec::Uuid));
     add(

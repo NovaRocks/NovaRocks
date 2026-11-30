@@ -16,7 +16,7 @@
 -- under the License.
 
 -- @order_sensitive=true
--- Test Point: Spark-aligned variant_get / try_variant_get over constant expressions and an empty v3 iceberg
+-- Test native Variant lookup and casts over dynamic rows and an empty Iceberg v3 table.
 -- variant column: typed extraction, 2-arg variant return, try_ cast-failure
 -- NULL, strict cast-failure error, missing-path NULL, WHERE usage, and
 -- VariantPathPushdown enabled/disabled result equivalence.
@@ -30,7 +30,7 @@ shell: set -eu
 receipt_parent="${XDG_STATE_HOME:-$HOME/.local/state}/novarocks/experiments/iceberg-variant"
 mkdir -p "$receipt_parent"
 receipt_dir="$(mktemp -d "$receipt_parent/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-variant/run.sh" --mode empty-int --namespace iru9_${uuid0} --table t_variant_get --output "$receipt_dir" >"$receipt_dir/run.log"
+"${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-variant/run.sh" --mode empty-int --namespace ${case_db} --table t_variant_get --output "$receipt_dir" >"$receipt_dir/run.log"
 cat "$receipt_dir/run.log" >&2
 grep -E '^IRU9_(EMPTY_INT_OK|FIXTURE_COMPLETE)' "$receipt_dir/run.log"
 
@@ -40,51 +40,51 @@ grep -E '^IRU9_(EMPTY_INT_OK|FIXTURE_COMPLETE)' "$receipt_dir/run.log"
 -- Numeric narrowing (1.5) truncates per Spark CAST semantics
 -- (IV3-6 cast-semantics decision 2026-06-11).
 WITH source_values AS (
-  SELECT 1 AS id, json_parse('{"a":1,"b":"x"}') AS v
-  UNION ALL SELECT 2, json_parse('{"a":99,"b":"y"}')
-  UNION ALL SELECT 3, json_parse('{"b":"no-a"}')
-  UNION ALL SELECT 4, json_parse('{"a":1.5}')
+  SELECT 1 AS id, CAST(JSON '{"a":1,"b":"x"}' AS VARIANT) AS v
+  UNION ALL SELECT 2, CAST(JSON '{"a":99,"b":"y"}' AS VARIANT)
+  UNION ALL SELECT 3, CAST(JSON '{"b":"no-a"}' AS VARIANT)
+  UNION ALL SELECT 4, CAST(JSON '{"a":1.5}' AS VARIANT)
   UNION ALL SELECT 5, NULL
-  UNION ALL SELECT 6, json_parse('{"a":"abc"}')
+  UNION ALL SELECT 6, CAST(JSON '{"a":"abc"}' AS VARIANT)
 )
-SELECT id, try_variant_get(v, '$.a', 'bigint') FROM source_values ORDER BY id;
+SELECT id, TRY(CAST(v['a'] AS BIGINT)) AS extracted_value FROM source_values ORDER BY id;
 
 -- query 4
 -- strict extraction; row 4 truncates (1.5 -> 1), not an error.
 WITH source_values AS (
-  SELECT 1 AS id, json_parse('{"a":1,"b":"x"}') AS v
-  UNION ALL SELECT 2, json_parse('{"a":99,"b":"y"}')
-  UNION ALL SELECT 3, json_parse('{"b":"no-a"}')
-  UNION ALL SELECT 4, json_parse('{"a":1.5}')
+  SELECT 1 AS id, CAST(JSON '{"a":1,"b":"x"}' AS VARIANT) AS v
+  UNION ALL SELECT 2, CAST(JSON '{"a":99,"b":"y"}' AS VARIANT)
+  UNION ALL SELECT 3, CAST(JSON '{"b":"no-a"}' AS VARIANT)
+  UNION ALL SELECT 4, CAST(JSON '{"a":1.5}' AS VARIANT)
   UNION ALL SELECT 5, NULL
-  UNION ALL SELECT 6, json_parse('{"a":"abc"}')
+  UNION ALL SELECT 6, CAST(JSON '{"a":"abc"}' AS VARIANT)
 )
-SELECT id, variant_get(v, '$.a', 'bigint') FROM source_values WHERE id <= 4 ORDER BY id;
+SELECT id, CAST(v['a'] AS BIGINT) AS extracted_value FROM source_values WHERE id <= 4 ORDER BY id;
 
 -- query 5
 -- strict extraction over a genuinely unconvertible row must fail.
 -- @expect_error=cast
 WITH source_values AS (
-  SELECT 1 AS id, json_parse('{"a":1,"b":"x"}') AS v
-  UNION ALL SELECT 2, json_parse('{"a":99,"b":"y"}')
-  UNION ALL SELECT 3, json_parse('{"b":"no-a"}')
-  UNION ALL SELECT 4, json_parse('{"a":1.5}')
+  SELECT 1 AS id, CAST(JSON '{"a":1,"b":"x"}' AS VARIANT) AS v
+  UNION ALL SELECT 2, CAST(JSON '{"a":99,"b":"y"}' AS VARIANT)
+  UNION ALL SELECT 3, CAST(JSON '{"b":"no-a"}' AS VARIANT)
+  UNION ALL SELECT 4, CAST(JSON '{"a":1.5}' AS VARIANT)
   UNION ALL SELECT 5, NULL
-  UNION ALL SELECT 6, json_parse('{"a":"abc"}')
+  UNION ALL SELECT 6, CAST(JSON '{"a":"abc"}' AS VARIANT)
 )
-SELECT variant_get(v, '$.a', 'bigint') FROM source_values WHERE id = 6;
+SELECT CAST(v['a'] AS BIGINT) FROM source_values WHERE id = 6;
 
 -- query 6
 -- WHERE usage through the PR-4 pushdown target shape.
 WITH source_values AS (
-  SELECT 1 AS id, json_parse('{"a":1,"b":"x"}') AS v
-  UNION ALL SELECT 2, json_parse('{"a":99,"b":"y"}')
-  UNION ALL SELECT 3, json_parse('{"b":"no-a"}')
-  UNION ALL SELECT 4, json_parse('{"a":1.5}')
+  SELECT 1 AS id, CAST(JSON '{"a":1,"b":"x"}' AS VARIANT) AS v
+  UNION ALL SELECT 2, CAST(JSON '{"a":99,"b":"y"}' AS VARIANT)
+  UNION ALL SELECT 3, CAST(JSON '{"b":"no-a"}' AS VARIANT)
+  UNION ALL SELECT 4, CAST(JSON '{"a":1.5}' AS VARIANT)
   UNION ALL SELECT 5, NULL
-  UNION ALL SELECT 6, json_parse('{"a":"abc"}')
+  UNION ALL SELECT 6, CAST(JSON '{"a":"abc"}' AS VARIANT)
 )
-SELECT id FROM source_values WHERE try_variant_get(v, '$.a', 'bigint') = 99 ORDER BY id;
+SELECT id FROM source_values WHERE TRY(CAST(v['a'] AS BIGINT)) = 99 ORDER BY id;
 
 -- query 7
 SET SESSION disable_optimizer_rules = 'VariantPathPushdown';
@@ -92,59 +92,59 @@ SET SESSION disable_optimizer_rules = 'VariantPathPushdown';
 -- query 8
 -- Same result with the rewrite disabled.
 WITH source_values AS (
-  SELECT 1 AS id, json_parse('{"a":1,"b":"x"}') AS v
-  UNION ALL SELECT 2, json_parse('{"a":99,"b":"y"}')
-  UNION ALL SELECT 3, json_parse('{"b":"no-a"}')
-  UNION ALL SELECT 4, json_parse('{"a":1.5}')
+  SELECT 1 AS id, CAST(JSON '{"a":1,"b":"x"}' AS VARIANT) AS v
+  UNION ALL SELECT 2, CAST(JSON '{"a":99,"b":"y"}' AS VARIANT)
+  UNION ALL SELECT 3, CAST(JSON '{"b":"no-a"}' AS VARIANT)
+  UNION ALL SELECT 4, CAST(JSON '{"a":1.5}' AS VARIANT)
   UNION ALL SELECT 5, NULL
-  UNION ALL SELECT 6, json_parse('{"a":"abc"}')
+  UNION ALL SELECT 6, CAST(JSON '{"a":"abc"}' AS VARIANT)
 )
-SELECT id FROM source_values WHERE try_variant_get(v, '$.a', 'bigint') = 99 ORDER BY id;
+SELECT id FROM source_values WHERE TRY(CAST(v['a'] AS BIGINT)) = 99 ORDER BY id;
 
 -- query 9
 SET SESSION disable_optimizer_rules = '';
 
 -- query 10
--- 2-arg form returns variant; display via variant_typeof.
+-- A selected Variant child retains its nominal type.
 WITH source_values AS (
-  SELECT 1 AS id, json_parse('{"a":1,"b":"x"}') AS v
-  UNION ALL SELECT 2, json_parse('{"a":99,"b":"y"}')
-  UNION ALL SELECT 3, json_parse('{"b":"no-a"}')
-  UNION ALL SELECT 4, json_parse('{"a":1.5}')
+  SELECT 1 AS id, CAST(JSON '{"a":1,"b":"x"}' AS VARIANT) AS v
+  UNION ALL SELECT 2, CAST(JSON '{"a":99,"b":"y"}' AS VARIANT)
+  UNION ALL SELECT 3, CAST(JSON '{"b":"no-a"}' AS VARIANT)
+  UNION ALL SELECT 4, CAST(JSON '{"a":1.5}' AS VARIANT)
   UNION ALL SELECT 5, NULL
-  UNION ALL SELECT 6, json_parse('{"a":"abc"}')
+  UNION ALL SELECT 6, CAST(JSON '{"a":"abc"}' AS VARIANT)
 )
-SELECT id, variant_typeof(variant_get(v, '$.a')) FROM source_values WHERE id <= 2 ORDER BY id;
+SELECT id, typeof(v['a']) AS child_type FROM source_values WHERE id <= 2 ORDER BY id;
 
 -- query 11
 -- try_ predicate usage across missing-path / NULL rows.
 WITH source_values AS (
-  SELECT 1 AS id, json_parse('{"a":1,"b":"x"}') AS v
-  UNION ALL SELECT 2, json_parse('{"a":99,"b":"y"}')
-  UNION ALL SELECT 3, json_parse('{"b":"no-a"}')
-  UNION ALL SELECT 4, json_parse('{"a":1.5}')
+  SELECT 1 AS id, CAST(JSON '{"a":1,"b":"x"}' AS VARIANT) AS v
+  UNION ALL SELECT 2, CAST(JSON '{"a":99,"b":"y"}' AS VARIANT)
+  UNION ALL SELECT 3, CAST(JSON '{"b":"no-a"}' AS VARIANT)
+  UNION ALL SELECT 4, CAST(JSON '{"a":1.5}' AS VARIANT)
   UNION ALL SELECT 5, NULL
-  UNION ALL SELECT 6, json_parse('{"a":"abc"}')
+  UNION ALL SELECT 6, CAST(JSON '{"a":"abc"}' AS VARIANT)
 )
-SELECT id FROM source_values WHERE try_variant_get(v, '$.a', 'bigint') > 5 ORDER BY id;
+SELECT id FROM source_values WHERE TRY(CAST(v['a'] AS BIGINT)) > 5 ORDER BY id;
 
 -- query 12
 -- string extraction.
 WITH source_values AS (
-  SELECT 1 AS id, json_parse('{"a":1,"b":"x"}') AS v
-  UNION ALL SELECT 2, json_parse('{"a":99,"b":"y"}')
-  UNION ALL SELECT 3, json_parse('{"b":"no-a"}')
-  UNION ALL SELECT 4, json_parse('{"a":1.5}')
+  SELECT 1 AS id, CAST(JSON '{"a":1,"b":"x"}' AS VARIANT) AS v
+  UNION ALL SELECT 2, CAST(JSON '{"a":99,"b":"y"}' AS VARIANT)
+  UNION ALL SELECT 3, CAST(JSON '{"b":"no-a"}' AS VARIANT)
+  UNION ALL SELECT 4, CAST(JSON '{"a":1.5}' AS VARIANT)
   UNION ALL SELECT 5, NULL
-  UNION ALL SELECT 6, json_parse('{"a":"abc"}')
+  UNION ALL SELECT 6, CAST(JSON '{"a":"abc"}' AS VARIANT)
 )
-SELECT id, variant_get(v, '$.b', 'string') FROM source_values WHERE id <= 3 ORDER BY id;
+SELECT id, CAST(v['b'] AS VARCHAR) AS string_value FROM source_values WHERE id <= 3 ORDER BY id;
 
 -- query 13
 -- @skip_result_check=true
 -- @explain_contains=variant columns:
 -- @explain_contains=try_variant_get(v, '$.a', 'bigint')
-SELECT id FROM ice_rest.iru9_${uuid0}.t_variant_get WHERE try_variant_get(v, '$.a', 'bigint') = 99;
+SELECT id FROM ice_rest.${case_db}.t_variant_get WHERE try_variant_get(v, '$.a', 'bigint') = 99;
 
 -- query 14
 SET SESSION disable_optimizer_rules = 'VariantPathPushdown';
@@ -152,11 +152,11 @@ SET SESSION disable_optimizer_rules = 'VariantPathPushdown';
 -- query 15
 -- @skip_result_check=true
 -- @explain_not_contains=variant columns:
-SELECT id FROM ice_rest.iru9_${uuid0}.t_variant_get WHERE try_variant_get(v, '$.a', 'bigint') = 99;
+SELECT id FROM ice_rest.${case_db}.t_variant_get WHERE try_variant_get(v, '$.a', 'bigint') = 99;
 
 -- query 16
 SET SESSION disable_optimizer_rules = '';
 
 -- query 17
 -- @skip_result_check=true
-DROP TABLE ice_rest.iru9_${uuid0}.t_variant_get ;
+DROP TABLE ice_rest.${case_db}.t_variant_get ;

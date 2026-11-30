@@ -19,14 +19,20 @@
 
 use std::sync::Arc;
 
-use arrow::array::{
-    Array, ArrayRef, BinaryArray, BinaryViewArray, LargeBinaryArray, LargeBinaryBuilder,
-    StructArray,
-};
+use arrow::array::{Array, ArrayRef, BinaryArray, BinaryViewArray, LargeBinaryArray, StructArray};
+use arrow::error::ArrowError;
+use novarocks_failure_contract::{FailureClass, FailureProjection, RepresentationBoundary};
+use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+#[cfg(test)]
 use novarocks_types::value::variant::VariantValue;
+use novarocks_value_arrays::{
+    ByteLayout, ValueError, ValueFailure,
+    build::{ValueBuilder, WriteFailure},
+    variant::{VariantError, VariantRef, envelope_size},
+};
 use parquet::variant::{VariantArray, unshred_variant};
 
-fn binary_value_at_any(array: &ArrayRef, row: usize) -> Result<Option<&[u8]>, String> {
+fn binary_value_at_any(array: &ArrayRef, row: usize) -> Result<Option<&[u8]>, ConnectorError> {
     if array.is_null(row) {
         return Ok(None);
     }
@@ -39,10 +45,10 @@ fn binary_value_at_any(array: &ArrayRef, row: usize) -> Result<Option<&[u8]>, St
     if let Some(array) = array.as_any().downcast_ref::<BinaryViewArray>() {
         return Ok(Some(array.value(row)));
     }
-    Err(format!(
+    Err(corrupt(format!(
         "expected a binary array for variant metadata/value, got {:?}",
         array.data_type()
-    ))
+    )))
 }
 
 /// Collapse an unshredded or shredded Parquet VARIANT struct into NovaRocks'
@@ -50,11 +56,17 @@ fn binary_value_at_any(array: &ArrayRef, row: usize) -> Result<Option<&[u8]>, St
 pub fn collapse_variant_struct_to_largebinary(
     source_array: &ArrayRef,
     column_name: &str,
-) -> Result<ArrayRef, String> {
+    check_active: &mut dyn FnMut() -> Result<(), ConnectorError>,
+) -> Result<ArrayRef, ConnectorError> {
+    check_active()?;
     let struct_array = source_array
         .as_any()
         .downcast_ref::<StructArray>()
-        .ok_or_else(|| format!("expected StructArray for variant column `{column_name}`"))?;
+        .ok_or_else(|| {
+            corrupt(format!(
+                "expected StructArray for variant column `{column_name}`"
+            ))
+        })?;
     let has_typed_value = struct_array
         .fields()
         .iter()
@@ -62,11 +74,10 @@ pub fn collapse_variant_struct_to_largebinary(
 
     let unshredded_holder;
     let (metadata_column, value_column): (ArrayRef, ArrayRef) = if has_typed_value {
-        let variant = VariantArray::try_new(source_array.as_ref()).map_err(|error| {
-            format!("variant column `{column_name}`: invalid shredded layout: {error}")
-        })?;
+        let variant = VariantArray::try_new(source_array.as_ref())
+            .map_err(|error| shredded_failure(column_name, "invalid shredded layout", error))?;
         unshredded_holder = unshred_variant(&variant)
-            .map_err(|error| format!("variant column `{column_name}`: unshred failed: {error}"))?;
+            .map_err(|error| shredded_failure(column_name, "unshred failed", error))?;
         (
             unshredded_holder.metadata_column().clone(),
             unshredded_holder.value_column().clone(),
@@ -82,40 +93,141 @@ pub fn collapse_variant_struct_to_largebinary(
             }
         }
         let metadata_index = metadata_index.ok_or_else(|| {
-            format!("variant column `{column_name}`: struct missing metadata field")
+            corrupt(format!(
+                "variant column `{column_name}`: struct missing metadata field"
+            ))
         })?;
-        let value_index = value_index
-            .ok_or_else(|| format!("variant column `{column_name}`: struct missing value field"))?;
+        let value_index = value_index.ok_or_else(|| {
+            corrupt(format!(
+                "variant column `{column_name}`: struct missing value field"
+            ))
+        })?;
         (
             struct_array.column(metadata_index).clone(),
             struct_array.column(value_index).clone(),
         )
     };
 
-    let mut builder = LargeBinaryBuilder::new();
-    for row in 0..struct_array.len() {
+    let row_value = |row| -> Result<Option<VariantRef<'_>>, ConnectorError> {
         if struct_array.is_null(row) {
-            builder.append_null();
-            continue;
+            return Ok(None);
         }
-        match (
-            binary_value_at_any(&metadata_column, row)?,
-            binary_value_at_any(&value_column, row)?,
-        ) {
-            (Some(metadata), Some(value)) => {
-                let serialized = VariantValue::create(metadata, value)
-                    .map_err(|error| format!("variant column `{column_name}` row {row}: {error}"))?
-                    .serialize();
-                builder.append_value(serialized.as_slice());
-            }
-            _ => {
-                return Err(format!(
-                    "variant column `{column_name}` row {row}: missing metadata/value bytes (corrupt file or unsupported variant encoding)"
-                ));
-            }
+        let metadata = binary_value_at_any(&metadata_column, row)?;
+        let value = binary_value_at_any(&value_column, row)?;
+        let (Some(metadata), Some(value)) = (metadata, value) else {
+            return Err(corrupt(format!(
+                "variant column `{column_name}` row {row}: missing metadata/value bytes"
+            )));
+        };
+        VariantRef::from_parts(metadata, value)
+            .map(Some)
+            .map_err(|error| {
+                format_failure(error).map_message(|message| {
+                    format!("variant column `{column_name}` row {row}: {message}")
+                })
+            })
+    };
+    let mut total = 0_usize;
+    for row in 0..struct_array.len() {
+        check_active()?;
+        if let Some(value) = row_value(row)? {
+            let width = envelope_size(
+                value.dictionary().bytes().len(),
+                value.value().bytes().len(),
+            )
+            .map_err(format_failure)?;
+            total = total.checked_add(width).ok_or_else(|| {
+                construction_failure(ValueError::Representation(
+                    ByteLayout::LargeBinary.representation(
+                        RepresentationBoundary::SingleOutput,
+                        None,
+                        Some(ByteLayout::LargeBinary.extent_limit()),
+                        Some(row as u64),
+                    ),
+                ))
+            })?;
         }
     }
-    Ok(Arc::new(builder.finish()))
+    let mut builder = ValueBuilder::new(ByteLayout::LargeBinary);
+    let mut growth = |_| Ok(());
+    let mut work = |_| check_active();
+    builder
+        .reserve_planned_observed(struct_array.len(), total, 0, &mut growth, &mut work)
+        .map_err(value_failure)?;
+    for row in 0..struct_array.len() {
+        work(0)?;
+        let mut writer = builder.begin_row();
+        if let Some(value) = row_value(row)? {
+            // The layout already reserves the final backing. Write directly
+            // into it and keep the file's stop checks on segmented copies.
+            let parts = value.envelope().map_err(format_failure)?;
+            for part in parts.segments() {
+                writer
+                    .write_bytes(part, &mut growth, &mut work)
+                    .map_err(write_failure)?;
+            }
+            writer
+                .commit(&mut growth, &mut work)
+                .map_err(write_failure)?;
+        } else {
+            writer
+                .commit_null(&mut growth, &mut work)
+                .map_err(write_failure)?;
+        }
+    }
+    let output = builder
+        .finish_observed(&mut growth, &mut work)
+        .map_err(value_failure)?;
+    Ok(output.array)
+}
+
+fn corrupt(message: String) -> ConnectorError {
+    ConnectorError::new(ConnectorErrorKind::CorruptData, message)
+}
+
+fn shredded_failure(column: &str, action: &str, source: ArrowError) -> ConnectorError {
+    let error = match source {
+        ArrowError::OffsetOverflowError(_) | ArrowError::MemoryError(_) => {
+            construction_failure(ValueError::Arrow(source))
+        }
+        _ => corrupt(source.to_string()),
+    };
+    error.map_message(|message| format!("variant column `{column}`: {action}: {message}"))
+}
+
+fn format_failure(error: VariantError) -> ConnectorError {
+    let kind = match error {
+        VariantError::EnvelopeSize { .. } => ConnectorErrorKind::ResourceExhausted,
+        _ => ConnectorErrorKind::CorruptData,
+    };
+    ConnectorError::from_domain(kind, error)
+}
+
+fn construction_failure(error: ValueError) -> ConnectorError {
+    let kind = match error.failure_fact().class() {
+        FailureClass::Resource | FailureClass::Representation => {
+            ConnectorErrorKind::ResourceExhausted
+        }
+        _ => ConnectorErrorKind::Internal,
+    };
+    ConnectorError::from_domain(kind, error)
+}
+
+fn value_failure(error: ValueFailure<ConnectorError>) -> ConnectorError {
+    match error {
+        ValueFailure::Caller(error) => error,
+        ValueFailure::Value(error) => construction_failure(error),
+    }
+}
+
+fn write_failure(error: WriteFailure<ConnectorError>) -> ConnectorError {
+    match error {
+        WriteFailure::Full => ConnectorError::new(
+            ConnectorErrorKind::Internal,
+            "Iceberg Variant output exceeded its checked layout",
+        ),
+        WriteFailure::Failure(error) => value_failure(error),
+    }
 }
 
 #[cfg(test)]
@@ -127,6 +239,10 @@ mod tests {
         parse_variant_path, variant_query, variant_to_i64, variant_to_string,
     };
     use parquet::variant::{ShreddedSchemaBuilder, json_to_variant, shred_variant};
+    fn collapse_fn(source: &ArrayRef, name: &str) -> Result<ArrayRef, ConnectorError> {
+        collapse_variant_struct_to_largebinary(source, name, &mut || Ok(()))
+    }
+
     fn variant_struct_from_json(shredded: bool, rows: Vec<Option<&str>>) -> ArrayRef {
         let json: ArrayRef = Arc::new(StringArray::from(rows));
         let unshredded = json_to_variant(&json).expect("json_to_variant");
@@ -177,7 +293,7 @@ mod tests {
     #[test]
     fn collapse_unshredded_struct_round_trips() {
         let col = test_variant_struct(false);
-        let out = collapse_variant_struct_to_largebinary(&col, "v").expect("collapse");
+        let out = collapse_fn(&col, "v").expect("collapse");
         let out = out
             .as_any()
             .downcast_ref::<LargeBinaryArray>()
@@ -195,10 +311,8 @@ mod tests {
 
     #[test]
     fn collapse_shredded_struct_matches_unshredded() {
-        let shredded = collapse_variant_struct_to_largebinary(&test_variant_struct(true), "v")
-            .expect("collapse shredded");
-        let plain = collapse_variant_struct_to_largebinary(&test_variant_struct(false), "v")
-            .expect("collapse plain");
+        let shredded = collapse_fn(&test_variant_struct(true), "v").expect("collapse shredded");
+        let plain = collapse_fn(&test_variant_struct(false), "v").expect("collapse plain");
         let shredded = shredded
             .as_any()
             .downcast_ref::<LargeBinaryArray>()
@@ -241,6 +355,69 @@ mod tests {
     }
 
     #[test]
+    fn collapse_preserves_wide_values_and_the_original_stop() {
+        use arrow::datatypes::Fields;
+        use novarocks_value_arrays::variant::EMPTY_METADATA;
+
+        let width = 18_000_000_u32;
+        let mut encoded = vec![16 << 2];
+        encoded.extend_from_slice(&width.to_le_bytes());
+        encoded.resize(5 + width as usize, b'a');
+        let metadata: ArrayRef = Arc::new(BinaryArray::from_vec(vec![&EMPTY_METADATA]));
+        let value: ArrayRef = Arc::new(BinaryArray::from_vec(vec![encoded.as_slice()]));
+        let fields = Fields::from(vec![
+            Field::new("metadata", DataType::Binary, false),
+            Field::new("value", DataType::Binary, false),
+        ]);
+        let input: ArrayRef = Arc::new(StructArray::new(fields, vec![metadata, value], None));
+
+        let output = collapse_fn(&input, "v").unwrap();
+        let output = output.as_any().downcast_ref::<LargeBinaryArray>().unwrap();
+        let root = VariantRef::from_serialized(output.value(0)).unwrap();
+        let novarocks_value_arrays::variant::ValueKind::Primitive(text) = root.value().kind()
+        else {
+            panic!("expected a string");
+        };
+        assert_eq!(text.as_text().unwrap().unwrap().len(), width as usize);
+
+        let expected = ConnectorError::observed_cancellation("original file stop");
+        let mut checked = 0;
+        let error = collapse_variant_struct_to_largebinary(&input, "v", &mut || {
+            checked += 1;
+            if checked >= 4 {
+                Err(expected.clone())
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+        assert_eq!(error, expected);
+    }
+
+    #[test]
+    fn collapse_keeps_format_and_representation_facts_distinct() {
+        use novarocks_value_arrays::variant::MAX_PAYLOAD;
+
+        let error = format_failure(VariantError::Invalid("truncated object"));
+        assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
+        assert_eq!(error.failure_fact().class(), FailureClass::Data);
+
+        let size = envelope_size(MAX_PAYLOAD as usize, 1).unwrap_err();
+        let expected = size.failure_fact();
+        let error = format_failure(size);
+        assert_eq!(error.failure_fact(), expected);
+        assert_eq!(expected.class(), FailureClass::Representation);
+        assert_eq!(
+            expected.representation().unwrap().required,
+            Some(MAX_PAYLOAD + 1)
+        );
+        let memory = ArrowError::MemoryError("allocation refused".into());
+        let error = shredded_failure("v", "unshred failed", memory);
+        assert_eq!(error.kind(), ConnectorErrorKind::ResourceExhausted);
+        assert_eq!(error.failure_fact().class(), FailureClass::Resource);
+    }
+
+    #[test]
     fn collapse_rejects_missing_bytes_instead_of_silent_null() {
         use arrow::array::BinaryArray;
         use arrow::buffer::NullBuffer;
@@ -258,11 +435,10 @@ mod tests {
             vec![metadata, value],
             None::<NullBuffer>,
         ));
-        let err =
-            collapse_variant_struct_to_largebinary(&struct_arr, "v").expect_err("must fail fast");
-        assert!(err.contains("v"), "error names the column: {err}");
+        let err = collapse_fn(&struct_arr, "v").expect_err("must fail fast");
+        assert!(err.message().contains("v"), "error names the column: {err}");
         assert!(
-            err.contains("missing metadata/value"),
+            err.message().contains("missing metadata/value"),
             "error says what is wrong: {err}"
         );
     }
@@ -311,8 +487,7 @@ mod tests {
 
         // The file's variant column comes back as the shredded struct; the
         // engine conversion must reconstruct full variant rows from it.
-        let out = collapse_variant_struct_to_largebinary(read_batch.column(0), "v")
-            .expect("convert from file");
+        let out = collapse_fn(read_batch.column(0), "v").expect("convert from file");
         let col = out.as_any().downcast_ref::<LargeBinaryArray>().unwrap();
         assert_eq!(col.len(), 5);
         assert_eq!(get_a_int(col.value(0)), Some(1));

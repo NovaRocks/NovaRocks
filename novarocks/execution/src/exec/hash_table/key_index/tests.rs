@@ -3157,3 +3157,89 @@ fn nonnull_nested_plain_byte_layouts_share_local_classes_in_every_index_projecti
         }
     }
 }
+
+#[test]
+fn variant_groups_keep_independent_nan_ids_and_original_representatives() {
+    use novarocks_type_contract::{
+        ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
+    };
+
+    let (owner, tracker) = owner_with_tracker();
+    let storage = ValueTypeStorageLifetime::pure();
+    let declared = ValueTypeRef::try_new(
+        ValueKind::Nominal(ValueLogicalType::Variant),
+        true,
+        storage.clone(),
+    )
+    .unwrap();
+    let ty = FunctionValueType::try_from_value(
+        declared,
+        ValueLayout::try_new(&DataType::LargeBinary, storage).unwrap(),
+    )
+    .unwrap();
+    let types = [ty];
+    let cell = |root: &[u8]| {
+        let mut bytes = ((root.len() + 3) as u32).to_le_bytes().to_vec();
+        bytes.extend_from_slice(&[1, 0, 0]);
+        bytes.extend_from_slice(root);
+        bytes
+    };
+    let integer = cell(&[12, 1]);
+    let decimal = cell(&[32, 1, 10, 0, 0, 0]);
+    let mut payload = vec![28];
+    payload.extend_from_slice(&f64::NAN.to_le_bytes());
+    let nan = cell(&payload);
+    let embedded_null = cell(&[0]);
+    let inputs: [ArrayRef; 1] = [Arc::new(LargeBinaryArray::from(vec![
+        Some(integer.as_slice()),
+        Some(decimal.as_slice()),
+        Some(nan.as_slice()),
+        Some(nan.as_slice()),
+        None,
+        Some(embedded_null.as_slice()),
+    ]))];
+    let keys = input(&inputs, &types, &[0, 1, 2, 3, 4, 5], owner.as_ref());
+    let spec = KeySpec::for_grouping(&types, owner.as_ref(), &|| Ok(())).unwrap();
+    let mut index =
+        KeyIndex::new(spec, IndexPurpose::KeyIds, tracker.clone(), owner.as_ref()).unwrap();
+    let hashes = index_hash(&keys, &index, &tracker, owner.as_ref()).force_hash(0);
+    let prepared = PreparedKeyBatch::new(
+        index.spec(),
+        &keys,
+        AggregateAllocator::new(tracker),
+        owner.as_ref(),
+        &|| Ok(()),
+    )
+    .unwrap();
+    for expected in [[0, 0, 1, 2, 3, 4], [0, 0, 5, 6, 3, 4]] {
+        let assigned = index
+            .intern_batch(&prepared, &hashes, owner.as_ref(), &CopyControl)
+            .unwrap();
+        assert_eq!(
+            assigned.matches(),
+            &expected.map(|slot| KeyMatch::Found(KeyId(slot)))
+        );
+    }
+    let exported = index
+        .export_keys(
+            &[KeyId(0), KeyId(1), KeyId(2), KeyId(3), KeyId(4)],
+            &types,
+            owner.as_ref(),
+            &CopyControl,
+        )
+        .unwrap();
+    let values = exported.arrays()[0]
+        .as_any()
+        .downcast_ref::<LargeBinaryArray>()
+        .unwrap();
+    assert_eq!(
+        values.iter().collect::<Vec<_>>(),
+        vec![
+            Some(integer.as_slice()),
+            Some(nan.as_slice()),
+            Some(nan.as_slice()),
+            None,
+            Some(embedded_null.as_slice()),
+        ]
+    );
+}

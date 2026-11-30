@@ -620,10 +620,17 @@ impl<'a> super::AnalyzerContext<'a> {
         }
         let index_typed = self.analyze_expr(index, scope)?;
         let output_type = match &base.value_type.data_type() {
-            DataType::List(_) => {
-                let operator = novarocks_type_contract::OperatorFunction::ArraySubscript;
+            kind if matches!(kind, DataType::List(_))
+                || base.value_type.logical_type()
+                    == novarocks_type_contract::ValueLogicalType::Variant =>
+            {
+                let operator = if matches!(kind, DataType::List(_)) {
+                    novarocks_type_contract::OperatorFunction::ArraySubscript
+                } else {
+                    novarocks_type_contract::OperatorFunction::VariantSubscript
+                };
                 let bound = self.type_scalar_call(
-                    novarocks_expression::typing::NodeShape::Operator(operator),
+                    NodeShape::ArrayOrVariantSubscript,
                     vec![base, index_typed],
                     span,
                 )?;

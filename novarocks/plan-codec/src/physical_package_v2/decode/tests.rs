@@ -69,8 +69,8 @@ fn json_constants_validate_only_reachable_nominal_cells() {
     // The second JSON item has a valid root extent but an invalid boolean
     // value. Ordinary binary contents have no JSON meaning.
     let source = Arc::new(LargeBinaryArray::from(vec![
-        b"\x01\x20".as_slice(),
-        b"\x01\x42\x02".as_slice(),
+        b"\x02\x20".as_slice(),
+        b"\x02\x42\x02".as_slice(),
     ]));
     let binary = Arc::new(LargeBinaryArray::from(vec![b"text".as_slice(); 2]));
     let pure = ValueTypeStorageLifetime::pure();
@@ -141,20 +141,23 @@ fn package_wire_validates_reachable_json_in_nullable_row_array_map() {
     };
     use std::sync::Arc;
 
-    let json_null = b"\x01\x20".as_slice();
+    let json_null = b"\x02\x20".as_slice();
     // The item has the full boolean extent, but value 2 is outside its domain.
-    let damaged = b"\x01\x42\x02".as_slice();
-    let docs = Arc::new(LargeBinaryArray::from(vec![json_null, damaged, json_null]));
-    let keys = Arc::new(StringArray::from(vec!["k"; docs.len()]));
-    let entries = StructArray::new(
-        vec![
-            Arc::new(Field::new("key", DataType::Utf8, false)),
-            Arc::new(Field::new("value", DataType::LargeBinary, true)),
-        ]
-        .into(),
-        vec![keys, docs],
-        None,
-    );
+    let damaged = b"\x02\x42\x02".as_slice();
+    let source = |second| {
+        let docs = Arc::new(LargeBinaryArray::from(vec![json_null, second, json_null]));
+        let keys = Arc::new(StringArray::from(vec!["k"; docs.len()]));
+        StructArray::new(
+            vec![
+                Arc::new(Field::new("key", DataType::Utf8, false)),
+                Arc::new(Field::new("value", DataType::LargeBinary, true)),
+            ]
+            .into(),
+            vec![keys, docs],
+            None,
+        )
+    };
+    let entries = source(damaged);
     let entries_field = Arc::new(Field::new("entries", entries.data_type().clone(), false));
     let storage = ValueTypeStorageLifetime::pure();
     let value = |kind, nullable| ValueTypeRef::try_new(kind, nullable, storage.clone()).unwrap();
@@ -217,17 +220,66 @@ fn package_wire_validates_reachable_json_in_nullable_row_array_map() {
         )
         .unwrap();
         let package = values_package_with_pool(rows.len(), 1, pool);
-        let bytes = encode(&package).unwrap();
-        let result = decode_fragment_package(&bytes, &model, &decode_limits(), &control);
         if row_valid && list_valid && map_valid {
             assert!(matches!(
-                result,
+                encode(&package),
+                Err(PackageEncodeError::Constant(
+                    PhysicalConstantCodecError::JsonValue(JsonValueError::Scalar)
+                ))
+            ));
+            // Build valid IPC through the normal writer, then introduce the
+            // contradictory boolean byte at the transport boundary.
+            let valid = b"\x02\x42\x01".as_slice();
+            let maps = MapArray::new(
+                entries_field.clone(),
+                OffsetBuffer::from_lengths([1, 1, 1]),
+                source(valid),
+                validity(true),
+                false,
+            );
+            let lists = ListArray::new(
+                Arc::new(Field::new("item", maps.data_type().clone(), true)),
+                OffsetBuffer::from_lengths([1, 1, 1]),
+                Arc::new(maps),
+                validity(true),
+            );
+            let rows = StructArray::new(
+                vec![Arc::new(Field::new(
+                    "docs",
+                    lists.data_type().clone(),
+                    true,
+                ))]
+                .into(),
+                vec![Arc::new(lists)],
+                validity(true),
+            );
+            let root = Arc::new(Field::new("cells", rows.data_type().clone(), true));
+            let pool = p::ConstantPool::try_new(
+                root,
+                ty.clone(),
+                rows.to_data(),
+                crate::physical_package_v2::CONSTANT_POLICY_FIXTURE,
+                CompilePhase::Validate,
+                &control,
+            )
+            .unwrap();
+            let mut bytes = encode(&values_package_with_pool(rows.len(), 1, pool)).unwrap();
+            let needle = [json_null, valid, json_null].concat();
+            let at = bytes
+                .windows(needle.len())
+                .position(|slice| slice == needle)
+                .unwrap();
+            bytes[at + json_null.len() + 2] = 2;
+            assert!(matches!(
+                decode_fragment_package(&bytes, &model, &decode_limits(), &control),
                 Err(PackageDecodeError::Constant(
                     PhysicalConstantCodecError::JsonValue(JsonValueError::Scalar)
                 ))
             ));
         } else {
-            let decoded = result.unwrap();
+            let bytes = encode(&package).unwrap();
+            let decoded =
+                decode_fragment_package(&bytes, &model, &decode_limits(), &control).unwrap();
             let pool = &decoded.constants().entries()[&p::ConstantPoolId::new(0)];
             assert_eq!(pool.value_type(), &ty);
             let rows = pool.array().as_any().downcast_ref::<StructArray>().unwrap();

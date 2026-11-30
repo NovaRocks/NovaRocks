@@ -855,6 +855,14 @@ const BUILTIN_DISPOSITIONS: &[(&str, BuiltinDisposition)] = &[
     ("variance_pop", BuiltinDisposition::AggregateBoundary),
     ("variance_samp", BuiltinDisposition::AggregateBoundary),
     (
+        crate::variant_value::access::SUBSCRIPT,
+        BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::MayRaise),
+    ),
+    (
+        crate::variant_value::access::IS_NULL,
+        BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::NoRowError),
+    ),
+    (
         "variant_get",
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::MayRaise),
     ),

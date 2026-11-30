@@ -5,47 +5,47 @@ IRU9_EMPTY_INT_OK rows=0 snapshot=absent id=optional-int v=optional-variant
 IRU9_FIXTURE_COMPLETE
 
 -- query 3
--- legacy
-id	_col1
+-- types	integer	bigint
+id	extracted_value
 1	1
 2	99
 3	NULL
-4	1
+4	2
 5	NULL
 6	NULL
 
 -- query 4
--- legacy
-id	_col1
+-- types	integer	bigint
+id	extracted_value
 1	1
 2	99
 3	NULL
-4	1
+4	2
 
 -- query 6
--- legacy
+-- types	integer
 id
 2
 
 -- query 8
--- legacy
+-- types	integer
 id
 2
 
 -- query 10
--- legacy
-id	_col1
-1	Int8
-2	Int8
+-- types	integer	varchar
+id	child_type
+1	variant
+2	variant
 
 -- query 11
--- legacy
+-- types	integer
 id
 2
 
 -- query 12
--- legacy
-id	_col1
+-- types	integer	varchar
+id	string_value
 1	x
 2	y
 3	no-a

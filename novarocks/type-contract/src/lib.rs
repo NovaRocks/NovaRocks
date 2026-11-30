@@ -159,7 +159,7 @@ pub use logical::{
 pub use partition::{
     BucketLayoutAlgorithm, PartitionCountParameterId, PartitionCountParameterIdentityError,
     PartitionHashAlgorithm, PartitionHashDomain, PartitionSpaceId, PartitionSpaceIdentityError,
-    avalanche_hash_u64,
+    avalanche_hash_u64, contains_variant,
 };
 pub use schema::{
     TypeComparisonStep, arrow_data_types_equal_borrowed_observed,

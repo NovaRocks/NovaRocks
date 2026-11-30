@@ -3370,6 +3370,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         let partition_class = match algorithm {
             PartitionHashAlgorithm::NativeExchangeV1 => b"sql-exchange".as_slice(),
             PartitionHashAlgorithm::NativeExchangeV2 => b"sql-exchange-v2".as_slice(),
+            algorithm if algorithm.is_variant() => algorithm.stable_name().as_bytes(),
             _ => {
                 return Err(ContractLoweringError::InvalidPlanIdentity {
                     detail: "ordinary hash space requires an ordinary exchange algorithm".into(),
@@ -5837,17 +5838,11 @@ impl<'a> ContractLoweringVisitor<'a> {
                 }
                 let algorithm = source.exchange_algorithm();
                 let scheme = match shared_hash_scheme {
-                    Some(scheme)
-                        if (algorithm == PartitionHashAlgorithm::NativeExchangeV2)
-                            == (scheme.definition.algorithm
-                                == PartitionHashAlgorithm::NativeExchangeV2) =>
-                    {
-                        scheme
-                    }
+                    Some(scheme) if algorithm == scheme.definition.algorithm => scheme,
                     Some(_) => {
                         return Err(ContractLoweringError::InvalidPartitionExpressions {
                             node: "Redistribute",
-                            detail: "shared partition space uses an incompatible MAP key identity",
+                            detail: "shared partition space uses an incompatible hash identity",
                         });
                     }
                     None => self.allocate_exchange_hash_scheme(algorithm)?,
@@ -6089,6 +6084,13 @@ impl<'a> ContractLoweringVisitor<'a> {
         // side still to be shuffled is sent into that same space. Only when
         // neither side arrives partitioned does the join open a space of its
         // own.
+        let join_hash = if join.condition.keys().iter().any(|condition| {
+            novarocks_type_contract::contains_variant(condition.left.value_type.value_type())
+        }) {
+            PartitionHashAlgorithm::NativeVariantV1
+        } else {
+            PartitionHashAlgorithm::NativeExchangeV1
+        };
         let mut lowered_children: [Option<LoweredNode>; 2] = [None, None];
         let mut shared_hash_scheme = None;
         if distribution == ContractJoinDistribution::Partitioned {
@@ -6102,10 +6104,10 @@ impl<'a> ContractLoweringVisitor<'a> {
                 }
                 let lowered = self.lower_node(child)?;
                 if let Distribution::Hash { scheme, .. } = &lowered.properties.distribution {
-                    if scheme.definition.algorithm == PartitionHashAlgorithm::NativeExchangeV2 {
+                    if scheme.definition.algorithm != join_hash {
                         return Err(ContractLoweringError::InvalidJoin {
                             node: "HashJoin",
-                            detail: "canonical MAP exchange cannot place a hash join",
+                            detail: "hash join input uses a different partition identity",
                         });
                     }
                     if shared_hash_scheme
@@ -6122,7 +6124,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 lowered_children[ordinal] = Some(lowered);
             }
             if shared_hash_scheme.is_none() {
-                shared_hash_scheme = Some(self.allocate_hash_scheme()?);
+                shared_hash_scheme = Some(self.allocate_exchange_hash_scheme(join_hash)?);
             }
         }
         let mut inputs = Vec::with_capacity(2);
@@ -7783,26 +7785,30 @@ impl<'a> ContractLoweringVisitor<'a> {
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                if let Distribution::Hash { keys, scheme } = &child.properties.distribution {
-                    let types = keys
-                        .iter()
-                        .map(|key| self.value_declared_type_in(child.fragment, *key))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    if PartitionHashAlgorithm::for_grouping_keys(
-                        types.iter().map(|ty| ty.data_type()),
-                    ) == PartitionHashAlgorithm::NativeExchangeV2
-                        && scheme.definition.algorithm != PartitionHashAlgorithm::NativeExchangeV2
-                    {
-                        return Err(ContractLoweringError::PropertyRequirementUnsatisfied {
-                            node: "HashAggregate",
-                            detail: "final MAP grouping keys lack canonical partitioning",
-                        });
+                let group_types = keys.iter()
+                    .map(|key| self.value_declared_type_in(child.fragment, *key))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let identity = PartitionHashAlgorithm::for_grouping_value_types(&group_types);
+                let colocated = match (&child.properties.distribution, identity) {
+                    (Distribution::Hash { keys: placed, scheme }, PartitionHashAlgorithm::NativeVariantGroupingV1) =>
+                        placed.as_ref() == keys.as_slice() && scheme.definition.algorithm == identity,
+                    (Distribution::Singleton, _) => true,
+                    (_, PartitionHashAlgorithm::NativeVariantGroupingV1) => false,
+                    (Distribution::Hash { keys: placed, scheme }, _) => {
+                        let placement_types = placed.iter()
+                            .map(|key| self.value_declared_type_in(child.fragment, *key))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let placement = PartitionHashAlgorithm::for_grouping_value_types(&placement_types);
+                        (placement != PartitionHashAlgorithm::NativeExchangeV2
+                            || scheme.definition.algorithm == placement)
+                            && distribution_colocates(&child.properties.distribution, &keys)
                     }
-                }
-                if !distribution_colocates(&child.properties.distribution, &keys) {
+                    _ => distribution_colocates(&child.properties.distribution, &keys),
+                };
+                if !colocated {
                     return Err(ContractLoweringError::PropertyRequirementUnsatisfied {
                         node: "HashAggregate",
-                        detail: "final grouping keys lack exact co-location",
+                        detail: "final grouping keys lack exact co-location in the required hash space",
                     });
                 }
             }
@@ -12837,6 +12843,8 @@ const fn mode_completes_groups(mode: AggMode) -> bool {
 fn distribution_colocates(distribution: &Distribution, keys: &[ValueId]) -> bool {
     match distribution {
         Distribution::Singleton => true,
+        Distribution::Hash { scheme, .. }
+            if scheme.definition.algorithm == PartitionHashAlgorithm::NativeVariantGroupingV1 => false,
         Distribution::Hash {
             keys: distribution_keys,
             ..
@@ -12855,6 +12863,11 @@ fn distribution_colocates(distribution: &Distribution, keys: &[ValueId]) -> bool
 fn aggregate_output_distribution(input: &PhysicalProperties, output: &[ValueId]) -> Distribution {
     match &input.distribution {
         Distribution::Singleton => Distribution::Singleton,
+        Distribution::Hash { scheme, .. }
+            if scheme.definition.algorithm == PartitionHashAlgorithm::NativeVariantGroupingV1 =>
+        {
+            Distribution::Unconstrained
+        }
         Distribution::Hash { keys, .. } | Distribution::BucketShuffle { keys, .. }
             if keys.iter().all(|key| output.contains(key)) =>
         {

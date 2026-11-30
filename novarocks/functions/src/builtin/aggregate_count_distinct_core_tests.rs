@@ -335,3 +335,74 @@ fn count_distinct_core_variadic_tuple_is_the_original_packed_struct_key() {
         assert_eq!(legacy.as_deref(), tuple.as_ref().map(|key| key.as_slice()));
     }
 }
+
+#[test]
+fn variant_distinct_merges_sets_and_independent_occurrences_with_exact_framing() {
+    let mut work = ScalarWork::new(None);
+    let mut first = VariantDistinctState::new(TestAllocator);
+    for key in [b"embedded null".as_slice(), b"one"] {
+        first
+            .insert_owned(
+                scalar::scalar_bytes(TestAllocator, key, &mut work).unwrap(),
+                &mut work,
+            )
+            .unwrap();
+    }
+    first.add_independent(2).unwrap();
+    let first_state = first.serialize(Vec::new(), &mut work).unwrap();
+    assert_eq!(first.count().unwrap(), 4);
+
+    let mut second = VariantDistinctState::new(TestAllocator);
+    second
+        .insert_owned(
+            scalar::scalar_bytes(TestAllocator, b"one", &mut work).unwrap(),
+            &mut work,
+        )
+        .unwrap();
+    second.add_independent(1).unwrap();
+    let second_state = second.serialize(Vec::new(), &mut work).unwrap();
+
+    let mut merged = VariantDistinctState::new(TestAllocator);
+    merged.merge(&first_state, &mut work).unwrap();
+    merged.merge(&second_state, &mut work).unwrap();
+    assert_eq!(merged.count().unwrap(), 5);
+
+    let old = CountDistinctState::<TestAllocator>::new(TestAllocator);
+    let old_state = serialize_set(&old, Vec::new(), &mut work).unwrap();
+    assert!(merged.merge(&old_state, &mut work).is_err());
+    assert!(deserialize_set(&first_state, Vec::<Vec<u8>>::new(), &mut work).is_err());
+    let mut trailing = first_state;
+    trailing.push(0);
+    assert!(merged.merge(&trailing, &mut work).is_err());
+}
+
+#[test]
+fn variant_distinct_checked_cardinality_includes_the_matchable_set() {
+    use novarocks_failure_contract::FailureProjection;
+
+    let mut work = ScalarWork::new(None);
+    let mut state = VariantDistinctState::new(TestAllocator);
+    state
+        .insert_owned(
+            scalar::scalar_bytes(TestAllocator, b"one", &mut work).unwrap(),
+            &mut work,
+        )
+        .unwrap();
+    state.add_independent(i64::MAX - 1).unwrap();
+    let cause = state.add_independent(1).unwrap_err();
+    assert_eq!(
+        cause.failure_fact(),
+        crate::DataFailureReason::NumericOutOfRange.failure_fact()
+    );
+    assert_eq!(state.count().unwrap(), i64::MAX);
+    let mut second = VariantDistinctState::new(TestAllocator);
+    second.add_independent(1).unwrap();
+    let second_state = second.serialize(Vec::new(), &mut work).unwrap();
+    assert_eq!(
+        state
+            .merge(&second_state, &mut work)
+            .unwrap_err()
+            .failure_fact(),
+        cause.failure_fact()
+    );
+}

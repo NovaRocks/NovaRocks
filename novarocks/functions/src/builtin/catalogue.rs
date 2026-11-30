@@ -151,6 +151,7 @@ struct AggregateDeclaration {
     min_args: usize,
     max_args: usize,
     public_signatures: AggregatePublicSignatures,
+    variant_count_keys: bool,
 }
 
 impl AggregateDeclaration {
@@ -161,6 +162,7 @@ impl AggregateDeclaration {
             min_args: args,
             max_args: args,
             public_signatures: &[],
+            variant_count_keys: false,
         }
     }
 
@@ -184,8 +186,16 @@ impl AggregateDeclaration {
         }
     }
 
+    fn for_variant_count_keys(mut self) -> Self {
+        self.variant_count_keys = true;
+        self.signature = "(variant-key...)->i64";
+        self
+    }
+
     fn overload_suffix(self) -> &'static str {
-        if self.is_top_n() {
+        if self.variant_count_keys {
+            "/variant-key-v1"
+        } else if self.is_top_n() {
             "/top-n-v1"
         } else {
             "/derived-v1"
@@ -197,7 +207,9 @@ impl AggregateDeclaration {
     }
 
     fn state_suffix(self) -> &'static str {
-        if self.is_top_n() {
+        if self.variant_count_keys {
+            "/variant-key-state-v1"
+        } else if self.is_top_n() {
             "/top-n-state-v1"
         } else if self.name == "sum" {
             "/state-v2"
@@ -222,6 +234,7 @@ impl AggregateDeclaration {
             min_args,
             max_args,
             public_signatures: &[],
+            variant_count_keys: false,
         }
     }
 
@@ -482,6 +495,11 @@ impl BuiltinAggregateResolver {
         &self,
         overload: &AggregateOverloadIdentity,
     ) -> Result<AggregateDeclaration, FunctionResolutionError> {
+        if self.declaration.name == "multi_distinct_count"
+            && overload.as_str() == super::aggregate_count_distinct_kernel::VARIANT_OVERLOAD
+        {
+            return Ok(self.declaration.for_variant_count_keys());
+        }
         let alternate = self.declaration.for_logical_arity(2);
         if alternate.is_top_n() && overload == &builtin_overload_identity(alternate)? {
             return Ok(alternate);
@@ -496,7 +514,7 @@ impl BuiltinAggregateResolver {
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<BuiltinAggregateDecision<'a>, FunctionBindingError> {
         request_types_with_constants(request, work)?;
-        let declaration = self
+        let mut declaration = self
             .declaration
             .for_logical_arity(request.logical_argument_count);
         let name = declaration.name;
@@ -515,6 +533,30 @@ impl BuiltinAggregateResolver {
             && !(declaration.min_args..=declaration.max_args).contains(&arguments.len())
         {
             return Err(FunctionBindingError::NoMatchingOverload);
+        }
+        if name == "multi_distinct_count" {
+            use super::aggregate_count_distinct_kernel::{
+                contains_variant, supports_variant_count,
+            };
+            let mut has_variant = false;
+            for index in 0..request.logical_argument_count {
+                let source = arguments
+                    .value_type(index)
+                    .ok_or(FunctionBindingError::NoMatchingOverload)?;
+                has_variant |= contains_variant(source.value_type(), work)?;
+            }
+            if has_variant {
+                let tuple = request.logical_argument_count > 1;
+                for index in 0..request.logical_argument_count {
+                    let source = arguments
+                        .value_type(index)
+                        .ok_or(FunctionBindingError::NoMatchingOverload)?;
+                    if !supports_variant_count(source, tuple, |_| work.step())? {
+                        return Err(FunctionBindingError::NoMatchingOverload);
+                    }
+                }
+                declaration = declaration.for_variant_count_keys();
+            }
         }
         if name == "listagg" {
             let text = match arguments.data_type(0) {
@@ -1063,6 +1105,15 @@ fn scalar_result_nullable(
         Some(FunctionArgument::Lambda { result_type, .. }) => result_type.nullable(),
         Some(FunctionArgument::CandidateGroup { .. }) | None => false,
     };
+    if name == crate::variant_value::access::SUBSCRIPT
+        && let Some(FunctionArgument::Value { value_type, .. }) = request.arguments.get(1)
+        && matches!(
+            value_type.data_type(),
+            DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
+        )
+    {
+        return Ok(value_nullable(0) || value_nullable(1));
+    }
     let first_value = match request.arguments.first() {
         Some(FunctionArgument::Value { value_type, .. }) => Some(value_type),
         _ => None,
@@ -1095,6 +1146,8 @@ fn scalar_result_nullable_from_types(
         "__json_canonical_key" | super::negation_owner::NAME => {
             first_value.is_some_and(FunctionValueType::nullable)
         }
+        crate::variant_value::access::SUBSCRIPT => true,
+        crate::variant_value::access::IS_NULL => value_nullable(0),
         super::array_element_at_owner::SUBSCRIPT_NAME => {
             let child_nullable = first_value
                 .and_then(|list| list.value_type().child_type_at(0))
@@ -4119,6 +4172,30 @@ pub fn contribute_builtin_functions(
                 owned_public_signatures(alternate.public_signatures),
             ));
             overloads.push(top_n);
+        }
+        if declaration.name == "multi_distinct_count" {
+            let alternate = declaration.for_variant_count_keys();
+            let mut variant = overloads[0].clone();
+            variant.identity =
+                FunctionOverloadId::try_new(alternate.overload()).map_err(|error| {
+                    FunctionCatalogError::InvalidStableIdentity {
+                        subject: "builtin Variant count DISTINCT overload",
+                        value: error.to_string().into(),
+                    }
+                })?;
+            variant.argument_pattern = alternate.signature.into();
+            variant.aggregate = Some(AggregateBindingDeclaration {
+                state_argument_contract: builtin_aggregate_state_argument_contract(
+                    alternate.operation(),
+                ),
+                intermediate_pattern: "derived".into(),
+                state_format: AggregateStateFormatIdentity::try_new(alternate.state_format())
+                    .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+                        subject: "builtin Variant count DISTINCT state format",
+                        value: error.to_string().into(),
+                    })?,
+            });
+            overloads.push(variant);
         }
         let binding_declaration =
             FunctionBindingDeclaration::try_new(function_id, FunctionKind::Aggregate, overloads)

@@ -1,11 +1,11 @@
 -- query 2
--- legacy
-id	kind	number
-1	Int32	42
-2	Null	NULL
+-- types	integer	boolean	integer
+id	embedded_null	number
+1	false	42
+2	true	NULL
 3	NULL	NULL
 
 -- query 3
--- legacy
+-- types	integer
 id
 1

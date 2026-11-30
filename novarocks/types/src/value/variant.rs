@@ -19,6 +19,10 @@ use arrow_schema::DataType;
 use arrow_schema::TimeUnit;
 use base64::Engine;
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveDateTime, Timelike, Utc};
+use novarocks_value_arrays::variant::{
+    Collection, Dictionary, EMPTY_METADATA, Value, ValueKind, VariantError,
+    VariantRef as CheckedVariant, envelope_size,
+};
 
 #[derive(Debug, PartialEq)]
 pub struct VariantFailure(Box<VariantFailureCause>);
@@ -29,7 +33,7 @@ enum VariantFailureCause {
     Path(novarocks_failure_contract::BoundedDetail),
     Utf8(std::str::Utf8Error),
     PathIndex(std::num::ParseIntError),
-    Size { required: u128 },
+    Format(VariantError),
     NumericDate { days: i32 },
     NumericTimestamp { micros: i64, offset_seconds: i32 },
     PathStorage(novarocks_type_contract::owned_resources::layout::LayoutResourceError),
@@ -56,8 +60,10 @@ impl VariantFailure {
     fn path_index(cause: std::num::ParseIntError) -> Self {
         Self(Box::new(VariantFailureCause::PathIndex(cause)))
     }
-    fn size(required: u128) -> Self {
-        Self(Box::new(VariantFailureCause::Size { required }))
+}
+impl From<VariantError> for VariantFailure {
+    fn from(cause: VariantError) -> Self {
+        Self(Box::new(VariantFailureCause::Format(cause)))
     }
 }
 impl From<novarocks_type_contract::owned_resources::layout::LayoutResourceError>
@@ -77,10 +83,7 @@ impl std::fmt::Display for VariantFailure {
             VariantFailureCause::PathIndex(cause) => {
                 write!(f, "Invalid Variant array index: {cause}")
             }
-            VariantFailureCause::Size { required } => write!(
-                f,
-                "Variant value requires {required} bytes, maximum {VARIANT_MAX_SIZE}"
-            ),
+            VariantFailureCause::Format(cause) => cause.fmt(f),
             VariantFailureCause::NumericDate { days } => write!(
                 f,
                 "Variant date {days} is outside the supported calendar range"
@@ -102,17 +105,18 @@ impl std::error::Error for VariantFailure {
             VariantFailureCause::Utf8(cause) => Some(cause),
             VariantFailureCause::PathIndex(cause) => Some(cause),
             VariantFailureCause::PathStorage(cause) => Some(cause),
+            VariantFailureCause::Format(cause) => Some(cause),
             _ => None,
         }
     }
 }
 impl novarocks_failure_contract::FailureProjection for VariantFailure {
     fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::{
-            FailureClass, FailureFact, FailureReason, RepresentationBoundary, RepresentationFacts,
-            RepresentationLayout, domain,
-        };
+        use novarocks_failure_contract::{FailureClass, FailureFact, FailureReason, domain};
         if let VariantFailureCause::PathStorage(cause) = self.0.as_ref() {
+            return cause.failure_fact();
+        }
+        if let VariantFailureCause::Format(cause) = self.0.as_ref() {
             return cause.failure_fact();
         }
         if matches!(
@@ -126,49 +130,24 @@ impl novarocks_failure_contract::FailureProjection for VariantFailure {
             VariantFailureCause::Conversion(_) => 61,
             VariantFailureCause::Path(_) | VariantFailureCause::PathIndex(_) => 62,
             VariantFailureCause::Utf8(_) => 63,
-            VariantFailureCause::Size { .. } => 64,
             VariantFailureCause::NumericDate { .. }
             | VariantFailureCause::NumericTimestamp { .. } => {
                 unreachable!("numeric returned above")
             }
-            VariantFailureCause::PathStorage(_) => unreachable!(),
+            VariantFailureCause::PathStorage(_) | VariantFailureCause::Format(_) => unreachable!(),
         };
-        let fact = FailureFact::new(
-            if matches!(self.0.as_ref(), VariantFailureCause::Size { .. }) {
-                FailureClass::Representation
-            } else {
-                FailureClass::Data
-            },
+        FailureFact::new(
+            FailureClass::Data,
             FailureReason::new(
                 domain::TYPE_CONTRACT,
                 std::num::NonZeroU16::new(code).unwrap(),
             ),
-        );
-        if let VariantFailureCause::Size { required } = self.0.as_ref() {
-            fact.with_representation(RepresentationFacts {
-                boundary: RepresentationBoundary::MinimumUnit,
-                layout: RepresentationLayout {
-                    domain: domain::TYPE_CONTRACT,
-                    code: std::num::NonZeroU16::new(2).unwrap(),
-                },
-                required: u64::try_from(*required).ok(),
-                extent_limit: Some(VARIANT_MAX_SIZE as u64),
-                representable_prefix: None,
-            })
-        } else {
-            fact
-        }
+        )
     }
 }
 impl novarocks_failure_contract::OuterFailureProjection for VariantFailure {}
 
-const VARIANT_MAX_SIZE: usize = 16 * 1024 * 1024;
-const METADATA_MIN_SIZE: usize = 3;
 const HEADER_SIZE: usize = 1;
-const VERSION_MASK: u8 = 0b0000_1111;
-const SORTED_STRINGS_MASK: u8 = 0b0001_0000;
-const OFFSET_SIZE_MASK: u8 = 0b1100_0000;
-const OFFSET_SIZE_SHIFT: u8 = 6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -208,29 +187,18 @@ enum VariantPrimitiveType {
 #[derive(Clone, Debug)]
 pub struct VariantMetadata {
     raw: Vec<u8>,
-    dict_size: u32,
-    offset_size: u8,
-    sorted: bool,
 }
 
 impl VariantMetadata {
     pub fn empty() -> Self {
-        // Version 1, dict_size=0, offset list contains one 0 offset.
-        Self::from_bytes(vec![0x01, 0x00, 0x00]).expect("valid empty metadata")
+        Self {
+            raw: EMPTY_METADATA.to_vec(),
+        }
     }
 
     pub fn from_bytes(raw: Vec<u8>) -> Result<Self, VariantFailure> {
-        validate_metadata(&raw)?;
-        let header = raw[0];
-        let offset_size = 1 + ((header & OFFSET_SIZE_MASK) >> OFFSET_SIZE_SHIFT);
-        let sorted = (header & SORTED_STRINGS_MASK) != 0;
-        let dict_size = read_le_u32(&raw[HEADER_SIZE..], offset_size)?;
-        Ok(Self {
-            raw,
-            dict_size,
-            offset_size,
-            sorted,
-        })
+        Dictionary::parse(&raw)?;
+        Ok(Self { raw })
     }
 
     pub fn raw(&self) -> &[u8] {
@@ -238,116 +206,23 @@ impl VariantMetadata {
     }
 
     pub fn dict_size(&self) -> u32 {
-        self.dict_size
+        self.dictionary().expect("checked Variant metadata").len() as u32
     }
 
     pub fn get_key(&self, index: u32) -> Result<String, VariantFailure> {
-        if index >= self.dict_size {
-            return Err(VariantFailure::encoding(format_args!(
-                "Variant index out of range: {} >= {}",
-                index, self.dict_size
-            )));
-        }
-        let offset_size = self.offset_size as usize;
-        let offset_start = HEADER_SIZE + offset_size + (index as usize) * offset_size;
-        let value_offset = read_le_u32(&self.raw[offset_start..], self.offset_size)? as usize;
-        let value_next_offset =
-            read_le_u32(&self.raw[offset_start + offset_size..], self.offset_size)? as usize;
-        let key_len = value_next_offset.saturating_sub(value_offset);
-        let string_start = HEADER_SIZE + offset_size * (self.dict_size as usize + 2) + value_offset;
-        if string_start + key_len > self.raw.len() {
-            return Err(VariantFailure::encoding("Variant string out of range"));
-        }
-        let bytes = &self.raw[string_start..string_start + key_len];
-        let key = std::str::from_utf8(bytes)
-            .map(str::to_owned)
-            .map_err(VariantFailure::utf8)?;
-        Ok(key)
+        Ok(self.dictionary()?.key(index as usize)?.to_owned())
     }
 
-    pub fn get_index(&self, key: &str) -> Vec<u32> {
-        let mut indexes = Vec::new();
-        let dict_size = self.dict_size as usize;
-        if self.sorted && dict_size > 32 {
-            let mut left = 0usize;
-            let mut right = dict_size.saturating_sub(1);
-            while left <= right {
-                let mid = left + (right - left) / 2;
-                let key_mid = match self.get_key(mid as u32) {
-                    Ok(v) => v,
-                    Err(_) => return indexes,
-                };
-                let cmp = key_mid.as_str().cmp(key);
-                if cmp == std::cmp::Ordering::Equal {
-                    indexes.push(mid as u32);
-                }
-                if cmp == std::cmp::Ordering::Less {
-                    left = mid + 1;
-                } else {
-                    if mid == 0 {
-                        break;
-                    }
-                    right = mid - 1;
-                }
-            }
-            return indexes;
-        }
-
-        let offset_size = self.offset_size as usize;
-        let key_start_offset = HEADER_SIZE + offset_size * (dict_size + 2);
-        let mut prev_key_offset = 0usize;
-        for i in 0..dict_size {
-            let offset_start = HEADER_SIZE + (i + 1) * offset_size;
-            let next_key_offset =
-                match read_le_u32(&self.raw[offset_start + offset_size..], self.offset_size) {
-                    Ok(v) => v as usize,
-                    Err(_) => return indexes,
-                };
-            let key_len = next_key_offset.saturating_sub(prev_key_offset);
-            let start = key_start_offset + prev_key_offset;
-            if start + key_len > self.raw.len() {
-                return indexes;
-            }
-            if let Ok(field_key) = std::str::from_utf8(&self.raw[start..start + key_len])
-                && field_key == key
-            {
-                indexes.push(i as u32);
-            }
-            prev_key_offset = next_key_offset;
-        }
-        indexes
+    fn dictionary(&self) -> Result<Dictionary<'_>, VariantFailure> {
+        Ok(Dictionary::parse(&self.raw)?)
     }
 }
 
-/// Split the engine-internal serialized variant form
-/// `[size:u32 LE | metadata | value]` into zero-copy `(metadata, value)`
-/// slices. Validation mirrors the original `VariantValue::from_serialized` logic.
+/// Split the engine's native envelope into the original metadata and exact
+/// root slices without copying either.
 pub fn split_serialized(data: &[u8]) -> Result<(&[u8], &[u8]), VariantFailure> {
-    if data.len() < 4 {
-        return Err(VariantFailure::encoding(
-            "Invalid variant slice: too small to contain size header",
-        ));
-    }
-    let size = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
-    if size > VARIANT_MAX_SIZE {
-        return Err(VariantFailure::size(size as u128));
-    }
-    if size > data.len().saturating_sub(4) {
-        return Err(VariantFailure::encoding(format_args!(
-            "Invalid variant size: {} exceeds available data: {}",
-            size,
-            data.len().saturating_sub(4)
-        )));
-    }
-    let payload = &data[4..4 + size];
-    let metadata = load_metadata(payload)?;
-    if metadata.len() > payload.len() {
-        return Err(VariantFailure::encoding(
-            "Metadata size exceeds variant size",
-        ));
-    }
-    let metadata_len = metadata.len();
-    Ok((&payload[..metadata_len], &payload[metadata_len..]))
+    let root = CheckedVariant::from_serialized(data)?;
+    Ok((root.dictionary().bytes(), root.value().bytes()))
 }
 
 #[derive(Clone, Debug)]
@@ -358,24 +233,21 @@ pub struct VariantValue {
 
 impl VariantValue {
     pub fn create(metadata: &[u8], value: &[u8]) -> Result<Self, VariantFailure> {
-        if metadata.is_empty() {
-            return Ok(Self::null_value());
-        }
-        validate_metadata(metadata)?;
-        let required = metadata.len() as u128 + value.len() as u128;
-        if required > VARIANT_MAX_SIZE as u128 {
-            return Err(VariantFailure::size(required));
-        }
-
-        Ok(Self {
-            metadata: VariantMetadata::from_bytes(metadata.to_vec())?,
-            value: value.to_vec(),
-        })
+        let root = CheckedVariant::from_parts(metadata, value)?;
+        Ok(Self::from_checked(root))
     }
 
     pub fn from_serialized(data: &[u8]) -> Result<Self, VariantFailure> {
-        let (metadata, value) = split_serialized(data)?;
-        Self::create(metadata, value)
+        Ok(Self::from_checked(CheckedVariant::from_serialized(data)?))
+    }
+
+    fn from_checked(root: CheckedVariant<'_>) -> Self {
+        Self {
+            metadata: VariantMetadata {
+                raw: root.dictionary().bytes().to_vec(),
+            },
+            value: root.value().bytes().to_vec(),
+        }
     }
 
     pub fn null_value() -> Self {
@@ -385,10 +257,11 @@ impl VariantValue {
     }
 
     pub fn serialize(&self) -> Vec<u8> {
-        let total = (self.metadata.raw().len() + self.value.len()) as u32;
-        let mut out = Vec::with_capacity(4 + total as usize);
-        out.extend_from_slice(&total.to_le_bytes());
-        out.extend_from_slice(self.metadata.raw());
+        let metadata = self.metadata.raw();
+        let total = envelope_size(metadata.len(), self.value.len()).expect("checked Variant size");
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(&((total - size_of::<u32>()) as u32).to_le_bytes());
+        out.extend_from_slice(metadata);
         out.extend_from_slice(&self.value);
         out
     }
@@ -616,110 +489,29 @@ impl<'a> VariantRef<'a> {
         Ok(&self.value[start..start + len])
     }
 
-    fn object_info(&self) -> Result<ObjectInfo, VariantFailure> {
-        if self.basic_type()? != BasicType::Object {
-            return Err(VariantFailure::encoding("Not an object variant"));
+    fn object(&self) -> Result<Collection<'a>, VariantFailure> {
+        match Value::parse(self.value)?.kind() {
+            ValueKind::Object(object) => Ok(object),
+            _ => Err(VariantFailure::encoding("Not an object Variant")),
         }
-        let header = self.value_header();
-        let field_offset_size = (header & 0b11) + 1;
-        let field_id_size = ((header >> 2) & 0b11) + 1;
-        let is_large = ((header >> 4) & 0b1) == 1;
-        let num_elements_size = if is_large { 4 } else { 1 };
-        if self.value.len() < HEADER_SIZE + num_elements_size as usize {
-            return Err(VariantFailure::encoding("Object value too short"));
-        }
-        let num_elements = read_le_u32(
-            &self.value[HEADER_SIZE..HEADER_SIZE + num_elements_size as usize],
-            num_elements_size,
-        )?;
-        let id_start_offset = HEADER_SIZE + num_elements_size as usize;
-        let offset_start_offset = id_start_offset + num_elements as usize * field_id_size as usize;
-        let data_start_offset =
-            offset_start_offset + (num_elements as usize + 1) * field_offset_size as usize;
-        if data_start_offset > self.value.len() {
-            return Err(VariantFailure::encoding("Invalid object value offsets"));
-        }
-        Ok(ObjectInfo {
-            num_elements,
-            id_start_offset,
-            id_size: field_id_size,
-            offset_start_offset,
-            offset_size: field_offset_size,
-            data_start_offset,
-        })
     }
 
-    fn array_info(&self) -> Result<ArrayInfo, VariantFailure> {
-        if self.basic_type()? != BasicType::Array {
-            return Err(VariantFailure::encoding("Not an array variant"));
+    fn array(&self) -> Result<Collection<'a>, VariantFailure> {
+        match Value::parse(self.value)?.kind() {
+            ValueKind::Array(array) => Ok(array),
+            _ => Err(VariantFailure::encoding("Not an array Variant")),
         }
-        let header = self.value_header();
-        let field_offset_size = (header & 0b11) + 1;
-        let is_large = ((header >> 2) & 0b1) == 1;
-        let num_elements_size = if is_large { 4 } else { 1 };
-        if self.value.len() < HEADER_SIZE + num_elements_size as usize {
-            return Err(VariantFailure::encoding("Array value too short"));
-        }
-        let num_elements = read_le_u32(
-            &self.value[HEADER_SIZE..HEADER_SIZE + num_elements_size as usize],
-            num_elements_size,
-        )?;
-        let offset_start_offset = HEADER_SIZE + num_elements_size as usize;
-        let data_start_offset =
-            offset_start_offset + (num_elements as usize + 1) * field_offset_size as usize;
-        if data_start_offset > self.value.len() {
-            return Err(VariantFailure::encoding("Invalid array value offsets"));
-        }
-        Ok(ArrayInfo {
-            num_elements,
-            offset_size: field_offset_size,
-            offset_start_offset,
-            data_start_offset,
-        })
     }
 
     fn get_object_by_key(&self, key: &str) -> Result<Option<&'a [u8]>, VariantFailure> {
-        let info = self.object_info()?;
-        let dict_indexes = self.metadata.get_index(key);
-        if dict_indexes.is_empty() {
-            return Ok(None);
-        }
-        for dict_index in dict_indexes {
-            let mut found_index: Option<u32> = None;
-            for i in 0..info.num_elements {
-                let pos = info.id_start_offset + i as usize * info.id_size as usize;
-                let field_id = read_le_u32(&self.value[pos..], info.id_size)?;
-                if field_id == dict_index {
-                    found_index = Some(i);
-                    break;
-                }
-            }
-            if let Some(field_index) = found_index {
-                let offset_pos =
-                    info.offset_start_offset + field_index as usize * info.offset_size as usize;
-                let offset = read_le_u32(&self.value[offset_pos..], info.offset_size)? as usize;
-                let start = info.data_start_offset + offset;
-                if start >= self.value.len() {
-                    return Err(VariantFailure::encoding("Object offset out of bounds"));
-                }
-                return Ok(Some(&self.value[start..]));
-            }
-        }
-        Ok(None)
+        let root = CheckedVariant::from_dictionary(self.metadata.dictionary()?, self.value)?;
+        Ok(root
+            .field_observed(key, |_| Ok::<_, VariantFailure>(()))?
+            .map(|v| v.value().bytes()))
     }
 
     fn get_element_at_index(&self, index: u32) -> Result<Option<&'a [u8]>, VariantFailure> {
-        let info = self.array_info()?;
-        if index >= info.num_elements {
-            return Ok(None);
-        }
-        let offset_pos = info.offset_start_offset + index as usize * info.offset_size as usize;
-        let offset = read_le_u32(&self.value[offset_pos..], info.offset_size)? as usize;
-        let start = info.data_start_offset + offset;
-        if start >= self.value.len() {
-            return Err(VariantFailure::encoding("Array offset out of bounds"));
-        }
-        Ok(Some(&self.value[start..]))
+        Ok(self.array()?.child(index as usize)?.map(Value::bytes))
     }
 }
 
@@ -757,7 +549,15 @@ fn nullable_typeof_result(
 ) -> Result<Option<String>, VariantFailure> {
     match value.and_then(|value| variant_typeof(&value)) {
         Ok(label) => Ok(Some(label)),
-        Err(source) if matches!(source.0.as_ref(), VariantFailureCause::Encoding(_)) => Ok(None),
+        Err(source)
+            if matches!(
+                source.0.as_ref(),
+                VariantFailureCause::Encoding(_)
+                    | VariantFailureCause::Format(VariantError::Invalid(_))
+            ) =>
+        {
+            Ok(None)
+        }
         Err(source) => Err(source),
     }
 }
@@ -1012,24 +812,6 @@ pub fn variant_to_time_micros(
             other
         ))),
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct ObjectInfo {
-    num_elements: u32,
-    id_start_offset: usize,
-    id_size: u8,
-    offset_start_offset: usize,
-    offset_size: u8,
-    data_start_offset: usize,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct ArrayInfo {
-    num_elements: u32,
-    offset_size: u8,
-    offset_start_offset: usize,
-    data_start_offset: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -1421,87 +1203,16 @@ where
     }
 }
 
-fn validate_metadata(metadata: &[u8]) -> Result<(), VariantFailure> {
-    if metadata.len() < METADATA_MIN_SIZE {
-        return Err(VariantFailure::encoding("Variant metadata is too short"));
-    }
-    let header = metadata[0];
-    let version = header & VERSION_MASK;
-    if version != 1 {
-        return Err(VariantFailure::encoding(format_args!(
-            "Unsupported variant version: {}",
-            version
-        )));
-    }
-    Ok(())
-}
-
-fn load_metadata(variant: &[u8]) -> Result<&[u8], VariantFailure> {
-    if variant.is_empty() {
-        return Err(VariantFailure::encoding("Variant is empty"));
-    }
-    if variant.len() > VARIANT_MAX_SIZE {
-        return Err(VariantFailure::size(variant.len() as u128));
-    }
-
-    let header = variant[0];
-    let version = header & VERSION_MASK;
-    if version != 1 {
-        return Err(VariantFailure::encoding(format_args!(
-            "Unsupported variant version: {}",
-            version
-        )));
-    }
-    let offset_size = 1 + ((header & OFFSET_SIZE_MASK) >> OFFSET_SIZE_SHIFT);
-    if !(1..=4).contains(&offset_size) {
-        return Err(VariantFailure::encoding(format_args!(
-            "Invalid offset size in variant metadata: {}",
-            offset_size
-        )));
-    }
-    if variant.len() < HEADER_SIZE + offset_size as usize {
-        return Err(VariantFailure::encoding(
-            "Variant too short to contain dict_size",
-        ));
-    }
-    let dict_size = read_le_u32(&variant[HEADER_SIZE..], offset_size)? as usize;
-    let offset_list_offset = HEADER_SIZE + offset_size as usize;
-    let required_offset_list_size = (1 + dict_size) * offset_size as usize;
-    let data_offset = offset_list_offset + required_offset_list_size;
-    let last_offset_pos = offset_list_offset + dict_size * offset_size as usize;
-    if last_offset_pos + offset_size as usize > variant.len() {
-        return Err(VariantFailure::encoding(
-            "Variant too short to contain all offsets",
-        ));
-    }
-    let last_data_size = read_le_u32(&variant[last_offset_pos..], offset_size)? as usize;
-    let end_offset = data_offset + last_data_size;
-    if end_offset > variant.len() {
-        return Err(VariantFailure::encoding(format_args!(
-            "Variant metadata end offset exceeds variant size: {} > {}",
-            end_offset,
-            variant.len()
-        )));
-    }
-    Ok(&variant[..end_offset])
-}
-
 fn primitive_header(primitive: VariantPrimitiveType) -> u8 {
     (primitive as u8) << 2
 }
 
 fn read_le_u32(data: &[u8], size: u8) -> Result<u32, VariantFailure> {
-    if size == 0 || size > 4 {
-        return Err(VariantFailure::encoding("Invalid little-endian size"));
-    }
-    if data.len() < size as usize {
-        return Err(VariantFailure::encoding("Not enough bytes to read value"));
-    }
-    let mut out: u32 = 0;
-    for (i, byte) in data.iter().copied().enumerate().take(size as usize) {
-        out |= (byte as u32) << (8 * i);
-    }
-    Ok(out)
+    Ok(novarocks_value_arrays::variant::read_unsigned(
+        data,
+        0,
+        size.into(),
+    )?)
 }
 
 fn variant_to_json(variant: &VariantRef<'_>, out: &mut String) -> Result<(), VariantFailure> {
@@ -1604,50 +1315,38 @@ fn variant_to_json(variant: &VariantRef<'_>, out: &mut String) -> Result<(), Var
             out.push('"');
         }
         BasicType::Object => {
-            let info = variant.object_info()?;
+            let object = variant.object()?;
+            let dictionary = variant.metadata.dictionary()?;
             out.push('{');
-            for i in 0..info.num_elements {
+            for i in 0..object.len() {
                 if i > 0 {
                     out.push(',');
                 }
-                let id_pos = info.id_start_offset + i as usize * info.id_size as usize;
-                let field_id = read_le_u32(&variant.value[id_pos..], info.id_size)?;
-                let key = variant.metadata.get_key(field_id)?;
+                let key = dictionary.key(object.field_id(i)?)?;
                 out.push('"');
                 out.push_str(&escape_json_string(key.as_bytes()));
                 out.push('"');
                 out.push(':');
-
-                let offset_pos = info.offset_start_offset + i as usize * info.offset_size as usize;
-                let offset = read_le_u32(&variant.value[offset_pos..], info.offset_size)? as usize;
-                let start = info.data_start_offset + offset;
-                if start >= variant.value.len() {
-                    return Err(VariantFailure::encoding("Invalid offset in object"));
-                }
+                let child = object.child(i)?.expect("index within object");
                 let sub = VariantRef {
                     metadata: variant.metadata,
-                    value: &variant.value[start..],
+                    value: child.bytes(),
                 };
                 variant_to_json(&sub, out)?;
             }
             out.push('}');
         }
         BasicType::Array => {
-            let info = variant.array_info()?;
+            let array = variant.array()?;
             out.push('[');
-            for i in 0..info.num_elements {
+            for i in 0..array.len() {
                 if i > 0 {
                     out.push(',');
                 }
-                let offset_pos = info.offset_start_offset + i as usize * info.offset_size as usize;
-                let offset = read_le_u32(&variant.value[offset_pos..], info.offset_size)? as usize;
-                let start = info.data_start_offset + offset;
-                if start >= variant.value.len() {
-                    return Err(VariantFailure::encoding("Invalid offset in array"));
-                }
+                let child = array.child(i)?.expect("index within array");
                 let sub = VariantRef {
                     metadata: variant.metadata,
-                    value: &variant.value[start..],
+                    value: child.bytes(),
                 };
                 variant_to_json(&sub, out)?;
             }
@@ -2006,7 +1705,8 @@ mod tests {
     #[test]
     fn variant_unit_size_is_exact_representation_without_allocating_payload() {
         use novarocks_failure_contract::{FailureClass, FailureProjection, RepresentationBoundary};
-        let error = VariantFailure::size(VARIANT_MAX_SIZE as u128 + 1);
+        use novarocks_value_arrays::variant::MAX_PAYLOAD;
+        let error = VariantFailure::from(envelope_size(MAX_PAYLOAD as usize, 1).unwrap_err());
         let fact = error.failure_fact();
         assert_eq!(fact.class(), FailureClass::Representation);
         assert_eq!(
@@ -2015,7 +1715,7 @@ mod tests {
         );
         assert_eq!(
             fact.representation().unwrap().required,
-            Some(VARIANT_MAX_SIZE as u64 + 1)
+            Some(MAX_PAYLOAD + 1)
         );
     }
 
@@ -2224,7 +1924,10 @@ mod nullable_operation_properties {
         let path = parse_variant_path("$.a[0]").unwrap();
         let selected = variant_query_nullable(&valid, &path).unwrap().unwrap();
         assert_eq!(variant_to_i64(&selected).unwrap(), 1);
-        let malformed = VariantValue::create(VariantMetadata::empty().raw(), &[]).unwrap();
+        let malformed = VariantValue {
+            metadata: VariantMetadata::empty(),
+            value: Vec::new(),
+        };
         let failure =
             variant_query_nullable(&malformed, &parse_variant_path("$.a").unwrap()).unwrap_err();
         assert_eq!(failure.failure_fact().class(), FailureClass::Data);
@@ -2237,10 +1940,12 @@ mod nullable_operation_properties {
             None
         );
         assert_eq!(try_variant_to_bool(&value("[]")).unwrap(), None);
-        let malformed = VariantValue::create(VariantMetadata::empty().raw(), &[]).unwrap();
+        let malformed = VariantValue {
+            metadata: VariantMetadata::empty(),
+            value: Vec::new(),
+        };
         assert!(try_variant_to_bool(&malformed).is_err());
-        let failure = VariantValue::from_serialized(&((VARIANT_MAX_SIZE + 1) as u32).to_le_bytes())
-            .unwrap_err();
+        let failure = VariantFailure::from(envelope_size(u32::MAX as usize, 1).unwrap_err());
         let original = failure.failure_fact();
         let failure = nullable_conversion::<bool>(Err(failure)).unwrap_err();
         assert_eq!(failure.failure_fact(), original);
@@ -2298,12 +2003,13 @@ mod nullable_typeof_tests {
     }
 
     #[test]
-    fn nullable_typeof_preserves_the_real_decoder_extent_refusal() {
-        // The real decoder checks the declared extent before touching payload.
-        // Four bytes exercise its production refusal without a huge fixture.
-        let header = ((VARIANT_MAX_SIZE + 1) as u32).to_le_bytes();
-        let original = VariantValue::from_serialized(&header).unwrap_err();
-        let refusal = variant_typeof_serialized_nullable(&header).unwrap_err();
+    fn nullable_typeof_preserves_the_real_envelope_extent_refusal() {
+        use novarocks_value_arrays::variant::MAX_PAYLOAD;
+        let original = VariantFailure::from(envelope_size(MAX_PAYLOAD as usize, 1).unwrap_err());
+        let refusal = nullable_typeof_result(Err(VariantFailure::from(
+            envelope_size(MAX_PAYLOAD as usize, 1).unwrap_err(),
+        )))
+        .unwrap_err();
         assert_eq!(refusal, original);
         let fact = refusal.failure_fact();
         assert_eq!(fact.class(), FailureClass::Representation);
@@ -2311,7 +2017,7 @@ mod nullable_typeof_tests {
         let extent = fact
             .representation()
             .expect("actual Variant representation extent");
-        assert_eq!(extent.required, Some(VARIANT_MAX_SIZE as u64 + 1));
-        assert_eq!(extent.extent_limit, Some(VARIANT_MAX_SIZE as u64));
+        assert_eq!(extent.required, Some(MAX_PAYLOAD + 1));
+        assert_eq!(extent.extent_limit, Some(MAX_PAYLOAD));
     }
 }

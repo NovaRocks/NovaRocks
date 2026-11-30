@@ -542,6 +542,8 @@ pub(crate) fn validate_distribution(
                 scheme.definition.algorithm,
                 novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV1
                     | novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV2
+                    | novarocks_type_contract::PartitionHashAlgorithm::NativeVariantV1
+                    | novarocks_type_contract::PartitionHashAlgorithm::NativeVariantGroupingV1
                     | novarocks_type_contract::PartitionHashAlgorithm::NativeHierarchicalV1
             ) {
                 errors.push(ValidationError::new(
@@ -614,6 +616,18 @@ pub(crate) fn validate_distribution(
             errors.push(ValidationError::new(
                 &path,
                 "keyed distribution has no keys",
+            ));
+        }
+        if algorithm.is_some_and(|algorithm| algorithm.is_variant())
+            && !keys.iter().any(|key| {
+                fragment.values().get(key).is_some_and(|value| {
+                    novarocks_type_contract::contains_variant(value.ty.value_type())
+                })
+            })
+        {
+            errors.push(ValidationError::new(
+                &path,
+                "Variant partition identity requires a declared Variant leaf",
             ));
         }
         for value in keys.iter() {
@@ -1743,6 +1757,11 @@ fn derive_node_output_properties_from(
             let distribution = input
                 .map(|input| match &input.distribution {
                     Distribution::Singleton => Distribution::Singleton,
+                    Distribution::Hash { scheme, .. }
+                        if scheme.definition.algorithm == novarocks_type_contract::PartitionHashAlgorithm::NativeVariantGroupingV1 =>
+                    {
+                        Distribution::Unconstrained
+                    }
                     Distribution::Hash { keys, .. } | Distribution::BucketShuffle { keys, .. }
                         if keys.iter().all(|key| output_values.contains(key)) =>
                     {
@@ -1774,13 +1793,7 @@ fn derive_node_output_properties_from(
                             input.distribution == Distribution::Singleton
                         } else {
                             grouping_values.as_deref().is_some_and(|keys| {
-                                distribution_colocates_by(&input.distribution, keys)
-                                    && match &input.distribution {
-                                        Distribution::Hash { keys, scheme } => {
-                                            supports_grouping_hash_identity(fragment, keys, scheme)
-                                        }
-                                        _ => true,
-                                    }
+                                grouping_distribution_colocates(fragment, &input.distribution, keys)
                             })
                         }
                 });
@@ -2188,16 +2201,51 @@ fn supports_grouping_hash_identity(
     use novarocks_type_contract::PartitionHashAlgorithm;
     let expected = PartitionHashAlgorithm::for_grouping_keys(
         keys.iter()
-            .filter_map(|key| fragment.values().get(key).map(|v| v.ty.data_type())),
+            .filter_map(|key| fragment.values().get(key).map(|value| value.ty.data_type())),
     );
-    expected != PartitionHashAlgorithm::NativeExchangeV2
-        || scheme.definition.algorithm == PartitionHashAlgorithm::NativeExchangeV2
+    !scheme.definition.algorithm.is_variant()
+        && (expected != PartitionHashAlgorithm::NativeExchangeV2
+            || scheme.definition.algorithm == PartitionHashAlgorithm::NativeExchangeV2)
+}
+
+fn grouping_distribution_colocates(
+    fragment: &Fragment,
+    distribution: &Distribution,
+    grouping: &[ValueId],
+) -> bool {
+    use novarocks_type_contract::PartitionHashAlgorithm;
+    let algorithm = |keys: &[ValueId]| {
+        PartitionHashAlgorithm::for_grouping_value_types(
+            keys.iter()
+                .filter_map(|key| fragment.values().get(key).map(|value| &value.ty)),
+        )
+    };
+    match (distribution, algorithm(grouping)) {
+        (Distribution::Singleton, _) => true,
+        (Distribution::Hash { keys, scheme }, PartitionHashAlgorithm::NativeVariantGroupingV1) => {
+            keys.as_ref() == grouping
+                && scheme.definition.algorithm == PartitionHashAlgorithm::NativeVariantGroupingV1
+        }
+        (_, PartitionHashAlgorithm::NativeVariantGroupingV1) => false,
+        (Distribution::Hash { keys, scheme }, _) => {
+            (algorithm(keys) != PartitionHashAlgorithm::NativeExchangeV2
+                || scheme.definition.algorithm == PartitionHashAlgorithm::NativeExchangeV2)
+                && distribution_colocates_by(distribution, grouping)
+        }
+        _ => distribution_colocates_by(distribution, grouping),
+    }
 }
 
 pub(crate) fn distribution_colocates_by(distribution: &Distribution, keys: &[ValueId]) -> bool {
     let key_index = ValuePortIndex::new(keys);
     match distribution {
         Distribution::Singleton => true,
+        Distribution::Hash { scheme, .. }
+            if scheme.definition.algorithm
+                == novarocks_type_contract::PartitionHashAlgorithm::NativeVariantGroupingV1 =>
+        {
+            false
+        }
         Distribution::Hash {
             keys: distribution_keys,
             ..

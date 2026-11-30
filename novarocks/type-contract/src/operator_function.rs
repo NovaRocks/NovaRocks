@@ -25,6 +25,7 @@ pub enum OperatorFunction {
     Like,
     InList,
     ArraySubscript,
+    VariantSubscript,
     Add,
     Subtract,
     Multiply,
@@ -47,7 +48,7 @@ pub enum OperatorFunction {
 }
 
 impl OperatorFunction {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Negation,
         Self::BooleanNot,
         Self::Like,
@@ -67,6 +68,7 @@ impl OperatorFunction {
         Self::Identical,
         Self::Distinct,
         Self::ArraySubscript,
+        Self::VariantSubscript,
         Self::TemporalAdd,
         Self::TemporalSubtract,
         Self::TemporalMultiply,
@@ -81,6 +83,7 @@ impl OperatorFunction {
             Self::Like => "__operator_like",
             Self::InList => "__operator_in",
             Self::ArraySubscript => "__array_subscript",
+            Self::VariantSubscript => "__variant_subscript",
             Self::Add => "__operator_add",
             Self::Subtract => "__operator_subtract",
             Self::Multiply => "__operator_multiply",
@@ -110,6 +113,7 @@ impl OperatorFunction {
             Self::Like => "builtin.scalar/__operator_like/v1",
             Self::InList => "builtin.scalar/__operator_in/v1",
             Self::ArraySubscript => "builtin.scalar/__array_subscript/v1",
+            Self::VariantSubscript => "builtin.scalar/__variant_subscript/v1",
             Self::Add => "builtin.scalar/__operator_add/v1",
             Self::Subtract => "builtin.scalar/__operator_subtract/v1",
             Self::Multiply => "builtin.scalar/__operator_multiply/v1",
@@ -186,6 +190,7 @@ impl OperatorFunction {
                 | Self::BooleanNot
                 | Self::InList
                 | Self::ArraySubscript
+                | Self::VariantSubscript
                 | Self::TemporalNegation
         )
     }
@@ -209,7 +214,7 @@ impl OperatorFunction {
             Self::GreaterThanOrEqual => ">=",
             Self::Identical => "IS NOT DISTINCT FROM",
             Self::Distinct => "IS DISTINCT FROM",
-            Self::ArraySubscript => "[]",
+            Self::ArraySubscript | Self::VariantSubscript => "[]",
         }
     }
 

@@ -4529,6 +4529,7 @@ dependencies = [
  "novarocks-failure-contract",
  "novarocks-functions",
  "novarocks-type-contract",
+ "novarocks-value-arrays",
  "serde",
  "serde_json",
  "toml",

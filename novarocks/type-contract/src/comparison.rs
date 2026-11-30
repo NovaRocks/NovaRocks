@@ -69,6 +69,7 @@ pub enum KeyLeaf {
     Bytes,
     Character(CharacterType),
     FixedBytes,
+    Variant,
     Temporal(TemporalType),
 }
 
@@ -116,18 +117,37 @@ impl KeyRelation {
         ty: &ValueTypeRef,
         mut observe: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<(), UnsupportedKeyType>, E> {
+        self.validate_with_variant_leaves_observed(ty, false, &mut observe)
+    }
+
+    /// The selected SQL relations may interpret Variant values. MAP keys and
+    /// consumers of the ordinary relation preserve their existing domain.
+    pub fn validate_with_variant_leaves_observed<E>(
+        self,
+        ty: &ValueTypeRef,
+        variant_leaves: bool,
+        mut observe: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Result<(), UnsupportedKeyType>, E> {
         fn visit<E>(
             ty: &ValueTypeRef,
+            variant_leaves: bool,
             observe: &mut impl FnMut(usize) -> Result<(), E>,
         ) -> Result<Result<(), UnsupportedKeyType>, E> {
             observe(1)?;
             match key_leaf(ty) {
                 Ok(Some(_)) => return Ok(Ok(())),
+                Err(UnsupportedKeyType::Variant) if variant_leaves => return Ok(Ok(())),
                 Err(error) => return Ok(Err(error)),
                 Ok(None) => {}
             }
             for index in 0..ty.child_count() {
-                let result = visit(ty.child_type_at(index).expect("declared child"), observe)?;
+                let child_allows_variant =
+                    variant_leaves && !(index == 0 && matches!(ty.kind(), ValueKind::Map { .. }));
+                let result = visit(
+                    ty.child_type_at(index).expect("declared child"),
+                    child_allows_variant,
+                    observe,
+                )?;
                 if result.is_err() {
                     return Ok(result);
                 }
@@ -135,7 +155,7 @@ impl KeyRelation {
             Ok(Ok(()))
         }
 
-        visit(ty, &mut observe)
+        visit(ty, variant_leaves, &mut observe)
     }
 }
 
@@ -264,6 +284,7 @@ impl ComparisonOperator {
 pub enum JoinKeyMatch {
     Grouping,
     IeeeFloat,
+    VariantV1,
 }
 
 impl JoinKeyMatch {
@@ -274,13 +295,25 @@ impl JoinKeyMatch {
         null_safe: bool,
     ) -> bool {
         match self {
-            Self::Grouping => true,
+            Self::Grouping => domain != crate::ValueLogicalType::Variant,
+            Self::VariantV1 => {
+                domain == crate::ValueLogicalType::Variant && carrier == &DataType::LargeBinary
+            }
             Self::IeeeFloat => {
                 !null_safe
                     && domain == crate::ValueLogicalType::Physical
                     && matches!(carrier, DataType::Float32 | DataType::Float64)
             }
         }
+    }
+
+    pub fn supports_typed(self, input: &crate::FunctionValueType, null_safe: bool) -> bool {
+        self.supports(input.data_type(), input.logical_type(), null_safe)
+            && (self != Self::Grouping || !crate::contains_variant(input.value_type()))
+    }
+
+    pub const fn supports_null_aware(self) -> bool {
+        matches!(self, Self::Grouping | Self::VariantV1)
     }
 }
 

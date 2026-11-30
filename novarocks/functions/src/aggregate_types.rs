@@ -829,10 +829,15 @@ impl crate::EngineFunctionCatalog {
         control: &dyn novarocks_type_contract::PureCompileControl,
     ) -> Result<crate::ResolvedFunctionBinding, crate::FunctionBindingError> {
         let (function, overload) = match aggregate {
-            DistinctAggregate::Count => (
-                "builtin.aggregate/multi_distinct_count/v1",
-                "builtin.aggregate/multi_distinct_count/derived-v1",
-            ),
+            DistinctAggregate::Count => {
+                return self.resolve_bound_trusted_by_id(
+                    &crate::FunctionId::try_new("builtin.aggregate/multi_distinct_count/v1")
+                        .expect("valid DISTINCT count identity"),
+                    crate::FunctionKind::Aggregate,
+                    request,
+                    control,
+                );
+            }
             DistinctAggregate::Sum => (
                 "builtin.aggregate/multi_distinct_sum/v1",
                 "builtin.aggregate/multi_distinct_sum/derived-v1",

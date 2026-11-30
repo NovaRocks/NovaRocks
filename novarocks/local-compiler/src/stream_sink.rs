@@ -107,6 +107,8 @@ pub(crate) fn admit_multicast_cut(
                 && matches!(scheme.definition.algorithm,
                     PartitionHashAlgorithm::NativeExchangeV1
                         | PartitionHashAlgorithm::NativeExchangeV2
+                        | PartitionHashAlgorithm::NativeVariantV1
+                        | PartitionHashAlgorithm::NativeVariantGroupingV1
                         | PartitionHashAlgorithm::NativeHierarchicalV1)
     );
     if kind != EdgeKind::CteMulticast
@@ -526,8 +528,7 @@ fn lower_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
             ),
             Distribution::Hash { keys, scheme } => {
                 let routing = match scheme.definition.algorithm {
-                    algorithm @ (PartitionHashAlgorithm::NativeExchangeV1
-                    | PartitionHashAlgorithm::NativeExchangeV2) => {
+                    algorithm if algorithm.is_ordinary_exchange() => {
                         StaticStreamRouting::OrdinaryHash { algorithm }
                     }
                     PartitionHashAlgorithm::NativeHierarchicalV1 => {

@@ -30,6 +30,63 @@ use crate::runtime::endpoint::RuntimeEndpoint;
 mod test_support;
 use test_support::*;
 
+#[test]
+fn variant_instance_shuffle_spreads_only_complete_grouping_occurrences() {
+    use crate::exec::pipeline::driver_step::TurnWork;
+    use novarocks_type_contract::PartitionHashAlgorithm;
+    use novarocks_value_arrays::decode::ValueConversionContext;
+    let (array, ty) = crate::exec::hash_table::partition_keys::variant_partition_fixture();
+    let source = crate::exec::chunk::typed_fixture::columns(
+        &["key"],
+        &[SlotId::new(1)],
+        &[ty.clone()],
+        vec![array.clone()],
+        6,
+    );
+    let runtime = RuntimeState::default();
+    let control = runtime.error_state();
+    let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
+        crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
+        MemTracker::new_root("Variant instance partition fixture"),
+        control.clone(),
+    ).unwrap();
+    let mut budget = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut conversions = ValueConversionContext::default();
+    let mut step = DriverStep::new(&control, &mut budget, &mut conversions);
+    let mut cursor = 0;
+    for algorithm in [
+        PartitionHashAlgorithm::NativeVariantV1,
+        PartitionHashAlgorithm::NativeVariantGroupingV1,
+        PartitionHashAlgorithm::NativeVariantGroupingV1,
+    ] {
+        let keys = CompiledPartitionBatch {
+            arrays: vec![array.clone()],
+            types: vec![ty.clone()],
+            selected_rows: None,
+            route: CompiledPartitionRoute::OrdinaryHash(algorithm),
+            owner: factory.begin_input_construction(&source).unwrap(),
+        };
+        let start = cursor;
+        let parts = instance_partition_rows(&keys, &source, 6, 3, &mut cursor, &mut step).unwrap();
+        let mut routes = [None; 6];
+        for (destination, rows) in parts.iter().enumerate() {
+            for &row in rows {
+                assert!(routes[row as usize].replace(destination).is_none());
+            }
+        }
+        assert!(routes.iter().all(Option::is_some));
+        assert_eq!(routes[0], routes[1]);
+        if algorithm == PartitionHashAlgorithm::NativeVariantV1 {
+            assert_eq!(routes[2], routes[3]);
+            assert_eq!(cursor, 0);
+        } else {
+            assert_eq!(routes[2], Some(start));
+            assert_eq!(routes[3], Some((start + 1) % 3));
+            assert_eq!(cursor, (start + 2) % 3);
+        }
+    }
+}
+
 fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
     let send_group = ExchangeSenderGroup::new();
     DataStreamSinkOperator {

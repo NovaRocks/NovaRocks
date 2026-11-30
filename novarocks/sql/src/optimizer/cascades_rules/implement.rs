@@ -150,9 +150,7 @@ fn place_hash_join_key(
     Ok((left.value_type().kind() == right.value_type().kind()
         && left.data_type() == right.data_type()
         && left.logical_type() == right.logical_type()
-        && eq
-            .match_relation
-            .supports(left.data_type(), left.logical_type(), eq.null_safe)
+        && eq.match_relation.supports_typed(left, eq.null_safe)
         && hash_join_key_type_is_supported(left.data_type()))
     .then_some(eq))
 }
@@ -198,7 +196,12 @@ fn comparison_key(arena: &ScalarArena, expr: ScalarId) -> Option<ScalarHashJoinE
     {
         return None;
     };
-    let match_relation = if operator == OperatorFunction::Equal
+    let match_relation = if selected_left.logical_type()
+        == novarocks_type_contract::ValueLogicalType::Variant
+        && selected_right.logical_type() == novarocks_type_contract::ValueLogicalType::Variant
+    {
+        JoinKeyMatch::VariantV1
+    } else if operator == OperatorFunction::Equal
         && matches!(arena.data_type(left), DataType::Float32 | DataType::Float64)
     {
         JoinKeyMatch::IeeeFloat
