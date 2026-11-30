@@ -309,6 +309,15 @@ pub trait PreparedAggregateKernel: Send + Sync + fmt::Debug + 'static {
     fn retained_bytes(&self, state: &Self::State) -> usize;
 }
 
+pub type CheckedAggregatePreparation<O, K> =
+    for<'a, 'b> fn(
+        &O,
+        CallEffectInput<'a>,
+        &crate::CheckedCallEffectInput<'b>,
+        Arc<AggregateCallContract>,
+        &dyn PureCompileControl,
+    ) -> Result<Arc<K>, crate::CheckedOwnerFailure<KernelFailure>>;
+
 /// The exact pure owner returns a concrete immutable kernel. No live state or
 /// service can be obtained during prepare. Process composition keeps the typed
 /// adapter with this resolved object; runtime must not resolve by name again.
@@ -322,6 +331,36 @@ pub trait PureAggregateImplementation:
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<Self::Kernel>, KernelFailure>;
+    /// Registered production entry point for this exact overload.
+    fn checked_aggregate_preparation(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::CheckedPureRoute<CheckedAggregatePreparation<Self, Self::Kernel>>>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    /// State format interpreted by this overload's actual aggregate kernel.
+    fn installed_state_format(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::AggregateStateFormatIdentity> {
+        None
+    }
+
+    #[doc(hidden)]
+    fn admit_prepared_aggregate_profile(
+        &self,
+        _input: CallEffectInput<'_>,
+        _contract: &AggregateCallContract,
+        _lifecycle: crate::PureCallLifecycle,
+        _control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        Ok(())
+    }
+
     fn prepare_aggregate_checked(
         &self,
         _input: CallEffectInput<'_>,
@@ -371,6 +410,7 @@ pub fn specialize_aggregate<O: PureAggregateImplementation + ?Sized>(
 ) -> Result<AggregateSpecialization<O::Kernel>, FunctionSpecializationFailure> {
     specialize_aggregate_once(
         (owner, O::prepare_aggregate),
+        false,
         input,
         selected,
         None,
@@ -390,6 +430,7 @@ pub fn specialize_frozen_aggregate<O: PureAggregateImplementation + ?Sized>(
 ) -> Result<AggregateSpecialization<O::Kernel>, FunctionSpecializationFailure> {
     specialize_aggregate_once(
         (owner, O::prepare_aggregate),
+        false,
         input,
         selected,
         Some(frozen),
@@ -409,6 +450,7 @@ pub(crate) type AggregatePreparationMethod<O> =
 /// Both use points retain one refinement, contract and preparation author.
 pub(crate) fn specialize_aggregate_once<O: PureAggregateImplementation + ?Sized>(
     preparation: (&O, AggregatePreparationMethod<O>),
+    window: bool,
     input: CallEffectInput<'_>,
     selected: Arc<FunctionBindingSelection>,
     frozen: Option<&CallEffects>,
@@ -419,6 +461,7 @@ pub(crate) fn specialize_aggregate_once<O: PureAggregateImplementation + ?Sized>
     let (owner, prepare) = preparation;
     specialize_aggregate_once_core(
         owner,
+        window,
         input,
         selected,
         frozen,
@@ -458,6 +501,7 @@ pub(crate) fn specialize_aggregate_once_checked<O: PureAggregateImplementation +
         arguments,
         options,
         control,
+        false,
         |contract| owner.prepare_aggregate_checked(input, checked, contract, control),
     )
 }
@@ -473,6 +517,7 @@ pub(crate) fn specialize_aggregate_once_checked_with_preparation<
     arguments: ScopedRelationalEffects,
     options: AggregatePreparationOptions,
     control: &dyn PureCompileControl,
+    window: bool,
     prepare: impl FnOnce(
         Arc<AggregateCallContract>,
     ) -> Result<Arc<O::Kernel>, crate::CheckedOwnerFailure<KernelFailure>>,
@@ -482,6 +527,7 @@ pub(crate) fn specialize_aggregate_once_checked_with_preparation<
 > {
     specialize_aggregate_once_core(
         owner,
+        window,
         input,
         selected,
         frozen,
@@ -511,7 +557,8 @@ fn specialize_aggregate_once_core<
     O: PureAggregateImplementation + ?Sized,
     E: From<FunctionSpecializationFailure>,
 >(
-    _owner: &O,
+    owner: &O,
+    window: bool,
     input: CallEffectInput<'a>,
     selected: Arc<FunctionBindingSelection>,
     _frozen: Option<&CallEffects>,
@@ -618,6 +665,18 @@ fn specialize_aggregate_once_core<
         )
         .map_err(FunctionSpecializationFailure::from)?,
     );
+    let (distinct, ordered) = match contract.state_interpretation() {
+        Some(original) => (original.distinct, !original.order_keys.is_empty()),
+        None => (contract.distinct(), !contract.order_keys().is_empty()),
+    };
+    let lifecycle = if window {
+        crate::PureCallLifecycle::AggregateWindow { distinct, ordered }
+    } else {
+        crate::PureCallLifecycle::AggregateModifiers { distinct, ordered }
+    };
+    owner
+        .admit_prepared_aggregate_profile(input, &contract, lifecycle, control)
+        .map_err(FunctionSpecializationFailure::from)?;
     let prepared = prepare(contract.clone())?;
     if !Arc::ptr_eq(prepared.contract(), &contract) {
         return Err(FunctionSpecializationFailure::Kernel(internal(

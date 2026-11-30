@@ -130,6 +130,7 @@ code-anchors:
 
 ### pipeline-execution
 
+- [ADR-0285](ADR-0285-checked-function-installations-own-execution-admission.md) — 实际受检注册怎样与应装声明对账，并让 FE 准入、BE 准备与 Native 兼容身份使用同一封存（active，承接 ADR-0185 的独立安装证据）
 - [ADR-0274](ADR-0274-window-setup-precedes-tracked-batch-output.md) — 窗口调用怎样核对原重载，在需求前完成必需检查并按实际布局和预算发射（active）
 - [ADR-0278](ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md) — ContentApply 如何按本地实际参与位置冻结删除核验的作者单位，并按结构证明维护计划的输入覆盖（active；最终候选验收待独立取证）
 - [ADR-0269](ADR-0269-cte-multicast-freezes-exact-branches.md) — 共享 CTE 为何逐分支绑定既有 stream sink，撤回、End、实际退出与共享 backing 如何分工（active）
@@ -346,6 +347,7 @@ code-anchors:
 - ADR-0135 — 分布式工作为何以 task 为单位创建、驱动与终结，而不是 query-wide participant 状态机（superseded → ADR-0146）
 ### sql-compiler
 
+- [ADR-0285](ADR-0285-checked-function-installations-own-execution-admission.md) — 实际受检注册怎样与应装声明对账，并让 FE 准入、BE 准备与 Native 兼容身份使用同一封存（active，承接 ADR-0185 的独立安装证据）
 - [ADR-0281](ADR-0281-argument-demand-preserves-sql-errors.md) — 位置级实参需求、布尔行域、首行错误、Let 及有序候选怎样贯穿 FE、BE 和关系删行（active，部分替代 ADR-0272 的同一父行尾部提前批处理）
 - [ADR-0280](ADR-0280-scalar-effects-and-relational-evaluation-demand-govern-sql-rewrites.md) — SQL 改写如何共同消费原静态效应和实际求值行域，保护 Join 及 runtime filter 的生效点（active）
 - [ADR-0279](ADR-0279-one-logical-type-depth-and-schema-free-constants.md) — 统一逻辑深度、Arrow 编码语法、单记录常量、Iceberg 位置和 MOR 签发身份（本地已验证）

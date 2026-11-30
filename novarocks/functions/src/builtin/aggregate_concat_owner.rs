@@ -20,7 +20,9 @@
 
 use super::{
     aggregate_concat::ListaggKernel,
-    aggregate_window_adapter::{TrackedWindowOwner, admit_frame_modifiers},
+    aggregate_window_adapter::{
+        TrackedWindowOwner, admit_frame_modifiers, admit_known_frame_modifiers,
+    },
     catalogue::BuiltinAggregateResolver,
 };
 use crate::kernel_control::{compile_failure, invalid};
@@ -32,6 +34,12 @@ use novarocks_type_contract::{
     PureCompileControl,
 };
 use std::sync::Arc;
+
+fn supports_phase(phase: AggregateKernelPhase, logical_argument_count: usize) -> bool {
+    phase == AggregateKernelPhase::Single && logical_argument_count == 5
+}
+
+const STATE_FORMAT: &str = "novarocks/listagg/state-v1";
 
 pub(super) fn effects() -> FunctionEffectDeclaration {
     FunctionEffectDeclaration {
@@ -76,9 +84,10 @@ impl ConcatOwner {
             && declaration.overloads().iter().all(|overload| {
                 overload.identity.as_str() == format!("builtin.aggregate/{name}/derived-v1")
                     && overload.effects.as_ref() == Some(&expected)
-                    && overload.aggregate.as_ref().is_some_and(|state| {
-                        state.state_format.as_str() == format!("novarocks/{name}/state-v1")
-                    })
+                    && overload
+                        .aggregate
+                        .as_ref()
+                        .is_some_and(|state| state.state_format.as_str() == STATE_FORMAT)
             });
         if !valid {
             return Err(FunctionCatalogError::InvalidStableIdentity {
@@ -192,6 +201,48 @@ impl PureFunctionMetadataOwner for ConcatOwner {
     fn implementation_declarations(&self) -> &[PureImplementationDeclaration] {
         &self.implementations
     }
+    fn admit_prepared_aggregate_observed(
+        &self,
+        input: CallEffectInput<'_>,
+        contract: &AggregateCallContract,
+        lifecycle: PureCallLifecycle,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        self.admit_selected_lifecycle_profile_observed(
+            input.selected,
+            input.request.logical_argument_count,
+            lifecycle,
+            control,
+        )?;
+        if !supports_phase(contract.phase(), input.request.logical_argument_count) {
+            return Err(FunctionBindingError::InvalidBinding(
+                "LISTAGG requires its five logical arguments in Single".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn admit_partially_known_profile_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        logical_argument_count: usize,
+        lifecycle: PureCallLifecycle,
+        is_unresolved: &dyn Fn(usize) -> bool,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        if let PureCallLifecycle::AggregateWindow { distinct, ordered } = lifecycle {
+            admit_known_frame_modifiers(
+                selected,
+                logical_argument_count,
+                distinct,
+                ordered,
+                is_unresolved,
+                control,
+            )?;
+        }
+        Ok(())
+    }
+
     fn admit_selected_lifecycle_profile_observed(
         &self,
         selected: &FunctionBindingSelection,
@@ -213,6 +264,8 @@ impl PureFunctionMetadataOwner for ConcatOwner {
     }
 }
 impl FunctionEffectOwner for ConcatOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
     fn declaration(
         &self,
@@ -247,6 +300,15 @@ impl FunctionEffectOwner for ConcatOwner {
     }
 }
 impl PureAggregateImplementation for ConcatOwner {
+    crate::register_checked_pure_preparation!(aggregate, "concat-aggregate-profile-v1");
+
+    fn installed_state_format(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::AggregateStateFormatIdentity> {
+        crate::AggregateStateFormatIdentity::try_new(STATE_FORMAT).ok()
+    }
+
     type Kernel = ListaggKernel;
     fn prepare_aggregate(
         &self,
@@ -379,9 +441,7 @@ impl ConcatOwner {
                     ));
                 }
             }
-            if contract.phase() != AggregateKernelPhase::Single
-                || input.request.logical_argument_count != 5
-            {
+            if !supports_phase(contract.phase(), input.request.logical_argument_count) {
                 return Err(invalid(
                     "LISTAGG requires its five logical arguments in Single",
                 ));

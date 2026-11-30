@@ -189,6 +189,8 @@ impl PureFunctionMetadataOwner for WindowRankingOwner {
 }
 
 impl FunctionEffectOwner for WindowRankingOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -226,6 +228,8 @@ impl FunctionEffectOwner for WindowRankingOwner {
 }
 
 impl PureWindowImplementation for WindowRankingOwner {
+    crate::register_checked_pure_preparation!(window, "window-ranking-profile-v1");
+
     fn prepare_window(
         &self,
         input: CallEffectInput<'_>,

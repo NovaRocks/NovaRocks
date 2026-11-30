@@ -553,7 +553,7 @@ mod tests {
         );
         let conj = &new_apply.correlation_conjuncts[0];
         let Some((BinOp::Eq, [left, right])) =
-            crate::common::binary_operator::typed_comparison(&conj)
+            crate::common::binary_operator::typed_comparison(conj)
         else {
             panic!("correlation conjunct must be a BinaryOp(Eq), got: {conj:?}");
         };

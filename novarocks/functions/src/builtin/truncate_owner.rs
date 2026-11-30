@@ -175,6 +175,8 @@ impl PureFunctionMetadataOwner for TruncateOwner {
 }
 
 impl FunctionEffectOwner for TruncateOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -212,6 +214,8 @@ impl FunctionEffectOwner for TruncateOwner {
 }
 
 impl PureScalarImplementation for TruncateOwner {
+    crate::register_checked_pure_preparation!(scalar, "truncate-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

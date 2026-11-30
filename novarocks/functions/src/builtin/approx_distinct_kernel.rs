@@ -22,7 +22,9 @@ mod sketch;
 
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::aggregate_scalar::{BinaryResultBuilder, ScalarWork};
-use crate::kernel_control::{KernelControlObservation, invalid, invalid_function_argument};
+use crate::kernel_control::{
+    KernelControlObservation, compile_failure, invalid, invalid_function_argument,
+};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::{
     AggregateCallContract, AggregateKernelPhase, AggregateStateAllocator,
@@ -36,9 +38,15 @@ use arrow_array::{
 use arrow_schema::DataType;
 use hash::HashProfile;
 use novarocks_constant_contract::ConstantError;
-use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_type_contract::{
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+};
 use sketch::Sketch;
 use std::sync::Arc;
+
+pub(super) const UNKNOWN_STATE_FORMAT: &str = "unknown-v2";
+pub(super) const BOOLEAN_STATE_FORMAT: &str = "boolean-set-v2";
+pub(super) const HASH_STATE_FORMAT: &str = "hll-xxhash64-parameterized-v2";
 
 const DEFAULT_ACCURACY: f64 = 0.023;
 const DEFAULT_PRECISION: u8 = 11;
@@ -75,6 +83,19 @@ pub fn fixed_distinct_precision(
     }
 }
 
+pub(super) fn precision_for_phase(
+    request: FunctionBindingRequest<'_>,
+    phase: AggregateKernelPhase,
+) -> Result<Option<u8>, &'static str> {
+    let precision =
+        fixed_distinct_precision(request.logical_argument_count, request.arguments.get(1))
+            .map_err(|_| "approx_distinct accuracy differs from its exact constant carrier")?;
+    if phase != AggregateKernelPhase::Single && precision.is_none() {
+        return Err("approx_distinct stages require fixed legal accuracy");
+    }
+    Ok(precision)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ApproxProfile {
     Unknown,
@@ -82,12 +103,60 @@ pub(crate) enum ApproxProfile {
     Hash(HashProfile),
 }
 
-impl ApproxProfile {
-    pub(super) fn prepare(value: &FunctionValueType) -> Option<Self> {
+enum ApproxInput<'a> {
+    Unknown,
+    Boolean,
+    Hash(&'a FunctionValueType),
+}
+
+impl<'a> ApproxInput<'a> {
+    fn for_value(value: &'a FunctionValueType) -> Self {
         match value.data_type() {
-            DataType::Null => Some(Self::Unknown),
-            DataType::Boolean => Some(Self::Boolean),
-            _ => HashProfile::prepare(value).map(Self::Hash),
+            DataType::Null => Self::Unknown,
+            DataType::Boolean => Self::Boolean,
+            _ => Self::Hash(value),
+        }
+    }
+}
+
+impl ApproxProfile {
+    pub(super) fn admits(
+        value: &FunctionValueType,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<bool, CompileControlError> {
+        match ApproxInput::for_value(value) {
+            ApproxInput::Unknown | ApproxInput::Boolean => {
+                work.step()?;
+                Ok(true)
+            }
+            ApproxInput::Hash(value) => HashProfile::admits(value, work),
+        }
+    }
+
+    fn prepare(
+        value: &FunctionValueType,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Option<Self>, CompileControlError> {
+        match ApproxInput::for_value(value) {
+            ApproxInput::Unknown => {
+                work.step()?;
+                Ok(Some(Self::Unknown))
+            }
+            ApproxInput::Boolean => {
+                work.step()?;
+                Ok(Some(Self::Boolean))
+            }
+            ApproxInput::Hash(value) => {
+                HashProfile::prepare_observed(value, work).map(|profile| profile.map(Self::Hash))
+            }
+        }
+    }
+
+    fn state_format(&self) -> &'static str {
+        match self {
+            Self::Unknown => UNKNOWN_STATE_FORMAT,
+            Self::Boolean => BOOLEAN_STATE_FORMAT,
+            Self::Hash(_) => HASH_STATE_FORMAT,
         }
     }
 
@@ -124,13 +193,9 @@ impl ApproxDistinctKernel {
     pub(super) fn prepare(
         contract: Arc<AggregateCallContract>,
         request: FunctionBindingRequest<'_>,
+        work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, KernelFailure> {
         let logical_arity = request.logical_argument_count;
-        let profile = contract
-            .logical_argument_types()
-            .next()
-            .and_then(ApproxProfile::prepare)
-            .ok_or_else(|| invalid("approx_distinct requires its installed input profile"))?;
         if !(1..=2).contains(&logical_arity)
             || contract.logical_argument_types().len() != logical_arity
             || request.arguments.len() != logical_arity
@@ -139,13 +204,24 @@ impl ApproxDistinctKernel {
                 "approx_distinct requires its exact unordered argument shape",
             ));
         }
-        let fixed_precision = fixed_distinct_precision(logical_arity, request.arguments.get(1))
-            .map_err(|_| {
-                invalid("approx_distinct accuracy differs from its exact constant carrier")
-            })?;
-        if contract.phase() != AggregateKernelPhase::Single && fixed_precision.is_none() {
+        let fixed_precision = precision_for_phase(request, contract.phase()).map_err(invalid)?;
+        let value = contract
+            .logical_argument_types()
+            .next()
+            .ok_or_else(|| invalid("approx_distinct requires its installed input profile"))?;
+        let profile = ApproxProfile::prepare(value, work)
+            .map_err(compile_failure)?
+            .ok_or_else(|| invalid("approx_distinct requires its installed input profile"))?;
+        let installed_state = contract.merge_state().is_some_and(|state| {
+            state.state_format.as_str().split('/').eq([
+                "novarocks",
+                "approx_distinct",
+                profile.state_format(),
+            ])
+        });
+        if !installed_state {
             return Err(invalid(
-                "approx_distinct stages require fixed legal accuracy",
+                "approx_distinct selected state differs from its installed codec",
             ));
         }
         Ok(Self {

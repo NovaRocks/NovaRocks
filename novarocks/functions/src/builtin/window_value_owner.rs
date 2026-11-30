@@ -186,6 +186,8 @@ impl PureFunctionMetadataOwner for WindowValueOwner {
 }
 
 impl FunctionEffectOwner for WindowValueOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -223,6 +225,8 @@ impl FunctionEffectOwner for WindowValueOwner {
 }
 
 impl PureWindowImplementation for WindowValueOwner {
+    crate::register_checked_pure_preparation!(window, "window-value-profile-v1");
+
     fn prepare_window(
         &self,
         input: CallEffectInput<'_>,

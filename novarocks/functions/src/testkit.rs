@@ -69,11 +69,7 @@ pub fn rng_subset() -> PureEngineFunctionCatalog {
         .unwrap()
 }
 
-// This fixture reads installed records from the same actual builtin metadata
-// owners as Server's seal_candidate_pure_catalog. It never fabricates an ABI,
-// implementation identity or state-format record. An uncovered definition is
-// absent from the seal as in the actual candidate; required source calls still
-// fail explicitly during the real LocalCompiler path.
+// Use the same checked installation and declaration closure as Server.
 pub fn shared_installed_builtin_owner_catalogue() -> std::sync::Arc<PureEngineFunctionCatalog> {
     static SHARED: std::sync::OnceLock<std::sync::Arc<PureEngineFunctionCatalog>> =
         std::sync::OnceLock::new();
@@ -82,47 +78,36 @@ pub fn shared_installed_builtin_owner_catalogue() -> std::sync::Arc<PureEngineFu
     )
 }
 
+/// Compose the original ABS adapter with one narrower support rule for a
+/// compatibility test. The process declarations remain the same.
+pub fn catalogue_with_restricted_i32_abs(
+    metadata: &crate::EngineFunctionCatalog,
+) -> crate::EngineFunctionCatalog {
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    for definition in metadata.definitions() {
+        let definition =
+            if definition.canonical_name() == "abs" && definition.kind() == FunctionKind::Scalar {
+                crate::builtin::definition_with_restricted_i32(definition).unwrap()
+            } else {
+                definition.clone()
+            };
+        builder.register(definition).unwrap();
+    }
+    builder.seal_bound().unwrap()
+}
+
 pub fn installed_builtin_owner_catalogue() -> PureEngineFunctionCatalog {
     let metadata = crate::builtin::catalogue::builtin_engine_function_catalog();
     let control = FixtureCompileControl;
     let mut builder = EngineFunctionCatalogBuilder::new();
-    let mut installed = Vec::new();
     for definition in metadata.definitions() {
-        let Some(declaration) = definition.binding_declaration() else {
-            continue;
-        };
-        if declaration.validate_complete_effects().is_err() {
-            continue;
+        if definition.pure_definition_exclusion().is_none() {
+            builder.register(definition.clone()).unwrap();
         }
-        let records: Result<Vec<_>, crate::FunctionSpecializationFailure> = declaration
-            .overloads()
-            .iter()
-            .filter(|overload| !definition.is_declared_only_pure_overload(&overload.identity))
-            .map(|overload| {
-                let actual = metadata.pure_overload_declaration_observed(
-                    declaration.function_id(),
-                    declaration.kind(),
-                    &overload.identity,
-                    &control,
-                )?;
-                Ok(InstalledPureKernel {
-                    function: declaration.function_id().clone(),
-                    kind: declaration.kind(),
-                    implementation: actual.implementation().clone(),
-                    aggregate_state_format: overload
-                        .aggregate
-                        .as_ref()
-                        .map(|a| a.state_format.clone()),
-                })
-            })
-            .collect();
-        let Ok(records) = records else {
-            continue;
-        };
-        builder.register(definition.clone()).unwrap();
-        installed.extend(records);
     }
-    let catalog = builder.seal_pure(installed).unwrap();
+    let catalog = builder
+        .seal_checked_pure(metadata.checked_pure_installations())
+        .unwrap();
     crate::validate_installed_operator_functions(&catalog, &control).unwrap();
     catalog
 }

@@ -284,6 +284,104 @@ fn assert_original_abs_values(prepared: &PureCallSpecialization) {
     assert_eq!(output.value(1), 7);
 }
 #[test]
+fn independent_installed_manifest_seals_the_actual_checked_abs_dispatch() {
+    let mut fixture = Fixture::new();
+    let declaration = fixture
+        .catalog
+        .definition("abs", FunctionKind::Scalar)
+        .unwrap()
+        .clone();
+    let entries: Vec<_> = fixture
+        .catalog
+        .checked_pure_installations()
+        .filter(|entry| entry.identity().function == fixture.function)
+        .collect();
+    assert_eq!(entries.len(), 7);
+    let builder = || {
+        let mut builder = EngineFunctionCatalogBuilder::new();
+        builder.register(declaration.clone()).unwrap();
+        builder
+    };
+    let missing = &entries[0].identity().implementation.overload;
+    let rejected = builder().seal_checked_pure(entries.iter().skip(1).cloned());
+    assert!(matches!(
+        rejected,
+        Err(PureCatalogError::CheckedInstallationMismatch { overload, reason: "missing checked installation", .. })
+        if &overload == missing
+    ));
+    let duplicate =
+        builder().seal_checked_pure(entries.iter().cloned().chain([entries[0].clone()]));
+    assert!(matches!(
+        duplicate,
+        Err(PureCatalogError::CheckedInstallationMismatch { overload, reason: "duplicate checked installation", .. })
+        if &overload == missing
+    ));
+
+    let extra = fixture
+        .catalog
+        .checked_pure_installations()
+        .find(|entry| entry.identity().function != fixture.function)
+        .unwrap();
+    let extra_function = extra.identity().function.clone();
+    let unexpected = builder().seal_checked_pure(entries.iter().cloned().chain([extra]));
+    assert!(matches!(
+        unexpected,
+        Err(PureCatalogError::CheckedInstallationMismatch { function, reason: "unexpected checked installation", .. })
+        if function == extra_function
+    ));
+
+    let mut different = entries.clone();
+    different[0].identity.implementation.implementation =
+        PureImplementationId::try_new("fixture/different-abs-implementation").unwrap();
+    assert!(matches!(
+        builder().seal_checked_pure(different),
+        Err(PureCatalogError::CheckedInstallationMismatch { overload, reason, .. })
+        if &overload == missing && reason.contains("implementation identity")
+    ));
+
+    let forward = builder()
+        .seal_checked_pure(entries.iter().cloned())
+        .unwrap();
+    let reverse = builder()
+        .seal_checked_pure(entries.into_iter().rev())
+        .unwrap();
+    assert_eq!(forward.digest(), reverse.digest());
+    fixture.catalog = forward.metadata().clone();
+    let control = Control::new();
+    let entry = forward
+        .installed_overload_observed(
+            &fixture.function,
+            FunctionKind::Scalar,
+            &fixture.selected.overload,
+            &control,
+        )
+        .unwrap();
+    let (implementation, version) = entry.checked_installation().unwrap();
+    assert_eq!(implementation.implementation.abi, PureKernelAbi::ScalarV1);
+    assert_eq!(version, "abs-profile-v1");
+    let fresh = forward
+        .prepare_fresh(
+            fixture.input(),
+            fixture.selected.clone(),
+            fixture.options(),
+            &control,
+        )
+        .unwrap();
+    let mut scope = Scope::new(&control);
+    let checked = forward
+        .prepare_frozen_with_creator_in(
+            fixture.input(),
+            fixture.selected.clone(),
+            fresh.call_contract().effects(),
+            fixture.options(),
+            &mut scope,
+            &control,
+        )
+        .unwrap();
+    assert_original_abs_values(&checked);
+}
+
+#[test]
 fn abs_checked_registered_adapter_preserves_actual_fresh_frozen_values_and_exact_contract() {
     let fixture = Fixture::new();
     let pure = fixture

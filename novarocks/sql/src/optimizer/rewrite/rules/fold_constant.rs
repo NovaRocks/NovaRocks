@@ -263,7 +263,7 @@ impl<'a, 'context, 'control> ConstantFolder<'a, 'context, 'control> {
                     // Normalized calls retain their original binding outside ScalarArena.
                     admit_parent(self.ctx,
                         aggregate.source.binding(),
-                        novarocks_functions::PureCallLifecycle::Aggregate,
+                        aggregate_lifecycle(aggregate.source.binding()),
                         self.work.control(),
                     )?;
                     if aggregate.source.has_projected_inputs() {
@@ -282,7 +282,7 @@ impl<'a, 'context, 'control> ConstantFolder<'a, 'context, 'control> {
                     // Normalized calls retain their original binding outside ScalarArena.
                     admit_parent(self.ctx,
                         aggregate.source.binding(),
-                        novarocks_functions::PureCallLifecycle::Aggregate,
+                        aggregate_lifecycle(aggregate.source.binding()),
                         self.work.control(),
                     )?;
                     if aggregate.source.has_projected_inputs() {
@@ -509,6 +509,17 @@ fn fold_scalar_id(
     Ok(folded)
 }
 
+fn aggregate_lifecycle(binding: &crate::binding::SqlFunctionBinding) -> PureCallLifecycle {
+    binding
+        .aggregate_state_source()
+        .map_or(PureCallLifecycle::Aggregate, |source| {
+            PureCallLifecycle::AggregateModifiers {
+                distinct: source.distinct,
+                ordered: !source.order_keys.is_empty(),
+            }
+        })
+}
+
 fn fold_scalar_uncached(
     arena: &mut ScalarArena,
     id: ScalarId,
@@ -528,8 +539,17 @@ fn fold_scalar_uncached(
         ScalarNode::FunctionCall { binding, .. } => {
             admit_parent(ctx, binding, Lifecycle::Scalar, work.control())?;
         }
-        ScalarNode::AggregateCall { resolved, .. } => {
-            admit_parent(ctx, resolved, Lifecycle::Aggregate, work.control())?;
+        ScalarNode::AggregateCall {
+            resolved,
+            distinct,
+            order_by,
+            ..
+        } => {
+            let lifecycle = Lifecycle::AggregateModifiers {
+                distinct: *distinct,
+                ordered: !order_by.is_empty(),
+            };
+            admit_parent(ctx, resolved, lifecycle, work.control())?;
         }
         ScalarNode::WindowCall {
             binding,
@@ -677,8 +697,7 @@ fn has_strict_constant_null(
         if declaration.is_none() {
             declaration = Some(
                 functions
-                    .metadata()
-                    .pure_overload_declaration_observed(
+                    .installed_overload_observed(
                         &binding.function_id,
                         binding.kind,
                         &binding.selected.overload,

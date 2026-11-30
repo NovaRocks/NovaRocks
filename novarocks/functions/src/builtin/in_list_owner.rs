@@ -326,6 +326,8 @@ impl PureFunctionMetadataOwner for InListOwner {
 }
 
 impl FunctionEffectOwner for InListOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(

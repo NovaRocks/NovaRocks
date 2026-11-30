@@ -26,7 +26,7 @@ use std::sync::Arc;
 use novarocks_connector_contract::PureProviderProgramCatalog;
 use novarocks_execution::runtime::function_set::SealedExecutionFunctionSet;
 use novarocks_functions::{
-    EngineFunctionCatalog, EngineFunctionCatalogBuilder, FunctionDefinition, InstalledPureKernel,
+    CheckedPureInstallation, EngineFunctionCatalog, EngineFunctionCatalogBuilder,
     PureEngineFunctionCatalog, validate_installed_operator_functions,
 };
 use novarocks_native_adapter::backend_application::CompiledStaticPlan;
@@ -120,42 +120,37 @@ pub(crate) struct PureCatalogExclusion {
     pub(crate) reason: String,
 }
 
-/// Seals exactly the process definitions whose every overload has an
-/// installed pure owner with complete effects.
-///
-/// Each record is read from the owner the metadata catalogue itself carries;
-/// none is authored here, and a definition with any uncovered overload is
-/// left out whole rather than sealed partially. Because the records come from
-/// the same owners `seal_pure` compares them with, that comparison proves only
-/// those owners' consistency. It is not an independent installation manifest:
-/// no execution-side producer of one exists yet. The resulting digest differs
-/// from the process metadata catalogue's digest whenever anything is left out,
-/// so it enters the process compatibility identity through the interpreter
-/// component.
+/// Compare the process declarations against the execution contributions
+/// before opening either role. The seal owns the checked dispatcher.
+// Design: ADR-0285 (docs/adr/ADR-0285-checked-function-installations-own-execution-admission.md)
 pub(crate) fn seal_pure_catalog(
     metadata: &EngineFunctionCatalog,
 ) -> anyhow::Result<PureCatalogSeal> {
+    seal_pure_installations(metadata, metadata.checked_pure_installations())
+}
+
+pub(crate) fn seal_pure_installations(
+    metadata: &EngineFunctionCatalog,
+    installed: impl IntoIterator<Item = CheckedPureInstallation>,
+) -> anyhow::Result<PureCatalogSeal> {
     let mut builder = EngineFunctionCatalogBuilder::new();
-    let mut installed = Vec::new();
     let mut installed_definitions = 0;
     let mut excluded = Vec::new();
     for definition in metadata.definitions() {
-        match installed_records(metadata, definition) {
-            Ok(records) => {
-                builder.register(definition.clone()).map_err(|error| {
-                    anyhow::anyhow!(
-                        "register pure definition {}: {error}",
-                        definition.canonical_name()
-                    )
-                })?;
-                installed.extend(records);
-                installed_definitions += 1;
-            }
-            Err(reason) => excluded.push(PureCatalogExclusion {
+        if let Some(reason) = definition.pure_definition_exclusion() {
+            excluded.push(PureCatalogExclusion {
                 name: definition.canonical_name().to_owned(),
                 kind: format!("{:?}", definition.kind()),
                 reason,
-            }),
+            });
+        } else {
+            builder.register(definition.clone()).map_err(|error| {
+                anyhow::anyhow!(
+                    "register pure definition {}: {error}",
+                    definition.canonical_name()
+                )
+            })?;
+            installed_definitions += 1;
         }
     }
     excluded.sort_by(|left, right| (&left.name, &left.kind).cmp(&(&right.name, &right.kind)));
@@ -164,7 +159,7 @@ pub(crate) fn seal_pure_catalog(
         "no process function definition has an installed pure owner"
     );
     let catalog = builder
-        .seal_pure(installed)
+        .seal_checked_pure(installed)
         .map_err(|error| anyhow::anyhow!("seal the production pure function catalogue: {error}"))?;
     validate_installed_operator_functions(&catalog, &CompositionControl)?;
     Ok(PureCatalogSeal {
@@ -172,42 +167,6 @@ pub(crate) fn seal_pure_catalog(
         installed_definitions,
         excluded,
     })
-}
-
-fn installed_records(
-    metadata: &EngineFunctionCatalog,
-    definition: &FunctionDefinition,
-) -> Result<Vec<InstalledPureKernel>, String> {
-    let declaration = definition
-        .binding_declaration()
-        .ok_or_else(|| "no binding declaration".to_owned())?;
-    declaration
-        .validate_complete_effects()
-        .map_err(|error| error.to_string())?;
-    declaration
-        .overloads()
-        .iter()
-        .filter(|overload| !definition.is_declared_only_pure_overload(&overload.identity))
-        .map(|overload| {
-            let installed = metadata
-                .pure_overload_declaration_observed(
-                    declaration.function_id(),
-                    declaration.kind(),
-                    &overload.identity,
-                    &CompositionControl,
-                )
-                .map_err(|error| format!("{}: {error}", overload.identity.as_str()))?;
-            Ok(InstalledPureKernel {
-                function: declaration.function_id().clone(),
-                kind: declaration.kind(),
-                implementation: installed.implementation().clone(),
-                aggregate_state_format: overload
-                    .aggregate
-                    .as_ref()
-                    .map(|aggregate| aggregate.state_format.clone()),
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -455,6 +414,50 @@ mod tests {
         }
     }
 
+    #[test]
+    fn missing_actual_array_sort_comparator_rejects_the_process_seal() {
+        let function_set = compose_process_function_set().unwrap();
+        let metadata = function_set.catalog();
+        let expected = metadata
+            .definition("array_sort", FunctionKind::Scalar)
+            .unwrap()
+            .binding_declaration()
+            .unwrap();
+        let actual = metadata
+            .checked_pure_installations()
+            .find(|entry| {
+                entry.identity().function == *expected.function_id()
+                    && entry.identity().implementation.abi
+                        == novarocks_functions::PureKernelAbi::HigherOrderV1
+            })
+            .expect("the process composes the checked comparator route");
+        let withheld = &actual.identity().implementation.overload;
+        assert!(
+            expected
+                .overloads()
+                .iter()
+                .any(|overload| &overload.identity == withheld)
+        );
+        let error = seal_pure_installations(
+            metadata,
+            metadata
+                .checked_pure_installations()
+                .filter(|entry| entry.identity() != actual.identity()),
+        )
+        .err()
+        .expect("a declaration cannot stand in for an absent checked route");
+        let message = error.to_string();
+        assert!(
+            message.contains(expected.function_id().as_str()),
+            "{message}"
+        );
+        assert!(message.contains(withheld.as_str()), "{message}");
+        assert!(
+            message.contains("missing checked installation"),
+            "{message}"
+        );
+    }
+
     /// The production seal holds exactly the definitions with installed pure
     /// owners: RAND is one, so it is sealed with its owner's own records, and
     /// the seal is a strict subset whose digest is not the metadata digest.
@@ -489,11 +492,25 @@ mod tests {
                 .expect("every RAND overload is sealed with its installed implementation");
         }
         for definition in seal.catalog.metadata().definitions() {
-            assert!(
-                installed_records(metadata, definition).is_ok(),
-                "{} was sealed without complete installed coverage",
-                definition.canonical_name()
-            );
+            let binding = definition.binding_declaration().unwrap();
+            for overload in binding.overloads() {
+                let actual = seal.catalog.installed_overload_observed(
+                    binding.function_id(),
+                    binding.kind(),
+                    &overload.identity,
+                    &CompositionControl,
+                );
+                if definition.is_declared_only_pure_overload(&overload.identity) {
+                    assert!(matches!(
+                        actual,
+                        Err(novarocks_functions::FunctionSpecializationFailure::MissingPureImplementation(id))
+                        if id == overload.identity
+                    ));
+                } else {
+                    let loan = actual.unwrap();
+                    assert!(loan.checked_installation().is_some());
+                }
+            }
         }
         if !seal.excluded.is_empty() {
             assert_ne!(seal.catalog.digest(), metadata.digest());

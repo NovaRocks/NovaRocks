@@ -755,6 +755,8 @@ mod tests {
                 current_database: database.into(),
                 catalog: &catalog,
                 functions: novarocks_sql::compiler::builtin_sql_function_catalog(),
+                sealed_functions:
+                    novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 constant_policy: crate::application::test_constant_policy(),
                 control: novarocks_sql::compiler::SqlCompileControl::unbounded(),
             },

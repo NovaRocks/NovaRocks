@@ -174,6 +174,29 @@ fn actual_catalogue_attaches_exact_control_records_without_scalar_instances() {
             PureKernelAbi::ControlIntrinsicV1
         );
     }
+    let in_list = novarocks_type_contract::OperatorFunction::InList;
+    let sealed = crate::testkit::shared_installed_builtin_owner_catalogue();
+    let in_group = sealed
+        .installed_overload_observed(
+            &in_list.function_id(),
+            FunctionKind::Scalar,
+            &FunctionOverloadId::try_new(
+                novarocks_type_contract::OperatorFunction::IN_LIST_OVERLOAD,
+            )
+            .unwrap(),
+            crate::binding_test_control(),
+        )
+        .unwrap();
+    let (installed, _) = in_group.checked_installation().unwrap();
+    assert_eq!(
+        installed.implementation.abi,
+        PureKernelAbi::ControlIntrinsicV1
+    );
+    assert_eq!(
+        in_group.effects().argument_control,
+        ArgumentControl::CandidateGroup
+    );
+
     for name in ["IF", "case", "nullif", "nvl"] {
         assert!(operation(name).is_none());
     }

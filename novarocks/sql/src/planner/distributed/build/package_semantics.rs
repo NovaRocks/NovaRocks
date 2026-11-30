@@ -24,6 +24,7 @@ use std::fmt;
 use super::expression_occurrences::ExpressionOccurrenceError;
 use super::lowered_draft::SqlSourceJournalError;
 use super::physical_fragment_effects::PhysicalFragmentEffectsError;
+use novarocks_functions::FunctionSpecializationFailure;
 use novarocks_physical_plan::FrozenPruningError;
 use novarocks_type_contract::CompileControlError;
 #[cfg(test)]
@@ -37,6 +38,7 @@ pub enum PackageSemanticsError {
     Occurrence(String),
     Journal(String),
     Effects(String),
+    FunctionSource(FunctionSpecializationFailure),
     /// An exact prepared-primitive capability refusal, before package extraction.
     UnsupportedCapability(String),
     /// The actual primitive author retains its class, reason and source.
@@ -55,6 +57,7 @@ impl fmt::Display for PackageSemanticsError {
             Self::Occurrence(detail) => write!(f, "package expression occurrences: {detail}"),
             Self::Journal(detail) => write!(f, "package call source: {detail}"),
             Self::Effects(detail) => write!(f, "package call effects: {detail}"),
+            Self::FunctionSource(cause) => cause.fmt(f),
             Self::UnsupportedCapability(detail) => f.write_str(detail),
             Self::PrimitiveSource { source, cast } => match cast {
                 Some((from, to)) => write!(f, "package cast {from:?} to {to:?}: {source}"),
@@ -70,6 +73,7 @@ impl std::error::Error for PackageSemanticsError {
         match self {
             Self::Control(cause) => Some(cause),
             Self::ConstantSource(cause) => Some(cause),
+            Self::FunctionSource(cause) => Some(cause),
             Self::PrimitiveSource { source, .. } => Some(source),
             _ => None,
         }
@@ -81,6 +85,7 @@ impl novarocks_failure_contract::FailureProjection for PackageSemanticsError {
         let (class, code) = match self {
             Self::Control(cause) => return cause.failure_fact(),
             Self::ConstantSource(cause) => return cause.failure_fact(),
+            Self::FunctionSource(cause) => return cause.failure_fact(),
             Self::PrimitiveSource { source, .. } => return source.failure_fact(),
             Self::Occurrence(_) => (FailureClass::Invariant, 7),
             Self::Journal(_) => (FailureClass::Invariant, 8),
@@ -104,6 +109,7 @@ impl From<ExpressionOccurrenceError> for PackageSemanticsError {
     fn from(error: ExpressionOccurrenceError) -> Self {
         match error {
             ExpressionOccurrenceError::Control(cause) => Self::Control(cause),
+            ExpressionOccurrenceError::Function(cause) => Self::FunctionSource(cause),
             other => Self::Occurrence(format!("{other:?}")),
         }
     }
@@ -152,8 +158,23 @@ impl From<PhysicalFragmentEffectsError> for PackageSemanticsError {
             Ok(cause) => return Self::ConstantSource(cause),
             Err(error) => error,
         };
+        use super::{
+            physical_aggregate_occurrences::PhysicalAggregateOccurrenceError,
+            physical_table_occurrences::PhysicalTableOccurrenceError,
+            physical_window_occurrences::PhysicalWindowOccurrenceError,
+            physical_writer_occurrences::PhysicalWriterOccurrenceError,
+        };
+        use ExpressionOccurrenceError::Function;
+        use PhysicalFragmentEffectsError as Effects;
         match error {
             PhysicalFragmentEffectsError::Control(cause) => Self::Control(cause),
+            Effects::Occurrence(Function(cause))
+            | Effects::Aggregate(PhysicalAggregateOccurrenceError::Function(Function(cause)))
+            | Effects::Window(PhysicalWindowOccurrenceError::Function(Function(cause)))
+            | Effects::Table(PhysicalTableOccurrenceError::Function(Function(cause)))
+            | Effects::Writer(PhysicalWriterOccurrenceError::Function(Function(cause))) => {
+                Self::FunctionSource(cause)
+            }
             other => Self::Effects(format!("{other:?}")),
         }
     }

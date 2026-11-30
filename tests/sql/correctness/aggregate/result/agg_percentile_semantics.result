@@ -4,3 +4,8 @@ g	median	endpoints
 1	16.333	[0.0,30.0]
 2	3.400	[2.0,4.0]
 3	NULL	NULL
+
+-- query 3
+-- types	bigint
+median
+2

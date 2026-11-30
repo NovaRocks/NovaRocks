@@ -596,38 +596,95 @@ mod tests {
         }
     }
 
-    /// Pure support remains part of compatibility after compiled becomes the
-    /// sole production composition: a different installed seal is a different
-    /// island even when every other compatibility input agrees.
+    #[cfg(novarocks_dev_controls)]
     #[test]
     fn compiled_catalogue_support_separates_production_islands() {
-        let manifest = server_manifest();
-        let production = resolve_native_compatibility_material(
-            manifest.contracts(),
-            [0x31; 32],
-            StaticPlanInterpreter::CompiledPackage {
-                pure_function_catalog_digest: [0x51; 32],
-            },
-        )
-        .unwrap();
-        let production_again = resolve_native_compatibility_material(
-            manifest.contracts(),
-            [0x31; 32],
-            StaticPlanInterpreter::CompiledPackage {
-                pure_function_catalog_digest: [0x51; 32],
-            },
-        )
-        .unwrap();
-        let other_catalog = resolve_native_compatibility_material(
-            manifest.contracts(),
-            [0x31; 32],
-            StaticPlanInterpreter::CompiledPackage {
-                pure_function_catalog_digest: [0x52; 32],
-            },
-        )
-        .unwrap();
+        use crate::compiled_composition::{seal_pure_catalog, seal_pure_installations};
+        use crate::static_plan::CompositionControl;
+        use novarocks_functions::{
+            FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionKind,
+            FunctionValueType, PureCallLifecycle, testkit::catalogue_with_restricted_i32_abs,
+        };
 
-        assert_eq!(production.id(), production_again.id());
+        let manifest = server_manifest();
+        let process = crate::composition::compose_process_function_set().unwrap();
+        let metadata = process.catalog();
+        let other_metadata = catalogue_with_restricted_i32_abs(metadata);
+        assert_eq!(metadata.digest(), other_metadata.digest());
+
+        let production_seal = seal_pure_catalog(metadata).unwrap();
+        let other_seal = seal_pure_catalog(&other_metadata).unwrap();
+        let mut reverse: Vec<_> = metadata.checked_pure_installations().collect();
+        reverse.reverse();
+        let reordered_seal = seal_pure_installations(metadata, reverse).unwrap();
+
+        let selected = metadata
+            .resolve_bound_user(
+                "abs",
+                FunctionKind::Scalar,
+                FunctionBindingRequest {
+                    arguments: &[FunctionArgument::Value {
+                        value_type: FunctionValueType::new(arrow_schema::DataType::Int32, false),
+                        constant: None,
+                    }],
+                    logical_argument_count: 1,
+                    expected_result_type: None,
+                },
+                &CompositionControl,
+            )
+            .unwrap();
+        let lookup = |seal: &crate::compiled_composition::PureCatalogSeal| {
+            let entry = seal
+                .catalog
+                .installed_overload_observed(
+                    &selected.function_id,
+                    selected.kind,
+                    &selected.selected.overload,
+                    &CompositionControl,
+                )
+                .unwrap();
+            let (record, version) = entry.checked_installation().unwrap();
+            let admission = entry.admit_selected_lifecycle_observed(
+                &selected.selected,
+                selected.logical_argument_count,
+                PureCallLifecycle::Scalar,
+                &CompositionControl,
+            );
+            (record.clone(), version, admission)
+        };
+        let (production_record, production_version, admitted) = lookup(&production_seal);
+        let (other_record, other_version, refused) = lookup(&other_seal);
+        assert_eq!(production_record, other_record);
+        assert_ne!(production_version, other_version);
+        assert!(admitted.is_ok());
+        assert!(matches!(
+            refused,
+            Err(FunctionBindingError::UnavailableImplementation(overload))
+                if overload == selected.selected.overload
+        ));
+        assert_eq!(lookup(&reordered_seal).1, production_version);
+
+        let resolve = |catalog: &novarocks_functions::PureEngineFunctionCatalog| {
+            resolve_native_compatibility_material(
+                manifest.contracts(),
+                metadata.digest(),
+                StaticPlanInterpreter::CompiledPackage {
+                    pure_function_catalog_digest: catalog.digest(),
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            production_seal.catalog.digest(),
+            reordered_seal.catalog.digest()
+        );
+        assert_ne!(
+            production_seal.catalog.digest(),
+            other_seal.catalog.digest()
+        );
+        let production = resolve(&production_seal.catalog);
+        let other_catalog = resolve(&other_seal.catalog);
+        assert_eq!(production.id(), resolve(&reordered_seal.catalog).id());
         assert_ne!(production.id(), other_catalog.id());
         assert_ne!(
             production.static_plan_interpreter_digest(),
@@ -648,6 +705,7 @@ mod tests {
         assert_eq!(production.carriers(), other_catalog.carriers());
         assert_eq!(production.epoch(), other_catalog.epoch());
     }
+
     #[test]
     fn prior_peer_without_to_base64_source_receipt_has_a_distinct_plan_digest() {
         let manifest = server_manifest();

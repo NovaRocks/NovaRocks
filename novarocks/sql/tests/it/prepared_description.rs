@@ -47,10 +47,13 @@ fn describe_with_materialized_constants(
     materialized_constants: Option<SqlExpressionConstants>,
 ) -> Result<SqlPreparedDescription, SqlCompileError> {
     let (preparation, parameters, session) = capture(sql)?;
+    let functions = builtin_sql_function_catalog().snapshot_with_execution(
+        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+    );
     preparation.describe(
         &parameters,
         &session,
-        builtin_sql_function_catalog(),
+        functions.as_ref(),
         novarocks_sql_testkit::sql_fixture_constant_policy(),
         assignments,
         materialized_constants,
@@ -294,6 +297,90 @@ fn write_source_description_retains_admitted_nominal_materialization() {
         ValueLogicalType::Variant
     );
     assert_eq!(described.value_type.data_type(), &DataType::LargeBinary);
+}
+
+#[test]
+fn description_only_defers_the_type_of_the_original_unbound_min_parameter() {
+    let described = describe("SELECT min(?) AS minimum FROM t", None).unwrap();
+    assert_eq!(described.parameters.len(), 1);
+    assert_eq!(described.parameters[0].data_type(), &DataType::Null);
+    assert_eq!(described.columns[0].name, "minimum");
+    assert_eq!(described.columns[0].value_type.data_type(), &DataType::Null);
+
+    let described = describe("SELECT min(CAST(? AS BIGINT)) AS minimum FROM t", None).unwrap();
+    assert_eq!(described.parameters[0].data_type(), &DataType::Null);
+    assert_eq!(
+        described.columns[0].value_type.data_type(),
+        &DataType::Int64
+    );
+
+    let Err(SqlCompileError::Analyze(actual_null)) = describe("SELECT min(NULL) FROM t", None)
+    else {
+        panic!("a real SQL NULL must take the completed type-domain check");
+    };
+    assert_eq!(
+        actual_null.kind(),
+        AnalyzeErrorKind::UnavailableImplementation
+    );
+    assert!(actual_null.message().contains("builtin.aggregate/min"));
+    assert!(actual_null.span().is_some());
+}
+
+#[test]
+fn prepared_execution_checks_actual_bound_values_after_unknown_description() {
+    use novarocks_parser::parser::{parse_expression, parse_statement};
+    use novarocks_sql::compiler::{
+        SqlCompileIntent, SqlCompileProgressError, SqlCompiler, SqlStatementInput,
+    };
+
+    let query = "SELECT min(?) AS minimum";
+    let prepared = parse_statement(query).unwrap();
+    let run = |actual: &str| {
+        let parameters = SqlPreparedParameters::bind(
+            &prepared,
+            vec![parse_expression(actual).unwrap()],
+            Arc::from(actual),
+        )
+        .unwrap();
+        let control = SqlCompileControl::unbounded();
+        let request = super::fixtures::plan_request(
+            SqlStatementInput::parsed_query(novarocks_sql_testkit::parse_query(query))
+                .with_prepared_parameters(Arc::new(parameters)),
+            SqlCompileIntent::Query,
+            super::fixtures::session(SqlSemanticSettings::default(), false),
+            &control,
+        );
+        SqlCompiler::start(request.try_into_completion()?, &control)?.into_complete()
+    };
+    let complete = run("BIGINT '7'").unwrap().into_plan();
+    let result = complete.original_public_result_declaration().unwrap();
+    assert_eq!(result.fields()[0].ty.data_type(), &DataType::Int64);
+
+    let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(actual_null))) = run("NULL")
+    else {
+        panic!("EXECUTE must apply the original selected profile to the actual NULL");
+    };
+    assert_eq!(
+        actual_null.kind(),
+        AnalyzeErrorKind::UnavailableImplementation
+    );
+    assert!(actual_null.message().contains("builtin.aggregate/min"));
+}
+
+#[test]
+fn description_keeps_refusing_known_order_keys_with_an_unbound_payload() {
+    let query = "SELECT array_agg(? ORDER BY x) AS items FROM t";
+    let supported = describe(query, None).unwrap();
+    assert_eq!(supported.parameters.len(), 1);
+    assert_eq!(supported.parameters[0].data_type(), &DataType::Null);
+
+    let query = "SELECT array_agg(? ORDER BY JSON '{}') AS items FROM t";
+    let Err(SqlCompileError::Analyze(error)) = describe(query, None) else {
+        panic!("an unbound payload cannot hide the distinct known ORDER-key carrier");
+    };
+    assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
+    assert!(error.message().contains("builtin.aggregate/array_agg"));
+    assert!(error.span().is_some());
 }
 
 #[test]

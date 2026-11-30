@@ -205,6 +205,8 @@ impl PureFunctionMetadataOwner for ArrayElementAtOwner {
 }
 
 impl FunctionEffectOwner for ArrayElementAtOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -242,6 +244,8 @@ impl FunctionEffectOwner for ArrayElementAtOwner {
 }
 
 impl PureScalarImplementation for ArrayElementAtOwner {
+    crate::register_checked_pure_preparation!(scalar, "array-element-at-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

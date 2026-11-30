@@ -121,6 +121,7 @@ pub fn analyze_mv_select_with_provider(
     current_database: &str,
     query: &novarocks_parser::ast::Query,
     functions: &dyn novarocks_sql::compiler::SqlFunctionCatalog,
+    sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
     control: novarocks_sql::compiler::SqlCompileControl,
 ) -> Result<MvAnalysis, novarocks_sql::compiler::SqlCompileError> {
@@ -131,6 +132,7 @@ pub fn analyze_mv_select_with_provider(
         current_database,
         query,
         functions,
+        sealed_functions,
         constant_policy,
         control,
     )
@@ -144,6 +146,7 @@ pub(crate) fn analyze_mv_select_with_captured_catalog(
     current_database: &str,
     query: &novarocks_parser::ast::Query,
     functions: &dyn novarocks_sql::compiler::SqlFunctionCatalog,
+    sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
     control: novarocks_sql::compiler::SqlCompileControl,
 ) -> Result<MvAnalysis, novarocks_sql::compiler::SqlCompileError> {
@@ -155,6 +158,7 @@ pub(crate) fn analyze_mv_select_with_captured_catalog(
             current_database: current_database.to_string(),
             catalog,
             functions,
+            sealed_functions,
             constant_policy,
             control,
         },
@@ -211,6 +215,7 @@ mod compile_control_tests {
                 "default_db",
                 &query,
                 novarocks_sql::compiler::builtin_sql_function_catalog(),
+                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::application::test_constant_policy(),
                 control,
             );
@@ -282,6 +287,7 @@ mod captured_create_analysis_tests {
             "sales",
             &query,
             novarocks_sql::compiler::builtin_sql_function_catalog(),
+            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::application::test_constant_policy(),
             SqlCompileControl::unbounded(),
         )

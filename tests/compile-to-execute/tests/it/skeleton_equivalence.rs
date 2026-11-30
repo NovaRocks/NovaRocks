@@ -258,20 +258,18 @@ fn resolved_definition(
 ) -> Result<(ExprKind, Vec<SemanticParameterValue>), String> {
     let mut kind = kind.clone();
     let mut values = Vec::new();
-    match &mut kind {
-        ExprKind::FunctionCall {
-            function:
-                BoundFunction {
-                    legacy_metadata: Some(legacy),
-                    ..
-                },
-            ..
-        } => {
-            for reference in &mut legacy.semantic_parameters {
-                resolve_parameter(reference, parameters, &mut values)?;
-            }
+    if let ExprKind::FunctionCall {
+        function:
+            BoundFunction {
+                legacy_metadata: Some(legacy),
+                ..
+            },
+        ..
+    } = &mut kind
+    {
+        for reference in &mut legacy.semantic_parameters {
+            resolve_parameter(reference, parameters, &mut values)?;
         }
-        _ => {}
     }
     Ok((kind, values))
 }
