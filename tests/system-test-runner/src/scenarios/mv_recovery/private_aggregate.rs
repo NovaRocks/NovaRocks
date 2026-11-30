@@ -1057,7 +1057,7 @@ fn verify_compacted_progress(
         &token,
         erase_store,
         &state,
-        [w8, w10, t5, replacement],
+        (source_uuid, [w8, w10, t5, replacement]),
         &artifacts,
     )?;
     restart_frontend(context, "start the next original aggregate process")?;
@@ -1070,7 +1070,7 @@ fn prove_compacted_successor(
     token: &str,
     erase_store: bool,
     state: &str,
-    [w8, w10, t5, replacement]: [i64; 4],
+    (source_uuid, [w8, w10, t5, replacement]): (&str, [i64; 4]),
     artifacts: &Path,
 ) -> Result<()> {
     use super::private_aggregate_concurrent::rewrite_oracle::{CompactionOracle, prove_positions};
@@ -1093,6 +1093,7 @@ fn prove_compacted_successor(
             Ok((source, files))
         },
     )?;
+    ensure!(distinct_fixture::uuid(&source)? == source_uuid);
     let w11 = window_snapshot(&source)?;
     with_successor(
         context,
