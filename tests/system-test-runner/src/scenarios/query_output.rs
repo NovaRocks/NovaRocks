@@ -508,7 +508,7 @@ fn explain_json_path_edge(plan: &str) -> Result<JsonPathEdge> {
                 }
                 let from: u32 = from.parse()?;
                 let to: u32 = to.parse()?;
-                if sender.from_value(&format!("v{from}"), JSON_PATH_QUERY_ID)
+                if sender.value_originates_from_call(&format!("v{from}"), JSON_PATH_QUERY_ID)
                     && receiver.call_reads(JSON_PATH_VALUE_ID, &format!("v{to}"))
                 {
                     matched.push(JsonPathEdge {
@@ -581,7 +581,7 @@ impl<'a> PathLineage<'a> {
         lineage
     }
 
-    fn from_value(&self, value: &str, call: &str) -> bool {
+    fn value_originates_from_call(&self, value: &str, call: &str) -> bool {
         self.reaches(value, |id| {
             self.calls
                 .get(id)
@@ -770,7 +770,7 @@ fn successful_json_path(
             edge,
         )
     })();
-    let cleanup = (|| -> Result<()> {
+    let cleanup = {
         let cancel = if let Some(uri) = current.into_inner().expect("original continuation lock") {
             cancel_continuation(&client, &uri)
         } else {
@@ -780,7 +780,7 @@ fn successful_json_path(
             .handle()
             .drain_query_lifecycle_statement_binding(&observation, deadline);
         with_cleanup(cancel, drain)
-    })();
+    };
     with_cleanup(primary, cleanup)
 }
 
@@ -1118,61 +1118,6 @@ fn cancel_json_path(
     let idle = await_flow_idle(context)
         .and_then(|state| write_json(root, "cancel-final-flow.json", &state));
     with_cleanup(result, with_cleanup(exit, idle))
-}
-
-#[cfg(test)]
-mod json_path_tests {
-    use super::*;
-
-    const CONTRACT: &str = "EXPLAIN CONTRACT
-PLAN FRAGMENT 4
-  VALUE DEFINITIONS
-    v7{doc} : LargeBinary/required origin=expr(node=n11, root=r0)
-    v8{payload} : List(Field { data_type: LargeBinary, nullable: true })/required origin=expr(node=n12, root=r0)
-  EXPRESSION UNIT node=n11
-    n11:e1 = builtin.scalar/__json_path_query/v1@selected(n11:e0) : LargeBinary/required
-    n11:r0 = n11:e1 demand=Value scope=Node
-  EXPRESSION UNIT node=n12
-    n12:e0 = v7{doc} : LargeBinary/required
-    n12:e1 = builtin.scalar/__array_literal/v1@selected(n12:e0, n12:e0) : List(Field { data_type: LargeBinary, nullable: true })/required
-    n12:r0 = n12:e1 demand=Value scope=Node
-PLAN FRAGMENT 7
-  inbound edge5 kind=stream source=f4 destination=n21 imports=[v2:Int64/required->v10,v8:List(Field { data_type: LargeBinary, nullable: true })/required->v11] source-distribution=unconstrained destination-distribution=hash(keys=[v10])
-  EXPRESSION UNIT node=n25
-    n25:e0 = v11{payload} : List(Field { data_type: LargeBinary, nullable: true })/required
-    n25:e1 = v12{pick} : Int64/required
-    n25:e2 = builtin.scalar/__array_subscript/v1@selected(n25:e0, n25:e1) : LargeBinary/nullable
-    n25:e3 = builtin.scalar/__json_path_value/v1@selected(n25:e2) : Int64/nullable
-    n25:r0 = n25:e3 demand=Value scope=Node";
-
-    #[test]
-    fn json_path_cut_connects_actual_producer_and_consumer_values() {
-        let edge = explain_json_path_edge(CONTRACT).expect("connected JSON path cut");
-        assert_eq!((edge.edge, edge.node), (5, 21));
-        assert_eq!((edge.source_stage, edge.destination_stage), (1, 2));
-        assert_eq!((edge.source_value, edge.destination_value), (8, 11));
-        let unrelated = CONTRACT.replace("n25:e0 = v11", "n25:e0 = v13");
-        assert!(explain_json_path_edge(&unrelated).is_err());
-        let unrelated = CONTRACT.replace("n12:e0 = v7", "n12:e0 = v6");
-        assert!(explain_json_path_edge(&unrelated).is_err());
-    }
-
-    #[test]
-    fn json_path_cancellation_requires_the_final_user_cancelled_page() {
-        let page = |body: Value| RawResponse {
-            status: 200,
-            headers: Default::default(),
-            body: serde_json::to_vec(&body).unwrap(),
-        };
-        let prefix = page(json!({"id":"q", "nextUri":"http://localhost/continuation"}));
-        let cancelled =
-            page(json!({"id":"q", "error":{"errorCode":3, "errorName":"USER_CANCELED"}}));
-        assert!(verify_cancelled_json_path(&[prefix.clone(), cancelled.clone()]).is_ok());
-        assert!(verify_cancelled_json_path(&[cancelled, prefix]).is_err());
-        let nonterminal = page(json!({"id":"q", "nextUri":"http://localhost/continuation",
-            "error":{"errorCode":3, "errorName":"USER_CANCELED"}}));
-        assert!(verify_cancelled_json_path(&[nonterminal]).is_err());
-    }
 }
 
 impl Scenario for DeepWideTypes {
@@ -2219,4 +2164,59 @@ fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
         context.name()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod json_path_tests {
+    use super::*;
+
+    const CONTRACT: &str = "EXPLAIN CONTRACT
+PLAN FRAGMENT 4
+  VALUE DEFINITIONS
+    v7{doc} : LargeBinary/required origin=expr(node=n11, root=r0)
+    v8{payload} : List(Field { data_type: LargeBinary, nullable: true })/required origin=expr(node=n12, root=r0)
+  EXPRESSION UNIT node=n11
+    n11:e1 = builtin.scalar/__json_path_query/v1@selected(n11:e0) : LargeBinary/required
+    n11:r0 = n11:e1 demand=Value scope=Node
+  EXPRESSION UNIT node=n12
+    n12:e0 = v7{doc} : LargeBinary/required
+    n12:e1 = builtin.scalar/__array_literal/v1@selected(n12:e0, n12:e0) : List(Field { data_type: LargeBinary, nullable: true })/required
+    n12:r0 = n12:e1 demand=Value scope=Node
+PLAN FRAGMENT 7
+  inbound edge5 kind=stream source=f4 destination=n21 imports=[v2:Int64/required->v10,v8:List(Field { data_type: LargeBinary, nullable: true })/required->v11] source-distribution=unconstrained destination-distribution=hash(keys=[v10])
+  EXPRESSION UNIT node=n25
+    n25:e0 = v11{payload} : List(Field { data_type: LargeBinary, nullable: true })/required
+    n25:e1 = v12{pick} : Int64/required
+    n25:e2 = builtin.scalar/__array_subscript/v1@selected(n25:e0, n25:e1) : LargeBinary/nullable
+    n25:e3 = builtin.scalar/__json_path_value/v1@selected(n25:e2) : Int64/nullable
+    n25:r0 = n25:e3 demand=Value scope=Node";
+
+    #[test]
+    fn json_path_cut_connects_actual_producer_and_consumer_values() {
+        let edge = explain_json_path_edge(CONTRACT).expect("connected JSON path cut");
+        assert_eq!((edge.edge, edge.node), (5, 21));
+        assert_eq!((edge.source_stage, edge.destination_stage), (1, 2));
+        assert_eq!((edge.source_value, edge.destination_value), (8, 11));
+        let unrelated = CONTRACT.replace("n25:e0 = v11", "n25:e0 = v13");
+        assert!(explain_json_path_edge(&unrelated).is_err());
+        let unrelated = CONTRACT.replace("n12:e0 = v7", "n12:e0 = v6");
+        assert!(explain_json_path_edge(&unrelated).is_err());
+    }
+
+    #[test]
+    fn json_path_cancellation_requires_the_final_user_cancelled_page() {
+        let page = |body: Value| RawResponse {
+            status: 200,
+            headers: Default::default(),
+            body: serde_json::to_vec(&body).unwrap(),
+        };
+        let prefix = page(json!({"id":"q", "nextUri":"http://localhost/continuation"}));
+        let cancelled =
+            page(json!({"id":"q", "error":{"errorCode":3, "errorName":"USER_CANCELED"}}));
+        assert!(verify_cancelled_json_path(&[prefix.clone(), cancelled.clone()]).is_ok());
+        assert!(verify_cancelled_json_path(&[cancelled, prefix]).is_err());
+        let nonterminal = page(json!({"id":"q", "nextUri":"http://localhost/continuation",
+            "error":{"errorCode":3, "errorName":"USER_CANCELED"}}));
+        assert!(verify_cancelled_json_path(&[nonterminal]).is_err());
+    }
 }

@@ -95,8 +95,7 @@ impl<C> PreparedJsonPath<C> {
                         .value_type()
                         .exactly_equals_observed(value_type, || {
                             work.step().map_err(PathAuthorError::Control)
-                        })
-                        .map_err(PathAuthorError::from)?
+                        })?
                     {
                         return Err(invalid_recipe().into());
                     }

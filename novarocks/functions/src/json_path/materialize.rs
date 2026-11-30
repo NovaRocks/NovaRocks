@@ -112,7 +112,6 @@ pub fn materialize_path_results(
     let mut grant = charge.reserve_operation(
         crate::scalar_output_resources::flat_arrow_output_peak(bytes, len)?,
     )?;
-    let array: ArrayRef;
     macro_rules! build {
         ($builder:expr, $cell:pat => $value:expr) => {{
             let mut builder = $builder;
@@ -131,7 +130,7 @@ pub fn materialize_path_results(
         let temporal = target.value_type().temporal().ok_or_else(invalid_result)?;
         value.to_carrier(temporal).map_err(|_| invalid_result())
     };
-    array = match ty {
+    let array: ArrayRef = match ty {
         DataType::Boolean => build!(BooleanBuilder::with_capacity(len), ResultCell::Bool(x) => x),
         DataType::Int8 => {
             build!(Int8Builder::with_capacity(len), ResultCell::Integer(x) => i8::try_from(x).map_err(|_| invalid_result())?)
