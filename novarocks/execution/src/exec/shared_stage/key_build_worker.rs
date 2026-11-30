@@ -160,17 +160,15 @@ impl KeyBuildWorker {
             let index = self.next % self.retained.len();
             self.next = (index + 1) % self.retained.len();
             self.advance_calls = self.advance_calls.saturating_add(1);
-            let (advanced, delivery) = self.retained[index]
-                .task
-                .advance_for_publication(1, work, account)?;
+            let advanced = self.retained[index].task.advance(1, work)?;
             if matches!(advanced, StepAdvance::Done | StepAdvance::Progressed) {
                 self.progress_steps = self.progress_steps.saturating_add(1);
             }
             match advanced {
                 StepAdvance::Done => {
                     let retained = self.retained.swap_remove(index);
-                    let mut completion = retained.task.finish_with_delivery(delivery)?;
-                    graph.complete(&mut completion, work)?;
+                    let mut completion = retained.task.finish()?;
+                    graph.complete_with_work(&mut completion, work, account)?;
                     for task in &mut self.retained {
                         task.blocked = false;
                     }

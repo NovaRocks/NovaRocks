@@ -1807,8 +1807,11 @@ impl TaskExecutionHost for NativeTaskExecutionHost {
             .validate_task(identity, self.execution_runtime.memory_authority())
             .map_err(host_failure)?;
         let observation = binding.observation();
-        let prepare = || {
-            observation.run(|| {
+        fn failure(source: novarocks_memory::WorkPublicationError) -> HostRejection {
+            host_failure(novarocks_memory_failure::WorkPublicationFailure(source))
+        }
+        let mut prepared = binding
+            .run_attributed(|| {
                 let preparation_child = NativePreparationChild::register_observed(
                     &preparation_scope,
                     self.execution_runtime.execution_health(),
@@ -1824,25 +1827,8 @@ impl TaskExecutionHost for NativeTaskExecutionHost {
                     preparation_child,
                 )
             })
-        };
-        let mut prepared = if let Some(account) = binding.delivery_account() {
-            fn failure(source: novarocks_memory::WorkPublicationError) -> HostRejection {
-                host_failure(novarocks_memory_failure::WorkPublicationFailure(source))
-            }
-            let mut group = account.prepare_delivery_group().map_err(failure)?;
-            let prepared = group.scope(prepare).map_err(|source| {
-                failure(account.work_terminal_failure().map_or_else(
-                    || source.into(),
-                    novarocks_memory::WorkPublicationError::Capacity,
-                ))
-            })??;
-            account
-                .publish_delivery(novarocks_memory::PreparedPublication::new([group.seal()]))
-                .map_err(failure)?;
-            prepared
-        } else {
-            prepare()?
-        };
+            .map_err(failure)??;
+        binding.check_publication().map_err(failure)?;
         *prepared
             .runtime
             .exchange_retirement

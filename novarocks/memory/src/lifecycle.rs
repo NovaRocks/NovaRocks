@@ -112,7 +112,7 @@ impl Account {
                 .0
                 .work
                 .as_ref()
-                .is_some_and(|work| work.has_active_scopes())
+                .is_some_and(|work| !work.seal_cleanup_entry())
             {
                 return Err(TeardownError::ActiveScope);
             }

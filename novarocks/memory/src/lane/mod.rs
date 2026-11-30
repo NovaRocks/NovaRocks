@@ -16,15 +16,12 @@
 // under the License.
 
 //! Stable allocation facts independent of funding and query lifetime.
-pub(crate) mod delivery;
 pub mod faults;
-pub use delivery::{DeliveryAccount, DeliveryError, DeliveryRecordSnapshot};
-#[cfg(not(loom))]
-pub use delivery::{DeliveryGroup, PreparedDelivery, delivery_metadata_bytes};
 pub mod handle;
 pub mod owner;
 pub mod record;
 pub(crate) mod registry;
+pub(crate) mod work;
 pub use registry::OBSERVATION_LANE_METADATA_BYTES;
 pub mod shards;
 pub use shards::{CoverageGap, LaneShards, ShardSnapshot, ShardsSnapshot};

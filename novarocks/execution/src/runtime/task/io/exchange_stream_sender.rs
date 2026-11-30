@@ -39,7 +39,7 @@ use novarocks_execution_contract::ordered_retained_stream::{
     RetainedStreamSnapshot, RetainedStreamWindow, StreamError,
 };
 use novarocks_execution_contract::{ExchangeDeliveryRequirement, ExchangeStreamIdentity};
-use novarocks_memory::{Account, PreparedPublication};
+use novarocks_memory::{Account, WorkPublicationError};
 use novarocks_types::identity::{BackendProcessId, QueryExecutionId};
 use tokio_util::sync::CancellationToken;
 
@@ -64,7 +64,6 @@ pub enum ExchangeUnitSenderError {
     UnitTooLarge,
     Stopped,
     AfterEnd,
-    MissingPreparedWork,
     RetentionBacking(SharedDomainFailure),
     Publication(ExchangePublicationRefusal),
     Kernel(StreamError),
@@ -83,9 +82,6 @@ impl fmt::Display for ExchangeUnitSenderError {
             Self::UnitTooLarge => f.write_str("exchange unit exceeds its grantable Native bound"),
             Self::Stopped => f.write_str("exchange stream sender has stopped"),
             Self::AfterEnd => f.write_str("exchange stream cannot publish after End"),
-            Self::MissingPreparedWork => {
-                f.write_str("exchange publication is missing its original Work preparation")
-            }
             Self::RetentionBacking(error) => error.fmt(f),
             Self::Publication(error) => error.fmt(f),
             Self::Kernel(error) => error.fmt(f),
@@ -504,6 +500,15 @@ pub struct ExchangeStreamSender {
     work: Option<Account>,
 }
 
+fn publication_error(error: WorkPublicationError) -> ExchangeUnitSenderError {
+    ExchangeUnitSenderError::Publication(error.into())
+}
+
+fn check_publication(work: &Account) -> Result<(), ExchangeUnitSenderError> {
+    work.check_work_publication()
+        .map_err(|cause| publication_error(cause.into()))
+}
+
 impl ExchangeStreamSender {
     pub fn try_new(
         config: ExchangeStreamSenderConfig,
@@ -543,14 +548,8 @@ impl ExchangeStreamSender {
         let Some(work) = work else {
             return build();
         };
-        let mut group = work
-            .prepare_delivery_group()
-            .map_err(|error| ExchangeUnitSenderError::Publication(error.into()))?;
-        let sender = group.scope(build).map_err(|error| {
-            ExchangeUnitSenderError::Publication(ExchangePublicationRefusal::Delivery(error))
-        })??;
-        work.publish_delivery(PreparedPublication::new([group.seal()]))
-            .map_err(|error| ExchangeUnitSenderError::Publication(error.into()))?;
+        let sender = work.run_work_scope(build).map_err(publication_error)??;
+        check_publication(work)?;
         Ok(sender)
     }
 
@@ -695,18 +694,6 @@ impl ExchangeStreamSender {
         payload: &Bytes,
         end_after_unit: bool,
     ) -> Result<ExchangeUnitPublishOutcome, ExchangeUnitSenderError> {
-        self.publish_prepared(payload, end_after_unit, &mut None)
-    }
-
-    /// The driver keeps its preparation through normal backpressure. Only
-    /// the original sender can consume it, after validating its retention
-    /// window and immutable sequence and before either can become visible.
-    pub(super) fn publish_prepared(
-        self: &Arc<Self>,
-        payload: &Bytes,
-        end_after_unit: bool,
-        prepared: &mut Option<PreparedPublication>,
-    ) -> Result<ExchangeUnitPublishOutcome, ExchangeUnitSenderError> {
         if payload.is_empty() {
             return Err(ExchangeUnitSenderError::EmptyPayload);
         }
@@ -726,17 +713,8 @@ impl ExchangeStreamSender {
             }
             let range = state
                 .kernel
-                .publish_data_with(payload.len(), end_after_unit, || match &self.work {
-                    Some(work) => {
-                        let prepared = prepared
-                            .take()
-                            .ok_or(ExchangeUnitSenderError::MissingPreparedWork)?;
-                        work.publish_delivery(prepared)
-                            .map_err(|error| ExchangeUnitSenderError::Publication(error.into()))?;
-                        Ok(())
-                    }
-                    None if prepared.is_some() => Err(ExchangeUnitSenderError::MissingPreparedWork),
-                    None => Ok(()),
+                .publish_data_with(payload.len(), end_after_unit, || {
+                    self.work.as_ref().map_or(Ok(()), check_publication)
                 })
                 .map_err(ExchangeUnitSenderError::Kernel)??;
             let sequence = range.data_sequence.expect("data publication");
@@ -762,13 +740,7 @@ impl ExchangeStreamSender {
             }
             state
                 .kernel
-                .publish_end_with(|| {
-                    if let Some(work) = &self.work {
-                        work.publish_delivery(PreparedPublication::new([]))
-                            .map_err(|error| ExchangeUnitSenderError::Publication(error.into()))?;
-                    }
-                    Ok(())
-                })
+                .publish_end_with(|| self.work.as_ref().map_or(Ok(()), check_publication))
                 .map_err(ExchangeUnitSenderError::Kernel)??
         };
         self.notify();

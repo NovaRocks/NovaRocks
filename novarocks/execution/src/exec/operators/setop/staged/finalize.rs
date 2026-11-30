@@ -351,7 +351,12 @@ impl FinalizeWorker {
                 if !turn.try_consume(1) {
                     return Ok((Some(NextStep::Yield), None));
                 }
-                Ok((frame.begin_keys(work)?.then_some(NextStep::Runnable), None))
+                Ok((
+                    frame
+                        .begin_keys(work, account)?
+                        .then_some(NextStep::Runnable),
+                    None,
+                ))
             }
             Phase::WaitingForKeyWorkers => Ok((None, None)),
             Phase::Keys { graph, .. } => {
@@ -362,7 +367,9 @@ impl FinalizeWorker {
                     KeyWorkerStep::Finished => {
                         drop(graph);
                         self.keys_finished = true;
-                        frame.finish_keys(work)?.then_some(NextStep::Runnable)
+                        frame
+                            .finish_keys(work, account)?
+                            .then_some(NextStep::Runnable)
                     }
                     KeyWorkerStep::Progressed => Some(NextStep::Runnable),
                     KeyWorkerStep::Blocked => None,

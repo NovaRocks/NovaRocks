@@ -523,7 +523,6 @@ mod evidence {
     #[tokio::test]
     async fn original_sender_delivery_failure_is_consumed_before_independent_exit() {
         use novarocks_memory::WorkPublicationError;
-        use novarocks_memory::lane::DeliveryError;
         use novarocks_memory_failure::WorkPublicationFailure;
 
         let mut owner = ParticipationWorkTestOwner::new();
@@ -532,7 +531,10 @@ mod evidence {
         let (mut work, _, wake) = sender.into_parts();
         work.start().unwrap();
         let failure = SharedFailureCause::new(WorkPublicationFailure(
-            WorkPublicationError::Delivery(DeliveryError::RecordsExhausted { limit: 17 }),
+            WorkPublicationError::Capacity(novarocks_memory::CapacityError::MetadataExhausted {
+                registry: novarocks_memory::MetadataRegistryLabel::ObservationRecords,
+                limit: 17,
+            }),
         ));
         report(failure.clone());
         assert_eq!(

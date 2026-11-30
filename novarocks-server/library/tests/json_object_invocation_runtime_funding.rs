@@ -38,9 +38,7 @@ use novarocks_functions::{
     DataFailureReason, EvaluatedArgument, KernelFailure, Selection,
     json_value::{Kind, Node},
 };
-use novarocks_memory::{
-    AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, PreparedPublication, TopUpPolicy,
-};
+use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, TopUpPolicy};
 use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
 use std::{
     num::NonZeroU64,
@@ -207,11 +205,8 @@ fn native_json_task_publishes_typed_parse_data_and_requires_an_allocation_host()
 }
 
 fn publish_driver_step<T>(binding: &QueryMemoryBinding, body: impl FnOnce() -> T) -> T {
-    let work = binding.delivery_account().unwrap();
-    let mut group = work.prepare_delivery_group().unwrap();
-    let output = group.scope(body).unwrap();
-    work.publish_delivery(PreparedPublication::new([group.seal()]))
-        .unwrap();
+    let output = binding.run_attributed(body).unwrap();
+    binding.check_publication().unwrap();
     output
 }
 

@@ -36,6 +36,7 @@ pub struct AuthorityConfig {
     pub top_up: TopUpPolicy,
     pub max_active_owners: u32,
     pub metadata_budget_bytes: u64,
+    pub work_reservation_slots: std::num::NonZeroUsize,
 }
 impl AuthorityConfig {
     pub const fn new(
@@ -52,6 +53,7 @@ impl AuthorityConfig {
             top_up: TopUpPolicy::uniform(256 * 1024),
             max_active_owners: 65_536,
             metadata_budget_bytes: 64 * 1024 * 1024,
+            work_reservation_slots: std::num::NonZeroUsize::MIN,
         }
     }
     pub const fn validate(&self) -> Result<(), ConfigError> {
@@ -96,6 +98,7 @@ impl AuthorityConfig {
 #[derive(Debug)]
 pub(crate) struct Shared {
     pub record_store: crate::lane::RecordStorePin,
+    pub work_authority: crate::lane::work::WorkAuthority,
     pub observation_lanes: Mutex<crate::lane::registry::ObservationRegistry>,
     pub ceiling: u64,
     pub top_up: TopUpPolicy,
@@ -123,8 +126,6 @@ pub struct MemoryAuthority {
     pub(crate) shared: Arc<Shared>,
     root: Account,
     control: OnceLock<Account>,
-    #[cfg(not(loom))]
-    delivery_metadata_budget: OnceLock<u64>,
 }
 impl MemoryAuthority {
     pub fn new(config: AuthorityConfig) -> Result<Self, ConfigError> {
@@ -147,6 +148,7 @@ impl MemoryAuthority {
         };
         let shared = Arc::new(Shared {
             record_store,
+            work_authority: crate::lane::work::WorkAuthority::default(),
             observation_lanes: Mutex::new(crate::lane::registry::ObservationRegistry::new(
                 record_capacity,
             )),
@@ -220,8 +222,6 @@ impl MemoryAuthority {
             shared,
             root,
             control: OnceLock::new(),
-            #[cfg(not(loom))]
-            delivery_metadata_budget: OnceLock::new(),
         })
     }
     /// S1 observation storage is diagnostic metadata, independent of funding C.
@@ -269,6 +269,14 @@ impl MemoryAuthority {
         end - start
     }
 
+    pub fn work_memory_sample(&self) -> crate::lane::store::WorkMemorySample {
+        let _gate = self.root.0.gate.write().unwrap();
+        self.shared
+            .record_store
+            .store()
+            .sample_work(&self.shared.work_authority)
+    }
+
     pub fn live_accounts(&self) -> u32 {
         self.shared
             .account_list()
@@ -288,12 +296,28 @@ impl MemoryAuthority {
         external: ExternalRef,
         limit: std::num::NonZeroU64,
     ) -> Result<Account, CapacityError> {
+        self.create_governed_work_with_slots(
+            external,
+            limit,
+            self.config.work_reservation_slots.get(),
+        )
+    }
+
+    /// Opens one Work using the BE's effective number of executor threads
+    /// as its reservation-slot budget across all execution pools.
+    pub fn create_governed_work_with_slots(
+        &self,
+        external: ExternalRef,
+        limit: std::num::NonZeroU64,
+        ordinary_slots: usize,
+    ) -> Result<Account, CapacityError> {
         if limit.get() > self.config.capacity_bytes {
             return Err(CapacityError::Invalid {
                 detail: "Work limit exceeds configured node capacity",
             });
         }
-        self.root.create_governed_work(external, limit)
+        self.root
+            .create_governed_work(external, limit, ordinary_slots)
     }
 
     /// Precommit the floor before admitting work. Duplicate or late assembly
@@ -325,41 +349,6 @@ impl MemoryAuthority {
     }
     pub fn control_branch(&self) -> Option<&Account> {
         self.control.get()
-    }
-    /// Commit the bounded process store before the BE can issue delivery
-    /// groups. Segment backing is allocated on demand within this commitment
-    /// and sampled separately. The original funding records have their own
-    /// independent supply.
-    #[cfg(not(loom))]
-    pub fn install_delivery_metadata_budget(&self) -> Result<u64, CapacityError> {
-        let _gate = self.root.0.gate.write().unwrap();
-        if let Some(&installed) = self.delivery_metadata_budget.get() {
-            return Ok(installed);
-        }
-        let mut root = self.root.0.ledger.lock().unwrap();
-        if root.closed {
-            return Err(CapacityError::Closed {
-                account: self.root.id(),
-            });
-        }
-        let bytes = crate::lane::delivery::DELIVERY_METADATA_BUDGET_BYTES;
-        let target = self.capacity_bytes();
-        if bytes > target.saturating_sub(root.committed) {
-            return Err(self
-                .root
-                .refusal(&self.root, &root, bytes, root.committed > target));
-        }
-        root.committed += bytes;
-        root.peak = root.peak.max(root.committed);
-        root.revision += 1;
-        crate::account::node_publish(&self.root, root.committed);
-        self.shared
-            .storage_bytes
-            .fetch_add(bytes, Ordering::Release);
-        self.delivery_metadata_budget
-            .set(bytes)
-            .expect("root gate owns metadata installation");
-        Ok(bytes)
     }
     pub fn take_capacity_writer(&self) -> Result<CapacityWriter, CapacityError> {
         let mut taken = self.shared.writer_taken.lock().unwrap();
@@ -519,30 +508,6 @@ mod lifetime_tests {
         config.metadata_budget_bytes =
             2 * (crate::domain::OWNER_METADATA_BYTES + 2 * std::mem::size_of::<usize>() as u64);
         MemoryAuthority::new(config).unwrap()
-    }
-
-    #[test]
-    fn delivery_metadata_is_an_independent_root_commitment() {
-        let small = authority();
-        let original = small.root().snapshot();
-        assert!(small.install_delivery_metadata_budget().is_err());
-        assert_eq!(small.root().committed_bytes(), original.committed_bytes);
-
-        let mut config = small.config();
-        config.capacity_bytes =
-            original.committed_bytes + crate::lane::delivery::DELIVERY_METADATA_BUDGET_BYTES;
-        config.process_bound_bytes = config.capacity_bytes;
-        let process = MemoryAuthority::new(config).unwrap();
-        let original = process.root().snapshot();
-        let bytes = process.install_delivery_metadata_budget().unwrap();
-        assert_eq!(process.install_delivery_metadata_budget().unwrap(), bytes);
-        let installed = process.root().snapshot();
-        assert_eq!(installed.committed_bytes, original.committed_bytes + bytes);
-        assert_eq!(
-            installed.storage_metadata_bytes,
-            original.storage_metadata_bytes + bytes
-        );
-        assert_eq!(process.headroom_budget_bytes(), 0);
     }
 
     #[test]

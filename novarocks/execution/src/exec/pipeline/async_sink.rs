@@ -25,7 +25,7 @@ use crate::{
     exec::{
         chunk::Chunk,
         pipeline::{
-            driver_step::{DriverStep, StepDelivery},
+            driver_step::{DriverStep, check_work, run_work, work_failure},
             input::{AcceptedInput, InputPreparationFailure, RawInput},
             operator::{
                 ExitObservation, FinishWatch, InputConstructionFactory, InputEncodingPolicy,
@@ -150,6 +150,7 @@ fn fault(cause: AsyncSinkFailure) -> ExecutionFailure {
 }
 
 struct SinkShared<O> {
+    cleanup_work: std::sync::OnceLock<novarocks_memory::WorkCleanupBinding>,
     phase: AtomicUsize,
     phase_required: AtomicBool,
     unresolved: AtomicBool,
@@ -179,6 +180,7 @@ struct SinkShared<O> {
 impl<O> SinkShared<O> {
     fn new() -> Self {
         Self {
+            cleanup_work: std::sync::OnceLock::new(),
             phase: AtomicUsize::new(SinkPhase::Bind as usize),
             phase_required: AtomicBool::new(true),
             unresolved: AtomicBool::new(false),
@@ -933,34 +935,65 @@ async fn park_actor<O>(shared: &SinkShared<O>) {
 /// can still be polled to actual exit without starting another Work step.
 pub(super) struct ActorProducerDelivery<'a> {
     account: Option<&'a novarocks_memory::Account>,
-    step: Option<StepDelivery<'a>>,
+    cleanup: Option<novarocks_memory::WorkCleanupBinding>,
     started: bool,
+    stopped: bool,
 }
 
 impl<'a> ActorProducerDelivery<'a> {
     pub(super) fn new(account: Option<&'a novarocks_memory::Account>) -> Self {
         Self {
             account,
-            step: None,
+            cleanup: None,
             started: false,
+            stopped: false,
         }
+    }
+
+    pub(super) fn cleanup_only(cleanup: Option<&novarocks_memory::WorkCleanupBinding>) -> Self {
+        Self {
+            cleanup: cleanup.cloned(),
+            ..Self::new(None)
+        }
+    }
+
+    fn is_cleanup_only(&self) -> bool {
+        self.account.is_none() && self.cleanup.is_some()
+    }
+
+    pub(super) fn begin_call(&mut self) {
+        self.started = false;
+        self.stopped = false;
     }
 
     pub(super) fn run<T>(&mut self, produce: impl FnOnce() -> T) -> ExecutionResult<T> {
-        let Some(account) = self.account else {
-            return Ok(produce());
-        };
-        if self.step.is_none() {
-            self.step = Some(StepDelivery::prepare(Some(account))?);
+        if self.is_cleanup_only() {
+            return self.cleanup(produce);
         }
-        self.step
-            .as_mut()
-            .expect("actor producer step prepared")
-            .run(|| Ok(produce()))
+        if self.cleanup.is_none()
+            && let Some(account) = self.account
+        {
+            self.cleanup = Some(
+                account
+                    .work_cleanup_binding()
+                    .map_err(|cause| work_failure(cause.into()))?,
+            );
+        }
+        run_work(self.account, || Ok(produce()))
     }
 
-    pub(super) fn publish(&mut self) -> ExecutionResult<()> {
-        self.step.take().map_or(Ok(()), StepDelivery::publish)
+    pub(super) fn cleanup<T>(&self, run: impl FnOnce() -> T) -> ExecutionResult<T> {
+        match &self.cleanup {
+            Some(cleanup) => cleanup.run(run).map_err(work_failure),
+            None => Ok(run()),
+        }
+    }
+
+    pub(super) fn publish(&self) -> ExecutionResult<()> {
+        if self.stopped {
+            return Ok(());
+        }
+        check_work(self.account)
     }
 
     pub(super) fn poll<T>(
@@ -968,28 +1001,31 @@ impl<'a> ActorProducerDelivery<'a> {
         mut poll: impl FnMut() -> Poll<T>,
         report: impl FnOnce(ExecutionFailure),
     ) -> Poll<ExecutionResult<T>> {
+        if self.stopped || self.is_cleanup_only() {
+            return match self.cleanup(&mut poll) {
+                Ok(outcome) => outcome.map(Ok),
+                Err(error) => Poll::Ready(Err(error)),
+            };
+        }
         match self.run(&mut poll) {
             Ok(Poll::Pending) => {
                 self.started = true;
                 if let Err(error) = self.publish() {
-                    self.account = None;
+                    self.stopped = true;
                     report(error);
                 }
                 Poll::Pending
             }
             Ok(Poll::Ready(ready)) => Poll::Ready(Ok(ready)),
-            Err(error) => {
-                // Scope installation failed before running the original poll.
-                // Retain and drain only a future that has already started.
-                self.step = None;
-                self.account = None;
-                if self.started {
-                    report(error);
-                    poll().map(Ok)
-                } else {
-                    Poll::Ready(Err(error))
+            Err(error) if self.started => {
+                self.stopped = true;
+                report(error);
+                match self.cleanup(&mut poll) {
+                    Ok(outcome) => outcome.map(Ok),
+                    Err(error) => Poll::Ready(Err(error)),
                 }
             }
+            Err(error) => Poll::Ready(Err(error)),
         }
     }
 }
@@ -1002,8 +1038,11 @@ async fn backend_call<T, F: std::future::Future<Output = ExecutionResult<T>>>(
     construct: impl FnOnce() -> F,
 ) -> ExecutionResult<T> {
     shared.phase(phase);
-    let mut delivery = ActorProducerDelivery::new(account);
-    let future = match delivery.run(|| catch_unwind(AssertUnwindSafe(construct))) {
+    let mut delivery = match account {
+        Some(_) => ActorProducerDelivery::new(account),
+        None => ActorProducerDelivery::cleanup_only(shared.cleanup_work.get()),
+    };
+    let future = match delivery.run(|| catch_unwind(AssertUnwindSafe(|| Box::pin(construct())))) {
         Ok(Ok(future)) => future,
         Err(error) => {
             shared.report(control, error.clone());
@@ -1022,7 +1061,7 @@ async fn backend_call<T, F: std::future::Future<Output = ExecutionResult<T>>>(
             unreachable!()
         }
     };
-    let mut future = Some(ManuallyDrop::new(Box::pin(future)));
+    let mut future = Some(ManuallyDrop::new(future));
     let outcome = futures::future::poll_fn(|cx| {
         delivery.poll(
             || match catch_unwind(AssertUnwindSafe(|| {
@@ -1056,7 +1095,16 @@ async fn backend_call<T, F: std::future::Future<Output = ExecutionResult<T>>>(
     }));
     let future = future.take().unwrap();
     shared.phase_required.store(false, Ordering::Release);
-    if let Err(payload) = drop_sink_holder(future) {
+    let destroyed = match delivery.cleanup(|| drop_sink_holder(future)) {
+        Ok(destroyed) => destroyed,
+        Err(failure) => {
+            shared.cleanup(control, &failure);
+            shared.unknown(&failure, control);
+            park_actor(shared).await;
+            unreachable!()
+        }
+    };
+    if let Err(payload) = destroyed {
         let failure = shared.caught(phase, true, payload, control);
         shared.unknown(&failure, control);
         shared.dispose(phase, true, control);
@@ -1189,12 +1237,22 @@ async fn drain_loop<B: AsyncSinkBackend>(
     }
     if !aborted
         && !shared.stop.load(Ordering::Acquire)
+        && shared.failure().is_none()
+        && !shared.unresolved.load(Ordering::Acquire)
         && output.is_some()
-        && let Err(error) = StepDelivery::prepare(account.as_ref()).and_then(StepDelivery::publish)
     {
-        // Close could suspend after the successful finish's backing settled.
-        // Keep the existing late-abort path when original Work stopped there.
-        shared.report(&control, error);
+        let publication = {
+            let mut result = shared.result.lock().unwrap_or_else(|p| p.into_inner());
+            check_work(account.as_ref()).map(|()| {
+                *result = output.take();
+                shared.finished.store(true, Ordering::Release);
+            })
+        };
+        if let Err(error) = publication {
+            // Close can suspend after the Provider returns its output. Keep
+            // the original late-abort path if the Work stops before visibility.
+            shared.report(&control, error);
+        }
     }
     if !aborted && (shared.stop.load(Ordering::Acquire) || shared.failure().is_some()) {
         if let Err(_error) = backend_call(SinkPhase::LateAbort, &shared, &control, None, || {
@@ -1218,10 +1276,7 @@ async fn drain_loop<B: AsyncSinkBackend>(
         park_actor(&shared).await;
     }
     shared.phase(SinkPhase::Output);
-    if shared.failure().is_none() && !shared.stop.load(Ordering::Acquire) {
-        *shared.result.lock().unwrap_or_else(|p| p.into_inner()) = output.take();
-    } else if let Some(value) = output.take() {
-        shared.phase(SinkPhase::Output);
+    if let Some(value) = output.take() {
         if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(value))) {
             let failure = shared.caught(SinkPhase::Output, true, payload, &control);
             shared.unknown(&failure, &control);
@@ -1309,6 +1364,12 @@ impl<B: AsyncSinkBackend> OperatorLifecycle for AsyncSinkOperator<B> {
             .as_mut()
             .ok_or_else(|| fault(AsyncSinkFailure::NotActivated))?;
         let account = state.query_delivery_account().cloned();
+        if let Some(work) = account.as_ref() {
+            let cleanup = work
+                .work_cleanup_binding()
+                .map_err(|cause| work_failure(cause.into()))?;
+            self.shared.cleanup_work.get_or_init(|| cleanup);
+        }
         let mut delivery = ActorProducerDelivery::new(account.as_ref());
         let mut bind_unknown = false;
         let binding = match delivery
@@ -1553,11 +1614,10 @@ impl<B: AsyncSinkBackend> StepOperator for AsyncSinkOperator<B> {
                 let chunk = input.into_uncovered_chunk()?;
                 let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
                 assert!(self.staged.is_none(), "one actual prepared sink handoff");
-                let mut delivery = ctx.prepare_delivery()?;
-                let batch = delivery.run(|| Ok(SinkBatch::new(chunk)))?;
+                let batch = SinkBatch::new(chunk);
                 let published = permit
                     .publish(batch, || {
-                        delivery.publish()?;
+                        ctx.check_publication()?;
                         self.shared.queued.fetch_add(1, Ordering::AcqRel);
                         Ok::<_, ExecutionFailure>(())
                     })
@@ -1583,13 +1643,16 @@ impl<B: AsyncSinkBackend> StepOperator for AsyncSinkOperator<B> {
             }
             Err(error) => Err(self.fail(ctx, error)),
             Ok(ReceiverPreparation::Empty) if self.finishing => {
+                if self.sender.is_some() {
+                    ctx.check_publication()?;
+                }
                 self.sender = None;
                 self.wait_finish().map_err(|error| self.fail(ctx, error))
             }
             Ok(ReceiverPreparation::Empty) => Ok(StepResult::new(None, self.next.clone(), 0)),
         }
     }
-    fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<()> {
+    fn finish(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<()> {
         if let Some(error) = self.failure.clone().or_else(|| self.shared.failure()) {
             return Err(error);
         }
@@ -1599,11 +1662,12 @@ impl<B: AsyncSinkBackend> StepOperator for AsyncSinkOperator<B> {
         if self.join.is_none() {
             return Err(fault(AsyncSinkFailure::NotActivated));
         }
-        self.finishing = true;
-        self.next = NextStep::Runnable;
         if !self.receiver.is_occupied() {
+            ctx.check_publication()?;
             self.sender = None;
         }
+        self.finishing = true;
+        self.next = NextStep::Runnable;
         Ok(())
     }
 }
@@ -1883,7 +1947,7 @@ mod tests {
         let mut active = ActorProducerDelivery::new(Some(&work));
         let mut retained = Vec::new();
         let mut scope_refusal = None;
-        for _ in 0..2 {
+        for index in 1..=2 {
             assert!(
                 active
                     .poll(
@@ -1898,7 +1962,7 @@ mod tests {
                     )
                     .is_pending()
             );
-            assert_eq!(work.work_committed_bytes(), Some(charge));
+            assert_eq!(work.work_committed_bytes(), Some(index * charge));
         }
         let refusal = scope_refusal.expect("second suspension was refused");
         assert!(matches!(

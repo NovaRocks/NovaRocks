@@ -423,7 +423,6 @@ fn test_payload(bytes: usize) -> PendingPayload {
         payload_bytes: bytes,
         rows: 0,
         eos: false,
-        prepared: None,
     }
 }
 

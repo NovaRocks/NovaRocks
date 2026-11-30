@@ -55,6 +55,7 @@ pub struct CoverageReceipt {
     pub capacity_revision: u64,
     pub root_revision: u64,
     pub membership_revision: u64,
+    pub work_revision: u64,
     pub started_at: Instant,
     pub observed_at: Instant,
 }
@@ -240,15 +241,21 @@ impl MemoryAuthority {
         }
     }
     fn coverage(&self, m: &MaintenanceState, complete: bool) -> CoverageReceipt {
+        let work = self
+            .shared
+            .record_store
+            .store()
+            .sample_work(&self.shared.work_authority);
         CoverageReceipt {
             epoch: m.epoch,
             scanned: m.cursor,
             upper: m.upper,
-            complete,
+            complete: complete && work.covered_extra().is_some(),
             deferred_active: m.deferred_active,
             capacity_revision: self.shared.capacity_revision.load(Ordering::Acquire),
             root_revision: self.root().0.ledger.lock().unwrap().revision,
             membership_revision: m.membership_revision,
+            work_revision: work.revision,
             started_at: m.started_at.unwrap_or_else(Instant::now),
             observed_at: Instant::now(),
         }
@@ -262,12 +269,19 @@ impl MemoryAuthority {
         let accounts = self.shared.account_list();
         let _gate = self.root().0.gate.read().unwrap();
         let coverage = &receipt.coverage;
+        let work = self
+            .shared
+            .record_store
+            .store()
+            .sample_work(&self.shared.work_authority);
         if !coverage.complete
             || receipt.rechecked_at.elapsed() > max_age
             || coverage.capacity_revision != self.shared.capacity_revision.load(Ordering::Acquire)
             || coverage.membership_revision
                 != self.shared.membership_revision.load(Ordering::Acquire)
             || coverage.root_revision != self.root().0.ledger.lock().unwrap().revision
+            || work.covered_extra().is_none()
+            || coverage.work_revision != work.revision
         {
             return false;
         }
@@ -317,7 +331,7 @@ impl MemoryAuthority {
         if let Err(error) = self.validate_account(account) {
             return RequestOutcome::Refused(error);
         }
-        let reason = match account.create_domain(bytes) {
+        let reason = match account.create_requested_domain(bytes) {
             Ok(domain) => return RequestOutcome::Granted(domain),
             Err(CapacityError::ShortageCandidate(_)) => MaintenanceReason::ShortageCandidate,
             Err(CapacityError::MetadataExhausted {
@@ -333,7 +347,7 @@ impl MemoryAuthority {
         if !coverage.complete {
             return RequestOutcome::SettlementPending(coverage);
         }
-        match account.create_domain(bytes) {
+        match account.create_requested_domain(bytes) {
             Ok(domain) => RequestOutcome::Granted(domain),
             Err(CapacityError::ShortageCandidate(mut refusal)) => {
                 refusal.requested = bytes;

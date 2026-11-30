@@ -1077,37 +1077,41 @@ impl FileRangeService {
             cancellation,
             ticket,
         } = admission;
-        state.requests.insert(
-            id,
-            RequestState {
-                scope,
-                class,
-                paused: false,
-                file: file.clone(),
-                cancellation: cancellation.clone(),
-                work: RequestWork::Read {
-                    pending,
-                    completed,
-                    expected_length: length,
-                    result: Some(result_sender),
+        // The shared index and scheduling queues outlive this operation. The
+        // request's backing and result pair above were created in its Work.
+        self.observation.run(|| {
+            state.requests.insert(
+                id,
+                RequestState {
+                    scope,
+                    class,
+                    paused: false,
+                    file: file.clone(),
+                    cancellation: cancellation.clone(),
+                    work: RequestWork::Read {
+                        pending,
+                        completed,
+                        expected_length: length,
+                        result: Some(result_sender),
+                    },
+                    active: 0,
+                    failed: false,
+                    exit_error: None,
+                    cleanup_unresolved: false,
+                    exit: Some(exit_sender),
+                    ticket: Some(ticket),
+                    holds: Vec::new(),
                 },
-                active: 0,
-                failed: false,
-                exit_error: None,
-                cleanup_unresolved: false,
-                exit: Some(exit_sender),
-                ticket: Some(ticket),
-                holds: Vec::new(),
-            },
-        );
-        if !state.requests[&id].work.has_pending() {
-            self.finish_locked(&mut state, id);
-        } else {
-            match class {
-                FileRangeClass::Demand => state.demand.push_back(id),
-                FileRangeClass::Prefetch => state.prefetch.push_back(id),
-            };
-        }
+            );
+            if !state.requests[&id].work.has_pending() {
+                self.finish_locked(&mut state, id);
+            } else {
+                match class {
+                    FileRangeClass::Demand => state.demand.push_back(id),
+                    FileRangeClass::Prefetch => state.prefetch.push_back(id),
+                };
+            }
+        });
         drop(state);
         self.dispatch();
         Ok(Queued::Started(FileRangeRequest {
@@ -1147,29 +1151,31 @@ impl FileRangeService {
             cancellation,
             ticket,
         } = admission;
-        state.requests.insert(
-            id,
-            RequestState {
-                scope,
-                class: FileRangeClass::Demand,
-                paused: false,
-                file,
-                cancellation: cancellation.clone(),
-                work: RequestWork::Stat {
-                    pending: true,
-                    size: None,
-                    result: Some(size_sender),
+        self.observation.run(|| {
+            state.requests.insert(
+                id,
+                RequestState {
+                    scope,
+                    class: FileRangeClass::Demand,
+                    paused: false,
+                    file,
+                    cancellation: cancellation.clone(),
+                    work: RequestWork::Stat {
+                        pending: true,
+                        size: None,
+                        result: Some(size_sender),
+                    },
+                    active: 0,
+                    failed: false,
+                    exit_error: None,
+                    cleanup_unresolved: false,
+                    exit: Some(exit_sender),
+                    ticket: Some(ticket),
+                    holds: Vec::new(),
                 },
-                active: 0,
-                failed: false,
-                exit_error: None,
-                cleanup_unresolved: false,
-                exit: Some(exit_sender),
-                ticket: Some(ticket),
-                holds: Vec::new(),
-            },
-        );
-        state.demand.push_back(id);
+            );
+            state.demand.push_back(id);
+        });
         drop(state);
         self.dispatch();
         Ok(Queued::Started(FileStatRequest {

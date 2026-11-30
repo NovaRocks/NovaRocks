@@ -526,6 +526,9 @@ fn prepare_compiled_task_in(
         if let Some(identity) = context.result_identity {
             result_spec = result_spec.with_task_identity(identity);
         }
+        if let Some(binding) = &context.query_memory {
+            result_spec = result_spec.with_query_memory(binding);
+        }
         resources.acquire_root_result_for_static(
             program.graph().sink(),
             context.root_result_session.clone(),

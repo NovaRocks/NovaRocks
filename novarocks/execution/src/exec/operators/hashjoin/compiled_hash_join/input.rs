@@ -674,12 +674,14 @@ impl SinkKernel for JoinInputSink {
             let _ = self.observe_retained_payload(true);
             let receipt = self.writer.as_mut().expect("actual E writer").seal(&work)?;
             if let Some(producers) = &mut self.producers {
+                ctx.check_publication()?;
                 producers.finish()?;
             }
-            frame.inputs.normal_input(
+            frame.inputs.normal_input_with_work(
                 self.slot
                     .ok_or_else(|| build_contract("join input finish has no installed E slot"))?,
                 receipt,
+                ctx.delivery_account(),
             )?;
             self.writer = None;
             self.normal = true;

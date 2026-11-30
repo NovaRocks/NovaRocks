@@ -620,8 +620,7 @@ fn prepare_pipeline_execution_from_graph(
                 )
             })?;
         let scheduler = ctx.event_scheduler();
-        let mut delivery = super::driver_step::StepDelivery::prepare(Some(account))?;
-        delivery.run(|| {
+        super::driver_step::run_work(Some(account), || {
             scheduler.reserve_driver_slots(slots).map_err(|source| {
                 ExecutionFailure::from_domain(
                     novarocks_functions::allocation_failure::AllocationRefusal::new(
@@ -631,7 +630,7 @@ fn prepare_pipeline_execution_from_graph(
                 )
             })
         })?;
-        delivery.publish()?;
+        super::driver_step::check_work(Some(account))?;
     }
     let mut sink = Some(sink);
 

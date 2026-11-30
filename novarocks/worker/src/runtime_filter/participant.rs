@@ -27,7 +27,7 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterContractViolationKind, RuntimeFilterRowEffect, RuntimeFilterSessionRef,
 };
 use novarocks_execution_contract::failure::SharedFailureCause;
-use novarocks_memory::{Account, PreparedPublication, WorkPublicationError};
+use novarocks_memory::{Account, WorkPublicationError};
 use novarocks_memory_failure::WorkPublicationFailure;
 use novarocks_types::UniqueId;
 
@@ -94,24 +94,20 @@ impl RuntimeFilterWorkDelivery {
         if let Some(cause) = self.failure() {
             return Err(cause);
         }
-        let mut group = self
+        let candidate = self
             .account
-            .prepare_delivery_group()
+            .run_work_scope(produce)
             .map_err(|error| self.record_failure(error))?;
-        let candidate = group.scope(produce).map_err(|error| {
-            let original = self
-                .account
-                .work_terminal_failure()
-                .map(WorkPublicationError::Capacity)
-                .unwrap_or_else(|| error.into());
-            self.record_failure(original)
-        })?;
         if candidate.is_ok() {
-            self.account
-                .publish_delivery(PreparedPublication::new([group.seal()]))
-                .map_err(|error| self.record_failure(error))?;
+            self.check_publication()?;
         }
         Ok(candidate)
+    }
+
+    pub(super) fn check_publication(&self) -> Result<(), SharedFailureCause> {
+        self.account
+            .check_work_publication()
+            .map_err(|error| self.record_failure(error.into()))
     }
 
     pub fn run<T>(

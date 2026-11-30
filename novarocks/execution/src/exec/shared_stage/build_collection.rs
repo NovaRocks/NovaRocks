@@ -25,7 +25,7 @@ use super::{
 use crate::{
     exec::{
         phased_work::{PhasedRangeWork, RangeObligation},
-        pipeline::{driver_step::StepDelivery, operator::InputConstructionOwner},
+        pipeline::{driver_step::check_work, operator::InputConstructionOwner},
     },
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
@@ -141,7 +141,17 @@ impl<I, A> BuildCollection<I, A> {
     }
     /// E calls this only after actual EOS and required input obligations finish.
     /// The last E only installs one receipt and notifies. It never runs begin.
+    #[cfg(test)]
     pub(crate) fn normal_input(&self, input: usize, value: I) -> ExecutionResult<()> {
+        self.normal_input_with_work(input, value, None)
+    }
+
+    pub(crate) fn normal_input_with_work(
+        &self,
+        input: usize,
+        value: I,
+        account: Option<&novarocks_memory::Account>,
+    ) -> ExecutionResult<()> {
         let notify = self.completion.observable().defer_notify();
         let result: ExecutionResult<_> = (|| {
             self.check()?;
@@ -155,6 +165,7 @@ impl<I, A> BuildCollection<I, A> {
                     .completion
                     .contract_failure("input settled more than once"));
             }
+            check_work(account)?;
             *slot = InputSlot::Normal(Some(value));
             state.normal += 1;
             Ok(())
@@ -270,9 +281,18 @@ impl<I, A> BuildCollection<I, A> {
     }
     /// Call only after the winning F has installed the actual graph/finalizer
     /// state. This settles begin responsibility, not BuildPublished or Ready.
+    #[cfg(test)]
     pub(crate) fn complete_begin(
         &self,
         begin_obligation: &mut BeginObligation<I, A>,
+    ) -> ExecutionResult<()> {
+        self.complete_begin_with_work(begin_obligation, None)
+    }
+
+    pub(crate) fn complete_begin_with_work(
+        &self,
+        begin_obligation: &mut BeginObligation<I, A>,
+        account: Option<&novarocks_memory::Account>,
     ) -> ExecutionResult<()> {
         self.check()?;
         if !std::ptr::eq(self, Arc::as_ptr(&begin_obligation.owner)) {
@@ -282,6 +302,7 @@ impl<I, A> BuildCollection<I, A> {
             ));
         }
         let mut state = self.state()?;
+        check_work(account)?;
         if let Err(cause) = self.begin.complete(&mut begin_obligation.obligation) {
             drop(state);
             return Err(self.completion.fail(cause));
@@ -297,16 +318,16 @@ impl<I, A> BuildCollection<I, A> {
         artifact: Arc<A>,
         rows: usize,
     ) -> ExecutionResult<PublishResult<A>> {
-        self.publish_prepared(artifact, rows, StepDelivery::prepare(None)?)
+        self.publish_prepared(artifact, rows, None)
     }
 
     /// The finalizer independently holds K Ready and the closed range-phase
-    /// barrier. The completion author settles the new artifact's delivery.
+    /// barrier. The completion author decides the artifact's first visibility.
     pub(crate) fn publish_prepared(
         &self,
         artifact: Arc<A>,
         rows: usize,
-        delivery: StepDelivery<'_>,
+        account: Option<&novarocks_memory::Account>,
     ) -> ExecutionResult<PublishResult<A>> {
         self.check()?;
         let begun = { self.state()?.begin_completed };
@@ -316,7 +337,7 @@ impl<I, A> BuildCollection<I, A> {
                     .contract_failure("published before begin completed"),
             ));
         }
-        self.completion.publish_prepared(artifact, rows, delivery)
+        self.completion.publish_prepared(artifact, rows, account)
     }
 }
 impl<I, A> BeginObligation<I, A> {

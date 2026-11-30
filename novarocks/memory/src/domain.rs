@@ -71,13 +71,21 @@ pub const OWNER_METADATA_BYTES: u64 = (std::mem::size_of::<Domain>()
 
 impl Account {
     pub fn create_domain(&self, authorized: u64) -> Result<FundingDomain, CapacityError> {
-        self.create_domain_from(authorized, None)
+        self.create_domain_from(authorized, None, false)
+            .map_err(|e| e.with_requested(authorized))
+    }
+    pub(crate) fn create_requested_domain(
+        &self,
+        authorized: u64,
+    ) -> Result<FundingDomain, CapacityError> {
+        self.create_domain_from(authorized, None, true)
             .map_err(|e| e.with_requested(authorized))
     }
     fn create_domain_from(
         &self,
         authorized: u64,
         source: Option<&FundingDomain>,
+        check_work_pressure: bool,
     ) -> Result<FundingDomain, CapacityError> {
         let shared = &self.0.shared;
         let record = Arc::new(Domain {
@@ -177,7 +185,7 @@ impl Account {
         // A concurrent sibling cannot change this account's slack while the
         // ledger is held; prefix locks are sufficient for the exact demand.
         if growth != 0 {
-            grow_locked(self, &path, &mut states, growth, true)?;
+            grow_locked(self, &path, &mut states, growth, true, check_work_pressure)?;
         } else if let Some((_, owner, work)) = path.work() {
             work.authorize_funded(owner, self.id(), authorized, 0)?;
         }
@@ -208,7 +216,7 @@ impl FundingDomain {
     /// Live allocations and external bounds retain their exact origin.
     pub fn split_free(&self, bytes: u64) -> Result<Self, CapacityError> {
         self.affiliation()
-            .create_domain_from(bytes, Some(self))
+            .create_domain_from(bytes, Some(self), false)
             .map_err(|e| e.with_requested(bytes))
     }
     pub fn id(&self) -> u64 {

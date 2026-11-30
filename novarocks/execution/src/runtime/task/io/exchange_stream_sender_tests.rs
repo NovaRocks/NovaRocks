@@ -471,23 +471,18 @@ fn work_publication_waits_for_original_sender_capacity_and_precedes_sequence() {
     )
     .unwrap();
     let first = Bytes::from_static(b"existing");
-    let mut initial = Some(PreparedPublication::new([]));
-    let ExchangeUnitPublishOutcome::Published(range) = sender
-        .publish_prepared(&first, false, &mut initial)
-        .unwrap()
+    let ExchangeUnitPublishOutcome::Published(range) = sender.publish(&first, false).unwrap()
     else {
         panic!("the original sender has a position");
     };
     assert_eq!(range.data_sequence, Some(1));
-    assert!(initial.is_none());
 
     work.prefund(limit - work.work_committed_bytes().unwrap())
         .unwrap();
     let layout = Layout::from_size_align(1024, 8).unwrap();
     let allocator = Arc::new(AttributingAllocator::new(System));
-    let mut group = work.prepare_delivery_group().unwrap();
-    let payload = group
-        .scope(|| {
+    let payload = work
+        .run_work_scope(|| {
             // SAFETY: initialize all bytes; Payload takes the sole release.
             let data = NonNull::new(unsafe { allocator.alloc_zeroed(layout) }).unwrap();
             Bytes::from_owner(Payload {
@@ -497,13 +492,11 @@ fn work_publication_waits_for_original_sender_capacity_and_precedes_sequence() {
             })
         })
         .unwrap();
-    let mut prepared = Some(PreparedPublication::new([group.seal()]));
     let before = sender.snapshot();
     assert_eq!(
-        sender.publish_prepared(&payload, true, &mut prepared),
+        sender.publish(&payload, true),
         Ok(ExchangeUnitPublishOutcome::Backpressured)
     );
-    assert!(prepared.is_some());
     assert_eq!(sender.snapshot(), before);
     assert_eq!(work.work_terminal_failure(), None);
 
@@ -516,11 +509,8 @@ fn work_publication_waits_for_original_sender_capacity_and_precedes_sequence() {
     );
     let in_flight = transport.take();
     let before = sender.snapshot();
-    let refusal = sender
-        .publish_prepared(&payload, true, &mut prepared)
-        .unwrap_err();
+    let refusal = sender.publish(&payload, true).unwrap_err();
     assert!(matches!(refusal, ExchangeUnitSenderError::Publication(_)));
-    assert!(prepared.is_none());
     assert_eq!(sender.snapshot(), before);
     assert_eq!(
         ExchangeUnitSenderError::Publication(

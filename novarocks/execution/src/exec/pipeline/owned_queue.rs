@@ -16,7 +16,7 @@
 // under the License.
 //! Original bounded single-consumer mailbox. Positions and payload storage are
 //! independent, so publishing an admitted value never allocates a new block.
-use super::driver_step::StepDelivery;
+use super::driver_step::{check_work, run_work};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use futures::task::AtomicWaker;
 use std::collections::VecDeque;
@@ -84,11 +84,10 @@ impl<T> Sender<T> {
         if self.0.state.lock().unwrap().ready {
             return Ok(());
         }
-        let mut delivery = StepDelivery::prepare(account)?;
         let mut state = self.0.state.lock().unwrap();
         if !state.ready {
             let mut values = VecDeque::new();
-            delivery.run(|| {
+            run_work(account, || {
                 values.try_reserve_exact(self.0.capacity).map_err(|source| {
                     ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
                         requested: self.0.capacity.saturating_mul(size_of::<T>()),
@@ -96,7 +95,7 @@ impl<T> Sender<T> {
                     })
                 })
             })?;
-            delivery.publish()?;
+            check_work(account)?;
             state.values = values;
             state.ready = true;
         }
@@ -122,6 +121,7 @@ impl<T> Sender<T> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn try_send(&self, value: T) -> Result<(), error::TrySendError<T>> {
         let mut state = self.0.state.lock().unwrap();
         if !state.accepting {
@@ -237,6 +237,84 @@ mod tests {
         assert_eq!(permit.publish(9, || Ok::<_, ()>(())), Ok(true));
         assert_eq!(receiver.try_recv(), Ok(9));
         assert_eq!(sender.capacity(), 1);
+    }
+
+    #[test]
+    fn guarded_work_handoff_wakes_readers_and_preserves_earlier_publication_on_refusal() {
+        use futures::task::{ArcWake, waker};
+        use novarocks_memory::attribution::AttributingAllocator;
+        use novarocks_memory::{CapacityError, ExternalRef};
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::num::NonZeroU64;
+        use std::sync::mpsc::{Receiver as Signal, Sender as SendSignal, channel as signal};
+        use std::time::Duration;
+
+        struct PublicationObserver {
+            available: SendSignal<()>,
+            read: Mutex<Signal<()>>,
+        }
+        impl ArcWake for PublicationObserver {
+            fn wake_by_ref(observer: &Arc<Self>) {
+                observer.available.send(()).unwrap();
+                observer
+                    .read
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+            }
+        }
+
+        let authority = crate::runtime::execution_runtime::test_memory_authority();
+        let work = authority
+            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(1024).unwrap())
+            .unwrap();
+        let (sender, mut receiver) = channel(2);
+        sender.prepare(Some(&work)).unwrap();
+        let (available, observed) = signal();
+        let (release, read) = signal();
+        let waker = waker(Arc::new(PublicationObserver {
+            available,
+            read: Mutex::new(read),
+        }));
+        assert!(
+            receiver
+                .poll_recv(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        std::thread::scope(|scope| {
+            let permit = sender.clone().try_reserve_owned().ok().unwrap();
+            let work = &work;
+            let publish = scope.spawn(move || permit.publish(7, || check_work(Some(work))));
+            observed.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(receiver.try_recv(), Ok(7));
+            release.send(()).unwrap();
+            assert!(matches!(publish.join().unwrap(), Ok(true)));
+        });
+
+        let accepted = sender.clone().try_reserve_owned().ok().unwrap();
+        assert!(matches!(
+            accepted.publish(9, || check_work(Some(&work))),
+            Ok(true)
+        ));
+        let refused = sender.clone().try_reserve_owned().ok().unwrap();
+        let allocator = AttributingAllocator::new(System);
+        let layout = Layout::from_size_align(1024, 8).unwrap();
+        // SAFETY: the test owns this exact backing until its matching deallocation.
+        let backing = work
+            .run_work_scope(|| unsafe { allocator.alloc(layout) })
+            .unwrap();
+        assert!(!backing.is_null());
+        assert!(refused.publish(11, || check_work(Some(&work))).is_err());
+        assert!(matches!(
+            work.work_terminal_failure(),
+            Some(CapacityError::QueryLimit(_))
+        ));
+        assert_eq!(receiver.try_recv(), Ok(9));
+        assert_eq!(receiver.try_recv(), Err(error::TryRecvError::Empty));
+        assert_eq!(sender.capacity(), 2);
+        unsafe { allocator.dealloc(backing, layout) };
+        assert_eq!(work.work_committed_bytes(), Some(0));
     }
 
     #[test]
