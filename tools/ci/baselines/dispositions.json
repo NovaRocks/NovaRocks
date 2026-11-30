@@ -882,16 +882,6 @@
       "expires": "2026-12-15"
     },
     {
-      "unit": "sql-case:complex-type/complex_test_array_map",
-      "failure": {
-        "class": "error_code",
-        "code": "sql.analyze.unavailable_implementation"
-      },
-      "reason": "Native 1FE+3BE verifies the prefix through step 12. Step 13 admits the JSON-to-ARRAY(JSON) cast after B7e and first refuses the legacy get_json_string overload inside transform. Preserve the original SQL and remaining value oracles until the scalar SQL/JSON accessor migration reaches the complete case and actual cleanup passes.",
-      "owner": "7B3F F11",
-      "expires": "2026-12-15"
-    },
-    {
       "unit": "sql-case:complex-type/complex_test_arrays_overlap",
       "failure": {
         "class": "error_code",

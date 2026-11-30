@@ -97,7 +97,13 @@ pub(super) fn fold_node(
             break;
         }
     }
+    let eligible = contains_path || has_only_pure_constants(&source, &mut work)?;
     work.finish()?;
+    if !eligible {
+        // The ordinary fold frame has no new payload author for continuations
+        // of finite constant sources. Its original runtime can consume them.
+        return Ok(EvaluatedFoldNode::declined_before_compilation());
+    }
     let path_allocator = if contains_path {
         let Some(make_allocator) = ctx.json_path_fold_allocator() else {
             return Ok(EvaluatedFoldNode::declined_before_compilation());
@@ -129,6 +135,24 @@ pub(super) fn fold_node(
         outcome,
         unit: Some(source),
     })
+}
+
+fn has_only_pure_constants(
+    source: &StandaloneScalarEmission,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, SqlCompileError> {
+    for pool in source.constants().entries().values() {
+        work.step()?;
+        let layout = pool.value_type().typed_binding().layout();
+        if pool.source_owner().is_some()
+            || !pool.array_projection().storage_lifetime().is_pure()
+            || !layout.storage_lifetime().is_pure()
+            || !layout.arrow_backing_storage_lifetime().is_pure()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn lower_for_fold(

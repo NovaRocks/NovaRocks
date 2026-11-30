@@ -308,6 +308,46 @@ fn json_path_fold_uses_original_authority_and_retains_nominal_json() {
 }
 
 #[test]
+fn json_path_fold_preserves_finite_backing_for_an_ordinary_parent() {
+    let mut arena = ScalarArena::new();
+    let input = analyzed_path(
+        &mut arena,
+        r#"SELECT to_hex(JSON_QUERY('"a"', 'lax $' RETURNING VARBINARY FORMAT JSON ENCODING UTF16))"#,
+    );
+    let mut parent = arena.node(input).clone();
+    let ScalarNode::FunctionCall { args, .. } = &mut parent else {
+        panic!("expected the scalar consuming the encoded JSON");
+    };
+    let (ctx, allocator) = funded_path_test_context();
+    let control = ctx.control_view();
+    let mut work =
+        CompileCheckpoints::try_new(&control, CompilePhase::FunctionSpecialization).unwrap();
+    args[0] = super::super::try_fold_node_current(&mut arena, args[0], &ctx, &mut work)
+        .unwrap()
+        .expect("encoded JSON folds using original resources");
+    work.finish().unwrap();
+    let ScalarNode::Constant(encoded) = arena.node(args[0]) else {
+        panic!("expected the folded encoded bytes");
+    };
+    assert_eq!(
+        encoded.try_binary().unwrap(),
+        Some([0x22, 0, 0x61, 0, 0x22, 0].as_slice())
+    );
+    let input_type = arena.value_type(input).clone();
+    let parent = arena.intern(parent, input_type);
+
+    let unfunded = fold_node(parent, &arena, &context()).unwrap();
+    assert!(matches!(unfunded.outcome, FoldNodeOutcome::Kept));
+    assert!(unfunded.unit.is_none());
+    let funded_path_context = fold_node(parent, &arena, &ctx).unwrap();
+    assert!(matches!(funded_path_context.outcome, FoldNodeOutcome::Kept));
+    assert!(funded_path_context.unit.is_none());
+    assert!(allocator.0.load(Ordering::Relaxed) > 0);
+    drop(arena);
+    assert_eq!(allocator.0.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn json_path_fold_applies_the_same_default_guard_to_selected_errors() {
     let mut arena = ScalarArena::new();
     let (ctx, allocator) = funded_path_test_context();
