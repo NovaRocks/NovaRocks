@@ -673,7 +673,8 @@ fn resolve_core_with_creation<H>(
                 work.flush()?;
                 (slots, port)
             }
-            NodeKind::WriteLayoutKey { output_key, .. } => {
+            NodeKind::WriteLayoutKey { output_key, .. }
+            | NodeKind::PersistentGroupingHash { output_key, .. } => {
                 let child = single_child(&node.inputs)?;
                 let child_channels = nodes.get(&child).ok_or(ChannelLoweringError::Invalid(
                     "missing lowered write layout input",

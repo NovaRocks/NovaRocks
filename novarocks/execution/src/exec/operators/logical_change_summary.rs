@@ -17,6 +17,9 @@
 
 //! Task-local logical contributions and receiver-authored summary provenance.
 //! A contributor finishes on input exhaustion, independently of writer exit.
+mod verification_root;
+pub(crate) use verification_root::VerificationSummarySourceFactory;
+
 use crate::{
     exec::{
         chunk::{Chunk, ChunkSchemaRef},

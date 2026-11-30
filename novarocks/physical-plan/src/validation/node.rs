@@ -499,6 +499,7 @@ pub(crate) fn validate_node_output_closure(
         | NodeKind::ChangeEventExpand { .. }
         | NodeKind::PositionShard(_)
         | NodeKind::ContentApply(_)
+        | NodeKind::PersistentGroupingHash { .. }
         | NodeKind::WriteLayoutKey { .. } => None,
     };
     if let Some(exact) = exact
@@ -782,6 +783,7 @@ pub(crate) fn value_origin_allowed(
             | NodeKind::ChangeEventExpand { .. }
             | NodeKind::PositionShard(_)
             | NodeKind::ContentApply(_)
+            | NodeKind::PersistentGroupingHash { .. }
             | NodeKind::WriteLayoutKey { .. },
             ValueOrigin::NodeOutput {
                 node: owner,
@@ -2116,6 +2118,33 @@ pub(crate) fn validate_node_semantics(
             super::content_apply::validate_content_apply(
                 fragment, node, spec, indexes, path, errors,
             );
+        }
+        NodeKind::PersistentGroupingHash {
+            key_inputs,
+            output_key,
+            algorithm,
+        } => {
+            use novarocks_type_contract::PartitionHashAlgorithm;
+            let input = node.inputs.first().and_then(|id| fragment.nodes().get(id));
+            let keys = key_inputs.iter().map(|key| fragment.values().get(key));
+            let valid = input.is_some_and(|input| {
+                let values = input.data_output_columns();
+                let output = node.data_output_columns();
+                output.starts_with(values)
+                    && output.get(values.len()..) == Some(std::slice::from_ref(output_key))
+                    && !values.contains(output_key)
+                    && key_inputs.iter().all(|key| values.contains(key))
+            }) && keys.clone().all(|definition| {
+                definition.is_some_and(|definition| algorithm.supports_partition_value_type(&definition.ty))
+            }) && *algorithm == PartitionHashAlgorithm::for_grouping_keys(
+                keys.flatten().map(|definition| definition.ty.data_type())
+            ) && fragment.values().get(output_key).is_some_and(|definition| {
+                definition.ty == crate::ValueType::new(DataType::Int64, false)
+                    && matches!(definition.origin, ValueOrigin::NodeOutput { node: owner, .. } if owner == node.id)
+            });
+            if !valid {
+                errors.push(ValidationError::new(path, "persistent grouping hash must append one non-null BIGINT with its exact ordinary hash contract"));
+            }
         }
         NodeKind::PositionShard(spec) => {
             let output = spec.output;

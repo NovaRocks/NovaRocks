@@ -39,11 +39,16 @@ use novarocks_type_contract::{
     CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl,
 };
 
+pub use super::mv_aggregate_layout::{
+    SqlMvAggregateStateCall, SqlMvAggregateStateColumn, SqlMvAggregateStateGroupKey,
+    SqlMvAggregateStateRelation, SqlMvAggregateStateTableLayout,
+};
 pub use super::mv_persistence::{
-    SqlMvCreatePersistenceFacts, SqlMvFieldCoordinate, SqlMvFieldPath,
-    SqlMvPersistenceAggregateFacts, SqlMvPersistenceOutputFacts,
-    SqlMvPersistenceRelationOccurrenceFacts, SqlMvPersistenceSourceFieldFacts,
-    SqlMvPersistenceSourceFieldReference, SqlMvPersistenceUnionBranchFacts,
+    SqlMvAggregatePartitionField, SqlMvAggregatePartitionIsolation, SqlMvCreatePersistenceFacts,
+    SqlMvFieldCoordinate, SqlMvFieldPath, SqlMvPersistenceAggregateFacts,
+    SqlMvPersistenceOutputFacts, SqlMvPersistenceRelationOccurrenceFacts,
+    SqlMvPersistenceSourceFieldFacts, SqlMvPersistenceSourceFieldReference,
+    SqlMvPersistenceUnionBranchFacts,
 };
 pub use crate::compiler::SqlMvRelationOccurrenceId;
 pub use crate::planner::table::SqlMvReadSelection;
@@ -1268,6 +1273,16 @@ impl SqlResolvedMvRefreshInput {
         super::mv_persistence::project_create_persistence_facts(&self.0, &self.1, &self.2)
     }
 
+    /// Describe the independent visible result and private state tables using
+    /// the same analyzed definition that supplied the persisted bindings.
+    pub fn aggregate_state_table_layout(
+        &self,
+        overflow: novarocks_type_contract::DecimalOverflowPolicy,
+    ) -> Result<Option<super::mv_aggregate_layout::SqlMvAggregateStateTableLayout>, AnalyzeError>
+    {
+        super::mv_persistence::project_aggregate_state_table_layout(&self.0, &self.1, overflow)
+    }
+
     pub fn view_dependencies(&self) -> &[SqlMvViewDependency] {
         &self.2
     }
@@ -2283,7 +2298,9 @@ fn direct_join(select: &Select) -> Option<&ast::Join> {
     }
     Some(join)
 }
-fn plain_table(relation: &ast::Relation) -> Option<(&ast::Table, Option<&ast::AliasedRelation>)> {
+pub(crate) fn plain_table(
+    relation: &ast::Relation,
+) -> Option<(&ast::Table, Option<&ast::AliasedRelation>)> {
     match relation {
         ast::Relation::Table(table) => Some((table, None)),
         ast::Relation::Aliased(alias)
@@ -2755,7 +2772,6 @@ pub fn classify_aggregate_select_outputs(
         .collect::<Vec<_>>();
     let mut aggregates = Vec::new();
     let mut visible_outputs = Vec::with_capacity(select.projection.len());
-    let mut projected_group_keys = vec![false; group_keys.len()];
     let group_keys_sql = group_keys
         .iter()
         .map(|key| printer::print_expression(&key.expr))
@@ -2770,7 +2786,6 @@ pub fn classify_aggregate_select_outputs(
             if group_keys[group_key_index].output_name.is_empty() {
                 group_keys[group_key_index].output_name = output_name;
             }
-            projected_group_keys[group_key_index] = true;
             visible_outputs.push(VisibleAggregateOutput::GroupKey(group_key_index));
             continue;
         }
@@ -2781,11 +2796,6 @@ pub fn classify_aggregate_select_outputs(
         visible_outputs.push(VisibleAggregateOutput::Aggregate(aggregate_index));
     }
 
-    if projected_group_keys.iter().any(|projected| !projected) {
-        return Err(
-            "incremental aggregate MV projection must include every GROUP BY key".to_string(),
-        );
-    }
     if aggregates.is_empty() {
         return Err("incremental aggregate MV requires at least one aggregate output".to_string());
     }
@@ -3003,13 +3013,10 @@ fn extract_single_base_table(
 }
 
 fn aggregate_group_by_exprs(group_by: &Option<ast::GroupBy>) -> Result<Vec<&Expr>, String> {
-    let expressions = crate::analyzer::simple_group_by_expressions(group_by).ok_or_else(|| "incremental aggregate MV requires an explicit non-empty GROUP BY; GROUP BY ALL is unsupported".to_string())?;
+    let expressions = crate::analyzer::simple_group_by_expressions(group_by).ok_or_else(|| "incremental aggregate MV requires plain grouping expressions; GROUP BY ALL is unsupported".to_string())?;
     if matches!(expressions.as_slice(), [Expr::Identifier(ident)] if !ident.quoted && ident.value.eq_ignore_ascii_case("all"))
     {
-        return Err("incremental aggregate MV requires an explicit non-empty GROUP BY; GROUP BY ALL is unsupported".to_string());
-    }
-    if expressions.is_empty() {
-        return Err("incremental aggregate MV requires a non-empty GROUP BY".to_string());
+        return Err("incremental aggregate MV requires plain grouping expressions; GROUP BY ALL is unsupported".to_string());
     }
     Ok(expressions)
 }
@@ -3691,7 +3698,8 @@ fn projection_filter_error() -> String {
 }
 
 fn aggregate_error() -> String {
-    "incremental aggregate MV query must be a single-table SELECT with non-empty GROUP BY and only supported aggregate outputs".to_string()
+    "incremental aggregate MV query must be a single-table SELECT with supported aggregate outputs"
+        .to_string()
 }
 
 fn aggregate_expr_error(_err: String) -> String {
@@ -4160,10 +4168,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_scalar_aggregate_without_group_by() {
-        assert_rejects_with(
-            "select count(*) as c from ice.ns.orders",
-            "non-empty GROUP BY",
+    fn admits_scalar_aggregate_without_group_by() {
+        let shape = classify_sql("select count(*) as c from ice.ns.orders").unwrap();
+        let IncrementalMvShape::Aggregate(shape) = shape else {
+            panic!("expected the global aggregate shape");
+        };
+        assert!(shape.group_keys.is_empty());
+        assert_eq!(
+            shape.visible_outputs,
+            [VisibleAggregateOutput::Aggregate(0)]
         );
     }
 
@@ -4489,16 +4502,19 @@ mod tests {
     }
 
     #[test]
-    fn join_aggregate_rejects_missing_projected_group_key() {
-        let err = classify_sql(
-            "select count(*) as c \
+    fn join_aggregate_keeps_an_unprojected_group_key_in_its_shape() {
+        let shape = as_join_aggregate_shape(
+            classify_sql(
+                "select count(*) as c \
              from ice.ns.fact f join ice.ns.dim d on f.dim_id = d.id \
              group by d.region",
-        )
-        .expect_err("missing projected group key rejected");
-        assert!(
-            err.contains("projection must include every GROUP BY key"),
-            "err={err}"
+            )
+            .unwrap(),
+        );
+        assert_eq!(shape.group_keys.len(), 1);
+        assert_eq!(
+            shape.visible_outputs,
+            [VisibleAggregateOutput::Aggregate(0)]
         );
     }
 
@@ -5419,10 +5435,6 @@ fn derive_from_select(
     let has_aggregate = select.has_aggregation || !select.group_by.is_empty();
     if has_aggregate {
         let group_key_count = select.group_by.len();
-        if group_key_count == 0 {
-            return Err(("Iceberg IMV refresh contract requires aggregate queries to use a non-empty GROUP BY"
-                    .to_string()).into());
-        }
         if let Some(filter) = &select.filter {
             validate_projection_filter_expr(filter)?;
         }
@@ -5842,8 +5854,8 @@ fn iceberg_ref_from_scan(scan: &crate::analysis::ScanRelation) -> Result<TableId
 
 /// Group-key output names for an aggregate select: the SELECT-list output names
 /// of the projection items that are themselves GROUP BY keys, in projection
-/// order. `count_aggregate_projection_outputs` separately guarantees every
-/// GROUP BY key is projected, so this captures the full group-key output set.
+/// order. Private aggregate state preserves the full ordered grouping tuple
+/// independently of this visible output mapping.
 fn group_key_output_names(
     select: &ResolvedSelect,
     published: Option<&[String]>,
@@ -5894,10 +5906,9 @@ fn count_aggregate_projection_outputs(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<usize, SqlCompileError> {
     let mut aggregate_count = 0;
-    let mut projected_group_keys = vec![false; select.group_by.len()];
     for item in &select.projection {
-        let mut matched = None;
-        for (index, group_key) in select.group_by.iter().enumerate() {
+        let mut matched = false;
+        for group_key in &select.group_by {
             work.flush()?;
             let equal = crate::analysis::expr_identity::typed_expr_semantically_eq(
                 group_key,
@@ -5906,12 +5917,11 @@ fn count_aggregate_projection_outputs(
             )?;
             work.step()?;
             if equal {
-                matched = Some(index);
+                matched = true;
                 break;
             }
         }
-        if let Some(index) = matched {
-            projected_group_keys[index] = true;
+        if matched {
             work.step()?;
             continue;
         }
@@ -5978,17 +5988,6 @@ fn count_aggregate_projection_outputs(
             "Iceberg IMV refresh contract aggregate projections must be GROUP BY keys or direct aggregate calls"
                 .to_string().into(),
         );
-    }
-    for projected in projected_group_keys {
-        let missing = !projected;
-        work.step()?;
-        if missing {
-            return Err(
-                "Iceberg IMV refresh contract aggregate projection must include every GROUP BY key"
-                    .to_string()
-                    .into(),
-            );
-        }
     }
     Ok(aggregate_count)
 }

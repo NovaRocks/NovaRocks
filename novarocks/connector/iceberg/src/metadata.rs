@@ -734,6 +734,7 @@ impl ConnectorMetadata for IcebergMetadata {
         tables
             .map_err(classified_control_error)?
             .into_iter()
+            .filter(|table| !novarocks_spi::connector::is_aggregate_state_table_name(table))
             .map(|table| {
                 self.validate_context(&request.context)?;
                 Ok(ConnectorTableIdentity {
@@ -764,6 +765,7 @@ impl ConnectorMetadata for IcebergMetadata {
             tables
                 .map_err(classified_control_error)?
                 .into_iter()
+                .filter(|table| !novarocks_spi::connector::is_aggregate_state_table_name(table))
                 .map(|table| {
                     self.validate_context(&request.context)?;
                     Ok(ConnectorTableIdentity {

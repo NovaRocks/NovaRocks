@@ -90,9 +90,10 @@ pub use mv_rewrite::{
     SqlImvPartitionFieldFacts, SqlImvPartitionTransformFacts, SqlImvQualifiedFieldFacts,
     SqlImvRefreshHistoryFacts, SqlImvRewriteSnapshotBuilder, SqlImvRewriteSnapshotHandle,
     SqlImvSchemaContractFacts, SqlImvTargetColumnsFacts, SqlImvTargetContractFacts,
-    SqlImvTargetVisibleColumnFacts, SqlMvDefinitionResolutionContext, SqlMvRelationOccurrenceId,
-    SqlMvRewriteBaseTableFacts, SqlMvRewriteDefinitionFacts, SqlMvRewritePublicationInput,
-    SqlMvRewritePublicationRelation, SqlMvRewriteSelectionFacts, SqlMvRewriteSourceOccurrenceFacts,
+    SqlImvTargetVisibleColumnFacts, SqlMvContentApplyTarget, SqlMvDefinitionResolutionContext,
+    SqlMvRelationOccurrenceId, SqlMvRewriteBaseTableFacts, SqlMvRewriteDefinitionFacts,
+    SqlMvRewritePublicationInput, SqlMvRewritePublicationRelation, SqlMvRewriteSelectionFacts,
+    SqlMvRewriteSourceOccurrenceFacts,
 };
 pub(crate) use statement_system_relation::StatementSystemRelationSource;
 pub(crate) use statement_system_relation::statement_system_relation_site;
@@ -1439,10 +1440,104 @@ pub struct SqlAnalyzedQuery {
 }
 
 impl SqlAnalyzedQuery {
+    /// Attach the read-only target probe to an already signed relation of
+    /// complete visible tuples. The caller owns their state-change window.
+    pub fn for_mv_content_verification(
+        self,
+        target: &SqlMvContentApplyTarget,
+        control: &SqlCompileControl,
+    ) -> Result<Self, SqlCompileError> {
+        self.with_mv_content_apply(target, control, true)
+    }
+
     pub(crate) fn logical_plan_mut_for_mv_partition_sources(
         &mut self,
     ) -> &mut crate::planner::logical::LogicalPlanNode {
         &mut self.logical_plan
+    }
+
+    pub(crate) fn into_mv_content_change_stream(
+        self,
+        target: &SqlMvContentApplyTarget,
+        control: &SqlCompileControl,
+    ) -> Result<Self, SqlCompileError> {
+        let mut analyzed = self.with_mv_content_apply(target, control, false)?;
+        analyzed.intent = SqlCompileIntent::ChangeStreamWrite;
+        Ok(analyzed)
+    }
+
+    fn with_mv_content_apply(
+        mut self,
+        target: &SqlMvContentApplyTarget,
+        control: &SqlCompileControl,
+        verify_only: bool,
+    ) -> Result<Self, SqlCompileError> {
+        use std::{cell::RefCell, rc::Rc};
+        if self.intent != SqlCompileIntent::Query {
+            return Err(SqlCompileError::InvalidRequest(
+                "MV content apply requires an analyzed signed producer".into(),
+            ));
+        }
+        control.check()?;
+        let factory = Rc::new(RefCell::new(self.factory));
+        let mut rewrite =
+            crate::optimizer::rewrite::context::RewriteContext::for_mv_refresh_with_settings(
+                self.settings.clone(),
+                self.decimal_overflow_policy,
+                control,
+            );
+        rewrite.set_column_ref_factory(Rc::clone(&factory));
+        rewrite.set_function_catalog(Arc::clone(&self.function_catalog));
+        self.logical_plan = crate::planner::imv_rewrite::content_apply::assemble_for_target(
+            self.logical_plan,
+            target,
+            &rewrite,
+            verify_only,
+        )?;
+        drop(rewrite);
+        self.factory = Rc::try_unwrap(factory)
+            .map_err(|_| {
+                SqlCompileError::Compilation(
+                    "MV content application retained its original column factory".into(),
+                )
+            })?
+            .into_inner();
+        self.mv_rewrite = mv_rewrite::SqlMvRewriteAnalysis::empty(self.constant_policy);
+        self.root_semantics = Self::generated_root_semantics(&self.logical_plan)?;
+        control.check()?;
+        Ok(self)
+    }
+
+    fn generated_root_semantics(
+        plan: &crate::planner::logical::LogicalPlanNode,
+    ) -> Result<root_output::RootOutputSemantics, SqlCompileError> {
+        let columns = crate::planner::plan_output_columns(plan)?;
+        let names = columns
+            .iter()
+            .map(|column| Some(column.name.clone()))
+            .collect();
+        Ok(root_output::RootOutputSemantics::from_declared_names(
+            &columns, names,
+        )?)
+    }
+
+    pub(crate) fn rewrite_private_aggregate_state(
+        &mut self,
+        private: crate::mv_refresh::first_refresh::private_aggregate::PrivateAggregateComputation,
+        control: &SqlCompileControl,
+    ) -> Result<(), SqlCompileError> {
+        let plan = crate::mv_refresh::first_refresh::private_aggregate::rewrite(
+            private,
+            &self.logical_plan,
+            &mut self.factory,
+            &self.sealed_functions,
+            self.decimal_overflow_policy,
+            self.constant_policy,
+            control,
+        )?;
+        self.root_semantics = Self::generated_root_semantics(&plan)?;
+        self.logical_plan = plan;
+        Ok(())
     }
 
     pub(crate) fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
@@ -2319,6 +2414,16 @@ impl SqlCompiler {
             {
                 // The content owner publishes its independent summary through
                 // the same fragment as the change-stream router.
+                Some(crate::optimizer::property::DistributionSpec::Any)
+            }
+            SqlCompileIntent::Query
+                if matches!(
+                    &logical_plan.kind,
+                    crate::planner::logical::LogicalPlanKind::ContentApply(spec) if spec.verify_only
+                ) =>
+            {
+                // The later singleton root receives strict Task summaries.
+                // Keep the exact target probes partitioned here.
                 Some(crate::optimizer::property::DistributionSpec::Any)
             }
             _ => None,

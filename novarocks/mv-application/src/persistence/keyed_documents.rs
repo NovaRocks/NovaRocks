@@ -7,6 +7,7 @@
 //! staged FE migration; this path never converts a keyed record into legacy P.
 
 use super::{
+    aggregate_state::{AggregateStateBinding, AggregateStateLayout, BINDING_LAYOUT_REFERENCE},
     binding_envelope::inspect_binding,
     codec::keyed::*,
     codec::*,
@@ -34,6 +35,7 @@ pub struct MvKeyedVersions {
     pub binding: ConnectorDocumentVersion,
     pub binding_document: BindingDocument,
     pub mapping_document: StorageMappingDocument,
+    pub aggregate_layout: Option<ConnectorDocumentVersion>,
 }
 impl MvKeyedVersions {
     pub fn definition_revision(&self) -> DocumentRevision {
@@ -43,12 +45,27 @@ impl MvKeyedVersions {
         revision(self.interpretation.identity())
     }
     pub fn versions(&self) -> Vec<ConnectorDocumentVersion> {
-        vec![
+        let mut versions = vec![
             self.definition.clone(),
             self.interpretation.clone(),
             self.mapping.clone(),
             self.binding.clone(),
-        ]
+        ];
+        if let Some(layout) = &self.aggregate_layout {
+            versions.push(layout.clone());
+        }
+        versions
+    }
+
+    pub fn decode_aggregate_layout(&self) -> Result<Option<AggregateStateLayout>, MvDocumentError> {
+        match (
+            &self.binding_document.aggregate_state,
+            &self.aggregate_layout,
+        ) {
+            (None, None) => Ok(None),
+            (Some(state), Some(layout)) => Ok(Some(state.layout.decode(layout)?)),
+            _ => contract("MV binding and aggregate state layout disagree"),
+        }
     }
 }
 
@@ -109,6 +126,26 @@ pub fn build_keyed_versions(
     binding: BindingDocument,
     mapping: StorageMappingDocument,
 ) -> Result<MvKeyedVersions, MvDocumentError> {
+    build_versions(definition, interpretation, binding, mapping, None)
+}
+
+pub fn build_private_aggregate_keyed_versions(
+    definition: &DefinitionDocument,
+    interpretation: &InterpretationDocument,
+    binding: BindingDocument,
+    mapping: StorageMappingDocument,
+    layout: ConnectorDocumentVersion,
+) -> Result<MvKeyedVersions, MvDocumentError> {
+    build_versions(definition, interpretation, binding, mapping, Some(layout))
+}
+
+fn build_versions(
+    definition: &DefinitionDocument,
+    interpretation: &InterpretationDocument,
+    binding: BindingDocument,
+    mapping: StorageMappingDocument,
+    aggregate_layout: Option<ConnectorDocumentVersion>,
+) -> Result<MvKeyedVersions, MvDocumentError> {
     let d = definition_version(definition)?;
     let mut interpretation = interpretation.clone();
     interpretation.definition_revision = revision(d.identity());
@@ -130,14 +167,19 @@ pub fn build_keyed_versions(
         vec![],
         encode_storage_mapping(&mapping)?.into_bytes(),
     )?;
+    let mut references = vec![
+        ("definition".into(), d.identity()),
+        ("interpretation".into(), l.identity()),
+        ("mapping".into(), m.identity()),
+    ];
+    validate_state_binding(&binding, &interpretation, aggregate_layout.as_ref())?;
+    if let Some(layout) = &aggregate_layout {
+        references.push((BINDING_LAYOUT_REFERENCE.into(), layout.identity()));
+    }
     let b = version(
         "binding",
-        BINDING_FORMAT_VERSION,
-        vec![
-            ("definition".into(), d.identity()),
-            ("interpretation".into(), l.identity()),
-            ("mapping".into(), m.identity()),
-        ],
+        binding.format_version(),
+        references,
         encode_binding(&binding)?.into_bytes(),
     )?;
     Ok(MvKeyedVersions {
@@ -147,7 +189,37 @@ pub fn build_keyed_versions(
         binding: b,
         binding_document: binding,
         mapping_document: mapping,
+        aggregate_layout,
     })
+}
+
+fn validate_state_binding(
+    binding: &BindingDocument,
+    interpretation: &InterpretationDocument,
+    layout: Option<&ConnectorDocumentVersion>,
+) -> Result<(), MvDocumentError> {
+    match (&binding.aggregate_state, layout) {
+        (None, None) => Ok(()),
+        (Some(state), Some(layout)) => {
+            if !state.matches_storage_object(interpretation.target.object_id.as_bytes()) {
+                return contract("aggregate state binding names a different result table UUID");
+            }
+            if interpretation.apply_key.is_some()
+                || interpretation.is_aggregate()
+                || interpretation.target.fields.iter().any(|field| {
+                    !matches!(
+                        field.logical_identity,
+                        PhysicalFieldLogicalIdentity::Output(_)
+                    )
+                })
+            {
+                return contract("aggregate result interpretation must have only visible outputs");
+            }
+            state.layout.decode(layout)?;
+            Ok(())
+        }
+        _ => contract("MV binding and aggregate state layout disagree"),
+    }
 }
 
 pub fn keyed_create_document_set(
@@ -160,6 +232,33 @@ pub fn keyed_create_document_set(
 ) -> Result<KeyedCreate, MvDocumentError> {
     super::documents::validate_create_target(interpretation, target)?;
     let versions = build_keyed_versions(definition, interpretation, binding, mapping)?;
+    keyed_create(versions, configuration)
+}
+
+pub fn keyed_private_aggregate_create_document_set(
+    definition: &DefinitionDocument,
+    interpretation: &InterpretationDocument,
+    configuration: &ConfigurationDocument,
+    binding: BindingDocument,
+    mapping: StorageMappingDocument,
+    target: &ConnectorPreparedCreateDocumentTarget,
+    layout: ConnectorDocumentVersion,
+) -> Result<KeyedCreate, MvDocumentError> {
+    super::documents::validate_create_target(interpretation, target)?;
+    let versions = build_private_aggregate_keyed_versions(
+        definition,
+        interpretation,
+        binding,
+        mapping,
+        layout,
+    )?;
+    keyed_create(versions, configuration)
+}
+
+fn keyed_create(
+    versions: MvKeyedVersions,
+    configuration: &ConfigurationDocument,
+) -> Result<KeyedCreate, MvDocumentError> {
     Ok(KeyedCreate {
         versions: versions.versions(),
         slots: BTreeMap::from([(
@@ -362,6 +461,27 @@ impl MvKeyedObservedCurrentDocuments {
 
     pub fn root_binding_revision(&self) -> DocumentRevision {
         revision(self.versions.binding.identity())
+    }
+
+    /// Resolve the current root separately from an applicable P. The root
+    /// identifies T even before the first refresh; P only authorizes its own
+    /// historical T snapshot and layout.
+    pub fn root_aggregate_state_binding(
+        &self,
+    ) -> Result<Option<AggregateStateBinding>, MvDocumentError> {
+        let root = self
+            .view
+            .roots
+            .get(MV_DOCUMENT_OWNER)
+            .filter(|root| !root.dangling)
+            .ok_or_else(|| {
+                MvDocumentError::Contract("MV binding root is absent or dangling".into())
+            })?;
+        if root.identity == self.versions.binding.identity() {
+            return Ok(self.versions.binding_document.aggregate_state.clone());
+        }
+        let (_, _, versions) = decode_keyed_binding_documents(&self.view, root.identity, None)?;
+        Ok(versions.binding_document.aggregate_state)
     }
 
     pub fn is_never_published(&self) -> bool {
@@ -614,6 +734,9 @@ fn decode_keyed_binding_documents(
     let definition = decode_definition(d.content())?;
     let interpretation = decode_keyed_interpretation(l.content())?;
     let binding = decode_binding(b.content())?;
+    if binding.format_version() != b.format().version() {
+        return contract("MV binding envelope and payload formats differ");
+    }
     let mapping = decode_storage_mapping(m.content())?;
     super::validation::validate_binding_interpretation(
         &binding,
@@ -624,6 +747,7 @@ fn decode_keyed_binding_documents(
     if interpretation.target.object_id.as_bytes() != view.object_id.as_bytes().as_ref() {
         return contract("interpretation binds a different target object");
     }
+    validate_state_binding(&binding, &interpretation, envelope.aggregate_layout)?;
     let versions = MvKeyedVersions {
         definition: d.clone(),
         interpretation: l.clone(),
@@ -631,6 +755,7 @@ fn decode_keyed_binding_documents(
         binding: b.clone(),
         binding_document: binding,
         mapping_document: mapping,
+        aggregate_layout: envelope.aggregate_layout.cloned(),
     };
     Ok((definition, interpretation, versions))
 }
@@ -641,6 +766,7 @@ pub(crate) struct NamedMvDropDocuments {
     pub root_binding: DocumentIdentity,
     pub definition_revision: DocumentRevision,
     pub interpretation_revision: DocumentRevision,
+    pub aggregate_state: Option<AggregateStateBinding>,
 }
 
 pub(crate) fn named_drop_identity(
@@ -664,16 +790,20 @@ pub(crate) fn named_drop_identity(
     }
     let envelope = inspect_binding(view, root.identity)?;
     let definition_revision = revision(envelope.definition.identity());
-    match envelope.generation {
-        super::binding_envelope::BindingGeneration::Retired => prove_retired_nonaggregate_drop(
-            envelope.definition.content(),
-            envelope.interpretation.content(),
-            envelope.binding.content(),
-            definition_revision,
-            &view.object_id,
-        )?,
+    let aggregate_state = match envelope.generation {
+        super::binding_envelope::BindingGeneration::Retired => {
+            prove_retired_nonaggregate_drop(
+                envelope.definition.content(),
+                envelope.interpretation.content(),
+                envelope.binding.content(),
+                definition_revision,
+                &view.object_id,
+            )?;
+            None
+        }
         super::binding_envelope::BindingGeneration::Current => {
-            let (_, interpretation, _) = decode_keyed_binding_documents(view, root.identity, None)?;
+            let (_, interpretation, versions) =
+                decode_keyed_binding_documents(view, root.identity, None)?;
             if interpretation.is_aggregate() {
                 let current_configuration = format("configuration", CONFIGURATION_FORMAT_VERSION)?;
                 let new_empty_shell = !view.retired_mv_management_slot
@@ -694,8 +824,9 @@ pub(crate) fn named_drop_identity(
                     .into());
                 }
             }
+            versions.binding_document.aggregate_state
         }
-    }
+    };
     let target = ManagedMvTarget::try_new(catalog, view.table.clone(), view.object_id.clone())
         .map_err(|error| MvDocumentError::Contract(error.to_string()))?;
     Ok(NamedMvDropDocuments {
@@ -703,6 +834,7 @@ pub(crate) fn named_drop_identity(
         root_binding: envelope.binding.identity(),
         definition_revision,
         interpretation_revision: revision(envelope.interpretation.identity()),
+        aggregate_state,
     })
 }
 
@@ -938,6 +1070,8 @@ impl MvHistoricalPublication {
             || revision(self.versions.mapping.identity()) != evidence.mapping_revision
             || self.interpretation.is_aggregate()
             || current.interpretation.is_aggregate()
+            || self.versions.binding_document.aggregate_state.is_some()
+            || current.versions.binding_document.aggregate_state.is_some()
         {
             return contract("MV strict recovery has a foreign Current, baseline or Pending");
         }
@@ -1426,6 +1560,7 @@ fn keyed_view_from_fixture(
         interpretation_revision: versions.interpretation_revision(),
         inputs,
         logical_result_rows: Some(1),
+        state_snapshot: None,
     };
     let records = if published {
         keyed_publication_document_set(&versions, &publication)
@@ -1532,7 +1667,7 @@ pub(crate) mod tests {
                     "ice.sales.base".into(),
                     view.object_id.clone(),
                     Some(3),
-                    4,
+                    Some(4),
                 )
                 .unwrap(),
             ],

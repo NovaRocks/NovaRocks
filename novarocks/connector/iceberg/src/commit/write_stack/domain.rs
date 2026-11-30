@@ -883,6 +883,7 @@ pub struct IcebergDataBranchRecipe {
     partition_source_column_names: Vec<String>,
     partition_column_names: Vec<String>,
     transform_exprs: Vec<String>,
+    aggregate_state_sort_fields: Vec<i32>,
     /// Descriptive only. Input lineage columns select the reserved definitions.
     row_lineage: bool,
     _source_retention: Option<novarocks_spi::connector::ConnectorPayloadRetentionGuard>,
@@ -951,6 +952,7 @@ impl IcebergDataBranchRecipe {
             partition_source_column_names,
             partition_column_names,
             transform_exprs,
+            aggregate_state_sort_fields: Vec::new(),
             row_lineage,
             _source_retention: original,
         })
@@ -975,6 +977,22 @@ impl IcebergDataBranchRecipe {
     }
     pub fn transform_exprs(&self) -> &[String] {
         &self.transform_exprs
+    }
+    pub(crate) fn with_aggregate_state_sort_fields(
+        mut self,
+        fields: Vec<i32>,
+    ) -> Result<Self, ConnectorError> {
+        let unique = fields.iter().collect::<BTreeSet<_>>();
+        if unique.len() != fields.len() || fields.iter().any(|field| *field <= 0) {
+            return Err(invalid(
+                "Iceberg aggregate state sort field ids are invalid",
+            ));
+        }
+        self.aggregate_state_sort_fields = fields;
+        Ok(self)
+    }
+    pub(crate) fn aggregate_state_sort_fields(&self) -> &[i32] {
+        &self.aggregate_state_sort_fields
     }
     pub const fn row_lineage(&self) -> bool {
         self.row_lineage
@@ -2566,7 +2584,13 @@ impl IcebergWriteCommitSession {
             commit_protocol: match (flavor, &document_publication) {
                 (_, Some(publication)) => {
                     use crate::commit::model::{MvRefreshMode, WriteSessionCommitProtocol};
-                    let mode = if repartition.is_some() {
+                    let mode = if publication
+                        .declaration()
+                        .aggregate_state_storage()
+                        .is_some()
+                    {
+                        MvRefreshMode::AggregateState
+                    } else if repartition.is_some() {
                         MvRefreshMode::Repartition
                     } else {
                         match publication.technique() {

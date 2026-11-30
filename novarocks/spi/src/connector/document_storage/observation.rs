@@ -406,6 +406,19 @@ impl ConnectorDocumentDiscoveryPage {
 pub trait ConnectorDocumentStorageObservation: Send + Sync {
     fn descriptor(&self) -> &ConnectorInstanceDescriptor;
     fn incarnation(&self) -> ProviderBindingEpoch;
+    fn prepare_aggregate_state_layout(
+        &self,
+        _declaration: &super::ConnectorDocumentPublicationDeclaration,
+        _table: &crate::connector::ConnectorTableMetadata,
+        _fields: &[super::ConnectorAggregateStateFieldReplacement],
+        _partitioning: Option<&crate::connector::ConnectorManagedPartitionSpecReplacement>,
+        _context: &crate::connector::ConnectorRequestContext,
+    ) -> Result<super::ConnectorPreparedAggregateStateLayout, ConnectorError> {
+        Err(ConnectorError::new(
+            crate::connector::ConnectorErrorKind::Unsupported,
+            "document observation capability has no aggregate state layout preparation",
+        ))
+    }
     fn observe_keyed_documents(
         &self,
         request: super::KeyedDocumentObservationRequest,
@@ -414,6 +427,23 @@ pub trait ConnectorDocumentStorageObservation: Send + Sync {
         &self,
         request: super::KeyedDocumentObservationRequest,
     ) -> Result<super::FullKeyedDocumentView, super::KeyedDocumentReadError>;
+    fn observe_aggregate_state<'a>(
+        &'a self,
+        _request: &'a super::KeyedDocumentObservationRequest,
+        _storage: &'a crate::connector::ConnectorTableObjectId,
+        _published: Option<i64>,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<super::ConnectorAggregateStateObservation, super::KeyedDocumentReadError>,
+    > {
+        Box::pin(async {
+            Err(ConnectorError::new(
+                crate::connector::ConnectorErrorKind::Unsupported,
+                "document observation capability has no aggregate state observation",
+            )
+            .into())
+        })
+    }
     fn observe_keyed_documents_async(
         &self,
         _request: super::KeyedDocumentObservationRequest,

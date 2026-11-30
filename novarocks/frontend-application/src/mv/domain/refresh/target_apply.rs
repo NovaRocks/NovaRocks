@@ -17,18 +17,18 @@
 
 //! Provider-neutral materialized-view target schema helpers.
 
-use novarocks_sql::planning::mv::{SqlMvInternalTargetColumn, mv_internal_target_column};
-use novarocks_sql::semantic::TableColumnDef;
+#[cfg(test)]
+use novarocks_sql::{
+    planning::mv::{SqlMvInternalTargetColumn, mv_internal_target_column},
+    semantic::TableColumnDef,
+};
 
 #[cfg(test)]
 pub(crate) fn join_apply_key_table_column() -> TableColumnDef {
     internal_target_column(SqlMvInternalTargetColumn::JoinApplyKey)
 }
 
-pub(crate) fn branch_id_table_column() -> TableColumnDef {
-    internal_target_column(SqlMvInternalTargetColumn::BranchId)
-}
-
+#[cfg(test)]
 fn internal_target_column(kind: SqlMvInternalTargetColumn) -> TableColumnDef {
     let facts = mv_internal_target_column(kind);
     TableColumnDef {
@@ -71,7 +71,9 @@ pub(crate) fn ensure_base_source_contract(
             "iceberg-backed materialized views require base table {base_fqn} to be Iceberg format-version=3"
         )));
     }
-    if !observation.selected_snapshot_has_row_range() {
+    if observation.selected_snapshot_id().is_some()
+        && !observation.selected_snapshot_has_row_range()
+    {
         let snapshot = observation
             .selected_snapshot_id()
             .map(|id| id.to_string())

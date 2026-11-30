@@ -18,6 +18,7 @@
 //! Canonical inline storage. Payload interpretation stays with each application.
 // Design: ADR-0180 (docs/adr/ADR-0180-inline-keyed-documents-and-snapshot-records.md)
 
+pub(crate) mod aggregate_state;
 pub(crate) mod envelope;
 pub(crate) mod expiry;
 pub(crate) mod keys;

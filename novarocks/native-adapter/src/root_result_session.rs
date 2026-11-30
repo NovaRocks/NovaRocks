@@ -30,7 +30,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 #[cfg(novarocks_dev_controls)]
 use novarocks_execution::runtime::exchange::TestEventObserver;
 
-#[cfg(test)]
 use novarocks_execution::exec::chunk::Chunk;
 use novarocks_execution::exec::chunk::{RootArrayStorageLimits, borrowed_root_chunk_storage};
 use novarocks_execution::runtime::observable::{Observable, ObserverSubscription};
@@ -44,8 +43,8 @@ use novarocks_execution_contract::native_result_support::NativeResultSupportGeom
 use novarocks_execution_contract::root_lifetime::RootRetentionClose;
 use novarocks_memory::{LaneShards, PreparedPublication};
 use novarocks_result_contract::{
-    BorrowedScalarLeaf, FrozenRootOutput, InternalResultDomain, RootOutputKind, RootProfileV1,
-    ScalarLeafCursor,
+    BorrowedScalarLeaf, DeleteVerificationCounts, FrozenRootOutput, InternalResultDomain,
+    RootContractError, RootOutputKind, RootProfileV1, ScalarLeafCursor,
 };
 use novarocks_result_render::{
     BoundedClientRowEncoder, ClientRowEncoder, RenderTurn, RenderTurnStatus,
@@ -189,6 +188,7 @@ enum InputEncoder {
     Client(Box<ClientRowEncoder>),
     Statistics(Box<StatisticsArtifactEncoder>),
     WriteCommit(Box<WriteCommitEncoder>),
+    DeleteVerification([u8; DeleteVerificationCounts::RECEIPT_BYTES]),
     ScalarLeaf(Box<NativeScalarLeafEncoder>),
     ScalarContainer(Box<NativeScalarContainerEncoder>),
     /// A schema-validated empty container batch: no record, no row.
@@ -200,6 +200,19 @@ impl InputEncoder {
             Self::Client(encoder) => encoder.step(output).map_err(ExecutionFailure::from_domain),
             Self::WriteCommit(encoder) => {
                 encoder.step(output).map_err(ExecutionFailure::from_domain)
+            }
+            Self::DeleteVerification(record) => {
+                let target = output.get_mut(..record.len()).ok_or_else(|| {
+                    ExecutionFailure::from_domain(RootContractError::InvalidPayload)
+                })?;
+                target.copy_from_slice(record);
+                Ok(RenderTurn {
+                    emitted_bytes: record.len(),
+                    examined_bytes: record.len(),
+                    visited_cells: 4,
+                    completed_rows: 1,
+                    status: RenderTurnStatus::InputComplete,
+                })
             }
             Self::ScalarLeaf(encoder) => {
                 encoder.step(output).map_err(ExecutionFailure::from_domain)
@@ -240,6 +253,40 @@ impl InputEncoder {
             _ => None,
         }
     }
+}
+
+fn deletion_verification_receipt(
+    chunk: &Chunk,
+) -> Result<[u8; DeleteVerificationCounts::RECEIPT_BYTES], RootContractError> {
+    use arrow::array::{Array, ArrayRef, FixedSizeBinaryArray, Int64Array};
+    let invalid = RootContractError::InvalidPayload;
+    let [requested, matched, insufficient, fingerprint] = chunk.columns() else {
+        return Err(invalid);
+    };
+    if chunk.len() != 1 {
+        return Err(invalid);
+    }
+    let count = |column: &ArrayRef| {
+        column
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .filter(|column| column.null_count() == 0)
+            .map(|column| column.value(0))
+            .ok_or(invalid)
+    };
+    let fingerprint = fingerprint
+        .as_any()
+        .downcast_ref::<FixedSizeBinaryArray>()
+        .filter(|column| column.value_length() == 16 && column.null_count() == 0)
+        .ok_or(invalid)?;
+    DeleteVerificationCounts::try_from_wire(
+        count(requested)?,
+        count(matched)?,
+        count(insufficient)?,
+        fingerprint.value(0).try_into().map_err(|_| invalid)?,
+    )
+    .map(DeleteVerificationCounts::encode_receipt)
+    .map_err(|_| invalid)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -499,9 +546,8 @@ struct ProducerState {
     statistics_totals: StatisticsCodecTotals,
     /// PreparedWriteCommitV1 records completed across every input batch.
     write_totals: WriteCommitTotals,
-    /// ScalarValueV1 rows accepted across every input batch: 0 or 1. Its
-    /// record stays in the unpublished segment until the sealed normal End.
-    scalar_rows: u8,
+    /// Accepted rows for a root with a single-record contract.
+    single_record_rows: u8,
     sealed: bool,
     /// The producer published its normal End. Its terminal is final: a later
     /// cancel (for example a pool shutdown racing the job's removal) cannot
@@ -843,7 +889,7 @@ impl NativeRootResultSession {
                     used: 0,
                     statistics_totals: StatisticsCodecTotals::default(),
                     write_totals: WriteCommitTotals::default(),
-                    scalar_rows: 0,
+                    single_record_rows: 0,
                     sealed: false,
                     completed: false,
                     cleanup_started: false,
@@ -1212,7 +1258,7 @@ impl RootSessionState {
                     input,
                     capacity,
                     cloning,
-                    &mut state.scalar_rows,
+                    &mut state.single_record_rows,
                     state.statistics_totals,
                     state.write_totals,
                     &mut state.client_types,
@@ -1324,7 +1370,7 @@ impl RootSessionState {
         input: &Input,
         capacity: usize,
         cloning: usize,
-        scalar_rows: &mut u8,
+        single_record_rows: &mut u8,
         statistics_totals: StatisticsCodecTotals,
         write_totals: WriteCommitTotals,
         client_types: &mut Option<novarocks_result_render::ValidatedClientInput>,
@@ -1355,11 +1401,22 @@ impl RootSessionState {
                         .map_err(ExecutionFailure::from_domain)
                 })
             }
+            FrozenRootOutput::InternalFacts(InternalResultDomain::DeleteVerificationV1) => {
+                if *single_record_rows != 0 {
+                    return Err(ExecutionFailure::from_domain(
+                        RootContractError::InvalidPayload,
+                    ));
+                }
+                let receipt = deletion_verification_receipt(input.chunk())
+                    .map_err(ExecutionFailure::from_domain)?;
+                *single_record_rows = 1;
+                Ok(InputEncoder::DeleteVerification(receipt))
+            }
             FrozenRootOutput::ScalarValue(schema) => {
                 // Cumulative cardinality is decided before any cursor: a
                 // second row is refused before it can reach a segment.
                 let rows = input.chunk().len();
-                if rows > 1 || (rows == 1 && *scalar_rows != 0) {
+                if rows > 1 || (rows == 1 && *single_record_rows != 0) {
                     return Err(RootSessionFailure::ScalarCardinality.into());
                 }
                 let encoder = self
@@ -1399,7 +1456,7 @@ impl RootSessionState {
                     })
                     .map_err(ExecutionFailure::from_domain)?;
                 if rows == 1 {
-                    *scalar_rows = 1;
+                    *single_record_rows = 1;
                 }
                 Ok(encoder)
             }
@@ -1464,6 +1521,14 @@ impl RootSessionState {
                 .finish()
                 .map_err(ExecutionFailure::from_domain)?;
         }
+        if self.spec().contract.kind()
+            == RootOutputKind::InternalFacts(InternalResultDomain::DeleteVerificationV1)
+            && state.single_record_rows != 1
+        {
+            return Err(ExecutionFailure::from_domain(
+                RootContractError::InvalidPayload,
+            ));
+        }
         Ok(())
     }
     fn scalar(&self) -> bool {
@@ -1489,7 +1554,7 @@ impl RootSessionState {
                 Err(cause) => return Err(cause.into_execution()),
             }
         }
-        let publication = if state.scalar_rows == 0 {
+        let publication = if state.single_record_rows == 0 {
             if state.used != 0 {
                 return Err(RootSessionFailure::ScalarBytesWithoutRow.into());
             }

@@ -25,7 +25,8 @@
 use std::collections::HashSet;
 
 use arrow::datatypes::DataType;
-use novarocks_type_contract::FunctionValueType;
+use novarocks_functions::{AggregateMaintenanceContract, PersistentAggregateContract};
+use novarocks_type_contract::{FunctionValueType, PartitionHashAlgorithm};
 use novarocks_types::mv_aggregate_layout::{
     MvAggregateRuntimeKind, MvAggregateRuntimeLayout, MvAggregateStateColumn, MvAggregateStateRole,
     MvAggregateVisibleColumn,
@@ -40,6 +41,59 @@ use crate::semantic::TableColumnDef;
 pub const MV_AGGREGATE_ROW_ID_COLUMN: &str = "__row_id__";
 pub const MV_AGGREGATE_STATE_PREFIX: &str = "__agg_state_";
 pub const MV_AGGREGATE_RETRACTION_COUNT_STATE_COLUMN: &str = "__agg_state___ivm_row_count";
+
+/// Physical declarations used to stage the two tables of an aggregate MV.
+/// The application pairs the T columns with provider-authored field IDs and
+/// storage types before constructing a persisted layout.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SqlMvAggregateStateTableLayout {
+    pub visible_columns: Vec<TableColumnDef>,
+    pub state_columns: Vec<SqlMvAggregateStateColumn>,
+    pub relation_id_column: usize,
+    pub group_hash_column: usize,
+    pub relations: Vec<SqlMvAggregateStateRelation>,
+    pub hash: PartitionHashAlgorithm,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SqlMvAggregateStateColumn {
+    pub ddl: TableColumnDef,
+    pub value_type: FunctionValueType,
+}
+
+impl SqlMvAggregateStateColumn {
+    pub(super) fn new(name: String, value_type: FunctionValueType) -> Result<Self, String> {
+        let ddl = TableColumnDef {
+            name,
+            data_type: mv_value_type_to_sql_type(&value_type)?,
+            nullable: value_type.nullable(),
+            default: None,
+        };
+        Ok(Self { ddl, value_type })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SqlMvAggregateStateRelation {
+    pub relation_id: u32,
+    pub group_keys: Vec<SqlMvAggregateStateGroupKey>,
+    pub calls: Vec<SqlMvAggregateStateCall>,
+    pub row_count_column: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SqlMvAggregateStateGroupKey {
+    pub expression_identity: Vec<u8>,
+    pub column: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SqlMvAggregateStateCall {
+    pub binding_signature: Vec<u8>,
+    pub ordinary: PersistentAggregateContract,
+    pub contract: AggregateMaintenanceContract,
+    pub columns: Vec<usize>,
+}
 
 /// One target-table column emitted by the aggregate MV physical-layout builder.
 #[derive(Clone, Debug, PartialEq)]

@@ -18,6 +18,7 @@
 //! Canonical conversion between runtime values and private generated
 //! persistence DTOs. No function in this module performs I/O.
 
+mod aggregate_state;
 mod binding_codec;
 pub(crate) mod binding_model;
 pub mod keyed;
@@ -26,6 +27,10 @@ mod markers;
 mod recovery_record;
 mod retirement_record;
 
+pub use aggregate_state::{
+    decode_aggregate_state_layout, decode_aggregate_state_payload, encode_aggregate_state_layout,
+    encode_aggregate_state_payload,
+};
 pub use binding_model::*;
 pub use mapping_codec::*;
 pub use markers::*;
@@ -491,13 +496,10 @@ fn interpretation_to_proto(document: &InterpretationDocument) -> proto::Interpre
                 aggregate_id: Some(value.aggregate_id.as_bytes().to_vec()),
                 function_identity: Some(value.function_identity.clone()),
                 binding_signature: value.binding_signature.as_ref().map(|bytes| bytes.to_vec()),
-                semantic_contract: value.semantic_contract.as_ref().map(|contract| {
-                    proto::PersistentAggregateContract {
-                        function_identity: Some(contract.function.as_str().to_owned()),
-                        overload_identity: Some(contract.overload.as_str().to_owned()),
-                        state_format: Some(contract.state_format.as_str().to_owned()),
-                    }
-                }),
+                semantic_contract: value
+                    .semantic_contract
+                    .as_ref()
+                    .map(encode_persistent_aggregate),
                 source_fields: value
                     .source_fields
                     .iter()
@@ -838,6 +840,16 @@ fn configuration_to_proto(document: &ConfigurationDocument) -> proto::Configurat
     proto::ConfigurationDocument {
         format_version: Some(CONFIGURATION_FORMAT_VERSION),
         max_staleness_ms: document.max_staleness_ms,
+    }
+}
+
+fn encode_persistent_aggregate(
+    contract: &novarocks_functions::PersistentAggregateContract,
+) -> proto::PersistentAggregateContract {
+    proto::PersistentAggregateContract {
+        function_identity: Some(contract.function.as_str().to_owned()),
+        overload_identity: Some(contract.overload.as_str().to_owned()),
+        state_format: Some(contract.state_format.as_str().to_owned()),
     }
 }
 

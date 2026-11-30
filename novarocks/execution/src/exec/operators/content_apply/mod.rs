@@ -640,6 +640,27 @@ impl ContentApplyTail {
     pub(crate) fn counts(&self) -> Option<DeleteVerificationCounts> {
         (self.next == self.end).then_some(self.counts)
     }
+
+    /// Prefix verification only measures proven target positions. Positive
+    /// weights cannot reduce the demand of an earlier independent prefix.
+    pub(crate) fn verify_next(
+        &mut self,
+        index: &ContentApplyIndex,
+        turn: &mut TurnWork,
+        conversions: &mut ValueConversionContext,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<()> {
+        while self.next < self.end && turn.try_consume(1) {
+            let key = index.key_at(self.next)?;
+            let verified = index.verify_key(key, conversions, work)?;
+            self.counts = self
+                .counts
+                .checked_add(verified)
+                .map_err(|_| arithmetic())?;
+            self.next += 1;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

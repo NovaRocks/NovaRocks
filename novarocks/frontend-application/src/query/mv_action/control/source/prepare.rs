@@ -184,6 +184,7 @@ impl ControlSource {
                     ));
                 }
                 body.exact_management_target = Some(second.target().clone());
+                body.aggregate_state = second.aggregate_state().cloned();
                 let mut prepared =
                     Box::pin(ready.prepare_named_drop(self.request.target(), &second));
                 let raw = prepared.as_mut().await;

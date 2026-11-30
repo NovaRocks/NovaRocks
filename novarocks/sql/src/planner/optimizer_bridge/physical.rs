@@ -397,7 +397,11 @@ impl BridgeCtx<'_> {
                 grouping_fn_ids: op.grouping_fn_ids.clone(),
                 virtual_tuple_id: None,
             })),
+            Operator::PhysicalPersistentGroupingHash(op) => {
+                Ok(PhysicalPlanKind::PersistentGroupingHash(op.clone()))
+            }
             Operator::PhysicalContentApply(op) => Ok(PhysicalPlanKind::ContentApply {
+                verify_only: op.verify_only,
                 route_keys: op.route_keys.clone(),
                 demand_keys: op
                     .demand_keys
@@ -736,6 +740,7 @@ fn validate_shape(node: &OptimizedOperatorNode) -> Result<(), String> {
 
         Operator::PhysicalHashJoin(_)
         | Operator::PhysicalContentApply(_)
+        | Operator::PhysicalPersistentGroupingHash(_)
         | Operator::PhysicalNestLoopJoin(_)
         | Operator::PhysicalCTEAnchor(_) => expect_arity(node, operator_name(&node.op), 2),
 
@@ -810,6 +815,7 @@ fn operator_name(op: &Operator) -> &'static str {
         Operator::PhysicalRepeat(_) => "PhysicalRepeat",
         Operator::PhysicalChangeEventExpand(_) => "PhysicalChangeEventExpand",
         Operator::PhysicalContentApply(_) => "PhysicalContentApply",
+        Operator::PhysicalPersistentGroupingHash(_) => "PhysicalPersistentGroupingHash",
         Operator::PhysicalUnion(_) => "PhysicalUnion",
         Operator::PhysicalIntersect(_) => "PhysicalIntersect",
         Operator::PhysicalExcept(_) => "PhysicalExcept",

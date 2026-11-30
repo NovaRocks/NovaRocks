@@ -156,7 +156,7 @@ impl KernelEvaluationControl for Control {
     }
 }
 
-fn evaluate(
+pub(super) fn evaluate(
     name: &str,
     values: &[ArrayRef],
     selected_rows: &[usize],
@@ -212,7 +212,7 @@ fn evaluate(
         )
         .unwrap();
     let PreparedPureKernel::Aggregate(handle) = prepared.prepared() else {
-        panic!("selected approximate aggregate");
+        panic!("selected aggregate");
     };
     let mut states = AggregateStateColumn::try_new(
         handle.clone(),
@@ -697,4 +697,129 @@ fn approximate_aggregates_checked_percentile_keeps_one_exact_selected_overload_a
                 if id == supported.selected.overload
         ));
     }
+}
+
+#[test]
+fn aggregate_maintenance_sketch_matches_ordinary_distinct_across_positive_windows_and_restarts() {
+    use novarocks_functions::{
+        AggregateMaintenanceContract, AggregateMaintenanceUpdate, AggregateMaintenanceValue,
+    };
+    let input = Arc::new(Int64Array::from_iter((0..12_000).map(Some).chain([None]))) as ArrayRef;
+    let bound = select("approx_distinct", &[DataType::Int64]);
+    let contract = AggregateMaintenanceContract::for_binding(
+        &bound,
+        false,
+        DecimalOverflowPolicy::ReportError,
+        None,
+    )
+    .unwrap();
+    let program = contract.sketch_program(&Control).unwrap();
+    let allocator = Arc::new(UnaccountedAggregateStateAllocator);
+
+    let empty = program
+        .create_state(allocator.clone(), None, &Control)
+        .unwrap();
+    let AggregateMaintenanceUpdate::Ready(empty) = empty.finish(&Control).unwrap() else {
+        panic!("empty sketch initializes without recompute");
+    };
+    assert_eq!(empty.estimate, 0);
+
+    let mut first = program
+        .create_state(allocator.clone(), Some(empty.encoded.value(0)), &Control)
+        .unwrap();
+    for row in 0..64 {
+        first
+            .add(
+                AggregateMaintenanceValue::try_new(&input, row).unwrap(),
+                1,
+                &Control,
+            )
+            .unwrap();
+    }
+    let AggregateMaintenanceUpdate::Ready(first) = first.finish(&Control).unwrap() else {
+        panic!("inserts return a ready sketch");
+    };
+    let mut partial = program
+        .create_state(allocator.clone(), None, &Control)
+        .unwrap();
+    for row in 64..input.len() {
+        partial
+            .add(
+                AggregateMaintenanceValue::try_new(&input, row).unwrap(),
+                1,
+                &Control,
+            )
+            .unwrap();
+    }
+    let AggregateMaintenanceUpdate::Ready(partial) = partial.finish(&Control).unwrap() else {
+        panic!("insert-only partial state");
+    };
+    let mut restarted = program
+        .create_state(allocator.clone(), Some(first.encoded.value(0)), &Control)
+        .unwrap();
+    restarted
+        .merge_insertions(partial.encoded.value(0), &Control)
+        .unwrap();
+    let AggregateMaintenanceUpdate::Ready(restarted) = restarted.finish(&Control).unwrap() else {
+        panic!("positive partial merges advance the sketch");
+    };
+    let oracle = evaluate(
+        "approx_distinct",
+        &[input.clone()],
+        &(0..input.len()).collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let oracle = oracle.as_any().downcast_ref::<Int64Array>().unwrap();
+    assert_eq!(restarted.estimate, oracle.value(0));
+
+    let mut deleted = program
+        .create_state(
+            allocator.clone(),
+            Some(restarted.encoded.value(0)),
+            &Control,
+        )
+        .unwrap();
+    deleted
+        .add(
+            AggregateMaintenanceValue::try_new(&input, input.len() - 1).unwrap(),
+            -1,
+            &Control,
+        )
+        .unwrap();
+    let AggregateMaintenanceUpdate::Ready(without_null) = deleted.finish(&Control).unwrap() else {
+        panic!("NULL does not contribute to distinct");
+    };
+    assert_eq!(restarted.estimate, without_null.estimate);
+    let mut deleted = program
+        .create_state(
+            allocator.clone(),
+            Some(restarted.encoded.value(0)),
+            &Control,
+        )
+        .unwrap();
+    deleted
+        .add(
+            AggregateMaintenanceValue::try_new(&input, 0).unwrap(),
+            -1,
+            &Control,
+        )
+        .unwrap();
+    assert!(matches!(
+        deleted.finish(&Control).unwrap(),
+        AggregateMaintenanceUpdate::NeedsRecompute
+    ));
+
+    let foreign_contract = AggregateMaintenanceContract::for_binding(
+        &select("approx_distinct", &[DataType::Float64]),
+        false,
+        DecimalOverflowPolicy::ReportError,
+        None,
+    )
+    .unwrap();
+    let foreign = foreign_contract.sketch_program(&Control).unwrap();
+    assert!(
+        foreign
+            .create_state(allocator, Some(restarted.encoded.value(0)), &Control)
+            .is_err()
+    );
 }

@@ -658,7 +658,13 @@ message PhysicalNode {
     PositionShardNode position_shard = 28;
     WriteLayoutKeyNode write_layout_key = 29;
     ContentApplyNode content_apply = 31;
+    PersistentGroupingHashNode persistent_grouping_hash = 32;
   }
+}
+message PersistentGroupingHashNode {
+  repeated uint32 key_input_value_ids = 1;
+  optional uint32 output_key_value_id = 2;
+  PartitionHashAlgorithm algorithm = 3;
 }
 message ContentApplyNode {
   repeated uint32 weighted_content_value_ids = 1;
@@ -669,6 +675,7 @@ message ContentApplyNode {
   optional uint32 position_value_id = 6;
   optional uint32 spec_id_value_id = 7;
   optional uint32 partition_value_id = 8;
+  bool verify_only = 9;
 }
 message OutputPort {
   optional uint32 node_id = 1;

@@ -1047,6 +1047,9 @@ fn prepare_create_preflight(
     request.context.check_active()?;
     let namespace = normalize_identifier(&table.namespace).map_err(invalid)?;
     let name = normalize_identifier(&table.table).map_err(invalid)?;
+    if novarocks_spi::connector::is_aggregate_state_table_name(&name) {
+        return Err(invalid("Iceberg aggregate state table has a reserved name").into());
+    }
     let seed = receipt(provider, request.operation_id, request.operation.kind())?;
     // Collect the declaration fact in the original metadata CPU phase.
     // Only the absence branch below may consume a type refusal.
@@ -4139,6 +4142,9 @@ fn internal(message: impl Into<String>) -> ConnectorError {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[path = "catalog_mutation_aggregate_retention_tests.rs"]
+    mod aggregate_retention;
 
     use novarocks_spi::connector::{
         CatalogHandle, CatalogProperties, CatalogVersion, ConnectorControlBinding,

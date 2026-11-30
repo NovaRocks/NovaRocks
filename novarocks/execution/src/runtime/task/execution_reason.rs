@@ -685,6 +685,8 @@ pub(crate) enum ExecutionReason {
     DriverActivationControlDrop = 669,
     DriverParkingControlDrop = 670,
     SetOperationStageContract = 671,
+    #[cfg(test)]
+    MvAggregateStateInconsistent = 672,
 }
 impl ExecutionReason {
     pub(crate) const fn code(self) -> NonZeroU16 {

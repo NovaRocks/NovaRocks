@@ -415,6 +415,8 @@ impl<'a, 'context, 'control> ConstantFolder<'a, 'context, 'control> {
             | Operator::LogicalImvVersion(_)
             | Operator::LogicalContentApply(_)
             | Operator::PhysicalContentApply(_)
+            | Operator::LogicalPersistentGroupingHash(_)
+            | Operator::PhysicalPersistentGroupingHash(_)
             | Operator::PhysicalDistribution(_) => false,
         })
     }
@@ -488,6 +490,8 @@ fn operator_has_scalars(op: &Operator) -> bool {
         | Operator::LogicalImvVersion(_)
         | Operator::LogicalContentApply(_)
         | Operator::PhysicalContentApply(_)
+        | Operator::LogicalPersistentGroupingHash(_)
+        | Operator::PhysicalPersistentGroupingHash(_)
         | Operator::PhysicalDistribution(_) => false,
     }
 }

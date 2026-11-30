@@ -26,6 +26,9 @@ use novarocks_query_application::sql::session::registry::SessionPropertyInputs;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorProviderBindingKey,
 };
+#[path = "private_aggregate_refresh.rs"]
+pub(crate) mod private_aggregate_refresh;
+use private_aggregate_refresh::{PrivateAggregateRefreshRequest, plan_private_aggregate_refresh};
 
 /// Borrowed facts from the same retained refresh generation.
 pub(crate) struct RefreshPlanningFacts<'a> {
@@ -59,6 +62,65 @@ pub(crate) struct PlannedRequestedRefresh {
     pub(crate) original_current:
         novarocks_mv_application::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
     pub(crate) rebuild: Option<RefreshRebuildBinding>,
+    pub(crate) aggregate_state: Option<PlannedPrivateAggregateRefresh>,
+}
+
+pub(crate) struct PlannedPrivateAggregateRefresh {
+    pub(crate) result: StoredKeyedMvProjection,
+    pub(crate) result_target: MvTargetBinding,
+    pub(crate) result_schema:
+        novarocks_mv_application::persistence::runtime_bindings::MvExactTargetSchemaFacts,
+    pub(crate) state_target: Option<MvTargetBinding>,
+    pub(crate) binding:
+        novarocks_mv_application::persistence::aggregate_state::AggregateStateBinding,
+    pub(crate) observation: Option<novarocks_spi::connector::ConnectorAggregateStateObservation>,
+    pub(crate) baseline: novarocks_mv_application::aggregate_refresh::AggregateRefreshBaseline,
+    pub(crate) candidate: RefreshBindingCandidate,
+    pub(crate) inputs:
+        novarocks_mv_application::persistence::publication_facts::MvPublicationInputs,
+    pub(crate) source_baseline: RefreshStateBaseline,
+    pub(crate) write: novarocks_mv_application::aggregate_refresh::AggregateStateWrite,
+    pub(crate) effects: novarocks_mv_application::aggregate_refresh::AggregateRefreshEffects,
+    pub(crate) scan_costs: Option<(Option<u128>, Option<u128>)>,
+    pub(crate) partition_replace: Option<
+        crate::query_execution::mv_assembly::partition_replace::PreparedAggregatePartitionReplace,
+    >,
+    pub(crate) partition_scan_bytes: Option<u128>,
+    pub(crate) join_windows:
+        Option<Vec<novarocks_sql::planning::mv::first_refresh::SqlMvPrivateAggregateSourceWindow>>,
+}
+
+impl PlannedPrivateAggregateRefresh {
+    pub(crate) fn strategy_label(&self) -> &'static str {
+        use novarocks_mv_application::aggregate_refresh::{
+            AggregateResultPublication, AggregateStateWrite,
+        };
+        match self.effects.publication {
+            AggregateResultPublication::NoChange => "NoChange",
+            AggregateResultPublication::AdvanceProgress { .. } => "MetadataOnly",
+            _ => match self.write {
+                AggregateStateWrite::None => "StateContinuation",
+                AggregateStateWrite::Incremental if self.partition_replace.is_some() => {
+                    "PartitionReplace"
+                }
+                AggregateStateWrite::Incremental => "AggregateIncremental",
+                AggregateStateWrite::Complete | AggregateStateWrite::ExplicitRebuild => {
+                    "FullReplace"
+                }
+            },
+        }
+    }
+
+    pub(crate) fn state_observation(
+        &self,
+    ) -> Result<&novarocks_spi::connector::ConnectorAggregateStateObservation, ConnectorError> {
+        self.observation.as_ref().ok_or_else(|| {
+            ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "Aggregate state table has no exact observation",
+            )
+        })
+    }
 }
 
 pub(crate) struct RefreshRebuildBinding {
@@ -68,6 +130,10 @@ pub(crate) struct RefreshRebuildBinding {
 
 pub(crate) struct RefreshBindingCandidate {
     query: Arc<ast::Query>,
+    pub(crate) aggregate_sql_layout:
+        Option<novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout>,
+    pub(crate) aggregate_partition_isolation:
+        Option<novarocks_sql::planning::mv::SqlMvAggregatePartitionIsolation>,
     pub(crate) observed: crate::mv::domain::persistence::source_bindings::MvObservedBinding,
     pub(crate) versions: novarocks_mv_application::persistence::keyed_documents::MvKeyedVersions,
     pub(crate) interpretation: novarocks_mv_application::persistence::codec::InterpretationDocument,
@@ -173,8 +239,11 @@ async fn prepare_refresh_binding_candidate_with_replay(
     use crate::mv::domain::persistence::source_bindings::observe_mv_binding;
     use crate::query_execution::mv_assembly::refresh_preparation::pure_reader::capture_visible_refresh_analysis;
     use novarocks_mv_application::persistence::{
-        create_documents::{MvInterpretationFacts, build_mv_refresh_interpretation},
-        keyed_documents::build_keyed_versions,
+        create_documents::{
+            MvInterpretationFacts, build_mv_refresh_interpretation,
+            build_mv_refresh_private_aggregate_interpretation,
+        },
+        keyed_documents::{build_keyed_versions, build_private_aggregate_keyed_versions},
         storage_mapping::{build_storage_mapping, storage_mapping_requests},
     };
 
@@ -201,7 +270,20 @@ async fn prepare_refresh_binding_candidate_with_replay(
         .refresh_input
         .create_persistence_facts()
         .map_err(novarocks_sql::compiler::SqlCompileError::from)?;
-    let observed = observe_mv_binding(
+    let aggregate_partition_isolation = sql.aggregate_partition_isolation().cloned();
+    let aggregate_sql_layout = if stored.facts.binding().aggregate_state.is_some() {
+        let overflow = novarocks_sql::sql_mode::SqlMode::default().decimal_overflow_policy();
+        Some(
+            analysis
+                .refresh_input
+                .aggregate_state_table_layout(overflow)
+                .map_err(novarocks_sql::compiler::SqlCompileError::from)?
+                .ok_or_else(|| RefreshError::user("Aggregate state binding lost its SQL layout"))?,
+        )
+    } else {
+        None
+    };
+    let mut observed = observe_mv_binding(
         source.storage_observation(),
         &sql,
         &bindings,
@@ -236,6 +318,15 @@ async fn prepare_refresh_binding_candidate_with_replay(
         }
     };
     let old = stored.facts.interpretation();
+    if old.is_aggregate() {
+        return Ok(incompatible(
+            ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                "Legacy aggregate MV storage requires DROP and CREATE",
+            )
+            .into(),
+        ));
+    }
     if !old.is_aggregate()
         && old.target.fields.iter().any(|field| {
             use novarocks_mv_application::persistence::codec::PhysicalFieldLogicalIdentity as Field;
@@ -253,27 +344,27 @@ async fn prepare_refresh_binding_candidate_with_replay(
             "Legacy MV storage requires hidden maintenance fields that the visible result cannot supply",
         ).into()));
     }
-    let control =
-        crate::query_execution::planning::sql_compile_control_from_connector_request(context);
-    let property = derive_fragment_property(&analysis, &control)?;
-    let refresh_contract = derive_imv_refresh_contract(&analysis, &control)?;
-    let runtime_layout = representative_aggregate_layout(&property, &query, &analysis)?
-        .map(|layout| layout.runtime_layout().clone())
-        .unwrap_or_else(stateless_mv_runtime_layout);
-    let interpretation = match build_mv_refresh_interpretation(
-        MvInterpretationFacts {
-            definition,
-            sql_facts: &sql,
-            source_observations: &observed.relations,
-            runtime_layout: &runtime_layout,
-            target_identity: &property.identity,
-            apply_key_column_name: is_aggregate_identity(&property.identity)
-                .then_some(refresh_contract.apply_key.column_name),
-            branch_column_name: identity_needs_branch_id_column(&property.identity)
-                .then_some(BRANCH_ID_COLUMN_NAME),
-        },
-        exact,
-    ) {
+    observed.document.aggregate_state = stored.facts.binding().aggregate_state.clone();
+    let interpretation = if observed.document.aggregate_state.is_some() {
+        build_mv_refresh_private_aggregate_interpretation(definition, &sql, exact)
+    } else {
+        let control =
+            crate::query_execution::planning::sql_compile_control_from_connector_request(context);
+        let property = derive_fragment_property(&analysis, &control)?;
+        build_mv_refresh_interpretation(
+            MvInterpretationFacts {
+                definition,
+                sql_facts: &sql,
+                source_observations: &observed.relations,
+                runtime_layout: &stateless_mv_runtime_layout(),
+                target_identity: &property.identity,
+                apply_key_column_name: None,
+                branch_column_name: None,
+            },
+            exact,
+        )
+    };
+    let interpretation = match interpretation {
         Ok(interpretation) => interpretation,
         Err(message) => {
             return Ok(incompatible(
@@ -306,12 +397,22 @@ async fn prepare_refresh_binding_candidate_with_replay(
     }
     let mapping = build_storage_mapping(&sql, &requests, mapped.columns)
         .map_err(|error| RefreshError::user(error.to_string()))?;
-    let versions = build_keyed_versions(
-        definition,
-        &interpretation,
-        observed.document.clone(),
-        mapping,
-    )
+    let versions = if let Some(layout) = stored.facts.versions().aggregate_layout.clone() {
+        build_private_aggregate_keyed_versions(
+            definition,
+            &interpretation,
+            observed.document.clone(),
+            mapping,
+            layout,
+        )
+    } else {
+        build_keyed_versions(
+            definition,
+            &interpretation,
+            observed.document.clone(),
+            mapping,
+        )
+    }
     .map_err(|error| RefreshError::user(error.to_string()))?;
     io.install_analyzed_refresh_sources(source, &sql, &bindings, &observed, replay, context)?;
     io.captured_sources()
@@ -319,6 +420,8 @@ async fn prepare_refresh_binding_candidate_with_replay(
     Ok(RefreshBindingObservation::Complete(Box::new(
         RefreshBindingCandidate {
             query: Arc::new(query),
+            aggregate_sql_layout,
+            aggregate_partition_isolation,
             observed,
             versions,
             interpretation,
@@ -355,8 +458,18 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         connector_context.clone(),
     )
     .map_err(crate::query_execution::mv_assembly::refresh_preparation::io_gate::document_error)?;
-    let strict_recovery = !observed_current.interpretation.is_aggregate()
-        && observed_current.eligibility().strict_recovery_required;
+    if observed_current.interpretation.is_aggregate() {
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            "Legacy aggregate MV storage requires DROP and CREATE",
+        )
+        .into());
+    }
+    let aggregate_state = observed_current.root_aggregate_state_binding().map_err(
+        crate::query_execution::mv_assembly::refresh_preparation::io_gate::document_error,
+    )?;
+    let strict_recovery =
+        aggregate_state.is_none() && observed_current.eligibility().strict_recovery_required;
     if let Some(expected) = expected_replay
         && (!strict_recovery || !expected.is_present(&observed_current.view))
     {
@@ -434,6 +547,27 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             target_binding.metadata(),
             connector_context.clone(),
         )?;
+    if let Some(binding) = aggregate_state {
+        return plan_private_aggregate_refresh(
+            io,
+            source,
+            PrivateAggregateRefreshRequest {
+                target,
+                target_binding,
+                target_schema_observation,
+                target_binding_key,
+                mv_definition,
+                observed_current,
+                binding,
+                result_baseline: refresh_state_baseline,
+                force_full: full_sources || full_overwrite || explicit_rebuild,
+                explicit_rebuild,
+                ordinary_refresh,
+            },
+            connector_context,
+        )
+        .await;
+    }
     if strict_recovery && !explicit_rebuild {
         if stmt.is_full() {
             return Err(RefreshError::user(
@@ -563,6 +697,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             replay: Some(proof.fence),
             original_current: observed_current,
             rebuild: None,
+            aggregate_state: None,
         });
     }
     if explicit_rebuild {
@@ -665,6 +800,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             can_incrementally_refresh: false,
             replay: None,
             original_current: observed_current,
+            aggregate_state: None,
             rebuild: Some(RefreshRebuildBinding {
                 candidate,
                 markers_remove: BTreeSet::new(),
@@ -898,6 +1034,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             can_incrementally_refresh: false,
             replay: None,
             original_current: rebuild_current,
+            aggregate_state: None,
             rebuild: Some(RefreshRebuildBinding {
                 candidate,
                 markers_remove: clear,
@@ -924,6 +1061,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         replay: None,
         original_current: observed_current.clone(),
         rebuild: None,
+        aggregate_state: None,
     };
     if no_change {
         let sources = io.captured_sources();

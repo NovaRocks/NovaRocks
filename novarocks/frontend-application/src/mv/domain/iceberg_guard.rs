@@ -217,6 +217,12 @@ pub(crate) fn check_iceberg_mv_table_mutation(
         }
         Err(error) => return Err(format!("observe MV mutation guard: {error}").into()),
     };
+    if novarocks_spi::connector::aggregate_state_storage_owner(&view.slots)
+        .map_err(|error| format!("observe aggregate state ownership: {error}"))?
+        .is_some()
+    {
+        return Err(private_state_denial(target).into());
+    }
     if is_materialized_view_documents(&view) {
         // The Provider marker decides denial. Keep its actual negative
         // management observation, without refreshing an unrelated Accelerator.
@@ -466,6 +472,14 @@ fn check_iceberg_mv_observation(
             return Err(super::readiness::connector_application_error(error));
         }
     };
+    if novarocks_spi::connector::aggregate_state_storage_owner(&view.slots)
+        .map_err(super::readiness::connector_application_error)?
+        .is_some()
+    {
+        return Err(super::readiness::application_error(private_state_denial(
+            target,
+        )));
+    }
     if is_materialized_view_documents(&view) {
         // Denial needs no projection install, evidence resolution or reload.
         // Existing unsettled effects remain with their original management owner.
@@ -474,6 +488,13 @@ fn check_iceberg_mv_observation(
     }
 
     Ok(())
+}
+
+fn private_state_denial(target: &TargetBackend) -> String {
+    format!(
+        "table {}.{}.{} is private materialized view state",
+        target.catalog, target.namespace, target.table,
+    )
 }
 
 fn materialized_view_denial(

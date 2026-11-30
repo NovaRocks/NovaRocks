@@ -59,6 +59,150 @@ pub(crate) struct PreparedPartitionReplacement {
 }
 
 #[derive(Clone)]
+pub(crate) struct PreparedAggregatePartitionReplace {
+    pub(crate) reads: PreparedPartitionReplacementReads,
+    pub(crate) group_key_ordinals: Vec<usize>,
+    pub(crate) affected: ConnectorExactSourcePartitionSlice,
+    pub(crate) volume: ConnectorExactPartitionSliceVolume,
+}
+
+pub(crate) async fn prepare_aggregate_partition_replace(
+    io: &MvRefreshPreparationIo,
+    source: &IcebergMvCorePorts,
+    candidate: &crate::mv::domain::iceberg_refresh::async_preparation::RefreshBindingCandidate,
+    baseline: &crate::mv::domain::refresh::planning::RefreshStateBaseline,
+    context: &ConnectorRequestContext,
+) -> Result<Option<PreparedAggregatePartitionReplace>, PreparationError> {
+    use crate::mv::domain::refresh::planning::RefreshStateBaseline;
+    use novarocks_spi::connector::{
+        ConnectorChangePartitionTransform::Identity, ConnectorChangeWindowPartitionImpact,
+        read_stack::ConnectorExactSourcePartitionField,
+    };
+    let Some(isolation) = candidate.aggregate_partition_isolation.as_ref() else {
+        return Ok(None);
+    };
+    let [occurrence] = candidate.observed.document.occurrences.as_slice() else {
+        return Ok(None);
+    };
+    if occurrence.occurrence_id != isolation.occurrence_id.get() {
+        return Err("Aggregate partition proof is for another source occurrence".into());
+    }
+    let table = TableIdentity::new(
+        &occurrence.catalog_at_binding,
+        &occurrence.namespace_at_binding,
+        &occurrence.relation_at_binding,
+    );
+    let captured = io.captured_sources().require(&table)?;
+    let RefreshStateBaseline::SnapshotBacked {
+        previous_sources, ..
+    } = baseline;
+    let Some(old) = previous_sources
+        .iter()
+        .find(|previous| previous.occurrence_id == isolation.occurrence_id)
+    else {
+        return Ok(None);
+    };
+    let Some(window) = captured.receipt(Some(&old.semantic_revision)) else {
+        return Ok(None);
+    };
+    let Some(ConnectorChangeWindowFacts::Difference {
+        partition_impact: ConnectorChangeWindowPartitionImpact::Exact(impact),
+        ..
+    }) = window.window_facts()
+    else {
+        return Ok(None);
+    };
+    let schema = observe_source_schema(
+        source.storage_observation(),
+        &captured.planning_pin,
+        window.to_metadata(),
+        context.clone(),
+    )?;
+    let mut partitions = impact.added().iter().chain(impact.removed());
+    let Some(first) = partitions.next() else {
+        return Ok(None);
+    };
+    let mut ordinals = Vec::with_capacity(first.fields().len());
+    let fields = first
+        .fields()
+        .iter()
+        .map(|partition_field| {
+            if partition_field.transform() != Identity {
+                return None;
+            }
+            let field = schema.fields().iter().find(|field| {
+                field.field_id.as_bytes() == partition_field.source_field_identity().as_ref()
+            })?;
+            let proof = isolation.fields.iter().find(|proof| {
+                proof.field.field_ordinal() == field.ordinal
+                    && proof.field.field_name() == field.name
+                    && proof.value_type.data_type() == &arrow::datatypes::DataType::Utf8
+            })?;
+            ordinals.push(proof.group_ordinal as usize);
+            Some(ConnectorExactSourcePartitionField {
+                source_field_id: partition_field.source_field_identity().clone(),
+                transform: Identity,
+            })
+        })
+        .collect::<Option<Vec<_>>>();
+    let Some(fields) = fields else {
+        return Ok(None);
+    };
+    let keys = std::iter::once(first)
+        .chain(partitions)
+        .map(|partition| {
+            (fields.len() == partition.fields().len()).then_some(())?;
+            fields
+                .iter()
+                .zip(partition.fields())
+                .map(|(expected, field)| {
+                    (expected.source_field_id == *field.source_field_identity()
+                        && field.transform() == Identity)
+                        .then(|| field.value().clone())
+                })
+                .collect::<Option<Vec<_>>>()
+        })
+        .collect::<Option<BTreeSet<_>>>();
+    let Some(keys) = keys else { return Ok(None) };
+    let affected = ConnectorExactSourcePartitionSlice::try_new(
+        fields,
+        keys.into_iter().collect::<Vec<_>>().into(),
+    )?;
+    let request = window.request();
+    let read = io
+        .source_read(
+            source,
+            &captured.planning_pin,
+            ConnectorReadSourcePreparationRequest::snapshot(
+                request.name().clone(),
+                request.observed_table().clone(),
+                request.observed_source_facts().clone(),
+                request.object_id().clone(),
+                request.selection().to_snapshot_id(),
+                request.to_revision().clone(),
+            )
+            .with_exact_partition_slice(affected.clone())?,
+            context.clone(),
+        )
+        .await?;
+    let Some(volume) = read.exact_partition_slice_volume() else {
+        return Ok(None);
+    };
+    Ok(Some(PreparedAggregatePartitionReplace {
+        reads: PreparedPartitionReplacementReads(vec![PreparedPartitionReplacementRead {
+            occurrence: isolation.occurrence_id,
+            table,
+            qualifier: occurrence.qualifier_at_binding.clone(),
+            source: captured,
+            receipt: read,
+        }]),
+        affected,
+        group_key_ordinals: ordinals,
+        volume,
+    }))
+}
+
+#[derive(Clone)]
 pub(crate) struct PreparedPartitionReplacementReads(Vec<PreparedPartitionReplacementRead>);
 
 #[derive(Clone)]

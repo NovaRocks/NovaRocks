@@ -89,6 +89,76 @@ pub(crate) fn validate_expected_object(
 }
 
 impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStorage {
+    fn prepare_aggregate_state_layout(
+        &self,
+        declaration: &novarocks_spi::connector::ConnectorDocumentPublicationDeclaration,
+        table: &novarocks_spi::connector::ConnectorTableMetadata,
+        fields: &[novarocks_spi::connector::ConnectorAggregateStateFieldReplacement],
+        partitioning: Option<&novarocks_spi::connector::ConnectorManagedPartitionSpecReplacement>,
+        context: &novarocks_spi::connector::ConnectorRequestContext,
+    ) -> Result<novarocks_spi::connector::ConnectorPreparedAggregateStateLayout, ConnectorError>
+    {
+        use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
+
+        let admission = declaration.admission();
+        if admission.owner().instance_id != self.descriptor().instance_id
+            || admission.owner().incarnation != self.incarnation()
+            || admission.target() != &table.identity
+        {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "Iceberg aggregate layout preparation differs from its admitted table or generation",
+            ));
+        }
+        super::context::check_context(context)?;
+        let source = table.source_read_facts().ok_or_else(|| {
+            ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "Iceberg aggregate layout preparation requires the original table observation",
+            )
+        })?;
+        let observed = IcebergObservedSourceReadFacts::current(
+            source,
+            admission.owner(),
+            &table.identity.namespace,
+            &table.identity.table,
+        )?;
+        crate::commit::write_stack::aggregate_state_layout::prepare(
+            declaration,
+            observed.access.metadata(),
+            fields,
+            partitioning,
+            context,
+        )
+    }
+
+    fn observe_aggregate_state<'a>(
+        &'a self,
+        request: &'a KeyedDocumentObservationRequest,
+        storage: &'a ConnectorTableObjectId,
+        published: Option<i64>,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<
+            novarocks_spi::connector::ConnectorAggregateStateObservation,
+            KeyedDocumentReadError,
+        >,
+    > {
+        Box::pin(async move {
+            let table =
+                load_keyed_table_async(self, request, crate::catalog::SnapshotLoading::All).await?;
+            let current =
+                super::keyed::project_view(table.metadata(), request, committed_version(&table)?)?;
+            super::keyed::aggregate_state::observe(
+                table.metadata(),
+                current,
+                storage,
+                published,
+                &request.context,
+            )
+        })
+    }
+
     fn observe_keyed_documents(
         &self,
         request: novarocks_spi::connector::KeyedDocumentObservationRequest,

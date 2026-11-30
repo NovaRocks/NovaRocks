@@ -23,6 +23,7 @@
 //! in the frontend.
 
 mod partition_sources;
+pub(crate) mod private_aggregate;
 mod sql_shape;
 use crate::analyzer::QueryAnalysisPurpose;
 use crate::binding::SqlTableBindingId;
@@ -43,6 +44,14 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub use self::partition_sources::{SqlMvPartitionSourceBinding, bind_mv_partition_sources};
+pub use self::private_aggregate::join_delta_source::{
+    SqlMvPrivateAggregateSourceWindow, private_aggregate_join_incremental_available,
+};
+pub use self::private_aggregate::{
+    SqlMvPrivateAggregatePlanAvailability, prepare_private_aggregate_result_projection,
+    prepare_private_aggregate_result_window, prepare_private_aggregate_state_build,
+    private_aggregate_plan_availability,
+};
 pub use self::sql_shape::{SqlMvSnapshotPin, SqlMvSnapshotPinOccurrence};
 use self::sql_shape::{
     branch_union_queries, pin_state_sql, prepare_projection_full_read_sql,
@@ -271,6 +280,7 @@ pub struct SqlMvFirstRefreshArtifact {
     physical: MvFirstRefreshPhysicalQuery,
     captured_sources: bool,
     partition_sources: Option<Vec<SqlMvPartitionSourceBinding>>,
+    private_aggregate: Option<private_aggregate::PrivateAggregateComputation>,
 }
 
 impl SqlMvFirstRefreshArtifact {
@@ -279,6 +289,7 @@ impl SqlMvFirstRefreshArtifact {
             physical,
             captured_sources: false,
             partition_sources: None,
+            private_aggregate: None,
         }
     }
 
@@ -359,6 +370,198 @@ pub struct SqlMvFirstRefreshAnalyzed {
     settings: crate::compiler::SessionOptimizerSettings,
 }
 
+/// Exact planning request for the signed visible projection of a T window.
+pub struct SqlMvPrivateAggregateWindowAnalyzeContext<'a> {
+    pub current_catalog: Option<String>,
+    pub current_database: String,
+    pub optimizer_settings: crate::compiler::SessionOptimizerSettings,
+    pub environment: crate::compiler::SqlPlanningEnvironment,
+    pub catalog: &'a dyn crate::compiler::SqlCatalogSnapshot,
+    pub functions: &'a dyn crate::compiler::SqlFunctionCatalog,
+    pub sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    pub constant_policy: novarocks_functions::ConstantValidation,
+    pub control: crate::compiler::SqlCompileControl,
+}
+
+/// Freeze the state window's visible tuples and the original provider sign.
+/// The result can feed either a read-only prefix probe or final content apply.
+pub fn analyze_private_aggregate_result_window(
+    artifact: SqlMvFirstRefreshArtifact,
+    context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+) -> Result<crate::compiler::SqlAnalyzedQuery, crate::compiler::SqlCompileError> {
+    let SqlMvFirstRefreshArtifact {
+        physical,
+        private_aggregate,
+        ..
+    } = artifact;
+    let Some(
+        private @ private_aggregate::PrivateAggregateComputation::Project {
+            window: Some(_), ..
+        },
+    ) = private_aggregate
+    else {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "private state change analysis requires its exact signed artifact".into(),
+        ));
+    };
+    analyze_private_aggregate_producer(physical, private, context)
+}
+
+/// Compute the fixed-head replacement events for a signed source window.
+pub fn analyze_private_aggregate_state_incremental(
+    artifact: SqlMvFirstRefreshArtifact,
+    source_table: &novarocks_types::naming::TableIdentity,
+    source_from: i64,
+    source_to: i64,
+    state_target: &crate::compiler::SqlMvContentApplyTarget,
+    routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
+    context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+) -> Result<SqlMvIncrementalRefreshAnalyzed, crate::compiler::SqlCompileError> {
+    let SqlMvFirstRefreshArtifact {
+        physical,
+        private_aggregate,
+        partition_sources,
+        ..
+    } = artifact;
+    let Some(private_aggregate::PrivateAggregateComputation::Build { layout }) = private_aggregate
+    else {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "private incremental state requires the original aggregate artifact".into(),
+        ));
+    };
+    if source_from < 0 || source_to < 0 || source_from == source_to || partition_sources.is_some() {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "private incremental state requires two distinct exact source snapshots".into(),
+        ));
+    }
+    let private = private_aggregate::PrivateAggregateComputation::Incremental {
+        layout,
+        source: private_aggregate::StateWindow {
+            table: source_table.clone(),
+            from: source_from,
+            to: source_to,
+        },
+        target: state_target.clone(),
+    };
+    let control = context.control.clone();
+    let analyzed = analyze_private_aggregate_producer(physical, private, context)?;
+    analyze_mv_preweighted_content_change_stream(analyzed, state_target, routes, &control)
+}
+
+/// Compute fixed-head replacement events from the original two-occurrence
+/// inner or cross join and the exact signed source windows in definition order.
+pub fn analyze_private_aggregate_state_join_incremental(
+    artifact: SqlMvFirstRefreshArtifact,
+    windows: &[SqlMvPrivateAggregateSourceWindow],
+    state_target: &crate::compiler::SqlMvContentApplyTarget,
+    routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
+    context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+) -> Result<SqlMvIncrementalRefreshAnalyzed, crate::compiler::SqlCompileError> {
+    let SqlMvFirstRefreshArtifact {
+        physical,
+        private_aggregate,
+        partition_sources,
+        ..
+    } = artifact;
+    let Some(private_aggregate::PrivateAggregateComputation::Build { layout }) = private_aggregate
+    else {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "private JOIN state requires its original aggregate artifact".into(),
+        ));
+    };
+    if partition_sources.is_some() {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "private JOIN state windows differ from its original slice selection".into(),
+        ));
+    }
+    let private = private_aggregate::PrivateAggregateComputation::JoinIncremental {
+        layout,
+        windows: windows.to_vec(),
+        target: state_target.clone(),
+    };
+    let control = context.control.clone();
+    let analyzed = analyze_private_aggregate_producer(physical, private, context)?;
+    analyze_mv_preweighted_content_change_stream(analyzed, state_target, routes, &control)
+}
+
+/// Original SQL and provider facts for one identity-partition rebuild.
+pub struct SqlMvPrivateAggregatePartitionReplaceInput<'a> {
+    pub source_slices: &'a [SqlMvPartitionSourceBinding],
+    pub state_target: &'a crate::compiler::SqlMvContentApplyTarget,
+    pub group_key_ordinals: &'a [usize],
+    pub affected: &'a novarocks_spi::connector::read_stack::ConnectorExactSourcePartitionSlice,
+    pub routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
+}
+
+pub fn analyze_private_aggregate_partition_replace(
+    artifact: SqlMvFirstRefreshArtifact,
+    input: SqlMvPrivateAggregatePartitionReplaceInput<'_>,
+    context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+) -> Result<SqlMvIncrementalRefreshAnalyzed, crate::compiler::SqlCompileError> {
+    let SqlMvFirstRefreshArtifact {
+        physical,
+        private_aggregate,
+        partition_sources,
+        ..
+    } = artifact;
+    let Some(private_aggregate::PrivateAggregateComputation::Build { layout }) = private_aggregate
+    else {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "private partition replacement requires the original aggregate artifact".into(),
+        ));
+    };
+    if partition_sources.is_some() {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "private partition replacement has multiple To slice declarations".into(),
+        ));
+    }
+    let scope = private_aggregate::partition_replace::PartitionReplacement {
+        sources: input.source_slices.to_vec(),
+        target: input.state_target.clone(),
+        group_key_ordinals: input.group_key_ordinals.to_vec(),
+        affected: input.affected.clone(),
+    };
+    let control = context.control.clone();
+    let private =
+        private_aggregate::PrivateAggregateComputation::PartitionReplace { layout, scope };
+    let analyzed = analyze_private_aggregate_producer(physical, private, context)?;
+    analyze_mv_preweighted_content_change_stream(
+        analyzed,
+        input.state_target,
+        input.routes,
+        &control,
+    )
+}
+
+fn analyze_private_aggregate_producer(
+    physical: MvFirstRefreshPhysicalQuery,
+    private: private_aggregate::PrivateAggregateComputation,
+    context: SqlMvPrivateAggregateWindowAnalyzeContext<'_>,
+) -> Result<crate::compiler::SqlAnalyzedQuery, crate::compiler::SqlCompileError> {
+    let control = context.control.clone();
+    let request = crate::compiler::SqlAnalyzeRequest::new(
+        crate::compiler::SqlStatementInput::parsed_query(physical.query),
+        crate::compiler::SqlCompileIntent::Query,
+        crate::compiler::SqlSessionContext {
+            sql_semantics: crate::sql_mode::SqlSemanticSettings::default(),
+            current_catalog: context.current_catalog,
+            current_database: context.current_database,
+            optimizer_settings: context.optimizer_settings,
+        },
+        context.environment,
+        context.catalog,
+        context.functions,
+        context.sealed_functions,
+        None,
+        context.constant_policy,
+        context.control,
+    )
+    .with_analysis_purpose(QueryAnalysisPurpose::Ordinary);
+    let mut analyzed = crate::compiler::SqlCompiler::analyze(request)?.into_pending()?;
+    analyzed.rewrite_private_aggregate_state(private, &control)?;
+    Ok(analyzed)
+}
+
 /// Compile an opaque first-refresh source directly into a sealed connector
 /// write plan.  No raw SQL, logical plan, optimizer tree, or physical graph
 /// can cross this terminal boundary.
@@ -366,7 +569,27 @@ pub fn analyze_mv_first_refresh_connector_write(
     artifact: SqlMvFirstRefreshArtifact,
     context: SqlMvFirstRefreshAnalyzeContext<'_>,
 ) -> Result<SqlMvFirstRefreshAnalyzed, crate::compiler::SqlCompileError> {
-    let root_distribution = first_refresh_distribution(artifact.root_hash_column());
+    if matches!(
+        &artifact.private_aggregate,
+        Some(private_aggregate::PrivateAggregateComputation::Project {
+            window: Some(_),
+            ..
+        }) | Some(private_aggregate::PrivateAggregateComputation::Incremental { .. })
+            | Some(private_aggregate::PrivateAggregateComputation::JoinIncremental { .. })
+            | Some(private_aggregate::PrivateAggregateComputation::PartitionReplace { .. })
+    ) {
+        return Err(crate::compiler::SqlCompileError::InvalidRequest(
+            "a signed private aggregate plan requires the change-stream terminal".into(),
+        ));
+    }
+    let root_distribution = if matches!(
+        &artifact.private_aggregate,
+        Some(private_aggregate::PrivateAggregateComputation::Project { .. })
+    ) {
+        RootDistributionRequirement::Any
+    } else {
+        first_refresh_distribution(artifact.root_hash_column())
+    };
     let settings = context.optimizer_settings.clone();
     let control = context.control.clone();
     let request = crate::compiler::SqlAnalyzeRequest::new(
@@ -390,6 +613,9 @@ pub fn analyze_mv_first_refresh_connector_write(
     let mut analyzed = crate::compiler::SqlCompiler::analyze(request)?.into_pending()?;
     if let Some(sources) = artifact.partition_sources {
         bind_mv_partition_sources(&mut analyzed, &sources, &control)?;
+    }
+    if let Some(private) = artifact.private_aggregate {
+        analyzed.rewrite_private_aggregate_state(private, &control)?;
     }
     Ok(SqlMvFirstRefreshAnalyzed {
         analyzed,
@@ -753,6 +979,23 @@ pub struct SqlMvIncrementalRefreshAnalyzed {
     analyzed: crate::compiler::SqlAnalyzedQuery,
     write_mode: SqlMvIncrementalWriteMode,
     routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
+}
+
+/// Attach the ordinary visible row-delta writer preparation to already signed
+/// tuples, without synthesizing source occurrences for the state window.
+pub fn analyze_mv_preweighted_content_change_stream(
+    analyzed: crate::compiler::SqlAnalyzedQuery,
+    target: &crate::compiler::SqlMvContentApplyTarget,
+    routes: Vec<crate::planning::dml::DmlChangeStreamRoute>,
+    control: &crate::compiler::SqlCompileControl,
+) -> Result<SqlMvIncrementalRefreshAnalyzed, crate::compiler::SqlCompileError> {
+    validate_join_incremental_routes(&routes)?;
+    let analyzed = analyzed.into_mv_content_change_stream(target, control)?;
+    Ok(SqlMvIncrementalRefreshAnalyzed {
+        analyzed,
+        write_mode: SqlMvIncrementalWriteMode::RowDelta,
+        routes,
+    })
 }
 
 /// Compile a canonical incremental MV query all the way to a sealed
@@ -2949,6 +3192,7 @@ mod tests {
         ];
         let mut content = incremental_producer(columns.clone());
         content.op = Operator::PhysicalContentApply(ContentApplyOp {
+            verify_only: false,
             route_keys: Box::from([0]),
             demand_keys: Box::new([]),
             output_columns: columns,

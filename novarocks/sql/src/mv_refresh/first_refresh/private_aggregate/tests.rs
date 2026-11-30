@@ -1,0 +1,612 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::*;
+
+mod independent_operands;
+use crate::{
+    analyze_error::AnalyzeError,
+    catalog::{PlannerTableProvider, ResolvedAnalyzerTable},
+    compiler::{
+        SqlCompileControl, SqlCompiler, SqlOptimizeRequest, SqlPlannerTableSnapshot,
+        SqlPlanningEnvironment,
+    },
+    planner::table::{SqlScanSource, SqlTableIdentity, TableDef},
+    planning::mv::SqlResolvedMvRefreshInput,
+};
+use novarocks_types::schema::ColumnDef;
+
+struct Catalog {
+    state: Vec<ColumnDef>,
+}
+
+impl Catalog {
+    fn build(&self, table: &str, version: SqlTableVersionSelector) -> ResolvedAnalyzerTable {
+        let columns = match table {
+            "fact" => vec![
+                field("k", DataType::Int64, true),
+                field("value", DataType::Int64, true),
+                field("flag", DataType::Boolean, true),
+                field("precise", DataType::Decimal128(10, 2), false),
+                field("floating_key", DataType::Float64, true),
+                field("region", DataType::Utf8, true),
+            ],
+            "state" => self.state.clone(),
+            _ => panic!("unexpected relation in private aggregate artifact: {table}"),
+        };
+        let plan = TableDef {
+            name: table.to_owned(),
+            columns,
+            iceberg_row_lineage_metadata_columns: Vec::new(),
+            source: ScanSource::Sql(SqlScanSource::new(
+                crate::compiler::mv_rewrite::test_target_binding(),
+                SqlTableIdentity {
+                    catalog: "ice".into(),
+                    namespace: "db".into(),
+                    table: table.to_owned(),
+                },
+                SqlScanKind::Data { version },
+            )),
+        };
+        ResolvedAnalyzerTable::from_planner(Some("ice"), "db", plan)
+    }
+}
+
+impl PlannerTableProvider for Catalog {
+    fn resolve_table_for_analysis(
+        &self,
+        _: Option<&str>,
+        _: &str,
+        table: &str,
+    ) -> Result<ResolvedAnalyzerTable, String> {
+        assert_eq!(
+            table, "fact",
+            "a state result must use the exact T snapshot"
+        );
+        Ok(self.build(table, SqlTableVersionSelector::Current))
+    }
+
+    fn resolve_table_version_for_analysis(
+        &self,
+        _: Option<&str>,
+        _: &str,
+        table: &str,
+        _: &ast::QueryPeriod,
+    ) -> Result<ResolvedAnalyzerTable, AnalyzeError> {
+        assert_eq!(
+            table, "state",
+            "a cold T projection cannot recapture the base"
+        );
+        Ok(self.build(table, SqlTableVersionSelector::Snapshot(701)))
+    }
+}
+
+fn field(name: &str, data_type: DataType, nullable: bool) -> ColumnDef {
+    ColumnDef {
+        name: name.to_owned(),
+        data_type,
+        nullable,
+        logical_type: None,
+        write_default: None,
+    }
+}
+
+fn context<'a>(
+    catalog: &'a SqlPlannerTableSnapshot<'a>,
+) -> super::super::SqlMvPrivateAggregateWindowAnalyzeContext<'a> {
+    super::super::SqlMvPrivateAggregateWindowAnalyzeContext {
+        current_catalog: Some("ice".into()),
+        current_database: "db".into(),
+        optimizer_settings: Default::default(),
+        environment: SqlPlanningEnvironment::Distributed,
+        catalog,
+        functions: crate::functions::builtin_sql_function_catalog(),
+        sealed_functions: novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        constant_policy: crate::constant::test_constant_policy(),
+        control: SqlCompileControl::unbounded(),
+    }
+}
+
+fn fixture() -> (ast::Query, Catalog, SqlMvAggregateStateTableLayout) {
+    fixture_with_sql(
+        "SELECT count(*) AS size, sum(value) AS total, sum(value) AS repeated FROM ice.db.fact GROUP BY k",
+    )
+}
+
+fn fixture_with_sql(sql: &str) -> (ast::Query, Catalog, SqlMvAggregateStateTableLayout) {
+    let query = novarocks_parser::parser::parse_query(sql).unwrap();
+    let mut catalog = Catalog { state: Vec::new() };
+    let (resolved, _, _) = crate::analyzer::analyze(&query, &catalog, "db").unwrap();
+    let layout = SqlResolvedMvRefreshInput::checked_for_test(resolved)
+        .unwrap()
+        .aggregate_state_table_layout(crate::sql_mode::SqlMode::default().decimal_overflow_policy())
+        .unwrap()
+        .unwrap();
+    catalog.state = layout
+        .state_columns
+        .iter()
+        .map(|decl| {
+            field(
+                &decl.ddl.name,
+                decl.value_type.data_type().clone(),
+                decl.value_type.nullable(),
+            )
+        })
+        .collect();
+    (query, catalog, layout)
+}
+
+#[test]
+fn private_aggregate_build_uses_complete_witness_and_previous_result_roles() {
+    let (query, catalog, layout) = fixture_with_sql(
+        "SELECT min(value) AS low, count(DISTINCT value) AS cardinality FROM ice.db.fact",
+    );
+    assert_eq!(
+        private_aggregate_plan_availability(&query, &layout),
+        SqlMvPrivateAggregatePlanAvailability::Complete,
+    );
+    let catalog = SqlPlannerTableSnapshot::new(&catalog);
+    let artifact = prepare_private_aggregate_state_build(
+        &query,
+        &SqlMvSnapshotPin::default().with_captured_sources(),
+        &layout,
+        Some("ice"),
+        "db",
+    )
+    .unwrap();
+    let analyzed = super::super::analyze_private_aggregate_producer(
+        artifact.physical,
+        artifact.private_aggregate.unwrap(),
+        context(&catalog),
+    )
+    .unwrap();
+    optimize(analyzed);
+}
+
+#[test]
+fn private_aggregate_complete_boolean_and_bounded_decimal_average_keep_original_types() {
+    let (query, catalog, layout) = fixture_with_sql(
+        "SELECT bool_and(flag) AS all_flags, bool_or(flag) AS any_flag, avg(precise) AS mean FROM ice.db.fact GROUP BY k",
+    );
+    assert_eq!(
+        private_aggregate_plan_availability(&query, &layout),
+        SqlMvPrivateAggregatePlanAvailability::Complete,
+    );
+    let catalog = SqlPlannerTableSnapshot::new(&catalog);
+    let artifact = prepare_private_aggregate_state_build(
+        &query,
+        &SqlMvSnapshotPin::default().with_captured_sources(),
+        &layout,
+        Some("ice"),
+        "db",
+    )
+    .unwrap();
+    let analyzed = super::super::analyze_private_aggregate_producer(
+        artifact.physical,
+        artifact.private_aggregate.unwrap(),
+        context(&catalog),
+    )
+    .unwrap();
+    optimize(analyzed);
+}
+
+#[test]
+fn private_aggregate_bigint_average_keeps_ordinary_call_with_runtime_proof() {
+    let (query, catalog, layout) =
+        fixture_with_sql("SELECT avg(value) AS mean FROM ice.db.fact GROUP BY k");
+    assert_eq!(
+        private_aggregate_plan_availability(&query, &layout),
+        SqlMvPrivateAggregatePlanAvailability::Complete,
+    );
+    let catalog = SqlPlannerTableSnapshot::new(&catalog);
+    let artifact = prepare_private_aggregate_state_build(
+        &query,
+        &SqlMvSnapshotPin::default().with_captured_sources(),
+        &layout,
+        Some("ice"),
+        "db",
+    )
+    .unwrap();
+    let mut analyzed = super::super::analyze_private_aggregate_producer(
+        artifact.physical,
+        artifact.private_aggregate.unwrap(),
+        context(&catalog),
+    )
+    .unwrap();
+    let plan = analyzed.logical_plan_mut_for_mv_partition_sources();
+    let LogicalPlanKind::Aggregate(group) = &plan.child(0).child(0).kind else {
+        panic!("expected grouped proof reductions");
+    };
+    let names = group
+        .aggregates
+        .iter()
+        .map(|call| call.source.binding().resolved().function_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            "builtin.aggregate/avg/v1",
+            "builtin.aggregate/count/v1",
+            "builtin.aggregate/count/v1",
+            "builtin.aggregate/sum/v1",
+        ],
+    );
+    optimize(analyzed);
+}
+
+#[test]
+fn private_aggregate_grouping_refuses_unproven_visible_float_representatives() {
+    let (visible, _, layout) = fixture_with_sql(
+        "SELECT floating_key, count(*) AS n FROM ice.db.fact GROUP BY floating_key",
+    );
+    assert_eq!(
+        private_aggregate_plan_availability(&visible, &layout),
+        SqlMvPrivateAggregatePlanAvailability::Unsupported,
+    );
+    let (hidden, _, layout) =
+        fixture_with_sql("SELECT count(*) AS n FROM ice.db.fact GROUP BY floating_key");
+    assert!(private_aggregate_plan_availability(&hidden, &layout).can_apply_incremental(),);
+}
+
+fn optimize(analyzed: crate::compiler::SqlAnalyzedQuery) {
+    use crate::planning::dml::{DmlStatisticsEvidence, DmlStatisticsSnapshot};
+    let statistics = DmlStatisticsSnapshot::from_evidence([DmlStatisticsEvidence::Missing {
+        binding: crate::compiler::mv_rewrite::test_target_binding(),
+        label: "ice.db.private_aggregate_fixture".to_string(),
+        reason: "the bound fixture does not publish statistics".to_string(),
+    }]);
+    SqlCompiler::optimize(SqlOptimizeRequest::new(
+        analyzed,
+        &statistics,
+        SqlCompileControl::unbounded(),
+    ))
+    .unwrap()
+    .into_optimized_output()
+    .unwrap();
+}
+
+#[test]
+fn private_aggregate_build_emits_all_state_lanes_for_repeated_calls() {
+    let (query, catalog, layout) = fixture();
+    let catalog = SqlPlannerTableSnapshot::new(&catalog);
+    let artifact = prepare_private_aggregate_state_build(
+        &query,
+        &SqlMvSnapshotPin::default().with_captured_sources(),
+        &layout,
+        Some("ice"),
+        "db",
+    )
+    .unwrap();
+    let mut analyzed = super::super::analyze_private_aggregate_producer(
+        artifact.physical,
+        artifact.private_aggregate.unwrap(),
+        context(&catalog),
+    )
+    .unwrap();
+    let plan = analyzed.logical_plan_mut_for_mv_partition_sources();
+    assert!(matches!(
+        plan.child(0).kind,
+        LogicalPlanKind::PersistentGroupingHash(_)
+    ));
+    let outputs = crate::planner::plan_output_columns(plan).unwrap();
+    assert_eq!(outputs.len(), layout.state_columns.len());
+    for (actual, expected) in outputs.iter().zip(&layout.state_columns) {
+        assert_eq!(actual.name, expected.ddl.name);
+        assert_eq!(actual.value_type, expected.value_type);
+    }
+    optimize(analyzed);
+}
+
+#[test]
+fn private_aggregate_result_window_projects_through_one_exact_signed_state_scan() {
+    let (query, catalog, layout) = fixture();
+    let catalog = SqlPlannerTableSnapshot::new(&catalog);
+    let artifact = prepare_private_aggregate_result_window(
+        &query,
+        &TableIdentity::new("ice", "db", "state"),
+        700,
+        701,
+        &layout,
+    )
+    .unwrap();
+    let mut analyzed =
+        super::super::analyze_private_aggregate_result_window(artifact, context(&catalog)).unwrap();
+    let root = analyzed.logical_plan_mut_for_mv_partition_sources();
+    let outputs = crate::planner::plan_output_columns(root).unwrap();
+    assert_eq!(
+        outputs
+            .iter()
+            .filter(|column| !column.is_internal)
+            .map(|column| column.name.as_str())
+            .collect::<Vec<_>>(),
+        ["size", "total", "repeated"]
+    );
+    assert!(ImvActionColumn::declared(&outputs).unwrap().is_some());
+    let mut scan = &*root;
+    while let [child] = scan.children.as_slice() {
+        scan = child;
+    }
+    let LogicalPlanKind::Scan(scan) = &scan.kind else {
+        panic!("expected one exact state scan");
+    };
+    let ScanSource::Sql(source) = &scan.table.source;
+    assert_eq!(source.table.table, "state");
+    assert_eq!(
+        source.kind,
+        SqlScanKind::Delta {
+            from_snapshot_id: 700,
+            to_snapshot_id: 701
+        }
+    );
+    optimize(analyzed);
+}
+
+#[test]
+fn private_aggregate_incremental_preserves_a_signed_t_candidate() {
+    for input in [
+        fixture(),
+        fixture_with_sql(
+            "SELECT sum(precise) AS total, avg(precise) AS mean FROM ice.db.fact GROUP BY k",
+        ),
+        fixture_with_sql(
+            "SELECT bool_and(flag) AS every_flag, bool_or(flag) AS any_flag FROM ice.db.fact GROUP BY k",
+        ),
+    ] {
+        check_incremental_state_plan(input);
+    }
+}
+
+fn check_incremental_state_plan(
+    (query, catalog, layout): (ast::Query, Catalog, SqlMvAggregateStateTableLayout),
+) {
+    assert!(private_aggregate_plan_availability(&query, &layout).can_apply_incremental());
+    let artifact = prepare_private_aggregate_state_build(
+        &query,
+        &SqlMvSnapshotPin::default().with_captured_sources(),
+        &layout,
+        Some("ice"),
+        "db",
+    )
+    .unwrap();
+    let target = state_target(&catalog);
+    let catalog = SqlPlannerTableSnapshot::new(&catalog);
+    let private = PrivateAggregateComputation::Incremental {
+        layout: layout.clone(),
+        source: StateWindow {
+            table: TableIdentity::new("ice", "db", "fact"),
+            from: 42,
+            to: 43,
+        },
+        target,
+    };
+    assert_signed_state_output(artifact, private, &layout, &catalog);
+}
+
+fn state_target(catalog: &Catalog) -> SqlMvContentApplyTarget {
+    let table = TableIdentity::new("ice", "db", "state");
+    let state_fields = catalog
+        .state
+        .iter()
+        .cloned()
+        .map(|field| (field.name.clone(), field))
+        .collect();
+    let partition = arrow::datatypes::Field::new("k", DataType::Int64, true);
+    SqlMvContentApplyTarget::try_new(
+        table,
+        crate::compiler::mv_rewrite::test_target_binding(),
+        "abi-fixture".into(),
+        701,
+        state_fields,
+        [
+            field("_spec_id", DataType::Int32, false),
+            field("_partition", DataType::Struct(vec![partition].into()), true),
+        ],
+        vec![1],
+    )
+    .unwrap()
+}
+
+fn assert_signed_state_output(
+    artifact: SqlMvFirstRefreshArtifact,
+    private: PrivateAggregateComputation,
+    layout: &SqlMvAggregateStateTableLayout,
+    catalog: &SqlPlannerTableSnapshot<'_>,
+) {
+    let mut analyzed = super::super::analyze_private_aggregate_producer(
+        artifact.physical,
+        private,
+        context(catalog),
+    )
+    .unwrap();
+    let plan = analyzed.logical_plan_mut_for_mv_partition_sources();
+    let outputs = crate::planner::plan_output_columns(plan).unwrap();
+    assert!(ImvActionColumn::declared(&outputs).unwrap().is_some());
+    let state = outputs
+        .iter()
+        .filter(|column| !column.is_internal)
+        .collect::<Vec<_>>();
+    assert_eq!(state.len(), layout.state_columns.len());
+    for (actual, expected) in state.into_iter().zip(&layout.state_columns) {
+        assert_eq!(actual.name, expected.ddl.name);
+        assert_eq!(actual.value_type, expected.value_type);
+    }
+    optimize(analyzed);
+}
+
+#[test]
+fn private_aggregate_partition_rebuild_signs_only_the_proved_identity_scope() {
+    use novarocks_spi::connector::{
+        ConnectorChangePartitionTransform, ConnectorChangePartitionValue,
+        read_stack::{ConnectorExactSourcePartitionField, ConnectorExactSourcePartitionSlice},
+    };
+    use std::sync::Arc;
+
+    let (query, catalog, layout) =
+        fixture_with_sql("SELECT k, count(*) AS n FROM ice.db.fact GROUP BY region, k");
+    let artifact = prepare_private_aggregate_state_build(
+        &query,
+        &SqlMvSnapshotPin::default().with_captured_sources(),
+        &layout,
+        Some("ice"),
+        "db",
+    )
+    .unwrap();
+    let field = ConnectorExactSourcePartitionField {
+        source_field_id: bytes::Bytes::from_static(&[0, 0, 0, 2]),
+        transform: ConnectorChangePartitionTransform::Identity,
+    };
+    let affected = ConnectorExactSourcePartitionSlice::try_new(
+        vec![field],
+        Arc::from(vec![vec![ConnectorChangePartitionValue::String(
+            Arc::from("west"),
+        )]]),
+    )
+    .unwrap();
+    let source = super::super::SqlMvPartitionSourceBinding::new(
+        crate::compiler::SqlMvRelationOccurrenceId::new(9),
+        TableIdentity::new("ice", "db", "fact"),
+        "fact".into(),
+        43,
+        crate::compiler::mv_rewrite::test_target_binding(),
+    );
+    let scope = partition_replace::PartitionReplacement {
+        sources: vec![source],
+        target: state_target(&catalog),
+        group_key_ordinals: vec![0],
+        affected,
+    };
+    let catalog = SqlPlannerTableSnapshot::new(&catalog);
+    let private = PrivateAggregateComputation::PartitionReplace {
+        layout: layout.clone(),
+        scope,
+    };
+    assert_signed_state_output(artifact, private, &layout, &catalog);
+}
+
+#[test]
+fn private_aggregate_join_delta_keeps_occurrences_and_skips_a_net_zero_branch() {
+    for sql in [
+        "SELECT count(*) AS n, sum(l.value) AS total FROM ice.db.fact AS l JOIN ice.db.fact AS r ON l.k = r.k GROUP BY l.k",
+        "SELECT count(*) AS n, sum(l.value) AS total FROM ice.db.fact AS l CROSS JOIN ice.db.fact AS r GROUP BY l.k",
+    ] {
+        check_join_delta_windows(sql);
+    }
+}
+
+fn check_join_delta_windows(sql: &str) {
+    use join_delta_source::{
+        SqlMvPrivateAggregateSourceWindow, private_aggregate_join_incremental_available,
+    };
+
+    fn collect(plan: &LogicalPlanNode, out: &mut Vec<(u32, SqlScanKind)>) {
+        if let LogicalPlanKind::Scan(scan) = &plan.kind {
+            let ScanSource::Sql(source) = &scan.table.source;
+            if let Some(occurrence) = source.mv_occurrence {
+                out.push((occurrence.get(), source.kind.clone()));
+            }
+        }
+        for child in &plan.children {
+            collect(child, out);
+        }
+    }
+
+    let (query, catalog, layout) = fixture_with_sql(sql);
+    assert!(private_aggregate_join_incremental_available(
+        &query, &layout
+    ));
+    assert!(private_aggregate_plan_availability(&query, &layout).can_build_complete());
+    let compiler_catalog = SqlPlannerTableSnapshot::new(&catalog);
+    let table = TableIdentity::new("ice", "db", "fact");
+    let left = SqlMvPrivateAggregateSourceWindow {
+        occurrence: crate::compiler::SqlMvRelationOccurrenceId::new(9),
+        table: table.clone(),
+        qualifier: "l".to_owned(),
+        from_snapshot: 40,
+        to_snapshot: 41,
+        has_delta: true,
+        equivalent_context_from: None,
+    };
+    for right_changed in [true, false] {
+        let right = SqlMvPrivateAggregateSourceWindow {
+            occurrence: crate::compiler::SqlMvRelationOccurrenceId::new(7),
+            table: table.clone(),
+            qualifier: "r".to_owned(),
+            from_snapshot: 42,
+            to_snapshot: 43,
+            has_delta: right_changed,
+            equivalent_context_from: (!right_changed).then_some(42),
+        };
+        let artifact = prepare_private_aggregate_state_build(
+            &query,
+            &SqlMvSnapshotPin::default().with_captured_sources(),
+            &layout,
+            Some("ice"),
+            "db",
+        )
+        .unwrap();
+        let private = PrivateAggregateComputation::JoinIncremental {
+            layout: layout.clone(),
+            windows: vec![left.clone(), right],
+            target: state_target(&catalog),
+        };
+        let mut analyzed = super::super::analyze_private_aggregate_producer(
+            artifact.physical,
+            private,
+            context(&compiler_catalog),
+        )
+        .unwrap();
+        let mut scans = Vec::new();
+        collect(
+            analyzed.logical_plan_mut_for_mv_partition_sources(),
+            &mut scans,
+        );
+        let mut expected = vec![
+            (
+                9,
+                SqlScanKind::Delta {
+                    from_snapshot_id: 40,
+                    to_snapshot_id: 41,
+                },
+            ),
+            (
+                7,
+                SqlScanKind::FrozenInputSet {
+                    version: SqlTableVersionSelector::Snapshot(if right_changed { 42 } else { 43 }),
+                },
+            ),
+        ];
+        if right_changed {
+            expected.extend([
+                (
+                    9,
+                    SqlScanKind::FrozenInputSet {
+                        version: SqlTableVersionSelector::Snapshot(41),
+                    },
+                ),
+                (
+                    7,
+                    SqlScanKind::Delta {
+                        from_snapshot_id: 42,
+                        to_snapshot_id: 43,
+                    },
+                ),
+            ]);
+        }
+        assert_eq!(scans, expected);
+        optimize(analyzed);
+    }
+}

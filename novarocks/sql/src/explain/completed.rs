@@ -3248,6 +3248,10 @@ condition,
             format_value_ids(key_inputs),
             output_key.get(),
         )),
+        NodeKind::PersistentGroupingHash { key_inputs, output_key, algorithm } => lines.push(format_args!(
+            "{pad}  inputs=[{}], hash=v{}, algorithm={}",
+            format_value_ids(key_inputs), output_key.get(), algorithm.stable_name(),
+        )),
         NodeKind::ContentApply(spec) => lines.push(format_args!(
             "{pad}  weighted-content=[{}], target-content=[{}], route-keys={:?}, weight=v{}",
             format_value_ids(&spec.weighted_content),
@@ -3840,6 +3844,9 @@ impl fmt::Display for NodeHeaderDisplay<'_> {
             NodeKind::AssertOneRow(_) => formatter.write_str("ASSERT ONE ROW")?,
             NodeKind::ChangeEventExpand { .. } => formatter.write_str("CHANGE EVENT EXPAND")?,
             NodeKind::WriteLayoutKey { .. } => formatter.write_str("WRITE LAYOUT KEY")?,
+            NodeKind::PersistentGroupingHash { .. } => {
+                formatter.write_str("PERSISTENT GROUPING HASH")?
+            }
             NodeKind::ContentApply(_) => formatter.write_str("CONTENT APPLY")?,
             NodeKind::PositionShard(_) => formatter.write_str("POSITION SHARD AGGREGATION")?,
             NodeKind::ExchangeSource { edge, .. } => {

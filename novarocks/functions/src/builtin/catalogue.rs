@@ -3998,6 +3998,8 @@ pub fn contribute_builtin_functions(
         };
         builder.register(definition)?;
     }
+    super::mv_numeric_owner::register(builder)?;
+    super::mv_extremum_owner::register(builder)?;
     for definition in super::approximate_owner::definitions()? {
         builder.register(definition)?;
     }

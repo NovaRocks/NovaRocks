@@ -62,6 +62,14 @@ pub(crate) struct MvWriteAnalysisContext {
 }
 
 pub(crate) enum MvWriteAnalysisInput {
+    AggregateDelta {
+        source: SqlMvFirstRefreshArtifact,
+        target: novarocks_sql::compiler::SqlMvContentApplyTarget,
+        mode: AggregateDeltaAnalysis,
+        context: MvWriteAnalysisContext,
+        routes: Vec<DmlChangeStreamRoute>,
+        statistics_targets: Vec<DmlChangeStreamStatisticsTarget>,
+    },
     FirstSql {
         source: SqlMvFirstRefreshArtifact,
         context: MvWriteAnalysisContext,
@@ -97,6 +105,21 @@ pub(crate) enum MvWriteAnalysisInput {
     },
 }
 
+pub(crate) enum AggregateDeltaAnalysis {
+    Result,
+    StateWindow {
+        table: novarocks_types::naming::TableIdentity,
+        from: i64,
+        to: i64,
+    },
+    StateJoin(Vec<SqlMvPrivateAggregateSourceWindow>),
+    StatePartition {
+        source_slices: Vec<SqlMvPartitionSourceBinding>,
+        group_key_ordinals: Vec<usize>,
+        affected: novarocks_spi::connector::read_stack::ConnectorExactSourcePartitionSlice,
+    },
+}
+
 pub(crate) enum MvWriteAnalysis {
     First(
         SqlMvFirstRefreshAnalyzed,
@@ -122,6 +145,61 @@ impl MvWriteAnalysisInput {
     fn analyze(self) -> Result<MvWriteAnalysis, SqlCompileError> {
         use novarocks_sql::compiler::SqlPlanningEnvironment::Distributed;
         match self {
+            Self::AggregateDelta {
+                source,
+                target,
+                mode,
+                context: c,
+                routes,
+                statistics_targets,
+            } => {
+                let control = c.control.clone();
+                let context = SqlMvPrivateAggregateWindowAnalyzeContext {
+                    current_catalog: c.current_catalog,
+                    current_database: c.current_database,
+                    optimizer_settings: c.settings,
+                    environment: Distributed,
+                    catalog: &c.catalog,
+                    functions: c.functions.as_ref(),
+                    sealed_functions: c.sealed_functions,
+                    constant_policy: c.constant_policy,
+                    control: c.control,
+                };
+                let analyzed = match mode {
+                    AggregateDeltaAnalysis::StateWindow { table, from, to } => {
+                        analyze_private_aggregate_state_incremental(
+                            source, &table, from, to, &target, routes, context,
+                        )?
+                    }
+                    AggregateDeltaAnalysis::StateJoin(windows) => {
+                        analyze_private_aggregate_state_join_incremental(
+                            source, &windows, &target, routes, context,
+                        )?
+                    }
+                    AggregateDeltaAnalysis::StatePartition {
+                        source_slices,
+                        group_key_ordinals,
+                        affected,
+                    } => analyze_private_aggregate_partition_replace(
+                        source,
+                        SqlMvPrivateAggregatePartitionReplaceInput {
+                            source_slices: &source_slices,
+                            state_target: &target,
+                            group_key_ordinals: &group_key_ordinals,
+                            affected: &affected,
+                            routes,
+                        },
+                        context,
+                    )?,
+                    AggregateDeltaAnalysis::Result => {
+                        let analyzed = analyze_private_aggregate_result_window(source, context)?;
+                        analyze_mv_preweighted_content_change_stream(
+                            analyzed, &target, routes, &control,
+                        )?
+                    }
+                };
+                Ok(MvWriteAnalysis::Incremental(analyzed, statistics_targets))
+            }
             Self::FirstSql {
                 source,
                 context: c,
@@ -443,6 +521,8 @@ impl MvWritePreparePublicationInput {
     reason = "The complete request belongs to the original Arc-backed activation Body and its loan; inline variants avoid an additional variant allocation."
 )]
 pub(crate) enum MvWriteActivationRequest {
+    PrefixPlan(Option<Box<super::aggregate_prefix::AggregatePrefixPlanInput>>),
+    PrefixFinish(Box<super::aggregate_prefix::AggregatePrefixFinishInput>),
     Analyze(Option<MvWriteAnalysisInput>),
     Optimize {
         analysis: Option<MvWriteAnalysis>,
@@ -454,6 +534,8 @@ pub(crate) enum MvWriteActivationRequest {
     Create(super::create_publication::CreatePublicationInput),
 }
 pub(crate) enum MvWriteActivationOutput {
+    PrefixReads(Box<novarocks_sql::compiler::SqlCompilation>),
+    PrefixStatic(Box<super::aggregate_prefix::AggregatePrefixPlanParts>),
     Analyzed(Box<MvWriteAnalysis>),
     ProviderNeeds(Box<MvWriteProviderNeeds>),
     Static(Box<PreparedMvNativeWriteParts>),
@@ -507,6 +589,14 @@ impl MvWriteActivationOriginal {
         assert!(!body.started, "one original MV activation CPU turn");
         body.started = true;
         let result = match &mut body.request {
+            MvWriteActivationRequest::PrefixPlan(input) => input
+                .take()
+                .expect("original MV prefix planning input")
+                .plan()
+                .map(|plan| MvWriteActivationOutput::PrefixReads(Box::new(plan))),
+            MvWriteActivationRequest::PrefixFinish(input) => input
+                .finish()
+                .map(|parts| MvWriteActivationOutput::PrefixStatic(Box::new(parts))),
             MvWriteActivationRequest::Analyze(input) => input
                 .take()
                 .expect("original MV analysis input")
@@ -539,6 +629,35 @@ impl MvWriteActivationOriginal {
     }
     pub(crate) fn foreign_exit_unproven(&self) -> bool {
         self.in_foreign.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn take_prefix_assembly_in(
+        &self,
+        target: &mut Option<super::aggregate_prefix::PreparedAggregatePrefixAssembly>,
+    ) -> Result<(), &'static str> {
+        if target.is_some() || self.foreign_exit_unproven() {
+            return Err("MV prefix assembly receiver is occupied or its original exit is unproven");
+        }
+        let mut state = self.body.lock().unwrap_or_else(|p| p.into_inner());
+        let body = state
+            .as_mut()
+            .ok_or("original MV activation body is borrowed")?;
+        let MvWriteActivationRequest::PrefixFinish(input) = &mut body.request else {
+            return Err("MV prefix static plan has a foreign original input");
+        };
+        if !matches!(
+            body.result,
+            Some(Ok(MvWriteActivationOutput::PrefixStatic(_)))
+        ) || input.access.is_none()
+        {
+            return Err("MV prefix activation has no transferable plan and read access");
+        }
+        let Some(Ok(MvWriteActivationOutput::PrefixStatic(parts))) = body.result.take() else {
+            unreachable!()
+        };
+        let access = input.access.take().expect("original prefix read access");
+        *target = Some(parts.bind_access(access, input.basis.clone()));
+        Ok(())
     }
     /// Called after the original CPU receipt and forwarder have really closed.
     /// Every fallible encode/mapping/description check completed while access

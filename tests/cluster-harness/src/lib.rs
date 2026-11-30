@@ -4958,6 +4958,36 @@ impl CrossProcessCluster {
         Ok(before)
     }
 
+    /// Transfer the complete offline SQLite store into a fresh peer runtime.
+    pub fn copy_stopped_fe_state_store_to(&self, destination: &Path) -> Result<FeStateStoreFiles> {
+        let files = self.stopped_fe_state_store_files()?;
+        ensure!(
+            files.main_bytes.is_some_and(|bytes| bytes > 0),
+            "offline copy requires an existing nonempty FE SQLite database"
+        );
+        ensure!(
+            observe_fe_state_store(destination)? == FeStateStoreFiles::default(),
+            "peer SQLite destination already exists"
+        );
+        for (suffix, size) in FE_STATE_STORE_FILE_SUFFIXES.into_iter().zip([
+            files.main_bytes,
+            files.wal_bytes,
+            files.shared_memory_bytes,
+        ]) {
+            if let Some(size) = size {
+                let name = format!("{FE_STATE_STORE_FILE_NAME}{suffix}");
+                let copied = fs::copy(self.runtime_dir.join(&name), destination.join(&name))
+                    .with_context(|| format!("copy offline FE SQLite file {name}"))?;
+                ensure!(copied == size, "offline FE SQLite file {name} changed size");
+            }
+        }
+        ensure!(
+            observe_fe_state_store(destination)? == files,
+            "peer SQLite copy differs from the offline source"
+        );
+        Ok(files)
+    }
+
     /// Restart the FE against a brand-new empty durable store, using this
     /// handle's startup timeout.
     pub fn wipe_fe_state_store_and_restart(&mut self) -> Result<()> {

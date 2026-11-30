@@ -25,6 +25,7 @@
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
 mod aggregate;
+pub(crate) use aggregate::persistent_group_hash::PersistentGroupingHashFactory;
 pub use aggregate::topn_boundary::AggregateTopNBoundaryError;
 pub(crate) use aggregate::topn_boundary::OwnedTopNBoundaryError;
 #[cfg(test)]

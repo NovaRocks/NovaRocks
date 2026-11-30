@@ -93,7 +93,7 @@ async fn prepare_refresh_inner(
             "MV refresh preparation statement does not match the admitted SQL request",
         ));
     }
-    let refresh = crate::mv::domain::iceberg_refresh::async_preparation::plan_iceberg_mv_refresh_with_connector_context(
+    let mut refresh = crate::mv::domain::iceberg_refresh::async_preparation::plan_iceberg_mv_refresh_with_connector_context(
             io,
             source,
             current_catalog,
@@ -170,91 +170,54 @@ async fn prepare_refresh_inner(
         } => target_table_uuid.clone(),
     };
     let full_overwrite = refresh.full_overwrite;
-    let mut work = match plan.contract.decision {
-        ExecutableRefreshDecision::SkipEmpty => PreparedMvRefreshWork::NoOp,
-        ExecutableRefreshDecision::NoChange => PreparedMvRefreshWork::NoChange,
-        ExecutableRefreshDecision::MetadataOnly => {
-            let (write, admitted) = prepare_metadata_only_publication(
-                io,
-                &mut captured,
-                source,
-                &plan.contract,
-                &request.attempt,
-                &observed_binding,
-                connector_context,
-                &base_table_object_ids,
-            )
-            .await?;
-            PreparedMvRefreshWork::MetadataOnly { write, admitted }
-        }
-        ExecutableRefreshDecision::FirstRefresh => {
-            let (write, admitted) = prepare_frontend_first_refresh_write(
-                io,
-                &mut captured,
-                source,
-                current_catalog,
-                current_database,
-                FirstRefreshTargetFacts {
-                    contract: &plan.contract,
-                    canonical_query: &refresh.canonical_query,
-                    base_table_object_ids: &base_table_object_ids,
-                    repartition_transition: repartition_transition.as_ref(),
-                    retained_repartition_target: retained_repartition_target.as_ref(),
-                    rebuild: refresh.rebuild.as_ref(),
-                },
-                &request.attempt,
-                observed_binding.clone(),
-                connector_context.clone(),
-            )
-            .await?;
-            PreparedMvRefreshWork::DataProducing {
-                write: PreparedMvRefreshWrite::first_refresh(
-                    if full_overwrite {
-                        write.into_full_overwrite()
-                    } else {
-                        write
+    let mut work = if let Some(private) = refresh.aggregate_state.take() {
+        use novarocks_mv_application::aggregate_refresh::AggregateResultPublication;
+
+        let (delta_bytes, complete_bytes) = private.scan_costs.unwrap_or_default();
+        tracing::info!(catalog = %catalog, namespace = %plan.contract.target.database,
+            table = %plan.contract.target.name, publication_id = %request.attempt.publication_id,
+            strategy = %private.strategy_label(), result_snapshot = ?expected_target_snapshot_id,
+            state_snapshot = ?private.baseline.head, ?delta_bytes, ?complete_bytes,
+            partition_bytes = ?private.partition_scan_bytes,
+            "{}", novarocks_failpoint::observation_marker::MV_AGGREGATE_REFRESH_PLANNED,
+        );
+
+        match private.effects.publication {
+            AggregateResultPublication::NoChange => PreparedMvRefreshWork::NoChange,
+            AggregateResultPublication::AdvanceProgress { state_snapshot } => {
+                let (write, admitted) = prepare_aggregate_metadata_publication(
+                    io,
+                    source,
+                    &private,
+                    &plan.contract,
+                    &request.attempt,
+                    &observed_binding,
+                    &base_table_object_ids,
+                    state_snapshot,
+                    connector_context,
+                )
+                .await?;
+                captured.target = Some(private.result_target.clone());
+                PreparedMvRefreshWork::MetadataOnly { write, admitted }
+            }
+            AggregateResultPublication::ApplyChanges { .. }
+            | AggregateResultPublication::Replace => {
+                captured.target = Some(private.result_target.clone());
+                PreparedMvRefreshWork::PrivateAggregate(Box::new(
+                    crate::query_execution::mv_assembly::aggregate_state_write::PreparedPrivateAggregateRefresh {
+                        plan: private,
+                        result_contract: plan.contract.clone(),
+                        source_objects: base_table_object_ids.clone(),
+                        result_binding: observed_binding.clone(),
                     },
-                    io.captured_sources(),
-                ),
-                admitted,
+                ))
             }
         }
-        ExecutableRefreshDecision::Incremental => match prepare_frontend_incremental_write(
-            io,
-            &mut captured,
-            input,
-            &plan.contract,
-            &refresh.canonical_query,
-            &request.attempt,
-            refresh.can_incrementally_refresh,
-            &refresh.original_current,
-            refresh.replay.as_ref(),
-            observed_binding.clone(),
-        )
-        .await?
-        {
-            PreparedIncrementalRefreshWork::ChangeStream(incremental, admitted) => {
-                PreparedMvRefreshWork::DataProducing {
-                    write: PreparedMvRefreshWrite::incremental(incremental, io.captured_sources()),
-                    admitted,
-                }
-            }
-            PreparedIncrementalRefreshWork::FullRebuild(rebuild, admitted) => {
-                PreparedMvRefreshWork::DataProducing {
-                    write: PreparedMvRefreshWrite::first_refresh(rebuild, io.captured_sources()),
-                    admitted,
-                }
-            }
-            PreparedIncrementalRefreshWork::PartitionReplace {
-                write,
-                admitted,
-                overlays,
-            } => PreparedMvRefreshWork::DataProducing {
-                write: PreparedMvRefreshWrite::first_refresh(write, io.captured_sources())
-                    .with_partition_replacement_overlays(overlays),
-                admitted,
-            },
-            PreparedIncrementalRefreshWork::MetadataOnly => {
+    } else {
+        match plan.contract.decision {
+            ExecutableRefreshDecision::SkipEmpty => PreparedMvRefreshWork::NoOp,
+            ExecutableRefreshDecision::NoChange => PreparedMvRefreshWork::NoChange,
+            ExecutableRefreshDecision::MetadataOnly => {
                 let (write, admitted) = prepare_metadata_only_publication(
                     io,
                     &mut captured,
@@ -268,7 +231,95 @@ async fn prepare_refresh_inner(
                 .await?;
                 PreparedMvRefreshWork::MetadataOnly { write, admitted }
             }
-        },
+            ExecutableRefreshDecision::FirstRefresh => {
+                let (write, admitted) = prepare_frontend_first_refresh_write(
+                    io,
+                    &mut captured,
+                    source,
+                    current_catalog,
+                    current_database,
+                    FirstRefreshTargetFacts {
+                        contract: &plan.contract,
+                        canonical_query: &refresh.canonical_query,
+                        base_table_object_ids: &base_table_object_ids,
+                        repartition_transition: repartition_transition.as_ref(),
+                        retained_repartition_target: retained_repartition_target.as_ref(),
+                        rebuild: refresh.rebuild.as_ref(),
+                    },
+                    &request.attempt,
+                    observed_binding.clone(),
+                    connector_context.clone(),
+                )
+                .await?;
+                PreparedMvRefreshWork::DataProducing {
+                    write: PreparedMvRefreshWrite::first_refresh(
+                        if full_overwrite {
+                            write.into_full_overwrite()
+                        } else {
+                            write
+                        },
+                        io.captured_sources(),
+                    ),
+                    admitted,
+                }
+            }
+            ExecutableRefreshDecision::Incremental => match prepare_frontend_incremental_write(
+                io,
+                &mut captured,
+                input,
+                &plan.contract,
+                &refresh.canonical_query,
+                &request.attempt,
+                refresh.can_incrementally_refresh,
+                &refresh.original_current,
+                refresh.replay.as_ref(),
+                observed_binding.clone(),
+            )
+            .await?
+            {
+                PreparedIncrementalRefreshWork::ChangeStream(incremental, admitted) => {
+                    PreparedMvRefreshWork::DataProducing {
+                        write: PreparedMvRefreshWrite::incremental(
+                            incremental,
+                            io.captured_sources(),
+                        ),
+                        admitted,
+                    }
+                }
+                PreparedIncrementalRefreshWork::FullRebuild(rebuild, admitted) => {
+                    PreparedMvRefreshWork::DataProducing {
+                        write: PreparedMvRefreshWrite::first_refresh(
+                            rebuild,
+                            io.captured_sources(),
+                        ),
+                        admitted,
+                    }
+                }
+                PreparedIncrementalRefreshWork::PartitionReplace {
+                    write,
+                    admitted,
+                    overlays,
+                } => PreparedMvRefreshWork::DataProducing {
+                    write: PreparedMvRefreshWrite::first_refresh(write, io.captured_sources())
+                        .with_partition_replacement_overlays(overlays),
+                    admitted,
+                },
+                PreparedIncrementalRefreshWork::MetadataOnly => {
+                    let (write, admitted) = prepare_metadata_only_publication(
+                        io,
+                        &mut captured,
+                        source,
+                        &plan.contract,
+                        &request.attempt,
+                        &observed_binding,
+                        connector_context,
+                        &base_table_object_ids,
+                    )
+                    .await?;
+                    PreparedMvRefreshWork::MetadataOnly { write, admitted }
+                }
+            },
+        }
     };
     if let PreparedMvRefreshWork::DataProducing { write, admitted } = &mut work
         && write.publication_intent().technique() == MvRefreshPublicationTechnique::Full
@@ -1275,6 +1326,231 @@ async fn pin_contract_bases(
     RefreshSnapshotPin::try_from_occurrences(occurrences).map_err(PreparationError::from)
 }
 
+pub(crate) async fn prepare_aggregate_result(
+    io: &MvRefreshPreparationIo,
+    source: &IcebergMvCorePorts,
+    prepared: &crate::query_execution::mv_assembly::aggregate_state_write::PreparedPrivateAggregateRefresh,
+    attempt: &MvRefreshAttemptIdentity,
+    committed_state: Option<i64>,
+    context: &ConnectorRequestContext,
+) -> Result<PreparedMvRefreshWork, PreparationError> {
+    use crate::query_execution::mv_assembly::{
+        aggregate_state_write::{
+            capture_private_aggregate_state_input, prepare_aggregate_delta_write,
+            prepare_aggregate_full_write,
+        },
+        refresh_handoff::AggregateDeltaKind,
+    };
+    use novarocks_mv_application::aggregate_refresh::{
+        AggregateResultPublication, AggregateStateWrite,
+    };
+    let private = &prepared.plan;
+    let continuation = if committed_state.is_none() && private.write != AggregateStateWrite::None {
+        private
+            .baseline
+            .effects(AggregateStateWrite::None, false, false)
+            .map_err(|error| PreparationError::user(error.to_string()))?
+    } else {
+        private.effects
+    };
+    if let AggregateResultPublication::AdvanceProgress { state_snapshot } = continuation.publication
+    {
+        let (write, admitted) = prepare_aggregate_metadata_publication(
+            io,
+            source,
+            private,
+            &prepared.result_contract,
+            attempt,
+            &prepared.result_binding,
+            &prepared.source_objects,
+            state_snapshot,
+            context,
+        )
+        .await?;
+        return Ok(PreparedMvRefreshWork::MetadataOnly { write, admitted });
+    }
+    let from = match continuation.publication {
+        AggregateResultPublication::ApplyChanges {
+            from_state_snapshot,
+        } => Some(from_state_snapshot),
+        AggregateResultPublication::Replace => None,
+        _ => {
+            return Err(PreparationError::user(
+                "Aggregate state continuation requires exact result publication",
+            ));
+        }
+    };
+    let state_snapshot = committed_state
+        .or(private.baseline.head)
+        .ok_or("Aggregate result replacement has no exact state snapshot")?;
+    let state = private
+        .state_target
+        .as_ref()
+        .ok_or("Aggregate result replacement has no exact state binding")?;
+    let layout = private
+        .candidate
+        .aggregate_sql_layout
+        .as_ref()
+        .ok_or("Aggregate result replacement has no SQL state layout")?;
+    let (intent, admitted) = prepare_aggregate_result_admission(
+        io,
+        source,
+        private,
+        &prepared.result_contract,
+        attempt,
+        &prepared.source_objects,
+        state_snapshot,
+        if from.is_some() {
+            MvRefreshPublicationTechnique::Incremental
+        } else {
+            MvRefreshPublicationTechnique::Full
+        },
+        context,
+    )
+    .await?;
+    let identity = state.identity();
+    let table = novarocks_types::naming::TableIdentity::new(
+        identity.instance_id.as_str(),
+        &identity.namespace,
+        &identity.table,
+    );
+    let sources =
+        capture_private_aggregate_state_input(io, source, private, from, state_snapshot, context)
+            .await?;
+    use novarocks_sql::planning::mv::first_refresh::{
+        prepare_private_aggregate_result_projection, prepare_private_aggregate_result_window,
+    };
+    let query = private.candidate.canonical_query();
+    let write = if let Some(from) = from {
+        let artifact =
+            prepare_private_aggregate_result_window(query, &table, from, state_snapshot, layout)?;
+        prepare_aggregate_delta_write(
+            &private.result_target,
+            attempt,
+            intent,
+            artifact,
+            sources,
+            AggregateDeltaKind::Result {
+                stored: private.result.clone(),
+                schema: private.result_schema.clone(),
+            },
+            &table.namespace,
+        )?
+    } else {
+        let artifact =
+            prepare_private_aggregate_result_projection(query, &table, state_snapshot, layout)?;
+        prepare_aggregate_full_write(
+            &private.result_target,
+            attempt,
+            intent,
+            artifact,
+            sources,
+            &table.catalog,
+            &table.namespace,
+        )?
+    };
+    Ok(PreparedMvRefreshWork::DataProducing { write, admitted })
+}
+
+async fn prepare_aggregate_metadata_publication(
+    io: &MvRefreshPreparationIo,
+    source: &IcebergMvCorePorts,
+    private: &crate::mv::domain::iceberg_refresh::async_preparation::PlannedPrivateAggregateRefresh,
+    contract: &RefreshPlanContract,
+    attempt: &MvRefreshAttemptIdentity,
+    observed_binding: &ConnectorProviderBindingKey,
+    base_table_object_ids: &BTreeMap<SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
+    state_snapshot: i64,
+    context: &ConnectorRequestContext,
+) -> Result<(PreparedMvMetadataOnlyWrite, AdmittedMvDataPublication), PreparationError> {
+    let (intent, admitted) = prepare_aggregate_result_admission(
+        io,
+        source,
+        private,
+        contract,
+        attempt,
+        base_table_object_ids,
+        state_snapshot,
+        MvRefreshPublicationTechnique::MetadataOnly,
+        context,
+    )
+    .await?;
+    let write = PreparedMvMetadataOnlyWrite::try_new(
+        intent,
+        private.result_target.handle().clone(),
+        private.result_target.write_input_fields()?,
+        observed_binding.clone(),
+    )?;
+    Ok((write, admitted))
+}
+
+async fn prepare_aggregate_result_admission(
+    io: &MvRefreshPreparationIo,
+    source: &IcebergMvCorePorts,
+    private: &crate::mv::domain::iceberg_refresh::async_preparation::PlannedPrivateAggregateRefresh,
+    contract: &RefreshPlanContract,
+    attempt: &MvRefreshAttemptIdentity,
+    objects: &BTreeMap<SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
+    state_snapshot: i64,
+    technique: MvRefreshPublicationTechnique,
+    context: &ConnectorRequestContext,
+) -> Result<(MvRefreshPublicationIntent, AdmittedMvDataPublication), PreparationError> {
+    use crate::mv::domain::staged_create::{AggregatePublicationSnapshot, now_unix_millis};
+    use crate::query_execution::mv_assembly::aggregate_state_write::aggregate_publication_bases;
+    let prepared_at_ms = now_unix_millis()?;
+    let mut admission = io
+        .admit(
+            source,
+            private.result_target.planning_pin(),
+            &private.result,
+            None,
+            attempt.publication_id,
+            context,
+        )
+        .await?;
+    let RefreshStateBaseline::SnapshotBacked {
+        definition_fingerprint,
+        ..
+    } = &contract.state_baseline;
+    let bases = aggregate_publication_bases(contract, objects)?;
+    let intent = MvRefreshPublicationIntent::try_new(
+        attempt.publication_id,
+        private
+            .result
+            .facts
+            .source_revision()
+            .target_object_id
+            .clone(),
+        expected_target_snapshot(contract),
+        admission.admission().clone(),
+        technique,
+        bases,
+        definition_fingerprint.clone(),
+        contract
+            .target
+            .catalog
+            .clone()
+            .ok_or("Aggregate publication target has no catalog")?,
+        contract.target.database.clone(),
+        contract.target.name.clone(),
+    )?
+    .with_expected_root(admission.root_binding());
+    if private.candidate.observed.document != *private.result.facts.binding() {
+        admission.replace_refresh_layout(
+            private.candidate.versions.clone(),
+            private.candidate.interpretation.clone(),
+            std::collections::BTreeSet::new(),
+        )?;
+    }
+    let mut admitted =
+        AdmittedMvDataPublication::try_new(admission, &private.candidate.observed.revisions)?;
+    admitted.bind_aggregate_snapshot(AggregatePublicationSnapshot {
+        snapshot_id: state_snapshot,
+        prepared_at_ms,
+    })?;
+    Ok((intent, admitted))
+}
+
 async fn prepare_metadata_only_publication(
     io: &MvRefreshPreparationIo,
     captured: &mut CapturedPreparation,
@@ -1424,7 +1700,7 @@ async fn mv_refresh_publication_intent(
                         )
                     })?,
                 previous.snapshots.get(occurrence_id).copied(),
-                *to_snapshot,
+                Some(*to_snapshot),
             )
         })
         .collect::<Result<Vec<_>, _>>()?;

@@ -25,15 +25,6 @@ use crate::mv::domain::refresh::contract::{
 pub(crate) use novarocks_sql::planning::mv::{RefreshFragmentProperty, TargetIdentity};
 use novarocks_sql::planning::mv::{SqlImvRefreshContractFacts, SqlImvRefreshShape};
 
-pub(crate) fn derive_imv_refresh_contract(
-    analysis: &crate::mv::domain::analysis::MvAnalysis,
-    control: &dyn novarocks_type_contract::PureCompileControl,
-) -> Result<ImvRefreshContract, novarocks_sql::compiler::SqlCompileError> {
-    Ok(map_sql_imv_refresh_contract(
-        analysis.refresh_input.refresh_contract(control)?,
-    ))
-}
-
 pub fn derive_fragment_property(
     analysis: &crate::mv::domain::analysis::MvAnalysis,
     control: &dyn novarocks_type_contract::PureCompileControl,

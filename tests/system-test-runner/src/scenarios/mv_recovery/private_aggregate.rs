@@ -1,0 +1,1359 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::*;
+use crate::scenarios::mv_uea7_documents::wire::{RECORD, ROOT, Version, proto_fields, record};
+use novarocks_cluster_harness::s3_write_fault::{S3Operation, S3WriteEvent};
+use serde_json::Value;
+
+pub(super) const RESULT: &str = "aggregate_orders_mv";
+const REFRESH: &str = "REFRESH MATERIALIZED VIEW system_mv_external.ns.aggregate_orders_mv";
+pub(super) const COLD_STOPS: [(&str, &str); 9] = [
+    ("first-full", "aggregate-state-committed"),
+    ("incremental", "aggregate-state-committed"),
+    ("before-state", "aggregate-state-precommit"),
+    ("after-result", "publication-committed"),
+    ("expire-published", "aggregate-state-committed"),
+    ("rewrite-and-expire", "aggregate-state-committed"),
+    ("rewrite-expire-drop-proof", "aggregate-state-committed"),
+    ("leading-plus-seven", "aggregate-state-committed"),
+    ("published-plus-seven", "publication-committed"),
+];
+
+pub(super) fn hold_directory(root: &Path, phase: &str) -> PathBuf {
+    root.join(format!("aggregate-cold-{phase}"))
+}
+
+pub(super) fn cold_token(phase: &str, erase_store: bool) -> String {
+    let mode = if erase_store { "empty" } else { "retained" };
+    format!("{phase}-{mode}")
+}
+
+fn with_successor<T>(
+    context: &mut ScenarioContext,
+    fixture: &ManagedMvRestFixture,
+    token: &str,
+    erase_store: bool,
+    run: impl FnOnce(
+        &mut ScenarioContext,
+        &novarocks_cluster_harness::CrossProcessCluster,
+        &mut SqlSession,
+        &FixtureControl,
+        &S3WriteFault,
+    ) -> Result<T>,
+) -> Result<T> {
+    let store = context.handle().stopped_fe_state_store_files()?;
+    ensure!(
+        store.main_bytes.is_some(),
+        "original A FE has no offline SQLite store"
+    );
+    let peer_name = format!("aggregate-cold-b-{token}");
+    let mut catalog =
+        TwoStagePublicationProxy::start(fixture.rest_uri(), context.scenario_root(), &peer_name)?;
+    let mut objects =
+        S3WriteFault::start(fixture.object_store_endpoint(), Duration::from_secs(30))?;
+    let outcome = (|| -> Result<T> {
+        let proxy = catalog.entry.control()?;
+        let mut launch = fixture.static_launch_with_s3(
+            &context
+                .scenario_root()
+                .join(format!("{peer_name}-catalog.toml")),
+            MvExternallyTriggeredRefresh::CATALOG,
+            catalog.entry.uri(),
+            objects.endpoint(),
+        )?;
+        disable_aggregate_observation_caches(&mut launch);
+        launch.native_trust_fixture = launch.native_trust_fixture.with_deployment_id(&peer_name)?;
+        let mut peer = if erase_store {
+            context.handle().remove_stopped_fe_state_store()?;
+            context.launch_peer_cluster(&peer_name, launch)?
+        } else {
+            context.launch_peer_cluster_with_offline_fe_store(&peer_name, launch)?
+        };
+        let run_result = (|| {
+            let mut sql = SqlSession::new(
+                peer.sql_user(),
+                peer.runtime().fe_trino_port,
+                context.deadline(),
+            )?;
+            run(context, &peer, &mut sql, &proxy, &objects)
+        })();
+        control_plan::with_cleanup(run_result, peer.shutdown())
+    })();
+    let cleanup = control_plan::with_cleanup(catalog.shutdown(), objects.shutdown().map(|_| ()));
+    control_plan::with_cleanup(outcome, cleanup)
+}
+
+pub(super) fn verify_cold(
+    context: &mut ScenarioContext,
+    mut conn: SqlSession,
+    fixture: &ManagedMvRestFixture,
+    proxy: &FixtureControl,
+    objects: &S3WriteFault,
+) -> Result<SqlSession> {
+    calibrate(context, &mut conn, fixture, proxy, objects)?;
+    for erase_store in [false, true] {
+        conn = verify_cold_store(context, conn, fixture, proxy, objects, erase_store)?;
+    }
+    Ok(conn)
+}
+
+fn calibrate(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    fixture: &ManagedMvRestFixture,
+    proxy: &FixtureControl,
+    objects: &S3WriteFault,
+) -> Result<()> {
+    let rest = fixture.rest_uri();
+    let (source, historical) = seed_source(context, conn, rest, objects)?;
+    let positive_start = objects.events().len();
+    let positive = query(
+        context,
+        conn,
+        "SELECT SUM(amount) FROM system_mv_external.ns.aggregate_orders WHERE region = 'west'",
+        "calibrate the object relay with a read of the unchanged source history",
+    )?;
+    ensure!(
+        positive.rows
+            == [vec![TrinoValue::Integer(
+                (1..=196608).map(|n| n % 8191).sum()
+            )]]
+    );
+    let recorded = objects.events();
+    let positive_reads = data_requests(&recorded[positive_start..], &source, S3Operation::Get)?;
+    ensure!(
+        historical
+            .iter()
+            .all(|path| positive_reads.contains(path.as_str()))
+    );
+    let (state, _) = create_result(context, conn, rest)?;
+    execute(
+        context,
+        conn,
+        "calibrate the initial state and result",
+        REFRESH,
+    )?;
+    let append_start = objects.events().len();
+    execute(
+        context,
+        conn,
+        "calibrate an independent appended window",
+        "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 30)",
+    )?;
+    let delta = written_files(&objects.events()[append_start..], &source)?;
+    ensure!(!delta.is_empty() && delta.is_disjoint(&historical));
+    let explain = mv_text_lines(&query(
+        context,
+        conn,
+        "EXPLAIN REFRESH MATERIALIZED VIEW system_mv_external.ns.aggregate_orders_mv",
+        "record the private aggregate candidate cost",
+    )?)?;
+    ensure!(
+        explain
+            .iter()
+            .any(|(line,)| line == "MV refresh: AggregateIncremental"),
+        "calibration did not qualify the ordinary aggregate incremental strategy: {explain:?}"
+    );
+    let start = objects.events().len();
+    let s_count = proxy.mutation_counts("ns", RESULT);
+    let t_count = proxy.mutation_counts("ns", &state);
+    let result = query(
+        context,
+        conn,
+        REFRESH,
+        "run the ordinary refresh in the calibration replica",
+    )?;
+    let observed = objects.events();
+    let files: std::collections::BTreeSet<_> =
+        data_requests(&observed[start..], &source, S3Operation::Get)?
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+    ensure!(files == delta);
+    let current_t = load_metadata(context, rest, "ns", &state)?;
+    ensure!(state_update(&current_t, window_snapshot(&current_t)?)? == [1]);
+    require_content_commit_count(t_count, proxy.mutation_counts("ns", &state), 1)?;
+    require_content_commit_count(s_count, proxy.mutation_counts("ns", RESULT), 1)?;
+    fs::write(
+        context
+            .scenario_root()
+            .join("private-aggregate-calibration.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "history_rows": 196608, "old_east_amounts": [10, 20], "batch_amount": 30, "selected": explain,
+            "historical_source_paths": historical, "positive_read_paths": positive_reads,
+            "expected_source_paths": delta, "actual_source_paths": files, "native_pages": result.pages,
+            "positive_control": &recorded[positive_start..], "ordinary_refresh": &observed[start..],
+        }))?,
+    )?;
+    drop_case(context, conn, rest, &state)
+}
+
+fn verify_cold_store(
+    context: &mut ScenarioContext,
+    mut conn: SqlSession,
+    fixture: &ManagedMvRestFixture,
+    proxy: &FixtureControl,
+    objects: &S3WriteFault,
+    erase_store: bool,
+) -> Result<SqlSession> {
+    let rest = fixture.rest_uri();
+    let (source_storage, historical_files) = seed_source(context, &mut conn, rest, objects)?;
+    let (state, uuid) = create_result(context, &mut conn, rest)?;
+
+    for (phase, add) in [("first-full", false), ("incremental", true)] {
+        let phase = &cold_token(phase, erase_store);
+        let mut selected_delta = None;
+        if add {
+            let delta_offset = objects.events().len();
+            execute(
+                context,
+                &mut conn,
+                "append a separately stored source window",
+                "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 30)",
+            )?;
+            let trace = objects.events();
+            let files = written_files(&trace[delta_offset..], &source_storage)?;
+            ensure!(!files.is_empty() && files.is_disjoint(&historical_files));
+            selected_delta = Some(files);
+        }
+        let before_s = load_metadata(context, rest, "ns", RESULT)?;
+        let before_t = load_metadata(context, rest, "ns", &state)?;
+        let source_table = load_metadata(context, rest, "ns", "aggregate_orders")?;
+        let source = window_snapshot(&source_table)?;
+        let before_original_objects = objects.events().len();
+        let s_before_original = proxy.mutation_counts("ns", RESULT);
+        let (trigger, original) =
+            hold_original_refresh(context, phase, "aggregate-state-committed")?;
+        let ahead = load_metadata(context, rest, "ns", &state)?;
+        let t = window_snapshot(&ahead)?;
+        ensure!(
+            ahead["table-uuid"].as_str() == Some(uuid.as_str()) && ahead != before_t
+                && summary(&ahead, t)?["novarocks.doc.v2.record.novarocks.mv.aggregate-state~aggregate-state"].is_string()
+                && ahead["properties"]["novarocks.doc.v2.slot.novarocks.mv.aggregate-state~latest-state"].is_string(),
+            "held S did not follow a proved T commit"
+        );
+        ensure!(
+            state_update(&ahead, t)? == if add { [1] } else { [2] },
+            "the original refresh selected a different T strategy"
+        );
+        ensure!(
+            before_s == load_metadata(context, rest, "ns", RESULT)?
+                && s_before_original == proxy.mutation_counts("ns", RESULT)
+        );
+        drop(conn);
+        context.handle().kill_fe()?;
+        expect_refresh_failure_after_fe_exit(context, original, "join held aggregate refresh")?;
+        trigger.remove()?;
+        let between_objects = objects.events();
+        let original_trace = &between_objects[before_original_objects..];
+        let original_read_files = data_requests(original_trace, &source_table, S3Operation::Get)?;
+        ensure!(
+            !original_read_files.is_empty(),
+            "aggregate source data read did not reach the object recording proxy"
+        );
+        if let Some(expected_delta) = selected_delta.as_ref() {
+            ensure!(
+                original_read_files
+                    .iter()
+                    .copied()
+                    .map(str::to_owned)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    == *expected_delta,
+                "incremental T read different source data files from its exact appended window"
+            );
+        }
+        ensure!(
+            original_trace.iter().any(|event| matches!(
+                event.operation,
+                S3Operation::Put | S3Operation::Complete
+            ) && data_path(&ahead)
+                .is_ok_and(|prefix| event.object_path.starts_with(&prefix))
+                && event
+                    .status
+                    .is_some_and(|status| (200..300).contains(&status))),
+            "aggregate T write did not reach the object recording proxy"
+        );
+        with_successor(
+            context,
+            fixture,
+            phase,
+            erase_store,
+            |context, peer, conn, proxy, successor_objects| {
+                let t_before = proxy.mutation_counts("ns", &state);
+                let s_before = proxy.mutation_counts("ns", RESULT);
+                let terminal = query(
+                    context,
+                    conn,
+                    REFRESH,
+                    "resume T as the first business statement",
+                )?;
+                let selected_strategy = require_strategy(peer, "StateContinuation")?;
+                let requests = proxy.request_observations()?;
+                let successor = successor_objects.events();
+                ensure!(data_requests(&successor, &source_table, S3Operation::Get)?.is_empty());
+                ensure!(
+                    !data_requests(&successor, &ahead, S3Operation::Get)?.is_empty(),
+                    "continued result publication did not read the confirmed T snapshot"
+                );
+                let result = load_metadata(context, rest, "ns", RESULT)?;
+                let s = window_snapshot(&result)?;
+                let publication = summary(&result, s)?;
+                ensure!(publication_points(publication)? == (t, source));
+                if add {
+                    let count = |name: &str| -> Result<u64> {
+                        Ok(publication[name]
+                            .as_str()
+                            .map(str::parse)
+                            .transpose()?
+                            .unwrap_or_default())
+                    };
+                    ensure!(
+                        count("added-records")? == 1
+                            && count("added-position-deletes")?
+                                .checked_add(count("deleted-records")?)
+                                == Some(1),
+                        "continuation must replace only the changed visible east row"
+                    );
+                }
+                require_content_commit_count(s_before, proxy.mutation_counts("ns", RESULT), 1)?;
+                ensure!(
+                    ahead == load_metadata(context, rest, "ns", &state)?
+                        && t_before == proxy.mutation_counts("ns", &state),
+                    "same-endpoint continuation issued another T commit"
+                );
+                let read = query(
+                    context,
+                    conn,
+                    "SELECT region, orders, total FROM system_mv_external.ns.aggregate_orders_mv ORDER BY region",
+                    "verify the complete visible bag",
+                )?;
+                conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+                let oracle = query(
+                    context,
+                    conn,
+                    &format!(
+                        "SELECT region, COUNT(*) AS orders, SUM(amount) AS total FROM system_mv_external.ns.aggregate_orders FOR VERSION AS OF {source} GROUP BY region ORDER BY region"
+                    ),
+                    "evaluate the source definition at P's exact endpoint",
+                )?;
+                let expected = [
+                    vec![
+                        TrinoValue::Text("east".into()),
+                        TrinoValue::Integer(if add { 3 } else { 2 }),
+                        TrinoValue::Integer(if add { 60 } else { 30 }),
+                    ],
+                    vec![
+                        TrinoValue::Text("west".into()),
+                        TrinoValue::Integer(196608),
+                        TrinoValue::Integer((1..=196608).map(|n| n % 8191).sum()),
+                    ],
+                ];
+                ensure!(read.rows == expected && oracle.rows == expected);
+                let before = task_counts(peer)?;
+                let before_t_mutations = proxy.mutation_counts("ns", &state);
+                let before_s_mutations = proxy.mutation_counts("ns", RESULT);
+                let noop_object_offset = successor_objects.events().len();
+                let noop = require_no_change_refresh(context, conn, REFRESH)?;
+                let no_change_strategy = require_strategy(peer, "NoChange")?;
+                let after = task_counts(peer)?;
+                let noop_objects = successor_objects.events();
+                for storage in [&source_table, &ahead, &result] {
+                    ensure!(
+                        data_requests(
+                            &noop_objects[noop_object_offset..],
+                            storage,
+                            S3Operation::Get
+                        )?
+                        .is_empty(),
+                        "healthy NoChange scanned lake data"
+                    );
+                    ensure!(
+                        written_files(&noop_objects[noop_object_offset..], storage)?.is_empty(),
+                        "healthy NoChange wrote lake data"
+                    );
+                }
+                ensure!(
+                    before == after
+                        && before_t_mutations == proxy.mutation_counts("ns", &state)
+                        && before_s_mutations == proxy.mutation_counts("ns", RESULT)
+                        && ahead == load_metadata(context, rest, "ns", &state)?
+                        && result == load_metadata(context, rest, "ns", RESULT)?
+                );
+                fs::write(
+                    context
+                        .scenario_root()
+                        .join(format!("private-aggregate-{phase}.json")),
+                    serde_json::to_vec_pretty(&serde_json::json!({
+                        "erased_store": erase_store, "state_table": state, "state_uuid": uuid,
+                        "state_snapshot": t, "result_snapshot": s, "source_snapshot": source,
+                        "catalog_requests": requests, "tasks_before_nochange": before,
+                        "tasks_after_nochange": after, "resume_pages": terminal.pages, "nochange_pages": noop.pages,
+                        "original_object_requests": original_trace, "successor_object_requests": successor,
+                        "no_change_object_requests": &noop_objects[noop_object_offset..],
+                        "historical_source_files": historical_files, "expected_delta_files": selected_delta,
+                        "original_source_read_files": original_read_files,
+                        "selected_strategy": selected_strategy, "no_change_strategy": no_change_strategy,
+                    }))?,
+                )?;
+                Ok(())
+            },
+        )?;
+        restart_frontend(context, "start the next original aggregate process")?;
+        conn = connect(context)?;
+    }
+    drop_case(context, &mut conn, rest, &state)?;
+    let conn = verify_pre_state_and_confirmed_result(context, conn, fixture, objects, erase_store)?;
+    let conn = verify_maintenance(context, conn, fixture, objects, erase_store)?;
+    let conn = verify_new_window(context, conn, fixture, objects, erase_store)?;
+    verify_compacted_progress(context, conn, fixture, objects, erase_store)
+}
+
+fn seed_source(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    rest: &str,
+    objects: &S3WriteFault,
+) -> Result<(Value, std::collections::BTreeSet<String>)> {
+    execute(
+        context,
+        conn,
+        "create the isolated source table",
+        "CREATE TABLE system_mv_external.ns.aggregate_orders (region VARCHAR, amount BIGINT) WITH (format_version=3)",
+    )?;
+    let source_storage = load_metadata(context, rest, "ns", "aggregate_orders")?;
+    let history_offset = objects.events().len();
+    execute(
+        context,
+        conn,
+        "seed unchanged history into independent files",
+        "INSERT INTO system_mv_external.ns.aggregate_orders SELECT 'west', mod(n, 8191) FROM TABLE(sequence(1, 196608)) AS history(n)",
+    )?;
+    let history_events = objects.events();
+    let historical_files = written_files(&history_events[history_offset..], &source_storage)?;
+    ensure!(
+        !historical_files.is_empty(),
+        "no historical source file write reached the object proxy"
+    );
+    execute(
+        context,
+        conn,
+        "seed independent east orders",
+        "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 10), ('east', 20)",
+    )?;
+    Ok((source_storage, historical_files))
+}
+
+fn create_result(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    rest: &str,
+) -> Result<(String, String)> {
+    execute(
+        context,
+        conn,
+        "create the public result and private state",
+        "CREATE MATERIALIZED VIEW system_mv_external.ns.aggregate_orders_mv AS SELECT region, COUNT(*) AS orders, SUM(amount) AS total FROM system_mv_external.ns.aggregate_orders GROUP BY region",
+    )?;
+    let created = load_metadata(context, rest, "ns", RESULT)?;
+    let (state, uuid) = state_binding(&created)?;
+    let initial_state = load_metadata(context, rest, "ns", &state)?;
+    ensure!(
+        initial_state["table-uuid"].as_str() == Some(uuid.as_str())
+            && initial_state["format-version"] == 3
+            && initial_state["properties"]["novarocks.doc.v2.slot.novarocks.mv.aggregate-state~owner"].is_string(),
+        "CREATE did not bind its Iceberg v3 state table and original ownership slot"
+    );
+    ensure!(schema_names(&created)? == ["region", "orders", "total"]);
+    ensure!(schema_names(&initial_state)?.len() > 3);
+    Ok((state, uuid))
+}
+
+fn drop_case(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    rest: &str,
+    state: &str,
+) -> Result<()> {
+    execute(
+        context,
+        conn,
+        "drop the public result and its owned state",
+        "DROP MATERIALIZED VIEW system_mv_external.ns.aggregate_orders_mv",
+    )?;
+    execute(
+        context,
+        conn,
+        "drop the isolated source",
+        "DROP TABLE system_mv_external.ns.aggregate_orders",
+    )?;
+    for table in [RESULT, state, "aggregate_orders"] {
+        let refusal = load_metadata(context, rest, "ns", table)
+            .err()
+            .with_context(|| format!("table {table} is still reachable after DROP"))?;
+        ensure!(
+            refusal
+                .downcast_ref::<reqwest::Error>()
+                .and_then(reqwest::Error::status)
+                == Some(reqwest::StatusCode::NOT_FOUND),
+            "table {table} absence did not produce a 404: {refusal:#}"
+        );
+    }
+    Ok(())
+}
+
+fn publish_case(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    rest: &str,
+    objects: &S3WriteFault,
+) -> Result<(String, String)> {
+    seed_source(context, conn, rest, objects)?;
+    let identity = create_result(context, conn, rest)?;
+    execute(
+        context,
+        conn,
+        "publish the initial aggregate state and result",
+        REFRESH,
+    )?;
+    Ok(identity)
+}
+
+fn verify_maintenance(
+    context: &mut ScenarioContext,
+    mut conn: SqlSession,
+    fixture: &ManagedMvRestFixture,
+    original_objects: &S3WriteFault,
+    erase_store: bool,
+) -> Result<SqlSession> {
+    use super::private_aggregate_maintenance::{MaintenanceCase, prepare_case};
+    let rest = fixture.rest_uri();
+    for case in [
+        MaintenanceCase::ExpirePublished,
+        MaintenanceCase::RewriteAndExpire,
+        MaintenanceCase::RewriteExpireDropProof,
+    ] {
+        let (state, state_uuid) = publish_case(context, &mut conn, rest, original_objects)?;
+        let before_s = load_metadata(context, rest, "ns", RESULT)?;
+        let before_t = window_snapshot(&load_metadata(context, rest, "ns", &state)?)?;
+        execute(
+            context,
+            &mut conn,
+            "produce one incremental group update",
+            "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 30)",
+        )?;
+        let source = load_metadata(context, rest, "ns", "aggregate_orders")?;
+        let token = cold_token(case.label(), erase_store);
+        let (trigger, original) =
+            hold_original_refresh(context, &token, "aggregate-state-committed")?;
+        let ahead = load_metadata(context, rest, "ns", &state)?;
+        ensure!(before_s == load_metadata(context, rest, "ns", RESULT)?);
+        drop(conn);
+        context.handle().kill_fe()?;
+        expect_refresh_failure_after_fe_exit(
+            context,
+            original,
+            "reap the aggregate writer before external maintenance",
+        )?;
+        trigger.remove()?;
+        let maintenance = prepare_case(context, fixture, "ns", &state, before_t, &ahead, case)?;
+        with_successor(
+            context,
+            fixture,
+            &token,
+            erase_store,
+            |context, peer, conn, proxy, objects| {
+                let t_writes = proxy.mutation_counts("ns", &state);
+                let s_writes = proxy.mutation_counts("ns", RESULT);
+                let response = query(
+                    context,
+                    conn,
+                    REFRESH,
+                    "run first REFRESH after external state maintenance",
+                )?;
+                let trace = objects.events();
+                let reads = data_requests(&trace, &source, S3Operation::Get)?;
+                let new_t = load_metadata(context, rest, "ns", &state)?;
+                let new_s = load_metadata(context, rest, "ns", RESULT)?;
+                let new_state_head = window_snapshot(&new_t)?;
+                let needs_source = maintenance.requires_source_rebuild();
+                let strategy = require_strategy(
+                    peer,
+                    if needs_source {
+                        "FullReplace"
+                    } else {
+                        "StateContinuation"
+                    },
+                )?;
+                ensure!((new_state_head != maintenance.expected_state_head()) == needs_source);
+                ensure!((!reads.is_empty()) == needs_source);
+                if !needs_source {
+                    ensure!(new_t == *maintenance.expected_state());
+                }
+                ensure!(state_binding(&new_s)? == (state.clone(), state_uuid));
+                require_content_commit_count(
+                    t_writes,
+                    proxy.mutation_counts("ns", &state),
+                    usize::from(needs_source),
+                )?;
+                require_content_commit_count(s_writes, proxy.mutation_counts("ns", RESULT), 1)?;
+                let source_head = window_snapshot(&source)?;
+                ensure!(
+                    publication_points(summary(&new_s, window_snapshot(&new_s)?)?)?
+                        == (new_state_head, source_head)
+                );
+                conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+                ensure!(conn.execute("SELECT region, orders, total FROM system_mv_external.ns.aggregate_orders_mv ORDER BY region")?.rows == conn.execute(format!(
+            "SELECT region, COUNT(*) AS orders, SUM(amount) AS total FROM system_mv_external.ns.aggregate_orders FOR VERSION AS OF {source_head} GROUP BY region ORDER BY region"))?.rows);
+                fs::write(
+                    context
+                        .scenario_root()
+                        .join(format!("private-aggregate-{token}-successor.json")),
+                    serde_json::to_vec_pretty(
+                        &serde_json::json!({"source_head":source_head, "state_head":new_state_head,
+                "requires_source_rebuild":needs_source, "actual_source_files": reads, "strategy": strategy,
+                "object_requests": trace, "pages": response.pages, "update_count": response.update_count}),
+                    )?,
+                )?;
+                drop_case(context, conn, rest, &state)
+            },
+        )?;
+        restart_frontend(context, "start the next original aggregate process")?;
+        conn = connect(context)?;
+    }
+    Ok(conn)
+}
+
+fn hold_original_refresh(
+    context: &mut ScenarioContext,
+    token: &str,
+    phase: &str,
+) -> Result<(FileTrigger, JoinedSqlResult)> {
+    let trigger = FileTrigger::create(
+        &hold_directory(context.scenario_root(), token)
+            .join(format!("mv-refresh-at-{phase}.trigger")),
+        &format!("token={token}\n"),
+    )?;
+    let original = spawn_refresh(
+        context.sql_user().to_owned(),
+        context.trino_port(),
+        MvExternallyTriggeredRefresh::CATALOG,
+        RESULT,
+        context.deadline(),
+    );
+    wait_for_fe_marker(
+        context,
+        &original,
+        &format!(
+            "{} phase={phase} token={token}",
+            novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE
+        ),
+        "hold the original aggregate refresh",
+    )?;
+    Ok((trigger, original))
+}
+
+fn verify_pre_state_and_confirmed_result(
+    context: &mut ScenarioContext,
+    mut conn: SqlSession,
+    fixture: &ManagedMvRestFixture,
+    objects: &S3WriteFault,
+    erase_store: bool,
+) -> Result<SqlSession> {
+    let rest = fixture.rest_uri();
+    for (token, phase) in [
+        ("before-state", "aggregate-state-precommit"),
+        ("after-result", "publication-committed"),
+    ] {
+        let committed = token == "after-result";
+        let (state, _) = publish_case(context, &mut conn, rest, objects)?;
+        let state = state.as_str();
+        let before_s = load_metadata(context, rest, "ns", RESULT)?;
+        let before_t = load_metadata(context, rest, "ns", state)?;
+        let seed_offset = objects.events().len();
+        execute(
+            context,
+            &mut conn,
+            "advance the original source in its own file",
+            "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 30)",
+        )?;
+        let source = load_metadata(context, rest, "ns", "aggregate_orders")?;
+        let expected_files = written_files(&objects.events()[seed_offset..], &source)?;
+        let token = &cold_token(token, erase_store);
+        let (trigger, original) = hold_original_refresh(context, token, phase)?;
+        let held_s = load_metadata(context, rest, "ns", RESULT)?;
+        let held_t = load_metadata(context, rest, "ns", state)?;
+        ensure!(
+            (before_s != held_s) == committed && (before_t != held_t) == committed,
+            "the original statement did not stop on the required T/S commit boundary"
+        );
+        drop(conn);
+        context.handle().kill_fe()?;
+        expect_refresh_failure_after_fe_exit(
+            context,
+            original,
+            "reap the original refresh at its commit boundary",
+        )?;
+        trigger.remove()?;
+        with_successor(
+            context,
+            fixture,
+            token,
+            erase_store,
+            |context, peer, conn, proxy, objects| {
+                let s_count = proxy.mutation_counts("ns", RESULT);
+                let t_count = proxy.mutation_counts("ns", state);
+                let initial_tasks = task_counts(peer)?;
+                let terminal = if committed {
+                    require_no_change_refresh(context, conn, REFRESH)?
+                } else {
+                    query(
+                        context,
+                        conn,
+                        REFRESH,
+                        "execute the original pending source window from the lake",
+                    )?
+                };
+                let final_tasks = task_counts(peer)?;
+                let strategy = require_strategy(
+                    peer,
+                    if committed {
+                        "NoChange"
+                    } else {
+                        "AggregateIncremental"
+                    },
+                )?;
+                let trace = objects.events();
+                let b_io = trace.as_slice();
+                let read_files = data_requests(b_io, &source, S3Operation::Get)?;
+                let s = load_metadata(context, rest, "ns", RESULT)?;
+                let t = load_metadata(context, rest, "ns", state)?;
+                if committed {
+                    ensure!(initial_tasks == final_tasks && read_files.is_empty());
+                    ensure!(s == held_s && t == held_t);
+                    for table in [&s, &t] {
+                        ensure!(data_requests(b_io, table, S3Operation::Get)?.is_empty());
+                        ensure!(written_files(b_io, table)?.is_empty());
+                    }
+                } else {
+                    ensure!(
+                        read_files
+                            .iter()
+                            .copied()
+                            .map(str::to_owned)
+                            .collect::<std::collections::BTreeSet<_>>()
+                            == expected_files
+                    );
+                    ensure!(s != held_s && t != held_t);
+                }
+                require_content_commit_count(
+                    s_count,
+                    proxy.mutation_counts("ns", RESULT),
+                    usize::from(!committed),
+                )?;
+                require_content_commit_count(
+                    t_count,
+                    proxy.mutation_counts("ns", state),
+                    usize::from(!committed),
+                )?;
+                let exact_source = window_snapshot(&source)?;
+                ensure!(
+                    publication_points(summary(&s, window_snapshot(&s)?)?)?
+                        == (window_snapshot(&t)?, exact_source)
+                );
+                conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+                let visible = query(
+                    context,
+                    conn,
+                    "SELECT region, orders, total FROM system_mv_external.ns.aggregate_orders_mv ORDER BY region",
+                    "verify the entire result at the observed publication",
+                )?;
+                let oracle = query(
+                    context,
+                    conn,
+                    &format!(
+                        "SELECT region, COUNT(*) AS orders, SUM(amount) AS total FROM system_mv_external.ns.aggregate_orders FOR VERSION AS OF {exact_source} GROUP BY region ORDER BY region"
+                    ),
+                    "evaluate the original definition at the exact source snapshot",
+                )?;
+                ensure!(
+                    visible.rows == oracle.rows
+                        && visible.rows.first()
+                            == Some(&vec![
+                                TrinoValue::Text("east".into()),
+                                TrinoValue::Integer(3),
+                                TrinoValue::Integer(60)
+                            ])
+                );
+                fs::write(
+                    context
+                        .scenario_root()
+                        .join(format!("private-aggregate-{token}.json")),
+                    serde_json::to_vec_pretty(&serde_json::json!({
+                        "object_requests": b_io, "expected_delta_files": expected_files,
+                        "tasks_before": initial_tasks, "tasks_after": final_tasks,
+                        "terminal_pages": terminal.pages, "terminal_count": terminal.update_count, "strategy": strategy,
+                        "result_snapshot": s["current-snapshot-id"], "state_snapshot": t["current-snapshot-id"],
+                    }))?,
+                )?;
+                drop_case(context, conn, rest, state)
+            },
+        )?;
+        restart_frontend(context, "start the next original aggregate process")?;
+        conn = connect(context)?;
+    }
+    Ok(conn)
+}
+
+fn verify_new_window(
+    context: &mut ScenarioContext,
+    mut conn: SqlSession,
+    fixture: &ManagedMvRestFixture,
+    original_objects: &S3WriteFault,
+    erase_store: bool,
+) -> Result<SqlSession> {
+    let rest = fixture.rest_uri();
+    for (label, gate) in [
+        ("leading-plus-seven", "aggregate-state-committed"),
+        ("published-plus-seven", "publication-committed"),
+    ] {
+        let token = cold_token(label, erase_store);
+        let leading = label == "leading-plus-seven";
+        let (state, _) = publish_case(context, &mut conn, rest, original_objects)?;
+        let before_result = load_metadata(context, rest, "ns", RESULT)?;
+        let before_t = load_metadata(context, rest, "ns", &state)?;
+        execute(
+            context,
+            &mut conn,
+            "insert the first source batch",
+            "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 30)",
+        )?;
+        let (trigger, original) = hold_original_refresh(context, &token, gate)?;
+        let held_s = load_metadata(context, rest, "ns", RESULT)?;
+        let held_t = load_metadata(context, rest, "ns", &state)?;
+        ensure!((held_s == before_result) == leading && held_t != before_t);
+        let held_t_id = window_snapshot(&held_t)?;
+        ensure!(state_update(&held_t, held_t_id)? == [1]);
+        drop(conn);
+        context.handle().kill_fe()?;
+        expect_refresh_failure_after_fe_exit(
+            context,
+            original,
+            "reap A before the next source window",
+        )?;
+        trigger.remove()?;
+
+        let (source, files) = with_successor(
+            context,
+            fixture,
+            &format!("seed-{token}"),
+            false,
+            |context, _peer, conn, _proxy, objects| {
+                execute(
+                    context,
+                    conn,
+                    "write the second source batch through an independent deployment",
+                    "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 7)",
+                )?;
+                let source = load_metadata(context, rest, "ns", "aggregate_orders")?;
+                let written = written_files(&objects.events(), &source)?;
+                ensure!(
+                    !written.is_empty(),
+                    "no second-batch source object was written"
+                );
+                Ok((source, written))
+            },
+        )?;
+        with_successor(
+            context,
+            fixture,
+            &token,
+            erase_store,
+            |context, peer, conn, proxy, objects| {
+                let s_count = proxy.mutation_counts("ns", RESULT);
+                let t_count = proxy.mutation_counts("ns", &state);
+                let terminal = query(
+                    context,
+                    conn,
+                    REFRESH,
+                    "freeze the second window in the first business statement",
+                )?;
+                let strategy = require_strategy(peer, "AggregateIncremental")?;
+                let trace = objects.events();
+                let read_paths = data_requests(&trace, &source, S3Operation::Get)?
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<std::collections::BTreeSet<_>>();
+                ensure!(
+                    read_paths == files,
+                    "B source scan did not match the second-batch file set"
+                );
+                require_content_commit_count(s_count, proxy.mutation_counts("ns", RESULT), 1)?;
+                require_content_commit_count(t_count, proxy.mutation_counts("ns", &state), 1)?;
+                let result = load_metadata(context, rest, "ns", RESULT)?;
+                let current_t = load_metadata(context, rest, "ns", &state)?;
+                let new_t = window_snapshot(&current_t)?;
+                let endpoint = window_snapshot(&source)?;
+                ensure!(
+                    state_update(&current_t, new_t)? == [1]
+                        && publication_points(summary(&result, window_snapshot(&result)?)?)?
+                            == (new_t, endpoint)
+                );
+
+                let original_s = window_snapshot(&held_s)?;
+                let original_t = window_snapshot(&before_t)?;
+                let logs = peer.fe_server_info_log()?;
+                let prefix: Vec<_> = logs
+                    .lines()
+                    .filter(|line| {
+                        line.contains(
+                            novarocks_failpoint::observation_marker::MV_AGGREGATE_PREFIX_VERIFIED,
+                        )
+                    })
+                    .collect();
+                if leading {
+                    let facts = [
+                        format!("result_snapshot={original_s}"),
+                        format!("state_from={original_t}"),
+                        format!("state_to={held_t_id}"),
+                        "requested=1".into(),
+                        "matched=1".into(),
+                        "insufficient_keys=0".into(),
+                    ];
+                    ensure!(
+                        prefix.len() == 1 && facts.iter().all(|fact| prefix[0].contains(fact)),
+                        "leading state prefix did not independently match the original result row"
+                    );
+                } else {
+                    ensure!(
+                        prefix.is_empty(),
+                        "the published predecessor unexpectedly required prefix reconciliation"
+                    );
+                }
+                conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+                let visible = conn.execute("SELECT region, orders, total FROM system_mv_external.ns.aggregate_orders_mv ORDER BY region")?;
+                let oracle = conn.execute(format!("SELECT region, COUNT(*) AS orders, SUM(amount) AS total FROM system_mv_external.ns.aggregate_orders FOR VERSION AS OF {endpoint} GROUP BY region ORDER BY region"))?;
+                let expected_east = vec![
+                    TrinoValue::Text("east".into()),
+                    TrinoValue::Integer(4),
+                    TrinoValue::Integer(67),
+                ];
+                ensure!(
+                    visible.rows == oracle.rows && visible.rows.first() == Some(&expected_east)
+                );
+                fs::write(
+                    context
+                        .scenario_root()
+                        .join(format!("private-aggregate-{token}.json")),
+                    serde_json::to_vec_pretty(&serde_json::json!({
+                        "pages": terminal.pages, "update_count": terminal.update_count, "source_read_paths": read_paths, "strategy": strategy,
+                        "prefix": prefix, "object_requests": trace, "catalog_requests": proxy.request_observations()?,
+                        "current_state": new_t, "frozen_source": endpoint,
+                    }))?,
+                )?;
+                drop_case(context, conn, rest, &state)
+            },
+        )?;
+        restart_frontend(context, "start the next original aggregate process")?;
+        conn = connect(context)?;
+    }
+    Ok(conn)
+}
+
+fn verify_compacted_progress(
+    context: &mut ScenarioContext,
+    mut conn: SqlSession,
+    fixture: &ManagedMvRestFixture,
+    original_objects: &S3WriteFault,
+    erase_store: bool,
+) -> Result<SqlSession> {
+    use super::private_aggregate_maintenance::spark_rewrite;
+    use crate::scenarios::mv_uea7_documents::commit_updates;
+
+    let rest = fixture.rest_uri();
+    let token = cold_token("compacted-progress", erase_store);
+    let (state, _) = publish_case(context, &mut conn, rest, original_objects)?;
+    let initial_t = load_metadata(context, rest, "ns", &state)?;
+    let t5 = window_snapshot(&initial_t)?;
+    let (initial_from, w8) = state_window(&initial_t, t5)?;
+    ensure!(initial_from.is_none());
+    for sql in [
+        "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 30)",
+        "DELETE FROM system_mv_external.ns.aggregate_orders WHERE region = 'east' AND amount = 30",
+    ] {
+        execute(
+            context,
+            &mut conn,
+            "advance and cancel a source window",
+            sql,
+        )?;
+    }
+    let source = load_metadata(context, rest, "ns", "aggregate_orders")?;
+    let w10 = window_snapshot(&source)?;
+    execute(
+        context,
+        &mut conn,
+        "publish the net-zero source progress",
+        REFRESH,
+    )?;
+    let current = load_metadata(context, rest, "ns", RESULT)?;
+    let s10 = window_snapshot(&current)?;
+    ensure!(publication_points(summary(&current, s10)?)? == (t5, w10));
+    ensure!(window_snapshot(&load_metadata(context, rest, "ns", &state)?)? == t5);
+
+    drop(conn);
+    context.handle().begin_fe_drain()?;
+    let deadline = context.deadline();
+    context.handle().wait_fe_exit_until(deadline)?;
+    let artifacts = context.scenario_root().join(format!("aggregate-{token}"));
+    fs::create_dir_all(&artifacts)?;
+    let replacement = spark_rewrite(context, fixture, "ns", &state, t5, &artifacts)?;
+    ensure!(load_metadata(context, rest, "ns", RESULT)? == current);
+    let expired = commit_updates(
+        context,
+        rest,
+        "ns",
+        "aggregate_orders",
+        &source,
+        vec![serde_json::json!({"action":"remove-snapshots","snapshot-ids":[w8]})],
+        &format!("expire-source-{token}"),
+    )?;
+    ensure!(window_snapshot(&expired)? == w10 && summary(&expired, w8).is_err());
+
+    prove_compacted_successor(
+        context,
+        fixture,
+        &token,
+        erase_store,
+        &state,
+        [w8, w10, t5, replacement],
+        &artifacts,
+    )?;
+    restart_frontend(context, "start the next original aggregate process")?;
+    connect(context)
+}
+
+fn prove_compacted_successor(
+    context: &mut ScenarioContext,
+    fixture: &ManagedMvRestFixture,
+    token: &str,
+    erase_store: bool,
+    state: &str,
+    [w8, w10, t5, replacement]: [i64; 4],
+    artifacts: &Path,
+) -> Result<()> {
+    use super::private_aggregate_concurrent::rewrite_oracle::{CompactionOracle, prove_positions};
+    let rest = fixture.rest_uri();
+    let (source, expected_files) = with_successor(
+        context,
+        fixture,
+        &format!("seed-{token}"),
+        false,
+        |context, _peer, conn, _proxy, objects| {
+            execute(
+                context,
+                conn,
+                "seed a known W11 file after source history expiry",
+                "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 7)",
+            )?;
+            let source = load_metadata(context, rest, "ns", "aggregate_orders")?;
+            let files = written_files(&objects.events(), &source)?;
+            ensure!(!files.is_empty());
+            Ok((source, files))
+        },
+    )?;
+    let w11 = window_snapshot(&source)?;
+    with_successor(
+        context,
+        fixture,
+        token,
+        erase_store,
+        |context, peer, conn, proxy, objects| {
+            let t_count = proxy.mutation_counts("ns", state);
+            let s_count = proxy.mutation_counts("ns", RESULT);
+            let terminal = query(
+                context,
+                conn,
+                REFRESH,
+                "continue from P after state compaction and source expiry",
+            )?;
+            let strategy = require_strategy(peer, "AggregateIncremental")?;
+            let io = objects.events();
+            let files = data_requests(&io, &source, S3Operation::Get)?;
+            ensure!(
+                files
+                    .iter()
+                    .copied()
+                    .eq(expected_files.iter().map(String::as_str))
+            );
+            require_content_commit_count(t_count, proxy.mutation_counts("ns", state), 1)?;
+            require_content_commit_count(s_count, proxy.mutation_counts("ns", RESULT), 1)?;
+            let t = load_metadata(context, rest, "ns", state)?;
+            let t_head = window_snapshot(&t)?;
+            ensure!(
+                state_update(&t, t_head)? == [1] && state_window(&t, t_head)? == (Some(w10), w11)
+            );
+            let s = load_metadata(context, rest, "ns", RESULT)?;
+            let s_head = window_snapshot(&s)?;
+            ensure!(publication_points(summary(&s, s_head)?)? == (t_head, w11));
+            let proof = prove_positions(
+                context,
+                fixture,
+                CompactionOracle {
+                    state,
+                    result: RESULT,
+                    old_state: t5,
+                    compacted_state: replacement,
+                    applied_state: t_head,
+                    result_snapshot: s_head,
+                    count_column: "orders",
+                    east_count: 3,
+                    east_total: 37,
+                    west_count: 196608,
+                    west_total: (1..=196608).map(|n| n % 8191).sum(),
+                },
+                artifacts,
+            )?;
+            let location = strict_replay_marker_field(&proof, "file")
+                .context("Spark DV proof has no data path")?;
+            let (_, path) = location
+                .split_once("://")
+                .context("Spark DV data path has no scheme")?;
+            ensure!(
+                data_requests(&io, &t, S3Operation::Get)?.contains(format!("/{path}").as_str())
+            );
+            fs::write(
+                artifacts.join("successor.json"),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "state_base_record_source": w8, "published_source": w10, "source": w11,
+                    "state_compacted": replacement, "state_applied": t_head, "result": s_head,
+                    "sources_read": files, "terminal_pages": terminal.pages, "strategy": strategy,
+                    "object_requests": io, "catalog_requests": proxy.request_observations()?, "position": proof,
+                }))?,
+            )?;
+            drop_case(context, conn, rest, state)
+        },
+    )
+}
+
+fn task_counts(cluster: &novarocks_cluster_harness::CrossProcessCluster) -> Result<Vec<f64>> {
+    (0..cluster.be_count())
+        .map(|index| cluster.backend_task_execution_tasks_created(index))
+        .collect()
+}
+
+fn require_strategy(
+    cluster: &novarocks_cluster_harness::CrossProcessCluster,
+    expected: &str,
+) -> Result<String> {
+    let log = cluster.fe_server_info_log()?;
+    let line = log
+        .lines()
+        .rev()
+        .find(|line| {
+            line.contains(novarocks_failpoint::observation_marker::MV_AGGREGATE_REFRESH_PLANNED)
+                && strict_replay_marker_field(line, "table") == Some(RESULT)
+        })
+        .context("ordinary REFRESH has no recorded aggregate strategy")?;
+    ensure!(
+        strict_replay_marker_field(line, "strategy") == Some(expected),
+        "ordinary REFRESH selected a different aggregate strategy: {line}"
+    );
+    Ok(line.to_owned())
+}
+
+fn state_update(metadata: &Value, snapshot: i64) -> Result<Vec<u8>> {
+    let state = record(summary(metadata, snapshot)?["novarocks.doc.v2.record.novarocks.mv.aggregate-state~aggregate-state"]
+        .as_str().context("T has no compact state record")?)?;
+    proto_fields(&state.payload)?
+        .into_iter()
+        .find_map(|(tag, data)| (tag == 4).then_some(data))
+        .context("T has no update technique")
+}
+
+fn state_window(metadata: &Value, snapshot: i64) -> Result<(Option<i64>, i64)> {
+    let state = record(summary(metadata, snapshot)?["novarocks.doc.v2.record.novarocks.mv.aggregate-state~aggregate-state"]
+        .as_str().context("T has no compact state record")?)?;
+    let fields = proto_fields(&state.payload)?;
+    let read_endpoint = |tag| -> Result<Option<i64>> {
+        let Some((_, vector)) = fields.iter().find(|(key, _)| *key == tag) else {
+            return Ok(None);
+        };
+        let vector = proto_fields(vector)?;
+        let [(1, occurrence)] = vector.as_slice() else {
+            bail!("T state record has a different occurrence count");
+        };
+        let values = proto_fields(occurrence)?;
+        let endpoint = values
+            .iter()
+            .find_map(|(key, value)| (*key == 3).then_some(value.as_slice()))
+            .context("T state record has no Iceberg endpoint")?;
+        ensure!(
+            endpoint.len() == 9 && endpoint[0] == 1,
+            "T state record endpoint has a different physical type"
+        );
+        Ok(Some(i64::from_be_bytes(endpoint[1..].try_into()?)))
+    };
+    Ok((
+        read_endpoint(7)?,
+        read_endpoint(8)?.context("T state record has no To endpoint")?,
+    ))
+}
+
+fn written_files(
+    events: &[S3WriteEvent],
+    storage: &Value,
+) -> Result<std::collections::BTreeSet<String>> {
+    let prefix = data_path(storage)?;
+    Ok(events
+        .iter()
+        .filter(|event| {
+            matches!(event.operation, S3Operation::Put | S3Operation::Complete)
+                && event.object_path.starts_with(&prefix)
+                && event
+                    .status
+                    .is_some_and(|status| (200..300).contains(&status))
+        })
+        .map(|event| event.object_path.clone())
+        .collect())
+}
+
+fn data_path(storage: &Value) -> Result<String> {
+    let location = storage["location"]
+        .as_str()
+        .context("Iceberg table has no location")?;
+    let (_, object) = location
+        .split_once("://")
+        .context("Iceberg location has no scheme")?;
+    Ok(format!("/{}/data/", object.trim_end_matches('/')))
+}
+
+fn data_requests<'a>(
+    events: &'a [S3WriteEvent],
+    storage: &Value,
+    operation: S3Operation,
+) -> Result<std::collections::BTreeSet<&'a str>> {
+    let prefix = data_path(storage)?;
+    Ok(events
+        .iter()
+        .filter(|event| {
+            event.operation == operation
+                && event.object_path.starts_with(&prefix)
+                && event
+                    .status
+                    .is_some_and(|status| (200..300).contains(&status))
+        })
+        .map(|event| event.object_path.as_str())
+        .collect())
+}
+
+pub(in crate::scenarios) fn state_binding(storage: &Value) -> Result<(String, String)> {
+    let root = storage["properties"][ROOT]
+        .as_str()
+        .context("S has no binding root")?;
+    let version: Version = serde_json::from_str(
+        storage["properties"][format!("novarocks.doc.v2.rev.{root}")]
+            .as_str()
+            .context("S binding version is absent")?,
+    )?;
+    ensure!(version.id == root && version.identity()? == root && version.format.version == 3);
+    let nested = proto_fields(&version.bytes()?)?
+        .into_iter()
+        .find(|(tag, _)| *tag == 7)
+        .context("binding has no private T")?
+        .1;
+    let fields = proto_fields(&nested)?;
+    let field = |tag| {
+        fields
+            .iter()
+            .find_map(|(key, value)| (*key == tag).then_some(value.as_slice()))
+            .context("T binding field is missing")
+    };
+    let name = String::from_utf8(field(1)?.to_vec())?;
+    ensure!(novarocks_spi::connector::is_aggregate_state_table_name(
+        &name
+    ));
+    let target_uuid = |value: &[u8]| -> Result<String> {
+        ensure!(value.len() == 16);
+        let hex: String = value.iter().map(|byte| format!("{byte:02x}")).collect();
+        Ok(format!(
+            "{}-{}-{}-{}-{}",
+            &hex[..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..]
+        ))
+    };
+    ensure!(storage["table-uuid"].as_str() == Some(target_uuid(field(3)?)?.as_str()));
+    Ok((name, target_uuid(field(2)?)?))
+}
+
+fn schema_names(metadata: &Value) -> Result<Vec<String>> {
+    let schema = metadata["schemas"]
+        .as_array()
+        .context("Iceberg schemas missing")?
+        .iter()
+        .find(|schema| schema["schema-id"] == metadata["current-schema-id"])
+        .context("current schema is absent")?;
+    schema["fields"]
+        .as_array()
+        .context("current schema has no fields")?
+        .iter()
+        .map(|field| {
+            field["name"]
+                .as_str()
+                .map(str::to_owned)
+                .context("field has no name")
+        })
+        .collect()
+}
+
+pub(in crate::scenarios) fn summary(metadata: &Value, id: i64) -> Result<&Value> {
+    metadata["snapshots"]
+        .as_array()
+        .context("snapshot history is missing")?
+        .iter()
+        .find(|snapshot| snapshot["snapshot-id"].as_i64() == Some(id))
+        .and_then(|snapshot| snapshot.get("summary"))
+        .context("selected snapshot summary is missing")
+}
+
+pub(in crate::scenarios) fn publication_points(snapshot_summary: &Value) -> Result<(i64, i64)> {
+    let p = record(
+        snapshot_summary[RECORD]
+            .as_str()
+            .context("S has no publication record")?,
+    )?;
+    let bytes = &p.payload;
+    ensure!(
+        bytes.len() >= 36 && bytes[0] == 2,
+        "S publication is not v2"
+    );
+    let t = i64::from_be_bytes(bytes[1..9].try_into()?);
+    let offset = match bytes[33] {
+        0 => 34,
+        1 => 42,
+        _ => bail!("invalid S statistics count flag"),
+    };
+    let input = bytes.get(offset..).context("S statistics are truncated")?;
+    ensure!(
+        input.len() == 13 && input[..5] == [0, 1, 0, 9, 1],
+        "P has no exact source snapshot"
+    );
+    Ok((t, i64::from_be_bytes(input[5..].try_into()?)))
+}

@@ -430,6 +430,15 @@ fn drive_read_emission(
     domains: Option<Vec<novarocks_physical_plan::ResultValueDomain>>,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
     visitor.unstatable_runtime_filters = unstatable_runtime_filters(plan, &mut visitor.work)?;
+    if matches!(
+        &plan.kind,
+        PhysicalPlanKind::ContentApply {
+            verify_only: true,
+            ..
+        }
+    ) {
+        return visitor.lower_delete_verification_root(plan);
+    }
     let root = visitor.lower_node(plan)?;
 
     // What the statement delivers is the type each value actually carries,
@@ -904,6 +913,7 @@ const fn lowered_node_kind_name(kind: &NodeKind) -> &'static str {
         NodeKind::ContentApply(_) => "ContentApply",
         NodeKind::PositionShard(_) => "PositionShard",
         NodeKind::WriteLayoutKey { .. } => "WriteLayoutKey",
+        NodeKind::PersistentGroupingHash { .. } => "PersistentGroupingHash",
     }
 }
 
@@ -2543,6 +2553,9 @@ impl<'a> ContractLoweringVisitor<'a> {
             PhysicalPlanKind::SystemTable(table) => self.lower_system_table(plan, table),
             PhysicalPlanKind::Filter(filter) => self.lower_filter(plan, &filter.predicate),
             PhysicalPlanKind::Project(project) => self.lower_project(plan, &project.items),
+            PhysicalPlanKind::PersistentGroupingHash(hash) => {
+                self.lower_persistent_grouping_hash(plan, hash)
+            }
             PhysicalPlanKind::Unpivot(unpivot) => self.lower_unpivot(plan, unpivot),
             PhysicalPlanKind::Limit(limit) => self.lower_limit(plan, limit),
             PhysicalPlanKind::Sort(sort) => self.lower_sort(plan, sort),
@@ -2572,9 +2585,10 @@ impl<'a> ContractLoweringVisitor<'a> {
                 self.lower_change_event_expand(plan, expand)
             }
             PhysicalPlanKind::ContentApply {
+                verify_only,
                 route_keys,
                 demand_keys,
-            } => self.lower_content_apply(plan, route_keys, demand_keys),
+            } => self.lower_content_apply(plan, *verify_only, route_keys, demand_keys),
         }?;
         self.record_runtime_filter_probes(plan, &lowered)?;
         self.annotate_node(plan, &lowered)?;
@@ -2750,6 +2764,7 @@ impl<'a> ContractLoweringVisitor<'a> {
     fn lower_content_apply(
         &mut self,
         plan: &PhysicalPlanNode,
+        verify_only: bool,
         route_keys: &[u32],
         demand_keys: &[u32],
     ) -> Result<LoweredNode, ContractLoweringError> {
@@ -2909,6 +2924,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             Distribution::Unconstrained,
             physical_output.into_boxed_slice(),
             NodeKind::ContentApply(ContentApplySpec {
+                verify_only,
                 weighted_content: weighted.output[..width].into(),
                 target_content: target.output[..width].into(),
                 route_keys: route_keys.into(),
@@ -5300,6 +5316,48 @@ impl<'a> ContractLoweringVisitor<'a> {
             _ => unreachable!("summary fields and kind share one declaration"),
         };
         Ok((exchange, columns))
+    }
+
+    fn lower_delete_verification_root(
+        mut self,
+        plan: &PhysicalPlanNode,
+    ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
+        self.input_completion = novarocks_physical_plan::FragmentInputCompletion::MustDrain;
+        let producer = self.allocate_fragment()?;
+        self.current_fragment = producer;
+        let author = self.lower_node(plan)?;
+        let (source, summary) = self
+            .delete_verification
+            .take()
+            .filter(|(source, _)| *source == producer)
+            .ok_or_else(|| {
+                invalid_write("delete verification root has no exact producer".into())
+            })?;
+        self.fragment_mut().set_summaries(Box::new([summary]));
+        self.complete_fragment(producer, author.node, FragmentSink::Noop)?;
+        self.current_fragment = ROOT_FRAGMENT_ID;
+        let (exchange, columns) = self.lower_finish_summary_input(source, summary)?;
+        let fields = columns
+            .fields()
+            .map(|(field, value)| ResultField {
+                domain: novarocks_physical_plan::ResultValueDomain::Plain,
+                name: field.name().into(),
+                alias: None,
+                value,
+                ty: summary_value_type(field),
+            })
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        self.complete_fragment(ROOT_FRAGMENT_ID, exchange, FragmentSink::Result)?;
+        self.finish_draft(ResultPort {
+            scalar_schema: None,
+            fragment: ROOT_FRAGMENT_ID,
+            output: OutputPort {
+                node: exchange,
+                columns: columns.values().into(),
+            },
+            fields,
+        })
     }
 
     fn lower_writer_finish(
@@ -8465,6 +8523,78 @@ impl<'a> ContractLoweringVisitor<'a> {
             },
             materialized,
         ))
+    }
+
+    fn lower_persistent_grouping_hash(
+        &mut self,
+        plan: &PhysicalPlanNode,
+        hash: &crate::optimizer::operator::PersistentGroupingHashOp,
+    ) -> Result<LoweredNode, ContractLoweringError> {
+        expect_children(plan, 1)?;
+        require_output_shape(
+            "PersistentGroupingHash",
+            &plan.output_columns,
+            &hash.output_columns,
+        )?;
+        let mut child = self.lower_node(&plan.children[0])?;
+        let Some((output, prefix)) = plan.output_columns.split_last() else {
+            return Err(invalid_write(
+                "persistent grouping hash has no output column".into(),
+            ));
+        };
+        require_output_shape(
+            "PersistentGroupingHash input",
+            prefix,
+            &plan.children[0].output_columns,
+        )?;
+        let key_inputs = hash
+            .key_columns
+            .iter()
+            .map(|column| {
+                child
+                    .columns
+                    .get(column)
+                    .copied()
+                    .ok_or(ContractLoweringError::UnknownColumnReference(*column))
+            })
+            .collect::<Result<Box<[_]>, _>>()?;
+        let node = self.fragment_mut().reserve_node_id()?;
+        let output_key = self.fragment_mut().add_value(
+            value_type(output),
+            ValueOrigin::NodeOutput {
+                node,
+                output_ordinal: checked_ordinal(
+                    "PersistentGroupingHash output",
+                    child.output.len(),
+                )?,
+            },
+        )?;
+        let values: Box<[_]> = child.output.iter().copied().chain([output_key]).collect();
+        self.fragment_mut().add_row_widening(
+            node,
+            child.node,
+            values.clone(),
+            NodeKind::PersistentGroupingHash {
+                key_inputs,
+                output_key,
+                algorithm: hash.algorithm,
+            },
+        )?;
+        let mut names = child.display_names.into_vec();
+        names.push(output.name.clone());
+        insert_output_column(
+            "PersistentGroupingHash",
+            prefix.len(),
+            output,
+            output_key,
+            &mut child.columns,
+        )?;
+        Ok(LoweredNode {
+            node,
+            output: values,
+            display_names: names.into_boxed_slice(),
+            ..child
+        })
     }
 
     fn lower_project(
@@ -13498,7 +13628,8 @@ fn check_maintenance_input(kind: &PhysicalPlanKind) -> Result<(), ContractLoweri
         | SetOp(_)
         | Redistribute(_)
         | ChangeEventExpand(_)
-        | ContentApply { .. } => Ok(()),
+        | ContentApply { .. }
+        | PersistentGroupingHash(_) => Ok(()),
         // Both probes consume the frozen local drain policy for empty builds.
         HashJoin(_) | NestLoopJoin(_) => Ok(()),
         _ => Err(ContractLoweringError::UnsupportedMaintenanceInput(
@@ -13540,6 +13671,7 @@ fn physical_kind_name(kind: &PhysicalPlanKind) -> &'static str {
         PhysicalPlanKind::SetOp(_) => "SetOp",
         PhysicalPlanKind::ChangeEventExpand(_) => "ChangeEventExpand",
         PhysicalPlanKind::ContentApply { .. } => "ContentApply",
+        PhysicalPlanKind::PersistentGroupingHash(_) => "PersistentGroupingHash",
         PhysicalPlanKind::CTEAnchor(_) => "CTEAnchor",
         PhysicalPlanKind::CTEProduce(_) => "CTEProduce",
         PhysicalPlanKind::CTEConsume(_) => "CTEConsume",

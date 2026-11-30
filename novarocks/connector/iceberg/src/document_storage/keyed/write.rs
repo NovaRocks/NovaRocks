@@ -141,6 +141,15 @@ pub(crate) fn publication_updates_from_snapshot(
     predecessor: Option<&Snapshot>,
     documents: &KeyedPublication,
 ) -> Result<PublicationUpdates, ConnectorError> {
+    publication_updates_with_latest(metadata, predecessor, documents, None)
+}
+
+fn publication_updates_with_latest(
+    metadata: &TableMetadata,
+    predecessor: Option<&Snapshot>,
+    documents: &KeyedPublication,
+    latest: Option<(String, String)>,
+) -> Result<PublicationUpdates, ConnectorError> {
     documents.validate()?;
     let parsed = view::parse_properties(metadata.properties())
         .map_err(super::super::observation::keyed_read_error)?;
@@ -182,6 +191,7 @@ pub(crate) fn publication_updates_from_snapshot(
     for (key, value) in &documents.markers_set {
         properties.insert(keys::marker_key(key), envelope::encode_marker(key, value)?);
     }
+    properties.extend(latest);
     let mut summary = BTreeMap::new();
     for entry in &documents.records {
         summary.insert(
@@ -212,6 +222,41 @@ pub(crate) fn publication_updates_from_snapshot(
             .sum(),
     );
     Ok(PublicationUpdates { summary, updates })
+}
+
+/// Layer the provider-authored last state fact on top of the normal keyed
+/// change, matching the snapshot already staged in this original request.
+pub(crate) fn aggregate_state_updates(
+    metadata: &TableMetadata,
+    parent: Option<&Snapshot>,
+    documents: &KeyedPublication,
+) -> Result<PublicationUpdates, ConnectorError> {
+    let [record] = documents.records.as_slice() else {
+        return Err(invalid("aggregate state publication has no unique record"));
+    };
+    let snapshot = metadata
+        .current_snapshot()
+        .ok_or_else(|| invalid("aggregate state publication has no staged snapshot"))?;
+    let actual_parent = parent.map(Snapshot::snapshot_id);
+    if snapshot.parent_snapshot_id() != actual_parent
+        || actual_parent == Some(snapshot.snapshot_id())
+    {
+        return Err(invalid(
+            "aggregate state snapshot does not have its exact original parent",
+        ));
+    }
+    let latest = super::aggregate_state::latest_property(record, snapshot.snapshot_id())?;
+    let prepared = publication_updates_with_latest(metadata, parent, documents, Some(latest))?;
+    if prepared
+        .summary
+        .iter()
+        .any(|(key, value)| snapshot.summary().additional_properties.get(key) != Some(value))
+    {
+        return Err(invalid(
+            "aggregate state snapshot and latest record disagree",
+        ));
+    }
+    Ok(prepared)
 }
 
 pub(crate) fn reject_reserved_property(key: &str) -> Result<(), ConnectorError> {

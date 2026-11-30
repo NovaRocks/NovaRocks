@@ -81,6 +81,7 @@ enum Source {
         operation: crate::bit_numeric::BitwiseOp,
         width: BitwiseWidth,
     },
+    MvNumericTransition(PrimitiveBuilderOutput),
     PrimitiveBuilder {
         output: PrimitiveBuilderOutput,
         row_errors: bool,
@@ -98,6 +99,7 @@ pub(crate) enum PrimitiveBuilderOutput {
     Decimal128,
     Decimal256,
     FixedSizeBinary16,
+    FixedSizeBinary32,
 }
 
 impl PrimitiveBuilderOutput {
@@ -118,6 +120,7 @@ impl PrimitiveBuilderOutput {
             Self::Decimal128 => (Some(16), array_arc_bytes_for::<Decimal128Array>()?),
             Self::Decimal256 => (Some(32), array_arc_bytes_for::<Decimal256Array>()?),
             Self::FixedSizeBinary16 => (Some(16), array_arc_bytes_for::<FixedSizeBinaryArray>()?),
+            Self::FixedSizeBinary32 => (Some(32), array_arc_bytes_for::<FixedSizeBinaryArray>()?),
         })
     }
 }
@@ -205,6 +208,22 @@ impl ScalarInvocationResourceProfile {
         }
     }
 
+    pub(crate) const fn mv_sum_transition(wide: bool) -> Self {
+        Self {
+            source: Source::MvNumericTransition(if wide {
+                PrimitiveBuilderOutput::FixedSizeBinary32
+            } else {
+                PrimitiveBuilderOutput::FixedSizeBinary16
+            }),
+        }
+    }
+
+    pub(crate) const fn mv_boolean_transition() -> Self {
+        Self {
+            source: Source::MvNumericTransition(PrimitiveBuilderOutput::Int64),
+        }
+    }
+
     /// No arrays, diagnostics, formatting or other heap objects are created.
     /// All valid constant/column mappings, sparse selections, NULLs and count
     /// values have this same envelope. Preexisting input storage is excluded.
@@ -213,6 +232,9 @@ impl ScalarInvocationResourceProfile {
         selected_rows: usize,
     ) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
         match self.source {
+            Source::MvNumericTransition(output) => {
+                mv_numeric_transition_requests(selected_rows, output)
+            }
             Source::PrimitiveBuilder { output, row_errors } => {
                 primitive_builder_requests(selected_rows, output, row_errors)
             }
@@ -239,7 +261,7 @@ impl ScalarInvocationResourceProfile {
         match self.source {
             // The whole wrapper validates the actual input carriers before
             // the kernel. Every admitted input is a flat Arrow scalar.
-            Source::PrimitiveBuilder { .. } => {}
+            Source::PrimitiveBuilder { .. } | Source::MvNumericTransition(_) => {}
             Source::Int64Shift => {
                 // Original wrong arity exits before reading any argument.
                 // Do not inspect unrelated carriers or reorder that failure.
@@ -382,6 +404,37 @@ fn primitive_builder_requests(
         } else {
             8
         },
+    })
+}
+
+fn mv_numeric_transition_requests(
+    rows: usize,
+    first: PrimitiveBuilderOutput,
+) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
+    let first = primitive_builder_requests(rows, first, false)?;
+    let count = primitive_builder_requests(rows, PrimitiveBuilderOutput::Int64, false)?;
+    let struct_arc = array_arc_bytes_for::<arrow_array::StructArray>()?;
+    let child_refs = Layout::array::<arrow_array::ArrayRef>(2)
+        .map_err(|_| ScalarResourceError::Arithmetic)?
+        .size();
+    // The output adopts the two Arrow child arrays. The zero-row wrapper
+    // also constructs their ArrayData-backed empty carriers before adoption.
+    let empty_children = if rows == 0 {
+        Layout::array::<arrow_data::ArrayData>(2)
+            .map_err(|_| ScalarResourceError::Arithmetic)?
+            .size()
+    } else {
+        0
+    };
+    Ok(ScalarInvocationRequestFacts {
+        bytes: checked_add(
+            checked_add(first.bytes, count.bytes)?,
+            checked_add(checked_add(struct_arc, child_refs)?, empty_children)?,
+        )?,
+        requests: checked_add(
+            checked_add(first.requests, count.requests)?,
+            if rows == 0 { 3 } else { 2 },
+        )?,
     })
 }
 

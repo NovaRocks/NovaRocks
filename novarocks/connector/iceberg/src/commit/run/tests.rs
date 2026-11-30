@@ -27,6 +27,347 @@ struct PreparedKeyed {
     expected_properties: HashMap<String, String>,
 }
 
+#[tokio::test]
+async fn aggregate_state_layout_transition_commits_one_snapshot_with_both_specs_and_schemas() {
+    use crate::document_storage::keyed::{keys, record};
+    use novarocks_spi::connector::{
+        AGGREGATE_STATE_DOCUMENT_OWNER as OWNER, AGGREGATE_STATE_LAYOUT_NAME,
+        AGGREGATE_STATE_RECORD_NAME, ConnectorAggregateStateFieldReplacement,
+        ConnectorAggregateStateHead, ConnectorAggregateStateHistory, ConnectorColumnDefinition,
+        ConnectorDataType, KeyedDocumentObservationRequest, aggregate_state_create_documents,
+        aggregate_state_table_name,
+    };
+    use novarocks_type_contract::FunctionValueType;
+
+    let fixture = row_lineage_fixture().await;
+    let storage =
+        crate::document_storage::observation::table_object_id(fixture.table.metadata()).unwrap();
+    let lease = document_storage_lease(&fixture);
+    let name = aggregate_state_table_name(ConnectorMutationOperationId::from_bytes(
+        LakePublicationId::new_v7().to_bytes(),
+    ));
+    let schema = Schema::builder()
+        .with_fields([
+            NestedField::required(1, "id", Type::Primitive(PrimitiveType::Long)).into(),
+            NestedField::required(
+                2,
+                "_mv_state_0_0",
+                Type::Primitive(PrimitiveType::Fixed(16)),
+            )
+            .into(),
+        ])
+        .build()
+        .unwrap();
+    let mut properties = crate::document_storage::keyed::write::create_properties(
+        &aggregate_state_create_documents(&storage).unwrap(),
+    )
+    .unwrap();
+    properties.insert(
+        crate::stats_assembler::COLLECT_ON_WRITE_PROPERTY.into(),
+        "false".into(),
+    );
+    properties.insert("write.row-lineage".into(), "true".into());
+    use crate::catalog::admission_test_support::publish_catalog_fixture_with_owner;
+    use crate::catalog::catalog_request::CatalogPublicationRequest;
+    let runtime = fixture.provider.runtime();
+    let created = publish_catalog_fixture_with_owner(
+        Arc::clone(runtime.novarocks_catalog()),
+        runtime.resources().planning_binding().clone(),
+        fixture.provider.incarnation(),
+        CatalogPublicationRequest::CreateTable {
+            namespace: crate::catalog::CatalogNamespaceName::new("db"),
+            creation: TableCreation::builder()
+                .name(name.clone())
+                .schema(schema)
+                .properties(properties)
+                .format_version(FormatVersion::V3)
+                .build(),
+            no_op_if_exists: false,
+        },
+    )
+    .await;
+    assert!(matches!(
+        created,
+        crate::catalog::error::CatalogOutcome::KnownCommitted { .. }
+    ));
+    let table = fixture
+        .catalog
+        .load_table(&TableIdent::from_strs(["db", &name]).unwrap())
+        .await
+        .unwrap();
+    let object = crate::document_storage::observation::table_object_id(table.metadata()).unwrap();
+    let declaration = |parent, root| {
+        let publication_id = LakePublicationId::new_v7();
+        let admission = lease
+            .admit_management(
+                ConnectorDocumentManagementAdmissionRequest::try_new(
+                    lease.owner().clone(),
+                    lease.catalog_handle().clone(),
+                    ConnectorMutationOperationId::from_bytes(publication_id.to_bytes()),
+                    ConnectorTableIdentity {
+                        instance_id: fixture.provider.descriptor().instance_id.clone(),
+                        namespace: "db".into(),
+                        table: name.clone().into(),
+                    },
+                    Some(object.clone()),
+                    ConnectorDocumentManagementOperation::Publication,
+                    context(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let base = crate::commit::write_shared::mv_aggregate_state_base(
+            &table.metadata().uuid().to_string(),
+            "main",
+            parent,
+        )
+        .unwrap();
+        let declaration = ConnectorDocumentPublicationDeclaration::try_new(
+            publication_id,
+            admission,
+            object.clone(),
+            base,
+            ConnectorManagedPublicationTechnique::Full,
+            ConnectorManagedPublicationEmptyInputDisposition::CommitEmptyWrite,
+            None,
+            None,
+        )
+        .unwrap()
+        .for_aggregate_state(storage.clone(), parent)
+        .unwrap();
+        match root {
+            Some(root) => declaration.with_expected_root(OWNER.into(), root).unwrap(),
+            None => declaration,
+        }
+    };
+    let layout = |version, content: &'static [u8]| {
+        ConnectorDocumentVersion::try_new(
+            OWNER,
+            AGGREGATE_STATE_LAYOUT_NAME,
+            ConnectorDocumentFormat::try_new(OWNER, AGGREGATE_STATE_LAYOUT_NAME, version).unwrap(),
+            vec![],
+            Bytes::from_static(content),
+        )
+        .unwrap()
+    };
+    let publish = |declaration: ConnectorDocumentPublicationDeclaration,
+                   layout: &ConnectorDocumentVersion,
+                   width,
+                   payload: &'static [u8]| {
+        let snapshot = ConnectorSnapshotRecord {
+            owner: OWNER.into(),
+            name: AGGREGATE_STATE_RECORD_NAME.into(),
+            binding: Some(layout.identity()),
+            payload: Bytes::from_static(payload),
+        };
+        let prepared = PreparedKeyed {
+            declaration: declaration.clone(),
+            base_snapshot_id: declaration.aggregate_state_head().flatten(),
+            intent: KeyedPublicationIntent {
+                declaration,
+                documents: KeyedPublication {
+                    versions: vec![layout.clone()],
+                    roots: BTreeMap::from([(OWNER.into(), layout.identity())]),
+                    records: vec![snapshot.clone()],
+                    ..Default::default()
+                },
+                full_refresh_markers: None,
+                partition_replace: None,
+            },
+            records: BTreeMap::from([(
+                keys::record_key(OWNER, AGGREGATE_STATE_RECORD_NAME),
+                record::encode_record(&snapshot).unwrap(),
+            )]),
+            expected_properties: HashMap::new(),
+        };
+        let mut request = keyed_begin(&prepared);
+        request.table = format!("db.{name}").into();
+        request.input = ConnectorWriteInputRequest::Data {
+            fields: [
+                ("id", DataType::Int64),
+                ("_mv_state_0_0", DataType::FixedSizeBinary(width)),
+            ]
+            .into_iter()
+            .map(|(name, ty)| {
+                ConnectorWriteFieldRequest::try_new_typed(
+                    Field::new(name, ty.clone(), false),
+                    FunctionValueType::new(ty, false),
+                )
+                .unwrap()
+            })
+            .collect(),
+        };
+        let control = write_control(&fixture);
+        let plan = control.begin_write(request).unwrap();
+        iceberg_handle(&fixture, &plan)
+            .bind_document_records(prepared.records.clone())
+            .unwrap();
+        let result = control
+            .finish_write(empty_keyed_finish(&control, &plan, &prepared))
+            .unwrap();
+        let ExternalMutationOutcome::KnownCommitted {
+            receipt,
+            finalization: ExternalMutationFinalization::Complete,
+            ..
+        } = result
+        else {
+            panic!("private state complete publication did not commit: {result:?}");
+        };
+        receipt
+            .committed_version()
+            .and_then(|version| version.snapshot_id())
+            .unwrap()
+    };
+
+    let old_layout = layout(1, b"fixed16");
+    let new_layout = layout(2, b"fixed32");
+    let parent = publish(declaration(None, None), &old_layout, 16, b"complete-v1");
+    let old = fixture
+        .catalog
+        .load_table(table.identifier())
+        .await
+        .unwrap();
+    let old_schema = old.metadata().current_schema_id();
+    let old_spec = old.metadata().default_partition_spec_id();
+    let original = declaration(Some(parent), Some(old_layout.identity()));
+    let replacement = ConnectorAggregateStateFieldReplacement {
+        original_field_id: Bytes::copy_from_slice(&2_i32.to_be_bytes()),
+        column: ConnectorColumnDefinition {
+            name: "_mv_state_0_0".into(),
+            data_type: ConnectorDataType::Binary,
+            nullable: false,
+            default: None,
+        },
+        value_type: FunctionValueType::new(DataType::FixedSizeBinary(32), false)
+            .value_type()
+            .clone(),
+    };
+    let partition = ConnectorManagedPartitionSpecReplacement::try_new(
+        original.publication_id().into(),
+        ConnectorManagedPartitionSpecObservation::try_from_fields(old_spec, &[]).unwrap(),
+        vec![
+            ConnectorManagedPartitionField::try_new(
+                1,
+                0,
+                ConnectorManagedPartitionTransform::Bucket { buckets: 8 },
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
+    let preview = crate::commit::write_stack::aggregate_state_layout::prepare(
+        &original,
+        old.metadata(),
+        &[replacement],
+        Some(&partition),
+        &context(),
+    )
+    .unwrap();
+    let next_spec = preview.partitioning().spec_id();
+    assert_ne!(old_spec, next_spec);
+    assert_eq!(
+        preview.fields()[1].provider_field_id().as_ref(),
+        &3_i32.to_be_bytes()
+    );
+    let next_declaration = original
+        .with_aggregate_state_layout(preview, new_layout.identity())
+        .unwrap();
+    fixture.catalog.clear();
+    let head = publish(next_declaration, &new_layout, 32, b"complete-v2");
+    let after = fixture
+        .catalog
+        .load_table(table.identifier())
+        .await
+        .unwrap();
+    let committed = after.metadata();
+    assert_eq!(committed.uuid(), old.metadata().uuid());
+    assert_eq!(committed.current_snapshot_id(), Some(head));
+    assert_eq!(
+        committed.current_snapshot().unwrap().parent_snapshot_id(),
+        Some(parent)
+    );
+    assert_eq!(
+        committed.current_snapshot().unwrap().schema_id(),
+        Some(committed.current_schema_id())
+    );
+    assert_eq!(
+        committed.snapshot_by_id(parent).unwrap().schema_id(),
+        Some(old_schema)
+    );
+    assert_eq!(
+        committed
+            .current_schema()
+            .field_by_id(3)
+            .unwrap()
+            .field_type
+            .as_ref(),
+        &Type::Primitive(PrimitiveType::Fixed(32))
+    );
+    assert_eq!(
+        committed
+            .schema_by_id(old_schema)
+            .unwrap()
+            .field_by_id(2)
+            .unwrap()
+            .field_type
+            .as_ref(),
+        &Type::Primitive(PrimitiveType::Fixed(16))
+    );
+    assert_eq!(committed.default_partition_spec_id(), next_spec);
+    assert!(
+        committed
+            .partition_spec_by_id(old_spec)
+            .unwrap()
+            .is_unpartitioned()
+    );
+    let observed = lease
+        .observe_aggregate_state(
+            KeyedDocumentObservationRequest {
+                owner: lease.owner().clone(),
+                catalog_handle: lease.catalog_handle().clone(),
+                object_id: object,
+                context: context(),
+                target: ConnectorTableIdentity {
+                    instance_id: fixture.provider.descriptor().instance_id.clone(),
+                    namespace: "db".into(),
+                    table: name.into(),
+                },
+            },
+            &storage,
+            Some(parent),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        observed.current.roots[OWNER].identity,
+        new_layout.identity()
+    );
+    let ConnectorAggregateStateHead::Proven(latest) = observed.head else {
+        panic!("private state layout transition has no proven latest snapshot");
+    };
+    assert_eq!(latest.snapshot_id, head);
+    assert_eq!(latest.record.payload, Bytes::from_static(b"complete-v2"));
+    assert_eq!(
+        observed.history,
+        ConnectorAggregateStateHistory::Changes(vec![latest])
+    );
+    let commits = fixture.catalog.commits();
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].uuid_requirements, [committed.uuid()]);
+    assert_eq!(commits[0].ref_requirements, [("main".into(), Some(parent))]);
+    assert_eq!(commits[0].ref_updates, [("main".into(), head)]);
+    for requirement in [
+        "assert-current-schema-id",
+        "assert-last-field-id",
+        "assert-default-spec-id",
+        "assert-last-partition-id",
+        "assert-default-sort-order-id",
+    ] {
+        assert!(commits[0].requirement_kinds.contains(&requirement));
+    }
+    assert_eq!(actual_snapshot_updates(&fixture).len(), 1);
+}
+
 async fn keyed_fixture() -> Fixture {
     fixture().await
 }

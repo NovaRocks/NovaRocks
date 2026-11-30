@@ -260,6 +260,11 @@ pub struct ConnectorDocumentPublicationDeclaration {
     storage_projection_digest: Option<[u8; 32]>,
     slot_update: Option<ConnectorDocumentPublicationSlotUpdate>,
     expected_root: Option<(String, super::DocumentIdentity)>,
+    aggregate_state: Option<(ConnectorTableObjectId, Option<i64>)>,
+    aggregate_state_layout: Option<(
+        super::ConnectorPreparedAggregateStateLayout,
+        super::DocumentIdentity,
+    )>,
 }
 
 impl ConnectorDocumentPublicationDeclaration {
@@ -350,6 +355,8 @@ impl ConnectorDocumentPublicationDeclaration {
             storage_projection_digest,
             slot_update: None,
             expected_root: None,
+            aggregate_state: None,
+            aggregate_state_layout: None,
         })
     }
 
@@ -392,7 +399,10 @@ impl ConnectorDocumentPublicationDeclaration {
         mut self,
         update: ConnectorDocumentPublicationSlotUpdate,
     ) -> Result<Self, ConnectorError> {
-        if self.partition_spec_replacement.is_none() || self.slot_update.is_some() {
+        if self.partition_spec_replacement.is_none()
+            || self.slot_update.is_some()
+            || self.aggregate_state.is_some()
+        {
             return Err(invalid(
                 "document publication slot update requires one exact managed partition replacement",
             ));
@@ -419,6 +429,94 @@ impl ConnectorDocumentPublicationDeclaration {
         self.expected_root
             .as_ref()
             .map(|(owner, binding)| (owner.as_str(), *binding))
+    }
+
+    /// Preserve the aggregate state's private ownership and its fixed parent
+    /// through every commit round, including a complete replacement.
+    pub fn for_aggregate_state(
+        mut self,
+        storage: ConnectorTableObjectId,
+        expected_head: Option<i64>,
+    ) -> Result<Self, ConnectorError> {
+        use crate::connector::{
+            ConnectorManagedPublicationEmptyInputDisposition as EmptyInput,
+            ConnectorManagedPublicationTechnique as Technique,
+        };
+        if self.aggregate_state.is_some()
+            || storage == self.target_object_id
+            || expected_head.is_some_and(|snapshot| snapshot <= 0)
+            || (self.technique == Technique::Incremental && expected_head.is_none())
+            || !super::is_aggregate_state_table_name(&self.admission.target().table)
+            || self.technique == Technique::MetadataOnly
+            || (self.technique == Technique::Full
+                && self.empty_input != EmptyInput::CommitEmptyWrite)
+            || self.slot_update.is_some()
+            || self
+                .partition_spec_replacement
+                .as_ref()
+                .is_some_and(|replacement| replacement.storage_properties().is_some())
+        {
+            return Err(invalid("invalid aggregate state publication declaration"));
+        }
+        self.aggregate_state = Some((storage, expected_head));
+        Ok(self)
+    }
+
+    pub const fn aggregate_state_storage(&self) -> Option<&ConnectorTableObjectId> {
+        match &self.aggregate_state {
+            Some((storage, _)) => Some(storage),
+            None => None,
+        }
+    }
+
+    /// The caller's exact compute base, even when main advanced before writer
+    /// admission. Every effect still asserts this snapshot as main.
+    pub fn aggregate_state_head(&self) -> Option<Option<i64>> {
+        self.aggregate_state.as_ref().map(|(_, snapshot)| *snapshot)
+    }
+
+    pub(super) fn validate_aggregate_state_layout_preparation(&self) -> Result<(), ConnectorError> {
+        if self.aggregate_state_head().flatten().is_none()
+            || !matches!(
+                self.expected_root(),
+                Some((super::AGGREGATE_STATE_DOCUMENT_OWNER, _))
+            )
+            || self.technique != crate::connector::ConnectorManagedPublicationTechnique::Full
+            || self.partition_spec_replacement.is_some()
+            || self.aggregate_state_layout.is_some()
+        {
+            return Err(invalid(
+                "aggregate state layout preparation requires the original complete publication and exact prior layout",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn with_aggregate_state_layout(
+        mut self,
+        preview: super::ConnectorPreparedAggregateStateLayout,
+        next_layout: super::DocumentIdentity,
+    ) -> Result<Self, ConnectorError> {
+        self.validate_aggregate_state_layout_preparation()?;
+        preview.validate_for(&self)?;
+        if self.expected_root().map(|(_, identity)| identity) == Some(next_layout) {
+            return Err(invalid(
+                "aggregate state layout transition requires a new layout identity",
+            ));
+        }
+        self.aggregate_state_layout = Some((preview, next_layout));
+        Ok(self)
+    }
+
+    pub fn aggregate_state_layout(
+        &self,
+    ) -> Option<(
+        &super::ConnectorPreparedAggregateStateLayout,
+        super::DocumentIdentity,
+    )> {
+        self.aggregate_state_layout
+            .as_ref()
+            .map(|(preview, identity)| (preview, *identity))
     }
 
     pub const fn slot_update(&self) -> Option<&ConnectorDocumentPublicationSlotUpdate> {
@@ -595,6 +693,74 @@ impl ConnectorDocumentStorage {
             .await?;
         view.validate_for(&request)?;
         Ok(view)
+    }
+
+    /// Observe the private state object and its ancestry on one fresh load.
+    pub async fn observe_aggregate_state(
+        &self,
+        request: super::KeyedDocumentObservationRequest,
+        storage: &ConnectorTableObjectId,
+        published: Option<i64>,
+    ) -> Result<super::ConnectorAggregateStateObservation, super::KeyedDocumentReadError> {
+        self.validate_keyed_request(&request)?;
+        if &request.object_id == storage
+            || !super::is_aggregate_state_table_name(&request.target.table)
+            || published.is_some_and(|snapshot| snapshot < 0)
+        {
+            return Err(invalid("aggregate state observation has an invalid target").into());
+        }
+        let observed = self
+            .observation()?
+            .observe_aggregate_state(&request, storage, published)
+            .await?;
+        observed.current.validate_for(&request)?;
+        if super::aggregate_state_storage_owner(&observed.current.slots)?.as_ref() != Some(storage)
+        {
+            return Err(
+                invalid("aggregate state observation has a different storage owner").into(),
+            );
+        }
+        Ok(observed)
+    }
+
+    /// Freeze a new physical state layout from the original observation. The
+    /// returned column and partition identities are used in its keyed document.
+    pub fn prepare_aggregate_state_layout(
+        &self,
+        declaration: &ConnectorDocumentPublicationDeclaration,
+        table: &crate::connector::ConnectorTableMetadata,
+        fields: &[super::ConnectorAggregateStateFieldReplacement],
+        partitioning: Option<&crate::connector::ConnectorManagedPartitionSpecReplacement>,
+        context: &ConnectorRequestContext,
+    ) -> Result<super::ConnectorPreparedAggregateStateLayout, ConnectorError> {
+        declaration.validate_aggregate_state_layout_preparation()?;
+        let admission = declaration.admission();
+        if admission.owner() != self.owner()
+            || admission.catalog_handle() != self.catalog_handle()
+            || admission.target() != &table.identity
+            || table.table.owner() != &self.owner().instance_id
+        {
+            return Err(invalid(
+                "aggregate state layout preparation differs from its admitted table or generation",
+            ));
+        }
+        if let Some(partitioning) = partitioning {
+            partitioning.validate_for_operation(declaration.publication_id().into())?;
+            if partitioning.storage_properties().is_some() {
+                return Err(invalid(
+                    "aggregate state layout preparation cannot alter storage properties",
+                ));
+            }
+        }
+        let preview = self.observation()?.prepare_aggregate_state_layout(
+            declaration,
+            table,
+            fields,
+            partitioning,
+            context,
+        )?;
+        preview.validate_for(declaration)?;
+        Ok(preview)
     }
     pub fn project_keyed_documents_from_observed(
         &self,

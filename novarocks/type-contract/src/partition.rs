@@ -72,6 +72,10 @@ pub enum PartitionHashAlgorithm {
 }
 
 impl PartitionHashAlgorithm {
+    /// Initial value of the V1/V2 ordinary exchange base tuple. A persisted
+    /// aggregate with an empty grouping tuple stores this value verbatim.
+    pub const NATIVE_EXCHANGE_TUPLE_SEED: u64 = 0xcbf2_9ce4_8422_2325;
+
     pub const fn stable_name(self) -> &'static str {
         match self {
             Self::NativeExchangeV1 => "novarocks.native-exchange.v1",

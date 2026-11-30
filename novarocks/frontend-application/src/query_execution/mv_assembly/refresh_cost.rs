@@ -375,6 +375,36 @@ async fn manifest_volume(
     })
 }
 
+pub(crate) async fn manifest_scan_bytes(
+    io: &MvRefreshPreparationIo,
+    planning: &ConnectorControlPlanningPin,
+    metadata: &ConnectorTableMetadata,
+    context: &ConnectorRequestContext,
+) -> Result<Option<u128>, novarocks_spi::connector::ConnectorError> {
+    let evidence = io
+        .content_statistics(
+            planning,
+            metadata,
+            StatisticsMetricRequest::try_new(vec![StatisticsMetric::DataFileBytes])?,
+            context,
+        )
+        .await?;
+    let Some(evidence) = evidence else {
+        return Ok(None);
+    };
+    if metadata.statistics_data_version.as_ref() != Some(evidence.data_version()) {
+        return Err(novarocks_spi::connector::ConnectorError::new(
+            novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+            "MV manifest scan volume describes a different physical version",
+        ));
+    }
+    Ok(
+        manifest_count(&evidence, &StatisticsMetric::DataFileBytes, false)
+            .ok()
+            .map(|(bytes, _)| u128::from(bytes)),
+    )
+}
+
 fn manifest_count(
     evidence: &StatisticsEvidence,
     metric: &StatisticsMetric,

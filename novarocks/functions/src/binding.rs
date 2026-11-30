@@ -131,6 +131,10 @@ impl<'a> CheckedCallEffectInput<'a> {
         }
         Ok(())
     }
+    pub(crate) fn catalog(&self) -> &EngineFunctionCatalog {
+        self.catalog
+    }
+
     pub(crate) fn require_catalog(
         &self,
         catalog: &EngineFunctionCatalog,
@@ -679,6 +683,8 @@ enum BindingResolverOwnerKind {
     DynamicScalar(Arc<crate::builtin::catalogue::BuiltinDynamicScalarResolver>),
     Unnest(Arc<crate::builtin::UnnestOwner>),
     BorrowedAggregate(Arc<crate::builtin::catalogue::BuiltinAggregateResolver>),
+    BorrowedMvNumeric(Arc<crate::builtin::mv_numeric_owner::MvNumericOwner>),
+    BorrowedMvExtremum(Arc<crate::builtin::mv_extremum_owner::MvExtremumOwner>),
     BorrowedApproximate(Arc<crate::builtin::approximate_owner::ApproximateBinding>),
     BorrowedConversion(Arc<crate::builtin::value_conversion::ValueConversionResolver>),
     BorrowedTemporalArithmetic(
@@ -716,6 +722,17 @@ impl FunctionBindingResolverOwner {
         owner: Arc<crate::builtin::catalogue::BuiltinAggregateResolver>,
     ) -> Self {
         Self(BindingResolverOwnerKind::BorrowedAggregate(owner))
+    }
+
+    pub(crate) fn borrowed_mv_extremum(
+        owner: Arc<crate::builtin::mv_extremum_owner::MvExtremumOwner>,
+    ) -> Self {
+        Self(BindingResolverOwnerKind::BorrowedMvExtremum(owner))
+    }
+    pub(crate) fn borrowed_mv_numeric(
+        owner: Arc<crate::builtin::mv_numeric_owner::MvNumericOwner>,
+    ) -> Self {
+        Self(BindingResolverOwnerKind::BorrowedMvNumeric(owner))
     }
     pub(crate) fn borrowed_approximate(
         owner: Arc<crate::builtin::approximate_owner::ApproximateBinding>,
@@ -780,6 +797,16 @@ impl FunctionBindingResolverOwner {
         }
     }
 
+    /// Fresh FE authoring has no allocation creator. The MV state owners
+    /// nevertheless require a loan from the sealed exact binding for it.
+    pub(crate) fn requires_checked_preparation(&self) -> bool {
+        matches!(
+            self.0,
+            BindingResolverOwnerKind::BorrowedMvNumeric(_)
+                | BindingResolverOwnerKind::BorrowedMvExtremum(_)
+        )
+    }
+
     pub(crate) fn checked_binding(&self) -> Option<&Self> {
         match &self.0 {
             BindingResolverOwnerKind::Original(_) => None,
@@ -810,6 +837,12 @@ impl FunctionBindingResolverOwner {
                     // These exact original validators match borrowed recipes;
                     // they create no expected FVT or collection backing.
                     BindingResolverOwnerKind::BorrowedAggregate(owner) => owner
+                        .validate_selected(selected, request, control)
+                        .map_err(Into::into),
+                    BindingResolverOwnerKind::BorrowedMvExtremum(owner) => owner
+                        .validate_selected(selected, request, control)
+                        .map_err(Into::into),
+                    BindingResolverOwnerKind::BorrowedMvNumeric(owner) => owner
                         .validate_selected(selected, request, control)
                         .map_err(Into::into),
                     BindingResolverOwnerKind::BorrowedApproximate(owner) => owner
@@ -857,6 +890,8 @@ impl FunctionBindingResolverOwner {
             BindingResolverOwnerKind::Unnest(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedAggregate(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedApproximate(owner) => owner.as_ref(),
+            BindingResolverOwnerKind::BorrowedMvNumeric(owner) => owner.as_ref(),
+            BindingResolverOwnerKind::BorrowedMvExtremum(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedConversion(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedTemporalArithmetic(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedDateShift(owner) => owner.as_ref(),
@@ -1553,13 +1588,30 @@ impl EngineFunctionCatalog {
         creation: &mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>,
         control: &dyn PureCompileControl,
     ) -> Result<CheckedCallEffectInput<'a>, FunctionBindingCreationFailure<H>> {
+        self.check_call_effect_input_with_creation(input, control, Some(creation))
+    }
+
+    pub(crate) fn check_call_effect_input_without_creator<'a, H>(
+        &'a self,
+        input: crate::CallEffectInput<'a>,
+        control: &dyn PureCompileControl,
+    ) -> Result<CheckedCallEffectInput<'a>, FunctionBindingCreationFailure<H>> {
+        self.check_call_effect_input_with_creation(input, control, None)
+    }
+
+    fn check_call_effect_input_with_creation<'a, H>(
+        &'a self,
+        input: crate::CallEffectInput<'a>,
+        control: &dyn PureCompileControl,
+        creation: Option<&mut dyn novarocks_type_contract::ValueSchemaCreationScope<H>>,
+    ) -> Result<CheckedCallEffectInput<'a>, FunctionBindingCreationFailure<H>> {
         let binding = self.checked_frozen_selection_with_creation(
             input.function_id,
             input.kind,
             input.selected,
             input.request,
             control,
-            Some(creation),
+            creation,
         )?;
         Ok(CheckedCallEffectInput {
             catalog: self,

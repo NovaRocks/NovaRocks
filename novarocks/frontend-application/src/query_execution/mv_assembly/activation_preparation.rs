@@ -19,7 +19,7 @@
 //! Catalog misses suspend only through the existing named metadata I/O gate.
 
 use super::{
-    activation_cpu::{MvWriteAnalysisContext, MvWriteAnalysisInput},
+    activation_cpu::{AggregateDeltaAnalysis, MvWriteAnalysisContext, MvWriteAnalysisInput},
     first_refresh_staging::{
         finish_frozen_mv_rewrite_context_original, validate_frozen_mv_rewrite_identity,
     },
@@ -27,7 +27,10 @@ use super::{
         incremental_change_stream_routes, incremental_change_stream_statistics_targets,
     },
     refresh_artifact::{MvFirstRefreshExecutionArtifact, MvIncrementalExecutionArtifact},
-    refresh_handoff::{PreparedMvRefreshWrite, PreparedMvRefreshWriteArtifact},
+    refresh_handoff::{
+        AggregateDeltaKind, AggregateStateDeltaSource, PreparedMvRefreshWrite,
+        PreparedMvRefreshWriteArtifact,
+    },
     refresh_preparation::{
         async_original::{MvCatalogCaptureInput, MvCatalogCaptureQuery, capture_catalog},
         io_gate::{MvRefreshPreparationIo, contract_error, provider_error},
@@ -85,6 +88,133 @@ pub(crate) async fn prepare_analysis(
         bindings.retain_statement_views(views).await;
     }
     match artifact {
+        PreparedMvRefreshWriteArtifact::AggregateDelta(prepared) => {
+            if replacement_reads.is_some() {
+                return Err(contract_error(
+                    "Aggregate state delta has foreign partition replacement reads",
+                ));
+            }
+            let request = prepared.request;
+            let target_identity = novarocks_types::naming::TableIdentity::new(
+                &request.target_catalog,
+                &request.target_namespace,
+                &request.target_name,
+            );
+            validate_target(&input.target, &input.planning, &target_identity)?;
+            let (target, mode) = match prepared.kind {
+                AggregateDeltaKind::Result { stored, schema } => (
+                    super::query_local_bindings::bind_private_aggregate_content_target(
+                        &bindings,
+                        &input.target,
+                        &stored,
+                        &schema,
+                    )
+                    .map_err(contract_error)?,
+                    AggregateDeltaAnalysis::Result,
+                ),
+                AggregateDeltaKind::State { layout, source } => {
+                    let schema = crate::mv::domain::storage_observation::observe_schema_validation(
+                        input.ports.storage_observation(),
+                        &input.planning,
+                        input.target.metadata(),
+                        input.context.clone(),
+                    )
+                    .map_err(provider_error)?;
+                    let object = input
+                        .session
+                        .pending_publication_declaration()
+                        .map_err(provider_error)?
+                        .target_object_id()
+                        .clone();
+                    let target = super::query_local_bindings::bind_private_aggregate_state_target(
+                        &bindings,
+                        &input.target,
+                        &object,
+                        schema.exact_schema(),
+                        &layout,
+                    )
+                    .map_err(contract_error)?;
+                    let mode = match source {
+                        AggregateStateDeltaSource::Partition(partition) => {
+                            AggregateDeltaAnalysis::StatePartition {
+                                source_slices: partition
+                                    .reads
+                                    .register(&bindings)
+                                    .map_err(|error| error.0)?,
+                                group_key_ordinals: partition.group_key_ordinals,
+                                affected: partition.affected,
+                            }
+                        }
+                        AggregateStateDeltaSource::Window { table, from, to } => {
+                            AggregateDeltaAnalysis::StateWindow { table, from, to }
+                        }
+                        AggregateStateDeltaSource::Join(windows) => {
+                            AggregateDeltaAnalysis::StateJoin(windows)
+                        }
+                    };
+                    (target, mode)
+                }
+            };
+            seal_analysis_write_targets(&input.session)?;
+            let routes = incremental_change_stream_routes(
+                &input.session,
+                &crate::catalog_application::resolver::TargetBackend {
+                    provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+                        .expect("static provider"),
+                    catalog: request.target_catalog.clone(),
+                    namespace: request.target_namespace.clone(),
+                    table: request.target_name,
+                },
+                &bindings,
+                &input.planning,
+            )
+            .map_err(contract_error)?;
+            let statistics_targets = incremental_change_stream_statistics_targets(&input.session)
+                .map_err(contract_error)?;
+            let capture = capture_catalog(
+                MvCatalogCaptureInput {
+                    query: MvCatalogCaptureQuery::FirstSql(prepared.source),
+                    ports: input.ports,
+                    current_catalog: Some(request.target_catalog.clone()),
+                    current_database: request.target_namespace.clone(),
+                    context: input.context,
+                    control: control.clone(),
+                    bindings: bindings.clone(),
+                    overlays: super::query_local_bindings::freeze_captured_source_overlays(
+                        &sources,
+                    )
+                    .map_err(|error| error.0)?,
+                },
+                io,
+            )
+            .await?;
+            let MvCatalogCaptureQuery::FirstSql(source) = capture.query else {
+                return Err(contract_error(
+                    "Aggregate change analysis returned a foreign query",
+                ));
+            };
+            let context = MvWriteAnalysisContext {
+                catalog: capture.catalog,
+                functions: input.kernel.function_catalog().clone(),
+                sealed_functions: Arc::clone(input.kernel.sealed_functions()),
+                constant_policy: input.kernel.constant_policy(),
+                control,
+                current_catalog: Some(request.target_catalog),
+                current_database: request.target_namespace,
+                settings,
+            };
+            Ok(MvWriteAnalysisPrepared {
+                analysis: MvWriteAnalysisInput::AggregateDelta {
+                    source,
+                    target,
+                    mode,
+                    context,
+                    routes,
+                    statistics_targets,
+                },
+                bindings,
+            })
+        }
         PreparedMvRefreshWriteArtifact::FirstRefresh(prepared) => {
             let current_catalog = prepared.current_catalog().map(str::to_owned);
             let current_database = prepared.current_database().to_owned();

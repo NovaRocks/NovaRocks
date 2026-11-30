@@ -20,7 +20,9 @@ use novarocks_type_contract::{FunctionValueType, PartitionHashAlgorithm};
 
 use crate::analysis::{ExprKind, OutputColumn, ProjectItem, TypedExpr};
 use crate::common::{CHANGE_OP_COLUMN, ICEBERG_FILE_PATH_COL, ICEBERG_ROW_POS_COL};
-use crate::compiler::{SqlCompileError, mv_rewrite::SqlImvRewriteSnapshot};
+use crate::compiler::{
+    SqlCompileError, SqlMvContentApplyTarget, mv_rewrite::SqlImvRewriteSnapshot,
+};
 use crate::optimizer::{operator::ContentApplyOp, rewrite::context::RewriteContext};
 use crate::planner::{
     logical::{LogicalPlanKind, LogicalPlanNode},
@@ -80,10 +82,11 @@ pub fn content_route_keys(
     Ok(keys.into_boxed_slice())
 }
 
-pub(super) fn assemble(
+pub(crate) fn assemble(
     plan: LogicalPlanNode,
     snapshot: &SqlImvRewriteSnapshot,
     ctx: &RewriteContext,
+    verify_only: bool,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
     let read_columns = snapshot.content_target.as_deref().ok_or_else(|| {
         SqlCompileError::InvalidRequest(
@@ -93,6 +96,39 @@ pub(super) fn assemble(
     let target_snapshot_id = snapshot.target_snapshot_id.ok_or_else(|| {
         SqlCompileError::InvalidRequest("MV content application requires a target snapshot".into())
     })?;
+    let metadata = snapshot.target_file_metadata.as_deref().ok_or_else(|| {
+        SqlCompileError::InvalidRequest("MV content target has no frozen position metadata".into())
+    })?;
+    let target = SqlMvContentApplyTarget::try_new(
+        snapshot.target.clone(),
+        snapshot.target_binding,
+        snapshot.target_table_uuid.clone(),
+        target_snapshot_id,
+        snapshot
+            .schema_contract
+            .target
+            .visible_columns
+            .iter()
+            .map(|column| column.output_name.clone())
+            .zip(read_columns.iter().cloned())
+            .collect(),
+        [metadata[0].clone(), metadata[1].clone()],
+        snapshot
+            .content_demand_ordinals
+            .as_deref()
+            .unwrap_or_default()
+            .to_vec(),
+    )?;
+    assemble_for_target(plan, &target, ctx, verify_only)
+}
+
+pub(crate) fn assemble_for_target(
+    plan: LogicalPlanNode,
+    target: &SqlMvContentApplyTarget,
+    ctx: &RewriteContext,
+    verify_only: bool,
+) -> Result<LogicalPlanNode, SqlCompileError> {
+    let read_columns = &target.read_columns;
     let read_types = read_columns
         .iter()
         .map(|field| declared_imv_column_value_type(field, ctx))
@@ -104,11 +140,7 @@ pub(super) fn assemble(
         )
     })?;
     let mut demand_keys = Vec::new();
-    for &ordinal in snapshot
-        .content_demand_ordinals
-        .as_deref()
-        .unwrap_or_default()
-    {
+    for &ordinal in &target.demand_ordinals {
         let ty = &read_types[ordinal as usize];
         if novarocks_local_program::is_semantic_filter_key_type(ty) {
             demand_keys.push(ordinal);
@@ -132,10 +164,10 @@ pub(super) fn assemble(
     let mut apply_output = Vec::with_capacity(visible.len() + 5);
     for ((source, target), target_type) in visible
         .into_iter()
-        .zip(&snapshot.schema_contract.target.visible_columns)
+        .zip(&target.output_names)
         .zip(&read_types)
     {
-        if source.name != target.output_name {
+        if &source.name != target {
             return Err("weighted MV tuple differs from the definition output order"
                 .to_string()
                 .into());
@@ -160,9 +192,7 @@ pub(super) fn assemble(
         None,
     );
 
-    let metadata = snapshot.target_file_metadata.as_deref().ok_or_else(|| {
-        SqlCompileError::InvalidRequest("MV content target has no frozen position metadata".into())
-    })?;
+    let metadata = &target.file_metadata;
     let mut file_fields = vec![
         ColumnDef::from_value_type(
             ICEBERG_FILE_PATH_COL.to_string(),
@@ -209,24 +239,24 @@ pub(super) fn assemble(
         weight.value_type.clone(),
         true,
     )?);
-    let target = &snapshot.target;
+    let table = &target.table;
     let target = LogicalPlanNode::new(
         LogicalPlanKind::scan(PlanScanNode {
-            database: target.namespace.clone(),
+            database: table.namespace.clone(),
             table: TableDef {
-                name: target.table.clone(),
+                name: table.table.clone(),
                 columns: read_columns.to_vec(),
                 iceberg_row_lineage_metadata_columns: file_fields,
                 source: ScanSource::Sql(SqlScanSource::new(
-                    snapshot.target_binding,
+                    target.binding,
                     SqlTableIdentity {
-                        catalog: target.catalog.clone(),
-                        namespace: target.namespace.clone(),
-                        table: target.table.clone(),
+                        catalog: table.catalog.clone(),
+                        namespace: table.namespace.clone(),
+                        table: table.table.clone(),
                     },
                     SqlScanKind::MvContentTarget {
-                        target_table_uuid: snapshot.target_table_uuid.clone(),
-                        target_snapshot_id,
+                        target_table_uuid: target.table_uuid.clone(),
+                        target_snapshot_id: target.snapshot,
                     },
                 )),
             },
@@ -242,6 +272,7 @@ pub(super) fn assemble(
     );
     Ok(LogicalPlanNode::new(
         LogicalPlanKind::ContentApply(ContentApplyOp {
+            verify_only,
             route_keys,
             demand_keys: demand_keys.into_boxed_slice(),
             output_columns: apply_output,

@@ -106,9 +106,36 @@ pub(crate) fn bind_imv_target_query_table_from_metadata(
     affected_partitions: Option<&AffectedTargetPartitions>,
     retain_original_source: bool,
 ) -> Result<novarocks_sql::binding::SqlTableBindingId, String> {
-    let target = &rewrite.target;
-    let target_table_uuid = rewrite.target_table_uuid.clone();
-    let frozen_snapshot_id = rewrite.target_snapshot_id;
+    let selection = target_partition_selection(rewrite, affected_partitions, false)?;
+    bind_target_query_read(
+        &rewrite.target,
+        store,
+        planning_pin,
+        metadata,
+        rewrite.target_table_uuid.clone(),
+        rewrite
+            .mv_definition
+            .facts
+            .source_revision()
+            .target_object_id
+            .clone(),
+        rewrite.target_snapshot_id,
+        selection,
+        retain_original_source,
+    )
+}
+
+fn bind_target_query_read(
+    target: &TableIdentity,
+    store: &Arc<QueryTableBindingStore>,
+    planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
+    metadata: novarocks_spi::connector::ConnectorTableMetadata,
+    target_table_uuid: String,
+    target_object_id: novarocks_spi::connector::ConnectorTableObjectId,
+    frozen_snapshot_id: Option<i64>,
+    selection: Option<ConnectorMvTargetPartitionSelection>,
+    retain_original_source: bool,
+) -> Result<novarocks_sql::binding::SqlTableBindingId, String> {
     let selector = frozen_snapshot_id
         .map(novarocks_spi::connector::ConnectorReadSelector::SnapshotId)
         .unwrap_or(novarocks_spi::connector::ConnectorReadSelector::Current);
@@ -118,19 +145,13 @@ pub(crate) fn bind_imv_target_query_table_from_metadata(
         mv_partition_selection: None,
         planning_pin: planning_pin.clone(),
     };
-    let selection = target_partition_selection(rewrite, affected_partitions, false)?;
     let mut affected_read = target_read.clone();
     affected_read.mv_partition_selection = selection;
     let mv_target_read = MvTargetReadAdmission {
         full: target_read.clone(),
         affected_partitions: affected_read,
         target_table_uuid: target_table_uuid.clone(),
-        target_object_id: rewrite
-            .mv_definition
-            .facts
-            .source_revision()
-            .target_object_id
-            .clone(),
+        target_object_id,
         frozen_snapshot_id,
         original_source: retain_original_source
             .then(|| {
@@ -179,6 +200,197 @@ pub(crate) fn bind_imv_target_query_table_from_metadata(
             prepared_source_reads: BTreeMap::new(),
         })
     })
+}
+
+/// Register the immutable S input of aggregate content application or prefix
+/// verification under its original metadata handle and complete visible map.
+pub(crate) fn bind_private_aggregate_content_target(
+    store: &Arc<QueryTableBindingStore>,
+    target: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
+    stored: &novarocks_mv_application::persistence::keyed_documents::StoredKeyedMvProjection,
+    schema: &novarocks_mv_application::persistence::runtime_bindings::MvExactTargetSchemaFacts,
+) -> Result<novarocks_sql::compiler::SqlMvContentApplyTarget, String> {
+    use novarocks_mv_application::persistence::codec::MappingPushdownClass;
+    use novarocks_spi::connector::{ConnectorTableColumnRole, ConnectorTableColumnVisibility};
+
+    let identity = target.identity();
+    let table = TableIdentity::new(
+        identity.instance_id.as_str(),
+        &identity.namespace,
+        &identity.table,
+    );
+    let object = &stored.facts.source_revision().target_object_id;
+    let snapshot = target
+        .current_snapshot_id()
+        .ok_or("Aggregate result content requires an exact S snapshot")?;
+    if &schema.object_id != object || schema.metadata_version.snapshot_id() != Some(snapshot) {
+        return Err(
+            "Aggregate result read binding differs from the published storage object or snapshot"
+                .into(),
+        );
+    }
+    let uuid = target.observation().table_uuid().to_owned();
+    let metadata = target.metadata();
+    let exact = metadata.execution_schema();
+    let outputs = &stored.facts.binding().outputs;
+    let mapping = &stored.facts.mapping().columns;
+    if outputs.len() != mapping.len() || stored.facts.interpretation().is_aggregate() {
+        return Err("Aggregate result storage requires the complete visible mapping".into());
+    }
+    let mut demand = Vec::new();
+    let columns = mapping
+        .iter()
+        .zip(outputs)
+        .map(|(mapped, output)| {
+            let physical = schema
+                .fields
+                .iter()
+                .find(|field| field.field_id == mapped.storage_field_id)
+                .ok_or("Aggregate result mapping has no signed field")?;
+            let ordinal = physical.ordinal as usize;
+            let declaration = exact
+                .bindings()
+                .get(ordinal)
+                .ok_or("Aggregate result mapping has no signed value declaration")?;
+            let field = exact
+                .schema()
+                .fields()
+                .get(ordinal)
+                .ok_or("Aggregate result mapping has no execution field")?;
+            let fact = metadata
+                .planning_facts
+                .column_facts()
+                .get(ordinal)
+                .ok_or("Aggregate result mapping has no signed field role")?;
+            if mapped.output_ordinal != output.ordinal
+                || mapped.storage_type != physical.source_type
+                || mapped.storage_nullable != physical.nullable
+                || declaration.nullable() != physical.nullable
+                || field.name() != &physical.name
+                || fact.field_ordinal() != physical.ordinal
+                || fact.role() == ConnectorTableColumnRole::RowLineageSystem
+                || fact.visibility() != ConnectorTableColumnVisibility::Sql
+            {
+                return Err(
+                    "Aggregate result mapping differs from its exact storage field".to_owned(),
+                );
+            }
+            if matches!(
+                mapped.pushdown,
+                MappingPushdownClass::Identity | MappingPushdownClass::OrderPreservingInjective
+            ) {
+                demand.push(mapped.output_ordinal);
+            }
+            let column = novarocks_types::schema::ColumnDef::from_value_type(
+                physical.name.clone(),
+                declaration.clone(),
+                None,
+            )
+            .map_err(|error| error.to_string())?;
+            Ok((output.name.clone(), column))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let binding = bind_target_query_read(
+        &table,
+        store,
+        target.planning_pin().clone(),
+        metadata.clone(),
+        uuid.clone(),
+        object.clone(),
+        Some(snapshot),
+        None,
+        true,
+    )?;
+    novarocks_sql::compiler::SqlMvContentApplyTarget::try_new(
+        table,
+        binding,
+        uuid,
+        snapshot,
+        columns,
+        super::iceberg_activation::target_file_metadata(metadata)?,
+        demand,
+    )
+}
+
+pub(crate) fn bind_private_aggregate_state_target(
+    store: &Arc<QueryTableBindingStore>,
+    target: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
+    object: &novarocks_spi::connector::ConnectorTableObjectId,
+    schema: &novarocks_mv_application::persistence::runtime_bindings::MvExactTargetSchemaFacts,
+    layout: &novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout,
+) -> Result<novarocks_sql::compiler::SqlMvContentApplyTarget, String> {
+    let identity = target.identity();
+    let table = TableIdentity::new(
+        identity.instance_id.as_str(),
+        &identity.namespace,
+        &identity.table,
+    );
+    let snapshot = target
+        .current_snapshot_id()
+        .ok_or("Aggregate state content requires an exact T snapshot")?;
+    if &schema.object_id != object
+        || schema.metadata_version.snapshot_id() != Some(snapshot)
+        || schema.fields.len() != layout.state_columns.len()
+    {
+        return Err(
+            "Aggregate state read differs from the bound storage object, snapshot, or layout"
+                .into(),
+        );
+    }
+    let metadata = target.metadata();
+    let exact = metadata.execution_schema();
+    let columns = schema
+        .fields
+        .iter()
+        .zip(&layout.state_columns)
+        .map(|(physical, expected)| {
+            let ordinal = physical.ordinal as usize;
+            let declaration = exact
+                .bindings()
+                .get(ordinal)
+                .ok_or("Aggregate state lost its signed field declaration")?;
+            let field = exact
+                .schema()
+                .fields()
+                .get(ordinal)
+                .ok_or("Aggregate state lost its signed field")?;
+            if &physical.name != field.name()
+                || physical.name != expected.ddl.name
+                || physical.nullable != declaration.nullable()
+                || declaration != &expected.value_type
+            {
+                return Err("Aggregate state physical read differs from its bound field".to_owned());
+            }
+            let column = novarocks_types::schema::ColumnDef::from_value_type(
+                physical.name.clone(),
+                declaration.clone(),
+                None,
+            )
+            .map_err(|error| error.to_string())?;
+            Ok((physical.name.clone(), column))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let uuid = target.observation().table_uuid().to_owned();
+    let binding = bind_target_query_read(
+        &table,
+        store,
+        target.planning_pin().clone(),
+        metadata.clone(),
+        uuid.clone(),
+        object.clone(),
+        Some(snapshot),
+        None,
+        true,
+    )?;
+    novarocks_sql::compiler::SqlMvContentApplyTarget::try_new(
+        table,
+        binding,
+        uuid,
+        snapshot,
+        columns,
+        super::iceberg_activation::target_file_metadata(metadata)?,
+        Vec::new(),
+    )
 }
 
 pub(crate) async fn bind_imv_target_query_table_in_store_from_rewrite_original(

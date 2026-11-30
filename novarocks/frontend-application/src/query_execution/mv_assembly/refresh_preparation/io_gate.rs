@@ -81,6 +81,12 @@ enum Request {
         documents: ConnectorDocumentStorage,
         request: KeyedDocumentObservationRequest,
     },
+    ObserveAggregateState {
+        documents: ConnectorDocumentStorage,
+        request: KeyedDocumentObservationRequest,
+        storage: novarocks_spi::connector::ConnectorTableObjectId,
+        published: Option<i64>,
+    },
     WriteBindingMarker {
         source: IcebergMvCorePorts,
         planning: ConnectorControlPlanningPin,
@@ -133,6 +139,14 @@ enum Response {
         Box<
             Result<
                 novarocks_spi::connector::FullKeyedDocumentView,
+                novarocks_spi::connector::KeyedDocumentReadError,
+            >,
+        >,
+    ),
+    ObserveAggregateState(
+        Box<
+            Result<
+                novarocks_spi::connector::ConnectorAggregateStateObservation,
                 novarocks_spi::connector::KeyedDocumentReadError,
             >,
         >,
@@ -337,6 +351,27 @@ impl MvRefreshPreparationIo {
         Ok(self)
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) async fn aggregate_state_observed(&self) -> Result<(), MvApplicationError> {
+        if let Some(control) = &self.source_window_control {
+            control
+                .controls
+                .recovery_async(
+                    control
+                        .target
+                        .catalog
+                        .as_deref()
+                        .expect("resolved MV control target"),
+                    &control.target.database,
+                    &control.target.name,
+                    "aggregate-state-observed",
+                )
+                .await
+                .map_err(|error| MvApplicationError::new(MvApplicationErrorKind::Engine, error))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn retain_pending_fence(
         &self,
         fence: Arc<PendingFence>,
@@ -539,6 +574,16 @@ impl MvRefreshPreparationIo {
                     }
                     Request::ObserveFull { documents, request } => Response::ObserveFull(Box::new(
                         documents.observe_full_keyed_documents_async(request).await,
+                    )),
+                    Request::ObserveAggregateState {
+                        documents,
+                        request,
+                        storage,
+                        published,
+                    } => Response::ObserveAggregateState(Box::new(
+                        documents
+                            .observe_aggregate_state(request, &storage, published)
+                            .await,
                     )),
                     Request::WriteBindingMarker {
                         source,
@@ -983,6 +1028,29 @@ impl MvRefreshPreparationIo {
                 novarocks_mv_application::persistence::documents::MvDocumentError::KeyedStorage,
             )
             .map_err(document_error)
+    }
+    pub(crate) async fn observe_aggregate_state(
+        &self,
+        documents: &ConnectorDocumentStorage,
+        request: KeyedDocumentObservationRequest,
+        storage: novarocks_spi::connector::ConnectorTableObjectId,
+        published: Option<i64>,
+    ) -> Result<
+        novarocks_spi::connector::ConnectorAggregateStateObservation,
+        novarocks_spi::connector::KeyedDocumentReadError,
+    > {
+        let Response::ObserveAggregateState(result) = self
+            .exchange(Request::ObserveAggregateState {
+                documents: documents.clone(),
+                request,
+                storage,
+                published,
+            })
+            .await
+        else {
+            panic!("MV aggregate state observation response changed kind")
+        };
+        *result
     }
     pub(crate) async fn admit(
         &self,

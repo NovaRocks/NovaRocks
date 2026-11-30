@@ -322,7 +322,7 @@ pub(crate) fn source_field_map(
     Ok(result)
 }
 
-fn output_identities(
+pub(crate) fn output_identities(
     facts: &SqlMvCreatePersistenceFacts,
 ) -> Result<BTreeMap<u32, OutputIdentity>, String> {
     let mut outputs = BTreeMap::new();

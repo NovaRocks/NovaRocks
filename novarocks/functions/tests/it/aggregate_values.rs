@@ -15,7 +15,28 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::cmp::Ordering::{Equal, Greater, Less};
+use std::{
+    cmp::Ordering::{Equal, Greater, Less},
+    sync::Arc,
+    time::Duration,
+};
+
+use super::approximate_aggregates::evaluate;
+use arrow_array::{
+    Array, ArrayRef, BooleanArray, Decimal128Array, Float32Array, Float64Array, Int64Array,
+};
+use arrow_schema::DataType;
+use novarocks_functions::{
+    AggregateExtremumState, AggregateMaintenanceAdmission, AggregateMaintenanceContract,
+    AggregateMaintenanceError, AggregateMaintenanceKind, AggregateMaintenanceUpdate,
+    AggregateMaintenanceValue, AggregateNumericResult, AggregateNumericState,
+    AggregateReproducibility, AggregateStateInconsistency, ExactSumI256V1, FunctionArgument,
+    FunctionBindingRequest, FunctionKind, FunctionValueType, KernelEvaluationControl,
+    KernelFailure, builtin::catalogue::builtin_engine_function_catalog,
+};
+use novarocks_type_contract::{
+    CompileControlError, CompilePhase, DecimalOverflowPolicy, PureCompileControl,
+};
 
 use novarocks_functions::aggregate_scalar::ExtremaDirection;
 
@@ -29,4 +50,473 @@ fn aggregate_values_extrema_disfavor_nan_and_keep_equal_zero() {
         assert_eq!(direction.compare_float(-0.0, 0.0), Equal);
         assert_eq!(direction.compare_float(f64::NAN, -f64::NAN), Equal);
     }
+}
+
+struct Control;
+
+impl PureCompileControl for Control {
+    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
+        Ok(())
+    }
+}
+
+impl KernelEvaluationControl for Control {
+    fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
+        panic!("aggregate maintenance never waits")
+    }
+}
+
+fn contract(
+    name: &str,
+    input: Option<DataType>,
+    distinct: bool,
+    policy: DecimalOverflowPolicy,
+) -> AggregateMaintenanceContract {
+    let arguments = input.map(|ty| FunctionArgument::Value {
+        value_type: FunctionValueType::new(ty, true),
+        constant: None,
+    });
+    let arguments = arguments.as_slice();
+    let binding = builtin_engine_function_catalog()
+        .resolve_bound_user(
+            name,
+            FunctionKind::Aggregate,
+            FunctionBindingRequest {
+                arguments,
+                logical_argument_count: arguments.len(),
+                expected_result_type: None,
+            },
+            &Control,
+        )
+        .unwrap();
+    AggregateMaintenanceContract::for_binding(&binding, distinct, policy, None).unwrap()
+}
+
+fn value(array: &ArrayRef, row: usize) -> AggregateMaintenanceValue<'_> {
+    AggregateMaintenanceValue::try_new(array, row).unwrap()
+}
+
+#[test]
+fn aggregate_maintenance_count_boolean_and_empty_states_keep_original_null_semantics() {
+    let argument = Arc::new(BooleanArray::from(vec![None, Some(true), Some(false)])) as ArrayRef;
+    let run = |name, ty, expected_empty, expected_nonempty, expected_all_null| {
+        let bound = contract(name, ty, false, DecimalOverflowPolicy::ReportError);
+        let empty = bound.numeric_empty_state().unwrap();
+        assert_eq!(bound.finish_numeric(empty, 0).unwrap(), expected_empty);
+        let all_rows = bound.input().is_none();
+        let input = |row| (!all_rows).then(|| value(&argument, row));
+        let mut first = bound.numeric_delta().unwrap();
+        first.add(input(0), 1, &Control).unwrap();
+        let mut second = bound.numeric_delta().unwrap();
+        second.add(input(1), 1, &Control).unwrap();
+        second.add(input(2), 1, &Control).unwrap();
+        first.merge(second).unwrap();
+        let maintained = first.apply(empty, 0, 3).unwrap();
+        assert_eq!(
+            bound.finish_numeric(maintained, 3).unwrap(),
+            expected_nonempty
+        );
+        let mut deletion = bound.numeric_delta().unwrap();
+        deletion.add(input(1), -1, &Control).unwrap();
+        deletion.add(input(2), -1, &Control).unwrap();
+        let still_a_group = deletion.apply(maintained, 3, 1).unwrap();
+        assert_eq!(
+            bound.finish_numeric(still_a_group, 1).unwrap(),
+            expected_all_null
+        );
+    };
+    use AggregateNumericResult::{Boolean, Count};
+    run("count", None, Count(0), Count(3), Count(1));
+    run(
+        "count",
+        Some(DataType::Boolean),
+        Count(0),
+        Count(2),
+        Count(0),
+    );
+    run(
+        "bool_or",
+        Some(DataType::Boolean),
+        Boolean(None),
+        Boolean(Some(true)),
+        Boolean(None),
+    );
+    run(
+        "bool_and",
+        Some(DataType::Boolean),
+        Boolean(None),
+        Boolean(Some(false)),
+        Boolean(None),
+    );
+}
+
+#[test]
+fn aggregate_maintenance_decimal_sum_persists_wide_negative_and_overflowing_values() {
+    let max = 99_999_999_999_999_999_999_999_999_999_999_999_999_i128;
+    let input = Arc::new(
+        Decimal128Array::from(vec![Some(max), Some(max), Some(-14), None])
+            .with_precision_and_scale(38, 2)
+            .unwrap(),
+    ) as ArrayRef;
+    let ty = input.data_type().clone();
+    let bound = contract(
+        "sum",
+        Some(ty.clone()),
+        false,
+        DecimalOverflowPolicy::OutputNull,
+    );
+    let strict = contract("sum", Some(ty), false, DecimalOverflowPolicy::ReportError);
+    assert_eq!(bound.kind(), AggregateMaintenanceKind::Reversible);
+    let empty = bound.numeric_empty_state().unwrap();
+    assert_eq!(
+        bound.finish_numeric(empty, 0).unwrap(),
+        AggregateNumericResult::Decimal128(None)
+    );
+    let mut insert = bound.numeric_delta().unwrap();
+    insert.add(Some(value(&input, 0)), 1, &Control).unwrap();
+    insert.add(Some(value(&input, 1)), 1, &Control).unwrap();
+    let AggregateNumericState::SumI256 { sum, non_nulls } = insert.apply(empty, 0, 2).unwrap()
+    else {
+        panic!("wide persisted state");
+    };
+    assert_eq!(non_nulls, 2);
+    let encoded = sum.encode();
+    assert_eq!(
+        encoded,
+        (arrow_buffer::i256::from_i128(max) * arrow_buffer::i256::from_i128(2)).to_be_bytes()
+    );
+    let restored = AggregateNumericState::SumI256 {
+        sum: ExactSumI256V1::decode(encoded),
+        non_nulls,
+    };
+    assert_eq!(
+        bound.finish_numeric(restored, 2).unwrap(),
+        AggregateNumericResult::Decimal128(None)
+    );
+    use novarocks_failure_contract::FailureProjection;
+    let Err(AggregateMaintenanceError::Kernel(maintained_overflow)) =
+        strict.finish_numeric(restored, 2)
+    else {
+        panic!("the ordinary strict SUM overflow policy still applies");
+    };
+    let ordinary_overflow = evaluate("sum", &[input.clone()], &[0, 1]).unwrap_err();
+    assert_eq!(
+        maintained_overflow.failure_fact(),
+        ordinary_overflow.failure_fact()
+    );
+    let mut update = bound.numeric_delta().unwrap();
+    update.add(Some(value(&input, 1)), -1, &Control).unwrap();
+    update.add(Some(value(&input, 2)), 1, &Control).unwrap();
+    update.add(Some(value(&input, 3)), 1, &Control).unwrap();
+    let result = bound
+        .finish_numeric(update.apply(restored, 2, 3).unwrap(), 3)
+        .unwrap();
+    let oracle = evaluate("sum", &[input], &[0, 2, 3]).unwrap();
+    let oracle = oracle.as_any().downcast_ref::<Decimal128Array>().unwrap();
+    assert_eq!(oracle.value(0), max - 14);
+    assert_eq!(
+        result,
+        AggregateNumericResult::Decimal128(Some(oracle.value(0)))
+    );
+}
+
+#[test]
+fn aggregate_maintenance_avg_keeps_original_floating_order_and_decimal_rounding() {
+    let integers = Arc::new(Int64Array::from(vec![
+        9_007_199_254_740_993,
+        -9_007_199_254_740_992,
+    ])) as ArrayRef;
+    let average = contract(
+        "avg",
+        Some(DataType::Int64),
+        false,
+        DecimalOverflowPolicy::ReportError,
+    );
+    assert_eq!(average.kind(), AggregateMaintenanceKind::Recompute);
+    assert_eq!(
+        average.admission(),
+        AggregateMaintenanceAdmission::RequiresReproducibility(
+            AggregateReproducibility::FloatingAverageOrder
+        )
+    );
+    let ordinary = evaluate("avg", &[integers.clone()], &[0, 1]).unwrap();
+    assert_eq!(
+        ordinary
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap()
+            .value(0)
+            .to_bits(),
+        0.0_f64.to_bits()
+    );
+    let mut average_delta = average.recompute_delta().unwrap();
+    average_delta
+        .add(value(&integers, 0), -1, &Control)
+        .unwrap();
+    assert!(matches!(
+        average_delta.apply(value(&ordinary, 0)).unwrap(),
+        AggregateMaintenanceUpdate::NeedsRecompute
+    ));
+
+    let decimals = Arc::new(
+        Decimal128Array::from(vec![-12, 10, -15])
+            .with_precision_and_scale(12, 1)
+            .unwrap(),
+    ) as ArrayRef;
+    let average = contract(
+        "avg",
+        Some(decimals.data_type().clone()),
+        false,
+        DecimalOverflowPolicy::ReportError,
+    );
+    assert_eq!(
+        average.admission(),
+        AggregateMaintenanceAdmission::Supported
+    );
+    let mut delta = average.numeric_delta().unwrap();
+    for row in 0..decimals.len() {
+        delta.add(Some(value(&decimals, row)), 1, &Control).unwrap();
+    }
+    let state = delta
+        .apply(average.numeric_empty_state().unwrap(), 0, 3)
+        .unwrap();
+    let maintained = average.finish_numeric(state, 3).unwrap();
+    let oracle = evaluate("avg", &[decimals], &[0, 1, 2]).unwrap();
+    let oracle = oracle.as_any().downcast_ref::<Decimal128Array>().unwrap();
+    assert_eq!(oracle.data_type(), &DataType::Decimal128(38, 7));
+    assert_eq!(oracle.value(0), -5_666_667);
+    assert_eq!(
+        maintained,
+        AggregateNumericResult::Decimal128(Some(oracle.value(0)))
+    );
+}
+
+#[test]
+fn aggregate_maintenance_count_distinct_defers_only_a_net_contribution() {
+    let input = Arc::new(Int64Array::from(vec![Some(70), None, Some(30)])) as ArrayRef;
+    let previous = Arc::new(Int64Array::from(vec![2])) as ArrayRef;
+    let bound = contract(
+        "count",
+        Some(DataType::Int64),
+        true,
+        DecimalOverflowPolicy::ReportError,
+    );
+    assert_eq!(bound.kind(), AggregateMaintenanceKind::Recompute);
+    let mut unchanged = bound.recompute_delta().unwrap();
+    unchanged.add(value(&input, 1), -1, &Control).unwrap();
+    unchanged.add(value(&input, 0), 0, &Control).unwrap();
+    let AggregateMaintenanceUpdate::Ready(carried) = unchanged.apply(value(&previous, 0)).unwrap()
+    else {
+        panic!("null or cancelled changes do not invalidate count distinct");
+    };
+    assert!(Arc::ptr_eq(carried.array(), &previous));
+    let mut changed = bound.recompute_delta().unwrap();
+    changed.add(value(&input, 2), 1, &Control).unwrap();
+    assert!(matches!(
+        changed.apply(value(&previous, 0)).unwrap(),
+        AggregateMaintenanceUpdate::NeedsRecompute
+    ));
+}
+
+#[test]
+fn aggregate_maintenance_checks_extremum_retraction_before_accepting_a_better_value_or_empty_group()
+{
+    let input = Arc::new(Int64Array::from(vec![5, 9, 10, 4])) as ArrayRef;
+    let bound = contract(
+        "min",
+        Some(DataType::Int64),
+        false,
+        DecimalOverflowPolicy::ReportError,
+    );
+    for (old_rows, new_rows, insert_better) in [(3, 2, true), (2, 0, false)] {
+        let mut delta = bound.extremum_delta().unwrap();
+        delta.add(value(&input, 0), -2, &Control).unwrap();
+        if insert_better {
+            delta.add(value(&input, 3), 1, &Control).unwrap();
+        }
+        let result = delta.apply(
+            AggregateExtremumState {
+                value: Some(value(&input, 0)),
+                multiplicity: 1,
+                non_nulls: old_rows,
+            },
+            old_rows,
+            new_rows,
+            &Control,
+        );
+        assert!(matches!(
+            result,
+            Err(AggregateMaintenanceError::Inconsistent(
+                AggregateStateInconsistency::ExcessRetraction {
+                    required: 2,
+                    available: 1
+                }
+            ))
+        ));
+    }
+    let mut legal = bound.extremum_delta().unwrap();
+    legal.add(value(&input, 0), -1, &Control).unwrap();
+    legal.add(value(&input, 3), 1, &Control).unwrap();
+    let AggregateMaintenanceUpdate::Ready(replacement) = legal
+        .apply(
+            AggregateExtremumState {
+                value: Some(value(&input, 0)),
+                multiplicity: 1,
+                non_nulls: 3,
+            },
+            3,
+            3,
+            &Control,
+        )
+        .unwrap()
+    else {
+        panic!("positive extremum is proved");
+    };
+    assert_eq!(replacement.value.unwrap().row(), 3);
+    assert_eq!(replacement.multiplicity, 1);
+}
+
+#[test]
+fn aggregate_maintenance_signed_zero_witnesses_preserve_visible_bits() {
+    let input = Arc::new(Float32Array::from(vec![-0.0, 0.0, 3.0])) as ArrayRef;
+    for name in ["min", "max"] {
+        let bound = contract(
+            name,
+            Some(DataType::Float32),
+            false,
+            DecimalOverflowPolicy::ReportError,
+        );
+        assert_eq!(
+            bound.admission(),
+            AggregateMaintenanceAdmission::RequiresReproducibility(
+                AggregateReproducibility::ExtremumRepresentative
+            )
+        );
+        let initial = evaluate(name, &[input.clone()], &[0, 1]).unwrap();
+        let mut mixture = bound.extremum_delta().unwrap();
+        mixture.add(value(&input, 0), 1, &Control).unwrap();
+        mixture.add(value(&input, 1), 1, &Control).unwrap();
+        assert!(matches!(
+            mixture
+                .apply(AggregateExtremumState::empty(), 0, 2, &Control)
+                .unwrap(),
+            AggregateMaintenanceUpdate::NeedsRecompute
+        ));
+        assert_eq!(
+            initial
+                .as_any()
+                .downcast_ref::<Float32Array>()
+                .unwrap()
+                .value(0)
+                .to_bits(),
+            0x8000_0000
+        );
+        for removed in [0, 1] {
+            let mut delta = bound.extremum_delta().unwrap();
+            delta.add(value(&input, removed), -1, &Control).unwrap();
+            let old = AggregateExtremumState {
+                value: Some(value(&input, 0)),
+                multiplicity: 2,
+                non_nulls: 2,
+            };
+            assert!(matches!(
+                delta.apply(old, 2, 1, &Control).unwrap(),
+                AggregateMaintenanceUpdate::NeedsRecompute
+            ));
+            let result = evaluate(name, &[input.clone()], &[1 - removed]).unwrap();
+            let expected = if removed == 0 { 0 } else { 0x8000_0000 };
+            assert_eq!(
+                result
+                    .as_any()
+                    .downcast_ref::<Float32Array>()
+                    .unwrap()
+                    .value(0)
+                    .to_bits(),
+                expected
+            );
+        }
+        let mut swap_representative = bound.extremum_delta().unwrap();
+        swap_representative
+            .add(value(&input, 0), -1, &Control)
+            .unwrap();
+        swap_representative
+            .add(value(&input, 1), 1, &Control)
+            .unwrap();
+        let old = AggregateExtremumState {
+            value: Some(value(&input, 0)),
+            multiplicity: 1,
+            non_nulls: 1,
+        };
+        let AggregateMaintenanceUpdate::Ready(new) =
+            swap_representative.apply(old, 1, 1, &Control).unwrap()
+        else {
+            panic!("known new representative after the only old representative was withdrawn");
+        };
+        assert_eq!(new.value.unwrap().row(), 1);
+
+        let mut identical_witness = bound.extremum_delta().unwrap();
+        identical_witness
+            .add(value(&input, 2), -1, &Control)
+            .unwrap();
+        let old = AggregateExtremumState {
+            value: Some(value(&input, 2)),
+            multiplicity: 2,
+            non_nulls: 2,
+        };
+        let AggregateMaintenanceUpdate::Ready(new) =
+            identical_witness.apply(old, 2, 1, &Control).unwrap()
+        else {
+            panic!("an unambiguous equal representative stays directly maintainable");
+        };
+        assert_eq!(new.multiplicity, 1);
+        assert_eq!(new.value.unwrap().row(), 2);
+    }
+}
+
+#[test]
+fn aggregate_maintenance_restores_exact_ordinary_selection_and_result() {
+    use novarocks_functions::{AggregateMaintenancePreparationError, AggregateStateFormatIdentity};
+    let bound = contract(
+        "sum",
+        Some(DataType::Int64),
+        false,
+        DecimalOverflowPolicy::ReportError,
+    );
+    let catalog = builtin_engine_function_catalog();
+    let arguments = [FunctionArgument::Value {
+        value_type: bound.input().unwrap().clone(),
+        constant: None,
+    }];
+    let request = FunctionBindingRequest {
+        arguments: &arguments,
+        logical_argument_count: 1,
+        expected_result_type: None,
+    };
+    let restore = |ordinary, result| {
+        AggregateMaintenanceContract::from_frozen(
+            catalog,
+            ordinary,
+            request,
+            result,
+            false,
+            DecimalOverflowPolicy::ReportError,
+            &Control,
+        )
+    };
+    assert_eq!(restore(bound.ordinary(), bound.result()).unwrap(), bound);
+    let required_result = FunctionValueType::new(DataType::Int64, false);
+    assert!(matches!(
+        restore(bound.ordinary(), &required_result),
+        Err(AggregateMaintenancePreparationError::FrozenCallMismatch)
+    ));
+    let mut old = bound.ordinary().clone();
+    old.state_format = AggregateStateFormatIdentity::try_new("novarocks/sum/state-v1").unwrap();
+    assert!(matches!(
+        restore(&old, bound.result()),
+        Err(AggregateMaintenancePreparationError::FrozenCallMismatch)
+    ));
 }

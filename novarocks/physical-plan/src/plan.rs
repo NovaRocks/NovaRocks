@@ -916,6 +916,8 @@ impl ContentApplyTarget {
 /// Weighted content is input zero. Live target rows are input one.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ContentApplySpec {
+    /// The prefix must end in a proof, without emitting any write effects.
+    pub verify_only: bool,
     pub weighted_content: Box<[ValueId]>,
     pub target_content: Box<[ValueId]>,
     /// Ordered ordinals in the two corresponding content tuples.
@@ -1045,6 +1047,12 @@ pub enum NodeKind {
     WriteLayoutKey {
         key_inputs: Box<[ValueId]>,
         output_key: ValueId,
+    },
+    /// Append the full stored hash of the original grouping tuple.
+    PersistentGroupingHash {
+        key_inputs: Box<[ValueId]>,
+        output_key: ValueId,
+        algorithm: novarocks_type_contract::PartitionHashAlgorithm,
     },
     ExchangeSource {
         edge: EdgeId,
@@ -1212,6 +1220,7 @@ impl NodeKind {
             | Self::PositionShard(_)
             | Self::ContentApply(_)
             | Self::WriteLayoutKey { .. }
+            | Self::PersistentGroupingHash { .. }
             | Self::TableWriter { .. } => {}
         }
     }

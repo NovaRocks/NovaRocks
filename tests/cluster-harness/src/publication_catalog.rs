@@ -31,6 +31,7 @@ use axum::routing::{any, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, OpenOptions};
@@ -132,6 +133,10 @@ pub enum CatalogRequestEvent {
     DownstreamResponse {
         status: u16,
     },
+    /// The constructed response returned through the original live handler.
+    ClientResponse {
+        status: u16,
+    },
 }
 
 /// Wire conditions and marker keys for a recognized MV commit. Raw payloads,
@@ -141,8 +146,33 @@ pub struct MvCommitObservation {
     pub kinds: Vec<RetainedMvCommit>,
     pub expected_table_uuid: Option<String>,
     pub expected_main_snapshot: Option<i64>,
+    #[serde(default)]
+    pub new_main_snapshot: Option<i64>,
+    #[serde(default)]
+    pub snapshot_record_sha256: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aggregate_state_update: Option<AggregateStateUpdate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aggregate_publication: Option<AggregatePublicationObservation>,
     pub set_marker_keys: Vec<String>,
     pub removed_marker_keys: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum AggregateStateUpdate {
+    Incremental,
+    Complete,
+}
+
+/// Enough P metadata to compare two requests without recording their payloads.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct AggregatePublicationObservation {
+    pub binding: String,
+    pub state_snapshot: i64,
+    pub publication_id: [u8; 16],
+    pub prepared_at_ms: i64,
+    pub ordered_inputs_sha256: String,
 }
 
 struct CatalogRequestRecording {
@@ -263,6 +293,8 @@ pub enum PublicationFault {
     BeforeDispatchForbidden,
     BeforeDispatchHoldForConcurrentShell,
     BeforeRequirementCheckHoldForConcurrentShell,
+    /// Forward after release and withhold the real catalog's conflict response.
+    BeforeRequirementCheckHoldAndLoseConflictResponse,
     BeforeDispatchHoldAcrossFrontendExit,
     AfterCommitBeforeResponse,
     /// Lose the successful response and withhold exact readback until release.
@@ -283,6 +315,9 @@ impl PublicationFault {
             }
             Self::BeforeRequirementCheckHoldForConcurrentShell => {
                 "before-requirement-check-hold-for-concurrent-shell"
+            }
+            Self::BeforeRequirementCheckHoldAndLoseConflictResponse => {
+                "before-requirement-check-hold-and-lose-conflict-response"
             }
             Self::BeforeDispatchHoldAcrossFrontendExit => {
                 "before-dispatch-hold-across-frontend-exit"
@@ -336,6 +371,7 @@ struct ExactTableTarget {
 #[serde(rename_all = "kebab-case")]
 pub enum RetainedMvCommit {
     Publication,
+    AggregateState,
     Retirement,
     PendingMarker,
     PendingReleased,
@@ -740,6 +776,9 @@ fn parse_fault(value: &str) -> Result<PublicationFault> {
         "before-requirement-check-hold-for-concurrent-shell" => {
             Ok(PublicationFault::BeforeRequirementCheckHoldForConcurrentShell)
         }
+        "before-requirement-check-hold-and-lose-conflict-response" => {
+            Ok(PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse)
+        }
         "before-dispatch-hold-across-frontend-exit" => {
             Ok(PublicationFault::BeforeDispatchHoldAcrossFrontendExit)
         }
@@ -816,6 +855,9 @@ impl FixtureFaultGuard {
             PublicationFault::BeforeDispatchHoldForConcurrentShell
             | PublicationFault::BeforeRequirementCheckHoldForConcurrentShell => {
                 "downstream-response"
+            }
+            PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse => {
+                "conflict-response-dropped"
             }
             PublicationFault::BeforeDispatchHoldAcrossFrontendExit => "retained-request-exited",
             PublicationFault::AfterCommitBeforeResponse
@@ -927,12 +969,15 @@ async fn arm_next_fault(
         request.fault == PublicationFault::BeforeDispatchHoldAcrossFrontendExit;
     let exact_effect = request.retained_mv_commit.is_some();
     let table_commit = request.action == PublicationAction::TableCommit;
+    let drop_conflict =
+        request.fault == PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse;
     let exact_effect_supported = table_commit
         && matches!(
             request.fault,
             PublicationFault::BeforeDispatchForbidden
                 | PublicationFault::BeforeDispatchHoldAcrossFrontendExit
                 | PublicationFault::BeforeRequirementCheckHoldForConcurrentShell
+                | PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse
                 | PublicationFault::AfterCommitBeforeResponse
                 | PublicationFault::AfterCommitBeforeResponseHideTableLoad
                 | PublicationFault::AfterCommitHoldForFrontendKill
@@ -947,10 +992,13 @@ async fn arm_next_fault(
         request.action == PublicationAction::TableLoad
             && matches!(
                 request.fault,
-                PublicationFault::CorruptPackage | PublicationFault::BeforeDispatchForbidden
+                PublicationFault::CorruptPackage
+                    | PublicationFault::BeforeDispatchForbidden
+                    | PublicationFault::BeforeDispatchHoldForConcurrentShell
             )
     };
     if (retain_through_exit && state.retained_requests.is_none())
+        || (drop_conflict && request.retained_mv_commit != Some(RetainedMvCommit::AggregateState))
         || (exact_effect && !exact_effect_supported)
         || ((lost_response || retain_through_exit || exact_effect) && request.target.is_none())
         || request.target.as_ref().is_some_and(|target| {
@@ -1117,6 +1165,7 @@ async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
             armed.fault,
             PublicationFault::BeforeDispatchHoldForConcurrentShell
                 | PublicationFault::BeforeRequirementCheckHoldForConcurrentShell
+                | PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse
         )
     {
         record_fault_event(&state, armed, "before-requirement-check-hold");
@@ -1135,6 +1184,7 @@ async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
             .retained_requests
             .clone()
             .expect("validated retained request owner");
+        let state_for_reply = state.clone();
         let (result, response) = tokio::sync::oneshot::channel();
         let request = tokio::spawn(async move {
             let mut stopped = state.stopped.clone();
@@ -1152,11 +1202,32 @@ async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
             .lock()
             .expect("retained publication request ownership")
             .push(request);
-        return response
+        let response = response
             .await
             .unwrap_or_else(|_| temporary_failure("retained publication request did not return"));
+        record_commit_response(&state_for_reply, request_id, action, &response);
+        return response;
     }
-    forward_request(&state, parts, bytes, mutation_target, fault, request_id).await
+    let response = forward_request(&state, parts, bytes, mutation_target, fault, request_id).await;
+    record_commit_response(&state, request_id, action, &response);
+    response
+}
+
+fn record_commit_response(
+    state: &AppState,
+    request_id: Option<u64>,
+    action: Option<PublicationAction>,
+    response: &Response,
+) {
+    if action == Some(PublicationAction::TableCommit) {
+        record_catalog_event(
+            state,
+            request_id,
+            CatalogRequestEvent::ClientResponse {
+                status: response.status().as_u16(),
+            },
+        );
+    }
 }
 
 async fn forward_request(
@@ -1220,10 +1291,21 @@ async fn forward_request(
         record_fault_event(state, armed, "downstream-response");
         if response.status().is_success() {
             record_fault_event(state, armed, "downstream-success");
-        } else if armed.fault == PublicationFault::BeforeDispatchHoldAcrossFrontendExit
-            && response.status() == StatusCode::CONFLICT
+        } else if matches!(
+            armed.fault,
+            PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+                | PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse
+        ) && response.status() == StatusCode::CONFLICT
         {
             record_fault_event(state, armed, "downstream-conflict");
+        }
+        if armed.fault == PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse
+            && response.status() == StatusCode::CONFLICT
+        {
+            record_fault_event(state, armed, "conflict-response-dropped");
+            return temporary_failure(
+                "publication REST response was lost after downstream conflict",
+            );
         }
     }
     if let Some(armed) = fault
@@ -1283,6 +1365,7 @@ async fn forward_request(
             }
             PublicationFault::BeforeDispatchHoldForConcurrentShell
             | PublicationFault::BeforeRequirementCheckHoldForConcurrentShell
+            | PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse
             | PublicationFault::BeforeDispatchHoldAcrossFrontendExit => {}
         }
     }
@@ -1576,7 +1659,9 @@ fn take_matching_fault(
 
 fn is_retained_mv_commit(body: &[u8], kind: RetainedMvCommit) -> bool {
     serde_json::from_slice(body).is_ok_and(|request| {
-        expected_main_requirement(&request).is_some_and(Value::is_i64)
+        expected_main_requirement(&request).is_some_and(|expected| {
+            expected.is_i64() || (kind == RetainedMvCommit::AggregateState && expected.is_null())
+        }) && (kind != RetainedMvCommit::AggregateState || expected_table_uuid(&request).is_some())
             && matches_mv_commit_updates(&request, kind)
     })
 }
@@ -1589,6 +1674,15 @@ fn expected_main_requirement(request: &Value) -> Option<&Value> {
             requirement["type"] == "assert-ref-snapshot-id" && requirement["ref"] == "main"
         })?
         .get("snapshot-id")
+}
+
+fn expected_table_uuid(request: &Value) -> Option<&str> {
+    request["requirements"]
+        .as_array()?
+        .iter()
+        .find(|requirement| requirement["type"] == "assert-table-uuid")?
+        .get("uuid")?
+        .as_str()
 }
 
 fn matches_mv_commit_updates(request: &Value, kind: RetainedMvCommit) -> bool {
@@ -1608,12 +1702,7 @@ fn matches_mv_commit_updates(request: &Value, kind: RetainedMvCommit) -> bool {
             && update["updates"].as_object().is_some_and(|properties|
                 properties.keys().any(|key| key.starts_with(prefix))));
     }
-    let Some(main) = updates
-        .iter()
-        .rev()
-        .find(|update| update["action"] == "set-snapshot-ref" && update["ref-name"] == "main")
-        .and_then(|update| update["snapshot-id"].as_i64())
-    else {
+    let Some(main) = new_main_snapshot(updates) else {
         return false;
     };
     const SLOT_CHANGE: &str = "novarocks.document.slot-change.v1";
@@ -1634,19 +1723,34 @@ fn matches_mv_commit_updates(request: &Value, kind: RetainedMvCommit) -> bool {
                     && update["snapshot"]["summary"][SLOT_CHANGE] == "true"
             });
     }
-    let key = match kind {
-        RetainedMvCommit::Publication => "novarocks.doc.v2.record.novarocks.mv~publication",
-        RetainedMvCommit::Retirement => "novarocks.doc.v2.record.novarocks.mv~retirement",
-        RetainedMvCommit::PendingMarker
-        | RetainedMvCommit::PendingReleased
-        | RetainedMvCommit::ManagementSlot => unreachable!("other effect handled above"),
-    };
+    let key = snapshot_record_key(kind).expect("other effect handled above");
     updates.iter().any(|update| {
         update["action"] == "add-snapshot"
             && update["snapshot"]["snapshot-id"].as_i64() == Some(main)
             && update["snapshot"]["summary"][SLOT_CHANGE] != "true"
             && update["snapshot"]["summary"].get(key).is_some()
     })
+}
+
+fn snapshot_record_key(kind: RetainedMvCommit) -> Option<&'static str> {
+    match kind {
+        RetainedMvCommit::Publication => Some("novarocks.doc.v2.record.novarocks.mv~publication"),
+        RetainedMvCommit::AggregateState => {
+            Some("novarocks.doc.v2.record.novarocks.mv.aggregate-state~aggregate-state")
+        }
+        RetainedMvCommit::Retirement => Some("novarocks.doc.v2.record.novarocks.mv~retirement"),
+        RetainedMvCommit::PendingMarker
+        | RetainedMvCommit::PendingReleased
+        | RetainedMvCommit::ManagementSlot => None,
+    }
+}
+
+fn new_main_snapshot(updates: &[Value]) -> Option<i64> {
+    updates
+        .iter()
+        .rev()
+        .find(|update| update["action"] == "set-snapshot-ref" && update["ref-name"] == "main")
+        .and_then(|update| update["snapshot-id"].as_i64())
 }
 
 fn record_catalog_request(
@@ -1709,6 +1813,7 @@ fn observe_mv_commit(body: &[u8]) -> Option<MvCommitObservation> {
         RetainedMvCommit::PendingReleased,
         RetainedMvCommit::ManagementSlot,
         RetainedMvCommit::Publication,
+        RetainedMvCommit::AggregateState,
         RetainedMvCommit::Retirement,
     ]
     .into_iter()
@@ -1717,13 +1822,8 @@ fn observe_mv_commit(body: &[u8]) -> Option<MvCommitObservation> {
     if kinds.is_empty() {
         return None;
     }
-    let requirements = request["requirements"].as_array()?;
     let updates = request["updates"].as_array()?;
-    let expected_table_uuid = requirements
-        .iter()
-        .find(|requirement| requirement["type"] == "assert-table-uuid")
-        .and_then(|requirement| requirement["uuid"].as_str())
-        .map(str::to_owned);
+    let expected_table_uuid = expected_table_uuid(&request).map(str::to_owned);
     const MARKER_PREFIX: &str = "novarocks.doc.v2.mark.novarocks.mv~";
     let set_marker_keys = updates
         .iter()
@@ -1742,13 +1842,126 @@ fn observe_mv_commit(body: &[u8]) -> Option<MvCommitObservation> {
         .filter(|key| key.starts_with(MARKER_PREFIX))
         .map(str::to_owned)
         .collect();
+    let new_main_snapshot = new_main_snapshot(updates);
+    let snapshot_summary = new_main_snapshot.and_then(|id| {
+        updates
+            .iter()
+            .find(|update| {
+                update["action"] == "add-snapshot"
+                    && update["snapshot"]["snapshot-id"].as_i64() == Some(id)
+            })
+            .and_then(|update| update["snapshot"]["summary"].as_object())
+    });
+    let snapshot_record_sha256 = snapshot_summary
+        .map(|summary| {
+            kinds
+                .iter()
+                .filter_map(|kind| snapshot_record_key(*kind))
+                .filter_map(|key| Some((key, summary.get(key)?.as_str()?)))
+                .map(|(key, frame)| (key.to_owned(), format!("{:x}", Sha256::digest(frame))))
+                .collect()
+        })
+        .unwrap_or_default();
+    let aggregate_state_update = snapshot_summary
+        .and_then(|summary| summary.get(snapshot_record_key(RetainedMvCommit::AggregateState)?))
+        .and_then(Value::as_str)
+        .and_then(aggregate_state_update);
+    let aggregate_publication = snapshot_summary
+        .and_then(|summary| summary.get(snapshot_record_key(RetainedMvCommit::Publication)?))
+        .and_then(Value::as_str)
+        .and_then(aggregate_publication_observation);
     Some(MvCommitObservation {
         kinds,
         expected_table_uuid,
         expected_main_snapshot: expected_main.as_i64(),
+        new_main_snapshot,
+        snapshot_record_sha256,
+        aggregate_state_update,
+        aggregate_publication,
         set_marker_keys,
         removed_marker_keys,
     })
+}
+
+fn aggregate_state_update(frame: &str) -> Option<AggregateStateUpdate> {
+    // Project the public update discriminator from the canonical v1 payload
+    // prefix. The envelope, operation UUID, and remainder are never recorded.
+    let (_, payload) = bound_record_payload(frame)?;
+    let mut prefix = [0_u8; 22];
+    let mut written = 0;
+    visit_base64url(payload.get(..30)?, |byte| {
+        prefix[written] = byte;
+        written += 1;
+    })?;
+    if written != prefix.len() || prefix[..4] != [0x08, 0x01, 0x12, 0x10] || prefix[20] != 0x20 {
+        return None;
+    }
+    match prefix[21] {
+        1 => Some(AggregateStateUpdate::Incremental),
+        2 => Some(AggregateStateUpdate::Complete),
+        _ => None,
+    }
+}
+
+fn aggregate_publication_observation(frame: &str) -> Option<AggregatePublicationObservation> {
+    let (binding, payload) = bound_record_payload(frame)?;
+    let mut header = [0_u8; 34];
+    let mut input_at = 34;
+    let mut bytes = 0;
+    let mut digest = Sha256::new();
+    let canonical_tail = visit_base64url(payload, |byte| {
+        if bytes < header.len() {
+            header[bytes] = byte;
+            if bytes == 33 && byte == 1 {
+                input_at += 8;
+            }
+        } else if bytes >= input_at {
+            digest.update([byte]);
+        }
+        bytes += 1;
+    })?;
+    if !canonical_tail || header[0] != 2 || header[33] > 1 || bytes < input_at + 2 {
+        return None;
+    }
+    Some(AggregatePublicationObservation {
+        binding: binding.to_owned(),
+        state_snapshot: i64::from_be_bytes(header[1..9].try_into().ok()?),
+        publication_id: header[9..25].try_into().ok()?,
+        prepared_at_ms: i64::from_be_bytes(header[25..33].try_into().ok()?),
+        ordered_inputs_sha256: format!("{:x}", digest.finalize()),
+    })
+}
+
+fn bound_record_payload(frame: &str) -> Option<(&str, &str)> {
+    let (binding, payload) = frame.strip_prefix("2.")?.split_once('.')?;
+    (binding.len() == 64
+        && binding
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+    .then_some((binding, payload))
+}
+
+fn visit_base64url(payload: &str, mut visit: impl FnMut(u8)) -> Option<bool> {
+    let mut accumulator = 0_u16;
+    let mut bits = 0;
+    for ch in payload.bytes() {
+        let value = match ch {
+            b'A'..=b'Z' => ch - b'A',
+            b'a'..=b'z' => ch - b'a' + 26,
+            b'0'..=b'9' => ch - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        };
+        accumulator = (accumulator << 6) | u16::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            visit((accumulator >> bits) as u8);
+            accumulator &= (1 << bits) - 1;
+        }
+    }
+    Some(bits <= 4 && accumulator == 0)
 }
 
 fn record_fault_event(state: &AppState, armed: &ArmedNextFault, event: &str) {
@@ -1969,6 +2182,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn aggregate_publication_trace_projects_only_the_fixed_identity_and_ordered_endpoint_digest() {
+        let binding = "0".repeat(64);
+        let frame = format!(
+            "2.{binding}.AgAAAAAAAAAGAwMDAwMDAwMDAwMDAwMDAwAAAAAAAAB7AQAAAAAAAAACAAEACQEAAAAAAAAACQ"
+        );
+        let observed = aggregate_publication_observation(&frame).unwrap();
+        assert_eq!(observed.binding, binding);
+        assert_eq!(observed.state_snapshot, 6);
+        assert_eq!(observed.publication_id, [3; 16]);
+        assert_eq!(observed.prepared_at_ms, 123);
+        assert_eq!(
+            observed.ordered_inputs_sha256,
+            "98dc0e334e66438b9726b2dcc287be98d108a3d4afc8bc8caf33bb1d35693fbc"
+        );
+        assert!(aggregate_publication_observation(&format!("{frame}=")).is_none());
+    }
+
+    #[test]
     fn recognizes_only_standard_stage_create_and_table_commit_requests() {
         assert_eq!(
             standard_catalog_action(
@@ -2072,6 +2303,10 @@ mod tests {
                 RetainedMvCommit::Publication,
             ),
             (
+                snapshot_commit(snapshot_record_key(RetainedMvCommit::AggregateState).unwrap()),
+                RetainedMvCommit::AggregateState,
+            ),
+            (
                 snapshot_commit("novarocks.doc.v2.record.novarocks.mv~retirement"),
                 RetainedMvCommit::Retirement,
             ),
@@ -2083,6 +2318,7 @@ mod tests {
                 RetainedMvCommit::PendingReleased,
                 RetainedMvCommit::ManagementSlot,
                 RetainedMvCommit::Publication,
+                RetainedMvCommit::AggregateState,
                 RetainedMvCommit::Retirement,
             ] {
                 assert_eq!(is_retained_mv_commit(&body, kind), kind == exact);
@@ -2091,6 +2327,13 @@ mod tests {
             assert_eq!(observed.kinds, vec![exact]);
             assert_eq!(observed.expected_table_uuid.as_deref(), Some(uuid));
             assert_eq!(observed.expected_main_snapshot, Some(8));
+            if let Some(key) = snapshot_record_key(exact) {
+                assert_eq!(observed.new_main_snapshot, Some(9));
+                assert_eq!(
+                    observed.snapshot_record_sha256[key],
+                    format!("{:x}", Sha256::digest(b"opaque"))
+                );
+            }
             assert!(!serde_json::to_string(&observed).unwrap().contains("opaque"));
             candidate["requirements"] = json!([]);
             let body = serde_json::to_vec(&candidate).unwrap();
@@ -2110,6 +2353,22 @@ mod tests {
         assert_eq!(observed.expected_main_snapshot, None);
         assert_eq!(observed.removed_marker_keys, vec![marker_key]);
         assert!(!is_retained_mv_commit(&body, RetainedMvCommit::Publication));
+
+        let state = RetainedMvCommit::AggregateState;
+        let mut first_state = snapshot_commit(snapshot_record_key(state).unwrap());
+        first_state["requirements"][1]["snapshot-id"] = Value::Null;
+        assert!(is_retained_mv_commit(
+            &serde_json::to_vec(&first_state).unwrap(),
+            state
+        ));
+        first_state["requirements"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+        assert!(!is_retained_mv_commit(
+            &serde_json::to_vec(&first_state).unwrap(),
+            state
+        ));
 
         let mut full = snapshot_commit("novarocks.doc.v2.record.novarocks.mv~publication");
         full["updates"].as_array_mut().unwrap().splice(
@@ -2444,6 +2703,122 @@ mod tests {
         assert_eq!(get("replayed"), StatusCode::OK);
         fixture.shutdown().unwrap();
         downstream.join().unwrap();
+    }
+
+    #[test]
+    fn aggregate_state_conflict_can_be_hidden_before_exact_readback() {
+        let downstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = downstream.local_addr().unwrap();
+        let catalog = std::thread::spawn(move || {
+            for status in ["409 Conflict", "200 OK"] {
+                let (mut socket, _) = downstream.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                consume_downstream_request(&mut socket);
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                )
+                .unwrap();
+            }
+        });
+        let mut forwarding = PublicationCatalogFixture::start(format!("http://{address}")).unwrap();
+        let mut entry = PublicationCatalogFixture::start(forwarding.uri().to_owned()).unwrap();
+        let forward_control = forwarding.control().unwrap();
+        let entry_control = entry.control().unwrap();
+        let recording = tempfile::tempdir().unwrap();
+        forward_control
+            .begin_request_recording(&recording.path().join("forward.jsonl"))
+            .unwrap();
+        entry_control
+            .begin_request_recording(&recording.path().join("entry.jsonl"))
+            .unwrap();
+        let mut commit = forward_control
+            .fault_mv_commit(
+                "ns",
+                "state",
+                RetainedMvCommit::AggregateState,
+                PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse,
+            )
+            .unwrap();
+        let uri = format!("{}/v1/namespaces/ns/tables/state", entry.uri());
+        let (sent, received) = std::sync::mpsc::sync_channel(1);
+        let observer = std::thread::spawn(move || {
+            let client = reqwest::blocking::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .unwrap();
+            let key = snapshot_record_key(RetainedMvCommit::AggregateState).unwrap();
+            let record = format!("2.{}.CAESEAAAAAAAAAAAAAAAAAAAAAAgAQ", "0".repeat(64));
+            let status = client
+                .post(&uri)
+                .json(&json!({
+                    "requirements":[
+                        {"type":"assert-table-uuid","uuid":"01010101-0101-0101-0101-010101010101"},
+                        {"type":"assert-ref-snapshot-id","ref":"main","snapshot-id":5}
+                    ],
+                    "updates":[
+                        {"action":"add-snapshot","snapshot":{"snapshot-id":6,"summary":{(key):record}}},
+                        {"action":"set-snapshot-ref","ref-name":"main","snapshot-id":6}
+                    ]
+                }))
+                .send()
+                .unwrap()
+                .status();
+            sent.send(status).unwrap();
+            client.get(&uri).send().unwrap().status()
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        commit.wait_until_entered(deadline).unwrap();
+        let mut readback = entry_control
+            .arm_next_for_table(
+                "table-load",
+                PublicationFault::BeforeDispatchHoldForConcurrentShell.as_str(),
+                "ns",
+                "state",
+            )
+            .unwrap();
+        assert_eq!(forward_control.traffic_snapshot().requests, 0);
+        commit.release().unwrap();
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(5)).unwrap(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        readback.wait_until_entered(deadline).unwrap();
+        assert_eq!(forward_control.traffic_snapshot().requests, 1);
+        assert_eq!(forward_control.traffic_snapshot().by_status[&409], 1);
+        let catalog_events = forward_control.request_observations().unwrap();
+        let client_events = entry_control.request_observations().unwrap();
+        assert!(catalog_events.iter().any(|observation| matches!(
+            observation.event,
+            CatalogRequestEvent::DownstreamResponse { status: 409 }
+        )));
+        assert!(client_events.iter().any(|observation| matches!(
+            observation.event,
+            CatalogRequestEvent::ClientResponse { status: 503 }
+        )));
+        assert!(
+            client_events
+                .iter()
+                .any(|observation| matches!(&observation.event,
+            CatalogRequestEvent::Received { mv_commit: Some(commit), .. }
+                if commit.aggregate_state_update == Some(AggregateStateUpdate::Incremental)))
+        );
+        assert!(
+            commit
+                .finish()
+                .unwrap()
+                .summary()
+                .contains("conflict-response-dropped")
+        );
+        readback.release().unwrap();
+        assert_eq!(observer.join().unwrap(), StatusCode::OK);
+        readback.finish().unwrap();
+        entry.shutdown().unwrap();
+        forwarding.shutdown().unwrap();
+        catalog.join().unwrap();
     }
 
     #[test]

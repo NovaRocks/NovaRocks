@@ -437,6 +437,10 @@ impl MvRefreshPreparationIo {
                 previous_sources
                     .iter()
                     .find(|v| v.occurrence_id.get() == relation.occurrence_id)
+                    .filter(|v| {
+                        v.semantic_revision.canonical_read_point()
+                            != Some(ConnectorCanonicalReadPoint::Snapshot(None))
+                    })
             };
             let from = previous.map(|v| &v.semantic_revision);
             if captured.receipt(from).is_some() {

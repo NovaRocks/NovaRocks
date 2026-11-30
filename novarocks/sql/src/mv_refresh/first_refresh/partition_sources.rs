@@ -76,6 +76,39 @@ pub fn bind_mv_partition_sources(
     sources: &[SqlMvPartitionSourceBinding],
     control: &SqlCompileControl,
 ) -> Result<(), SqlCompileError> {
+    bind_exact_sources(
+        analyzed.logical_plan_mut_for_mv_partition_sources(),
+        sources,
+        control,
+    )
+}
+
+pub(super) fn bind_private_aggregate_partition_sources(
+    plan: &mut LogicalPlanNode,
+    sources: &[SqlMvPartitionSourceBinding],
+    control: &dyn novarocks_type_contract::PureCompileControl,
+) -> Result<(), SqlCompileError> {
+    let (LogicalPlanKind::Project(_), [aggregate]) = (&plan.kind, plan.children.as_mut_slice())
+    else {
+        return Err(invalid(
+            "private state partition scope requires its original output projection",
+        ));
+    };
+    let (LogicalPlanKind::Aggregate(_), [input]) =
+        (&aggregate.kind, aggregate.children.as_mut_slice())
+    else {
+        return Err(invalid(
+            "private state partition scope requires its original aggregate input",
+        ));
+    };
+    bind_exact_sources(input, sources, control)
+}
+
+fn bind_exact_sources(
+    plan: &mut LogicalPlanNode,
+    sources: &[SqlMvPartitionSourceBinding],
+    control: &dyn novarocks_type_contract::PureCompileControl,
+) -> Result<(), SqlCompileError> {
     let mut ids = BTreeSet::new();
     let mut bindings = BTreeSet::new();
     if sources.is_empty()
@@ -88,11 +121,7 @@ pub fn bind_mv_partition_sources(
         ));
     }
     let mut inputs = sources.iter();
-    bind(
-        analyzed.logical_plan_mut_for_mv_partition_sources(),
-        &mut inputs,
-        control,
-    )?;
+    bind(plan, &mut inputs, control)?;
     if inputs.next().is_some() {
         return Err(invalid(
             "MV partition replacement SQL omitted an original source occurrence",
@@ -104,9 +133,9 @@ pub fn bind_mv_partition_sources(
 fn bind<'a>(
     node: &mut LogicalPlanNode,
     inputs: &mut impl Iterator<Item = &'a SqlMvPartitionSourceBinding>,
-    control: &SqlCompileControl,
+    control: &dyn novarocks_type_contract::PureCompileControl,
 ) -> Result<(), SqlCompileError> {
-    control.check()?;
+    control.checkpoint(novarocks_type_contract::CompilePhase::Validate, 0)?;
     match &mut node.kind {
         LogicalPlanKind::Scan(scan) => {
             let input = inputs.next().ok_or_else(|| {

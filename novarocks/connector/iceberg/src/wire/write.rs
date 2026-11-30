@@ -801,6 +801,15 @@ fn validate_data_recipe(
             MAX_TRANSFORM_EXPRS,
             path.field("transform_exprs"),
         )?;
+        for (ordinal, field) in recipe.aggregate_state_sort_fields.iter().enumerate() {
+            context.observe_compile_step()?;
+            if *field <= 0 {
+                return Err(invalid(
+                    path.field("aggregate_state_sort_fields").index(ordinal),
+                    "aggregate state sort field id must be positive",
+                ));
+            }
+        }
         if recipe.partition_source_column_names.len() != recipe.partition_column_names.len()
             || recipe.partition_column_names.len() != recipe.transform_exprs.len()
         {

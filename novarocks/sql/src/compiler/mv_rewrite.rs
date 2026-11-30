@@ -545,6 +545,68 @@ pub struct SqlImvContentField {
     pub read_column: novarocks_types::schema::ColumnDef,
 }
 
+/// Exact storage read facts for applying signed visible tuples or verifying
+/// their withdrawals. No source-query rewrite facts are required.
+#[derive(Clone)]
+pub struct SqlMvContentApplyTarget {
+    pub(crate) table: novarocks_types::naming::TableIdentity,
+    pub(crate) binding: crate::binding::SqlTableBindingId,
+    pub(crate) table_uuid: String,
+    pub(crate) snapshot: i64,
+    pub(crate) output_names: Vec<String>,
+    pub(crate) read_columns: Vec<novarocks_types::schema::ColumnDef>,
+    pub(crate) file_metadata: [novarocks_types::schema::ColumnDef; 2],
+    pub(crate) demand_ordinals: Vec<u32>,
+}
+
+impl SqlMvContentApplyTarget {
+    pub fn try_new(
+        table: novarocks_types::naming::TableIdentity,
+        binding: crate::binding::SqlTableBindingId,
+        table_uuid: String,
+        snapshot: i64,
+        columns: Vec<(String, novarocks_types::schema::ColumnDef)>,
+        file_metadata: [novarocks_types::schema::ColumnDef; 2],
+        demand_ordinals: Vec<u32>,
+    ) -> Result<Self, String> {
+        let [spec, partition] = &file_metadata;
+        if table.catalog.is_empty()
+            || table.namespace.is_empty()
+            || table.table.is_empty()
+            || table_uuid.is_empty()
+            || snapshot < 0
+            || columns.is_empty()
+            || columns
+                .iter()
+                .any(|(name, column)| name.is_empty() || column.name.is_empty())
+            || demand_ordinals
+                .iter()
+                .any(|ordinal| *ordinal as usize >= columns.len())
+            || spec.name != "_spec_id"
+            || spec.nullable
+            || spec.data_type != arrow::datatypes::DataType::Int32
+            || partition.name != "_partition"
+            || !partition.nullable
+            || !matches!(partition.data_type, arrow::datatypes::DataType::Struct(_))
+        {
+            return Err(
+                "MV content target facts differ from its signed storage read contract".into(),
+            );
+        }
+        let (output_names, read_columns) = columns.into_iter().unzip();
+        Ok(Self {
+            table,
+            binding,
+            table_uuid,
+            snapshot,
+            output_names,
+            read_columns,
+            file_metadata,
+            demand_ordinals,
+        })
+    }
+}
+
 impl SqlImvRewriteSnapshotHandle {
     /// Authorizes only fields whose original storage mapping allows pruning.
     pub fn with_content_demand_fields(mut self, fields: Vec<bytes::Bytes>) -> Result<Self, String> {

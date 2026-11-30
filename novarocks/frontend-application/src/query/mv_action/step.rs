@@ -17,6 +17,8 @@
 
 //! One original MV step retains each concrete phase and the product transition.
 
+mod aggregate;
+pub(super) mod aggregate_prefix;
 mod source;
 
 use super::{
@@ -26,6 +28,7 @@ use super::{
 use crate::query::statement_publication::StatementPublication;
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
 use crate::state_store::execution::StateStoreOriginalOwner;
+use aggregate::AggregatePhase;
 use novarocks_mv_application::{
     management::EffectDisposition,
     ports::{MvProviderFailure, MvProviderFailureKind, MvRefreshProgressPort},
@@ -164,6 +167,7 @@ pub(super) struct MvRefreshStepOriginal {
     wake: Arc<MvWake>,
     transition: Option<MvRefreshTransition>,
     execution: StepExecution,
+    aggregate: Option<AggregatePhase>,
     prepared: bool,
     prepared_kind: Option<StepPreparedKind>,
     selected: Option<Result<(), MvPhaseFailure>>,
@@ -273,6 +277,7 @@ impl MvRefreshStepOriginal {
             prepared: false,
             prepared_kind: None,
             selected: None,
+            aggregate: None,
             execution: StepExecution {
                 root,
                 source: None,
@@ -339,7 +344,11 @@ impl MvRefreshStepOriginal {
             )
     }
     pub(super) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
-        self.execution.local_health_failure()
+        self.execution.local_health_failure().or_else(|| {
+            self.aggregate
+                .as_ref()
+                .and_then(AggregatePhase::local_health_failure)
+        })
     }
     pub(super) fn external_effect_disposition(&self) -> Option<StatementExternalEffectDisposition> {
         let source = self
@@ -366,7 +375,8 @@ impl MvRefreshStepOriginal {
                         _ => None,
                     },
                 });
-        super::fold_effect(source, publication)
+        let state = self.aggregate.as_ref().and_then(AggregatePhase::effect);
+        super::fold_effect(super::fold_effect(source, state), publication)
     }
     fn select(
         &mut self,
@@ -430,6 +440,9 @@ impl MvRefreshStepOriginal {
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), MvPhaseFailure>> {
         self.execution.poll_live_tails(cx);
+        if let Some(aggregate) = self.aggregate.as_mut() {
+            aggregate.poll_live_tails(cx);
+        }
         if self.local_health_failure().is_some() {
             return Poll::Pending;
         }
@@ -490,6 +503,7 @@ impl MvRefreshStepOriginal {
                 ));
             }
             self.transition = Some(MvRefreshTransition::new(target, attempt));
+            self.aggregate = source.private_aggregate_plan()?.map(AggregatePhase::new);
             self.prepared = true;
         }
         let mut port = StepPort {
@@ -499,6 +513,17 @@ impl MvRefreshStepOriginal {
             store,
             owner,
         };
+        if let Some(aggregate) = self.aggregate.as_mut()
+            && port.execution.published.is_none()
+        {
+            match aggregate.poll(&mut port, cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Ok(())) => {
+                    self.prepared_kind = port.execution.source.as_ref().unwrap().prepared_kind()?;
+                }
+                Poll::Ready(Err(error)) => port.execution.reject_execution(error),
+            }
+        }
         if self
             .input
             .product
@@ -527,7 +552,17 @@ impl MvRefreshStepOriginal {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), StatementNativeHealthFailure>> {
-        self.execution.poll_closed(&self.context, cx)
+        let aggregate_pending = if let Some(aggregate) = self.aggregate.as_mut() {
+            match aggregate.poll_closed(&self.execution, cx) {
+                Poll::Pending => true,
+                Poll::Ready(Ok(())) => false,
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            }
+        } else {
+            false
+        };
+        self.execution
+            .poll_closed(&self.context, aggregate_pending, cx)
     }
 }
 impl StepExecution {
@@ -605,6 +640,7 @@ impl StepExecution {
     fn poll_closed(
         &mut self,
         _context: &ConnectorRequestContext,
+        aggregate_pending: bool,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), StatementNativeHealthFailure>> {
         if self.local_health_failure().is_some() {
@@ -615,7 +651,7 @@ impl StepExecution {
         }
         // Every independent receipt advances on every turn. Remote Native
         // closure cannot prevent the already-created Call's GC from polling.
-        let mut pending = false;
+        let mut pending = aggregate_pending;
         if let Some(publication) = self.publication.as_mut() {
             pending |= publication.poll_retirement(cx).is_pending();
         }
@@ -873,6 +909,31 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                             coverage = native.verified_coverage(),
                             "MV Native reported its independent deletion verification"
                         );
+                    }
+                    match source.requires_aggregate_verification() {
+                        Ok(false) => {}
+                        Ok(true) => {
+                            let result = if native.verified_coverage() {
+                                aggregate::verify_aggregate_withdrawals(
+                                    "the result table",
+                                    native.delete_verification(),
+                                )
+                            } else {
+                                Err(service(
+                                    "Aggregate MV result computation has incomplete split coverage",
+                                ))
+                            };
+                            if let Err(error) = result {
+                                self.execution.reject_execution(error);
+                                return Poll::Ready(());
+                            }
+                            self.execution.phase = Phase::PreCommit;
+                            continue;
+                        }
+                        Err(error) => {
+                            self.execution.reject_execution(error);
+                            return Poll::Ready(());
+                        }
                     }
                     match verify_native_refresh(
                         required,
@@ -1546,7 +1607,7 @@ mod publication_migration_tests {
                     ConnectorTableObjectId::try_new(bytes::Bytes::from_static(b"base-object"))
                         .expect("base object id"),
                     None,
-                    7,
+                    Some(7),
                 )
                 .expect("base"),
             ],

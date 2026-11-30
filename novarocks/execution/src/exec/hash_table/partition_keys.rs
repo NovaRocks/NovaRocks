@@ -28,7 +28,9 @@ use arrow::array::{
     TimestampNanosecondArray, TimestampSecondArray,
 };
 use arrow::datatypes::{DataType, TimeUnit};
-use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
+use novarocks_type_contract::{
+    FunctionValueType, PartitionHashAlgorithm, ValueTypeStorageLifetime,
+};
 use novarocks_value_arrays::{
     ByteLayout, ValueError, ValueFailure, ValueViolation,
     access::ByteSource,
@@ -46,7 +48,7 @@ use crate::{
 
 use super::hash::canonical_f64_bits;
 
-const FNV_SEED: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_SEED: u64 = PartitionHashAlgorithm::NATIVE_EXCHANGE_TUPLE_SEED;
 const FNV_PRIME: u64 = 0x100_0000_01b3;
 const BYTE_HASH: ByteHashAlgorithm = ByteHashAlgorithm::Fnv1a64 { seed: FNV_SEED };
 
@@ -100,6 +102,80 @@ impl TupleHashBatch {
     pub(crate) fn as_slice(&self) -> &[Option<u64>] {
         &self.hashes
     }
+}
+
+/// Base group identities for private aggregate state. The caller stores each
+/// selected hash as a bit-preserving BIGINT, before either partition modulus
+/// or any execution-local domain mixing.
+pub(crate) fn persistent_group_hashes_observed(
+    algorithm: PartitionHashAlgorithm,
+    arrays: &[ArrayRef],
+    key_types: &[FunctionValueType],
+    selected: &ReachableRows<'_>,
+    conversions: &mut ValueConversionContext,
+    owner: &dyn InputConstructionOwner,
+    checkpoint: &dyn Fn() -> ExecutionResult<()>,
+) -> ExecutionResult<TupleHashBatch> {
+    checkpoint()?;
+    if arrays.len() != key_types.len()
+        || algorithm
+            != PartitionHashAlgorithm::for_grouping_keys(
+                key_types.iter().map(FunctionValueType::data_type),
+            )
+        || key_types
+            .iter()
+            .any(|key| !algorithm.supports_partition_value_type(key))
+    {
+        return Err(invariant(ValueViolation::Layout));
+    }
+    if arrays.is_empty() {
+        return seed_tuple_hashes(selected, owner, checkpoint);
+    }
+    match algorithm {
+        PartitionHashAlgorithm::NativeExchangeV1 => native_tuple_hashes_observed(
+            arrays,
+            key_types,
+            selected,
+            conversions,
+            owner,
+            checkpoint,
+        ),
+        PartitionHashAlgorithm::NativeExchangeV2 => native_exchange_v2_hashes_observed(
+            arrays,
+            key_types,
+            selected,
+            conversions,
+            owner,
+            checkpoint,
+        ),
+        _ => Err(invariant(ValueViolation::Layout)),
+    }
+}
+
+fn seed_tuple_hashes(
+    selected: &ReachableRows<'_>,
+    owner: &dyn InputConstructionOwner,
+    checkpoint: &dyn Fn() -> ExecutionResult<()>,
+) -> ExecutionResult<TupleHashBatch> {
+    request::<Option<u64>>(owner, selected.len())?;
+    let mut hashes = Vec::new();
+    hashes.try_reserve_exact(selected.len()).map_err(|source| {
+        ExecutionFailure::from_domain(ValueError::Allocation {
+            requested: selected.len().saturating_mul(size_of::<Option<u64>>()),
+            source,
+        })
+    })?;
+    hashes.resize(selected.len(), None);
+    selected
+        .for_each(&mut |row| {
+            hashes[row] = Some(FNV_SEED);
+            checkpoint()
+        })
+        .map_err(original_failure)?;
+    Ok(TupleHashBatch {
+        hashes,
+        _storage: owner.storage_lifetime(),
+    })
 }
 
 fn invariant(violation: ValueViolation) -> ExecutionFailure {
@@ -176,22 +252,10 @@ fn tuple_hashes_observed<const UNORDERED_MAP: bool>(
     if arrays.is_empty() || arrays.len() != key_types.len() {
         return Err(invariant(ValueViolation::Layout));
     }
-    request::<Option<u64>>(owner, selected.len())?;
-    let mut hashes = Vec::new();
-    hashes.try_reserve_exact(selected.len()).map_err(|source| {
-        ExecutionFailure::from_domain(ValueError::Allocation {
-            requested: selected.len().saturating_mul(size_of::<Option<u64>>()),
-            source,
-        })
-    })?;
-    hashes.resize(selected.len(), None);
-    selected
-        .for_each(&mut |row| {
-            hashes[row] = Some(FNV_SEED);
-            checkpoint()
-        })
-        .map_err(original_failure)?;
-    let storage = owner.storage_lifetime();
+    let TupleHashBatch {
+        mut hashes,
+        _storage: storage,
+    } = seed_tuple_hashes(selected, owner, checkpoint)?;
     for (array, ty) in arrays.iter().zip(key_types) {
         if array.len() != selected.len() {
             return Err(invariant(ValueViolation::Bounds));
@@ -1327,6 +1391,76 @@ mod tests {
         )
         .unwrap()
         .hashes
+    }
+
+    #[test]
+    fn persisted_empty_key_and_typed_null_have_distinct_frozen_hashes() {
+        let owner = owner();
+        let mut conversions = ValueConversionContext::default();
+        let empty = persistent_group_hashes_observed(
+            PartitionHashAlgorithm::NativeExchangeV1,
+            &[],
+            &[],
+            &ReachableRows::indices(2, &[0]),
+            &mut conversions,
+            owner.as_ref(),
+            &|| Ok(()),
+        )
+        .unwrap();
+        let null: ArrayRef = Arc::new(Int64Array::from(vec![None]));
+        let typed = persistent_group_hashes_observed(
+            PartitionHashAlgorithm::NativeExchangeV1,
+            &[null],
+            &[FunctionValueType::new(DataType::Int64, true)],
+            &ReachableRows::all(1),
+            &mut conversions,
+            owner.as_ref(),
+            &|| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(empty.as_slice(), &[Some(0xcbf2_9ce4_8422_2325), None]);
+        assert_eq!(typed.as_slice(), &[Some(0x0631_2a7b_a276_24ce)]);
+    }
+
+    #[test]
+    fn persisted_multi_key_hash_freezes_signed_zero_and_nan_identity() {
+        let owner = owner();
+        let floats = Float64Array::from(vec![
+            0.0,
+            -0.0,
+            f64::from_bits(0x7ff8_0000_0000_0100),
+            f64::from_bits(0xfff8_0000_0000_0001),
+            0.0,
+        ]);
+        let integers = Int64Array::from(vec![21, 21, 21, 21, 22]);
+        let arrays: [ArrayRef; 2] = [Arc::new(floats), Arc::new(integers)];
+        let types = [
+            FunctionValueType::new(DataType::Float64, false),
+            FunctionValueType::new(DataType::Int64, false),
+        ];
+        let expected = [
+            Some(0x1b56_0df4_06fc_5ef0),
+            Some(0x1b56_0df4_06fc_5ef0),
+            Some(0x2e6f_324b_d1b6_7293),
+            Some(0x2e6f_324b_d1b6_7293),
+            Some(0x5a09_70ad_2c5d_d827),
+        ];
+        for algorithm in [
+            PartitionHashAlgorithm::NativeExchangeV1,
+            PartitionHashAlgorithm::NativeExchangeV2,
+        ] {
+            let actual = persistent_group_hashes_observed(
+                algorithm,
+                &arrays,
+                &types,
+                &ReachableRows::all(expected.len()),
+                &mut ValueConversionContext::default(),
+                owner.as_ref(),
+                &|| Ok(()),
+            )
+            .unwrap();
+            assert_eq!(actual.as_slice(), &expected);
+        }
     }
 
     #[test]

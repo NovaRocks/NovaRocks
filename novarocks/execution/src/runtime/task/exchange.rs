@@ -167,6 +167,15 @@ pub(crate) fn materialize_compiled_exchange_receivers(
                 receiver_port: Arc::clone(&receiver_port),
             },
         );
+        if *id == program.graph().root()
+            && matches!(
+                input.role,
+                novarocks_local_program::ProgramOutputRole::Summary(_)
+            )
+            && let Some(sources) = assignment.source_roster()
+        {
+            bindings.set_summary_roster(receiver, Arc::clone(sources));
+        }
     }
     if let Some((extra, _)) = assignments
         .iter()

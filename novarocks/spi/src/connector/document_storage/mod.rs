@@ -20,11 +20,13 @@
 //! Applications own opaque payloads. Providers own exact observation, atomic
 //! publication, retention, and generation-scoped management admission.
 
+mod aggregate_state;
 mod document;
 pub mod keyed;
 mod observation;
 mod operation;
 
+pub use aggregate_state::*;
 pub use document::ConnectorDocumentFormat;
 pub use keyed::*;
 pub use observation::{
