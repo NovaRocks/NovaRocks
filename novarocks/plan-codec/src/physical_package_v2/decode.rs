@@ -1118,15 +1118,17 @@ fn decode_fragment_package_factory_core<
         &mut |_| Ok(()),
         work,
     )?;
-    let values = decode_values_observed_in(
-        &fragment_wire.values,
-        &payloads,
-        &types,
-        invoice,
-        None,
-        &mut |_| Ok(()),
-        work,
-    )?;
+    let values = fund_component(creation.as_deref_mut(), |admit| {
+        Ok(decode_values_observed_in(
+            &fragment_wire.values,
+            &payloads,
+            &types,
+            invoice,
+            None,
+            &mut |facts| admit(facts.allocation_request_bytes_upper_bound),
+            work,
+        )?)
+    })?;
     invoice = invoice.max(values.retained_floor_observed(work)?);
 
     // L3-L5: every loan of values, parameters and pools ends with this block.
@@ -1481,6 +1483,20 @@ fn decode_fragment_package_factory_core<
 
     // L6: all namespace loans have ended; move the owned values out.
     let definitions = values.into_values();
+    let value_index = novarocks_type_contract::owned_resources::btree::insertion_only::<
+        p::ValueId,
+        p::ValueDef,
+    >(definitions.len())
+    .map_err(|_| CompileControlError::ResourceExhausted)?;
+    invoice = add(invoice, value_index.request_bytes_upper_bound)?;
+    if let Some(creator) = creation.as_deref_mut()
+        && value_index.request_bytes_upper_bound != 0
+    {
+        work.flush()?;
+        creator
+            .observe_opaque_upper_bound(value_index.request_bytes_upper_bound)
+            .map_err(ProjectionFailure::<PackageDecodeError, H>::Host)?;
+    }
     let mut values = BTreeMap::new();
     for value in definitions {
         insert_unique(

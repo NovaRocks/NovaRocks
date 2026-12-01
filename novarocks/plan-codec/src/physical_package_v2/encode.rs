@@ -73,7 +73,10 @@ use novarocks_type_contract::{
 };
 #[cfg(test)]
 use prost::Message;
-use std::{cell::Cell, fmt};
+use std::{
+    cell::{Cell, RefCell},
+    fmt,
+};
 
 #[derive(Debug)]
 pub enum PackageEncodeError {
@@ -287,9 +290,23 @@ fn encode_fragment_package_structural_in<'s>(
         return Err(super::system_relation::SystemRelationError::Deferred.into());
     }
 
-    // This collector borrows the package's original sources. Its allocation
-    // facts cover only the local request geometry for its indexes.
-    let mut collection = |_: &_| Ok(());
+    // Source collection and projection interleave on this thread. Both use
+    // the same creator, with each borrow ending at its individual request.
+    let creation = RefCell::new(request);
+    let reserve = |request| creation.borrow_mut()(request);
+    // The collector's invoice covers only its new index backing.
+    let mut collection_bytes = 0_usize;
+    let mut collection = |facts: &super::type_views::TypeViewFacts| {
+        let bytes = facts.allocation_request_bytes_upper_bound;
+        if bytes > collection_bytes {
+            reserve(ConstantWriteRequest::OpaqueUpperBound(
+                bytes - collection_bytes,
+            ))
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
+            collection_bytes = bytes;
+        }
+        Ok(())
+    };
     let mut budget = TypeViewBudget::new_input_derived_in(package, &mut collection, work)?;
     let views = collect_package_type_views_in(&mut budget, work)?;
     let writer_types = views.writer_sources_in(&mut budget, work)?;
@@ -337,7 +354,7 @@ fn encode_fragment_package_structural_in<'s>(
             &mut |facts: &_| {
                 let bytes = facts.$field;
                 if bytes > requested.get() {
-                    request(ConstantWriteRequest::OpaqueUpperBound(
+                    reserve(ConstantWriteRequest::OpaqueUpperBound(
                         bytes - requested.get(),
                     ))
                     .map_err(|_| CompileControlError::ResourceExhausted)?;
@@ -442,7 +459,7 @@ fn encode_fragment_package_structural_in<'s>(
         package.constants(),
         definitions.constant_type_ids(),
         &types,
-        request,
+        &mut &reserve,
         work,
     )
     .map_err(|error| match error {
@@ -467,7 +484,7 @@ fn encode_fragment_package_structural_in<'s>(
         &types,
         source,
         None,
-        seen!(allocation_request_bytes_upper_bound),
+        seen!(allocation_request_bytes_upper_bound, funded),
         work,
     )?;
     source = grow(source, &requested, &values)?;
@@ -801,7 +818,7 @@ fn encode_fragment_package_structural_in<'s>(
         package,
         &views,
         &mut budget,
-        &mut |layout| request(ConstantWriteRequest::Layout(layout)),
+        &mut |layout| reserve(ConstantWriteRequest::Layout(layout)),
         work,
     )?;
     // Namespaces borrow earlier ones; release them in reverse dependency order.

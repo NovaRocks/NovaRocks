@@ -55,6 +55,47 @@ fn encode(package: &p::FragmentPackage) -> Result<Vec<u8>, PackageEncodeError> {
 }
 
 #[test]
+fn received_value_index_preserves_the_original_creator_refusal() {
+    let original = values_package(1, 257);
+    let source = encode(&original).unwrap();
+    let model = model();
+    let limits = decode_limits();
+    let request = novarocks_type_contract::owned_resources::btree::insertion_only::<
+        p::ValueId,
+        p::ValueDef,
+    >(original.fragment().values().len())
+    .unwrap()
+    .request_bytes_upper_bound;
+    let decode = |refuse| {
+        let mut observed = 0;
+        let mut layout = |_| Ok(());
+        let mut opaque = |bytes| {
+            if bytes == request {
+                observed += 1;
+                if refuse {
+                    return Err(97_u8);
+                }
+            }
+            Ok(())
+        };
+        let mut creator =
+            ValueSchemaCreation::new(ValueTypeStorageLifetime::pure(), &mut layout, &mut opaque);
+        let result = decode_fragment_package_with_creator(
+            &source,
+            &model,
+            &limits,
+            &mut creator,
+            &Control::default(),
+        );
+        assert_eq!(observed, 1);
+        result
+    };
+    assert!(matches!(decode(true), Err(ProjectionFailure::Host(97))));
+    let received = decode(false).unwrap();
+    assert_eq!(received.fragment().values(), original.fragment().values());
+}
+
+#[test]
 fn json_constants_validate_only_reachable_nominal_cells() {
     use arrow::array::{Array, LargeBinaryArray, StructArray};
     use arrow::datatypes::{DataType, Field};
