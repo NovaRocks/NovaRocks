@@ -336,6 +336,7 @@ fn scheduling() -> ExecutionSchedulingFacts {
         topological_fragment_order: vec![1],
         execution_anchor_fragment_id: 1,
         fragments: vec![FragmentSchedulingFacts {
+            required_catalogs: Default::default(),
             fragment_id: 1,
             placement: novarocks_physical_plan::StagePlacementPolicy::Singleton,
             scans: vec![],

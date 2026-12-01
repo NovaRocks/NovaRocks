@@ -35,12 +35,15 @@ use crate::query_execution::completion_facts::test_support::FinalPlanCompletionD
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use novarocks_execution_contract::ExchangeEdgeId;
-use novarocks_physical_plan::PlanVersionId;
 use novarocks_physical_plan::{
     Distribution, FragmentId, FragmentSink, NodeId, NodeKind, PhysicalPlan,
     ProviderReadOccurrenceId, WriteTargetOrdinal,
 };
+use novarocks_physical_plan::{FragmentPackage, PlanVersionId};
 use novarocks_query_application::preparation::CompletedPlanWithAccess;
+use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
+
+mod catalog_requirements;
 
 use crate::native::fragment_encoder::submission::freeze_completed_packages;
 use crate::query_execution::artifact::native_submission::{
@@ -294,6 +297,9 @@ pub(crate) fn encode_empty_values_exchange_program_for_test(
     // capability-binding authors. No alternate installer or runtime is built.
     let submission = compiled_plan_submission_facts(&candidate, &topology)?;
     let provenance = mint_native_encoding_provenance();
+    let scheduling = completed_plan_scheduling_facts(
+        plan, &encodings, &packages, &topology, provenance, control,
+    )?;
     let native = NativeFragmentAttachment::for_completed_plan(
         freeze_completed_packages(
             packages,
@@ -306,7 +312,6 @@ pub(crate) fn encode_empty_values_exchange_program_for_test(
         )?,
         topology.anchor,
     )?;
-    let scheduling = completed_plan_scheduling_facts(plan, &encodings, &topology, provenance)?;
     let plan_facts = AttemptPlanFacts::from_completed(
         scheduling,
         completed_plan_edge_facts(plan)?,
@@ -656,6 +661,9 @@ fn encode_static_packages(
     )?;
     let submission = compiled_plan_submission_facts(&candidate, &topology)?;
     let provenance = mint_native_encoding_provenance();
+    let scheduling = completed_plan_scheduling_facts(
+        plan, encodings, &packages, &topology, provenance, control,
+    )?;
     let native = NativeFragmentAttachment::for_completed_plan(
         freeze_completed_packages(
             packages,
@@ -668,9 +676,7 @@ fn encode_static_packages(
         )?,
         topology.anchor,
     )?;
-    // Scan scheduling and the attempt's scan facts are read from the plan and
-    // the freezes; no wire encoding is consulted.
-    let scheduling = completed_plan_scheduling_facts(plan, encodings, &topology, provenance)?;
+    // The attempt's scan facts come from the plan and its original freezes.
     let plan_facts = AttemptPlanFacts::from_completed(
         scheduling,
         completed_plan_edge_facts(plan)?,
@@ -866,15 +872,27 @@ pub(crate) fn completed_plan_topology(
 /// A provider read's work reaches a backend one of two ways, and only the
 /// provider knows which, so that answer comes from the freeze. Nothing has
 /// enumerated any splits yet - that belongs to the attempt - so every scan
-/// starts with no ranges to spread.
+/// starts with no ranges to spread. Each checked package names the exact
+/// local catalog handles needed by its scan, writer and layout-key bindings.
 fn completed_plan_scheduling_facts(
     plan: &PhysicalPlan,
     encodings: &BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
+    packages: &BTreeMap<FragmentId, FragmentPackage>,
     topology: &CompletedPlanTopology,
     handoff_id: u64,
-) -> Result<FragmentSchedulingFacts, String> {
+    control: &dyn novarocks_type_contract::PureCompileControl,
+) -> Result<FragmentSchedulingFacts, novarocks_plan_codec::PhysicalEncodeError> {
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::Encode)?;
     let mut fragments = BTreeMap::new();
     for fragment in plan.fragments().values() {
+        work.step()?;
+        let package = packages.get(&fragment.id()).ok_or_else(|| {
+            format!(
+                "completed plan has no checked package for fragment {}",
+                fragment.id().get()
+            )
+        })?;
+        let required_catalogs = catalog_requirements::required_catalogs(package, &mut work)?;
         let mut scans = Vec::new();
         for node in fragment.nodes().values() {
             let NodeKind::Scan { occurrence, .. } = &node.kind else {
@@ -897,9 +915,11 @@ fn completed_plan_scheduling_facts(
             SchedulingFragmentFacts {
                 placement: fragment.stage_placement().clone(),
                 scans,
+                required_catalogs,
             },
         );
     }
+    work.finish()?;
     let edges = plan
         .edges()
         .values()
@@ -2591,6 +2611,33 @@ mod tests {
         )
         .unwrap_or_else(|error| panic!("wide INSERT checked package extraction: {error:#?}"));
         assert_eq!(packages.len(), candidate.plan().fragments().len());
+        let topology = completed_plan_topology(candidate.plan()).unwrap();
+        let scheduling = completed_plan_scheduling_facts(
+            candidate.plan(),
+            &BTreeMap::new(),
+            &packages,
+            &topology,
+            1,
+            &control,
+        )
+        .unwrap();
+        let mut writer_fragments = 0;
+        for (id, package) in &packages {
+            let actual = &scheduling.fragments[&id.get()].required_catalogs;
+            if let Some(writer) = package.writes().values().next() {
+                writer_fragments += 1;
+                assert_eq!(
+                    actual,
+                    &BTreeSet::from([writer.binding().catalog_handle().clone()])
+                );
+            } else {
+                assert!(
+                    actual.is_empty(),
+                    "compute-only fragment adds no catalog requirement"
+                );
+            }
+        }
+        assert_eq!(writer_fragments, 1);
         let model = FragmentDecodeResourceModel::try_new(&control).expect("decode model");
         for (id, package) in &packages {
             let bytes = crate::query_execution::package_freeze::encode_checked_package(

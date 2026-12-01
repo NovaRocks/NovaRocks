@@ -25,6 +25,7 @@ fn independently_placed_write(work: NativeScanWork) -> ExecutionSchedulingFacts 
         max_instances: NonZeroU32::new(3),
     };
     plan.fragments.push(FragmentSchedulingFacts {
+        required_catalogs: Default::default(),
         fragment_id: 3,
         placement: Placement::Spread {
             max_instances: NonZeroU32::new(2),
@@ -32,6 +33,7 @@ fn independently_placed_write(work: NativeScanWork) -> ExecutionSchedulingFacts 
         scans: Vec::new(),
     });
     plan.fragments.push(FragmentSchedulingFacts {
+        required_catalogs: Default::default(),
         fragment_id: 4,
         placement: Placement::Singleton,
         scans: Vec::new(),
@@ -126,6 +128,7 @@ fn empty_work_and_one_backend_keep_all_required_end_participants() {
 fn follow_sources_reads_only_the_explicit_predecessor_set() {
     let mut plan = independently_placed_write(NativeScanWork::Empty);
     plan.fragments.push(FragmentSchedulingFacts {
+        required_catalogs: Default::default(),
         fragment_id: 5,
         placement: Placement::FollowSources {
             sources: Box::from([FragmentId::new(3)]),

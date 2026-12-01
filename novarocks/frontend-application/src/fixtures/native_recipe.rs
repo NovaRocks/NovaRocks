@@ -736,6 +736,7 @@ impl RecipeRoot {
             fragments: order
                 .into_iter()
                 .map(|fragment_id| FragmentSchedulingFacts {
+                    required_catalogs: Default::default(),
                     fragment_id,
                     placement: novarocks_physical_plan::StagePlacementPolicy::Singleton,
                     scans: Vec::new(),

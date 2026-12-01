@@ -1824,7 +1824,7 @@ fn protocol_fixture_material(
                     return Err(contract_error("finite protocol fixture requires its original empty runtime-split assignments"));
                 }
             }
-            Ok((fragment, SchedulingFragmentFacts { placement: novarocks_physical_plan::StagePlacementPolicy::ScanWork, scans }))
+            Ok((fragment, SchedulingFragmentFacts { placement: novarocks_physical_plan::StagePlacementPolicy::ScanWork, scans, required_catalogs: Default::default() }))
         }).collect::<Result<_, DistributedQueryError>>()?,
         edges: edges.iter().enumerate().map(|(ordinal, edge)| SchedulingEdgeFacts {
             edge_id: ExchangeEdgeId::from_physical_ordinal(u32::try_from(ordinal).expect("fixture edge ordinal"))

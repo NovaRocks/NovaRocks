@@ -24,8 +24,11 @@
 //! values rather than reached for through whichever representation produced
 //! them.
 
+use std::collections::BTreeSet;
+
 use novarocks_execution_contract::ExchangeEdgeId;
 use novarocks_physical_plan::PlanVersionId;
+use novarocks_spi::connector::CatalogHandle;
 
 use super::NativeScanWork;
 
@@ -85,6 +88,8 @@ pub struct FragmentSchedulingFacts {
     pub fragment_id: u32,
     pub placement: novarocks_physical_plan::StagePlacementPolicy,
     pub scans: Vec<ScanSchedulingFacts>,
+    /// Exact frozen generations consumed on this fragment's backend.
+    pub required_catalogs: BTreeSet<CatalogHandle>,
 }
 
 /// How rows move across one fragment boundary.
