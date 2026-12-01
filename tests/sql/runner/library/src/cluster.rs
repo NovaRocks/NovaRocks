@@ -61,24 +61,24 @@ pub(crate) fn launch_server(
     launch_profile: LaunchProfile,
     test_sessions: Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>,
     budget: &novarocks_cluster_harness::fixture_run::RunBudget,
-    catalog_snapshot: Option<
-        &novarocks_cluster_harness::preconfigured_catalog::PreconfiguredCatalogSnapshot,
-    >,
+    catalogs: Option<&crate::preconfigured_catalogs::FixtureCatalogs>,
 ) -> Result<Box<dyn TestClusterOwner>> {
     match mode {
         ClusterMode::AllInOne => {
             anyhow::ensure!(
-                catalog_snapshot.is_none(),
+                catalogs.is_none(),
                 "external launch requires a preconfigured catalog launch binding"
             );
             Ok(Box::new(NoopServerHandle))
         }
         ClusterMode::CrossProcess => {
-            let mut config_overlay = resolve_role_scoped_connector_overlay()?;
-            if let Some(snapshot) = catalog_snapshot {
-                config_overlay.fe =
-                    Some(snapshot.apply_to_fe_config(config_overlay.fe.as_deref().unwrap_or(""))?);
-            }
+            let (config_overlay, child_environment) = match catalogs {
+                Some(catalogs) => catalogs.launch_inputs(cluster_size)?,
+                None => (
+                    resolve_role_scoped_connector_overlay()?,
+                    resolve_fixture_credential_environment()?,
+                ),
+            };
             let options = CrossProcessClusterOptions {
                 binary: discover_novarocks_binary(repo_root)?,
                 fe_binary: None,
@@ -91,7 +91,7 @@ pub(crate) fn launch_server(
                 cluster_size,
                 launch_profile,
                 startup_timeout: startup_timeout(),
-                child_environment: resolve_fixture_credential_environment()?,
+                child_environment,
                 config_overlay,
                 native_trust_fixture: Default::default(),
             };

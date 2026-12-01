@@ -6792,6 +6792,11 @@ fn merge_safe_config_overlay(
         root.remove("catalog_source");
         root.remove("catalog");
     }
+    if overlay.contains_key("catalog")
+        && let Some(connector) = root.get_mut("connector").and_then(Value::as_table_mut)
+    {
+        connector.remove("credentials");
+    }
     merge_toml_table(root, overlay);
     Ok(())
 }

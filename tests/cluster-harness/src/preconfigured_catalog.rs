@@ -44,8 +44,7 @@ pub struct RoleCatalogFixture {
     pub trino_compatible: bool,
 }
 
-/// A frozen fixture directory. If it contains a NovaRocks-only catalog or a
-/// role extension, its role TOML must be placed directly in `root()`.
+/// A frozen fixture directory whose sidecars accompany the role TOML.
 pub struct PreparedRoleCatalogDirectory {
     root: PathBuf,
     sha256: String,
@@ -53,6 +52,16 @@ pub struct PreparedRoleCatalogDirectory {
 
 impl PreparedRoleCatalogDirectory {
     pub fn prepare(root: &Path, catalogs: &[RoleCatalogFixture]) -> Result<Self> {
+        Self::prepare_with_scope_files(root, catalogs, &BTreeMap::new())
+    }
+
+    /// Copies the same immutable scope inputs beside each private declaration
+    /// that may use them. The relative paths survive role rendering and restart.
+    pub fn prepare_with_scope_files(
+        root: &Path,
+        catalogs: &[RoleCatalogFixture],
+        scopes: &BTreeMap<String, Vec<String>>,
+    ) -> Result<Self> {
         let root = std::path::absolute(root).context("resolve role fixture directory")?;
         let mut files = BTreeMap::new();
         let mut used = std::collections::BTreeSet::new();
@@ -86,23 +95,30 @@ impl PreparedRoleCatalogDirectory {
                 java_properties(&fixture.properties),
             );
         }
+        for (name, prefixes) in scopes {
+            anyhow::ensure!(
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'))
+                    && name.ends_with(".json"),
+                "fixture scope file requires one JSON filename"
+            );
+            let document = serde_json::to_string(prefixes)?;
+            for directory in ["novarocks/catalog", "novarocks/catalog-extensions"] {
+                files.insert(format!("{directory}/{name}"), document.clone());
+            }
+        }
         std::fs::create_dir(&root).context("create exclusive role fixture directory")?;
         std::fs::create_dir(root.join("catalog"))?;
-        let mut canonical = Vec::new();
         for (relative, text) in files {
             let path = root.join(&relative);
             std::fs::create_dir_all(path.parent().expect("fixture catalog has a parent"))?;
             std::fs::write(&path, &text)
                 .with_context(|| format!("write role catalog fixture {}", path.display()))?;
-            for part in [relative.as_bytes(), text.as_bytes()] {
-                canonical.extend_from_slice(&(part.len() as u64).to_be_bytes());
-                canonical.extend_from_slice(part);
-            }
         }
-        Ok(Self {
-            root,
-            sha256: sha256_bytes(&canonical),
-        })
+        let sha256 = Self::digest(&root)?;
+        Ok(Self { root, sha256 })
     }
 
     pub fn root(&self) -> &Path {
@@ -113,7 +129,62 @@ impl PreparedRoleCatalogDirectory {
         &self.sha256
     }
 
+    pub fn digest(root: &Path) -> Result<String> {
+        let mut files = BTreeMap::new();
+        for directory in [
+            "catalog",
+            "novarocks/catalog",
+            "novarocks/catalog-extensions",
+        ] {
+            let entries = match std::fs::read_dir(root.join(directory)) {
+                Ok(entries) => entries,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound && directory != "catalog" =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error).context("read prepared fixture catalog directory"),
+            };
+            for entry in entries {
+                let entry = entry?;
+                anyhow::ensure!(
+                    entry.file_type()?.is_file(),
+                    "prepared catalog inputs must be regular files"
+                );
+                let filename = entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("prepared catalog filename must be UTF-8"))?;
+                files.insert(
+                    format!("{directory}/{filename}"),
+                    std::fs::read(entry.path())?,
+                );
+            }
+        }
+        let mut canonical = Vec::new();
+        for (relative, bytes) in files {
+            for part in [relative.as_bytes(), bytes.as_slice()] {
+                canonical.extend_from_slice(&(part.len() as u64).to_be_bytes());
+                canonical.extend_from_slice(part);
+            }
+        }
+        Ok(sha256_bytes(&canonical))
+    }
+
     pub fn overlay(&self) -> Result<String> {
+        self.apply_to_config("")
+    }
+
+    pub fn apply_to_config(&self, config: &str) -> Result<String> {
+        let mut root = if config.trim().is_empty() {
+            toml::Table::new()
+        } else {
+            toml::from_str(config)?
+        };
+        root.remove("catalog_source");
+        if let Some(connector) = root.get_mut("connector").and_then(Value::as_table_mut) {
+            connector.remove("credentials");
+        }
         let directory = self.root.join("catalog");
         let directory = directory
             .to_str()
@@ -122,10 +193,8 @@ impl PreparedRoleCatalogDirectory {
             ("management".into(), Value::String("static".into())),
             ("config_dir".into(), Value::String(directory.into())),
         ]);
-        Ok(toml::to_string(&toml::Table::from_iter([(
-            "catalog".into(),
-            Value::Table(source),
-        )]))?)
+        root.insert("catalog".into(), Value::Table(source));
+        Ok(toml::to_string(&root)?)
     }
 }
 

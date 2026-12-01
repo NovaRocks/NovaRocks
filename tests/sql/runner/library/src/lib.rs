@@ -513,13 +513,16 @@ pub(crate) struct Cli {
     #[arg(long)]
     results_file: Option<String>,
 
-    /// Freeze the external invocation and write its FE launch settings into this directory.
-    #[arg(long, requires = "external_fe_config", conflicts_with_all = ["external_fixture_proof", "dry_run"])]
+    /// Freeze the external invocation and write both role launch settings.
+    #[arg(long, requires_all = ["external_fe_config", "external_be_config"], conflicts_with_all = ["external_fixture_proof", "dry_run"])]
     prepare_fixture_catalogs: Option<PathBuf>,
 
     /// Launcher-owned base FE config for --prepare-fixture-catalogs.
     #[arg(long, requires = "prepare_fixture_catalogs")]
     external_fe_config: Option<PathBuf>,
+    /// Base deployable BE configuration to pair with the external FE.
+    #[arg(long, requires = "prepare_fixture_catalogs")]
+    external_be_config: Option<PathBuf>,
 
     /// Launcher receipt binding this invocation to its live FE coordinator.
     #[arg(long, conflicts_with = "dry_run")]
@@ -7113,6 +7116,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         cli.external_fe_config
                             .as_deref()
                             .context("external base FE config absent")?,
+                        cli.external_be_config
+                            .as_deref()
+                            .context("external base BE config absent")?,
                         &fixture_budget,
                         external_selection
                             .clone()
@@ -7661,12 +7667,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     launch_profile,
                     test_sessions,
                     &fixture_budget,
-                    fixture_catalogs
-                        .as_ref()
-                        .filter(|_| {
-                            !cli.dry_run && selected_cluster_mode == ClusterMode::CrossProcess
-                        })
-                        .map(|catalogs| &catalogs.snapshot),
+                    fixture_catalogs.as_ref().filter(|_| {
+                        !cli.dry_run && selected_cluster_mode == ClusterMode::CrossProcess
+                    }),
                 )?;
                 let launched_target_port = cluster_owner.target_port();
                 let launched_target_host = cluster_owner.target_host().map(ToOwned::to_owned);

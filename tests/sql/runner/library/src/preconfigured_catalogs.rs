@@ -22,8 +22,9 @@ use crate::types::{ConnectionConfig, RunnerConfig, SqlExecutionFailure};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::fixture_run::{FixtureRunContext, RunBudget};
 use novarocks_cluster_harness::preconfigured_catalog::{
-    PreconfiguredCatalog, PreconfiguredCatalogSnapshot,
+    PreparedRoleCatalogDirectory, RoleCatalogFixture,
 };
+use novarocks_cluster_harness::{CrossProcessChildEnvironment, CrossProcessConfigOverlay};
 use novarocks_test_trino_client::StatementFailure;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -111,7 +112,9 @@ impl CatalogPurpose {
 /// Holds the frozen catalog file until the launched FE and fixture have exited.
 pub(crate) struct FixtureCatalogs {
     _source_dir: Option<tempfile::TempDir>,
-    pub snapshot: PreconfiguredCatalogSnapshot,
+    frontend: PreparedRoleCatalogDirectory,
+    backend: PreparedRoleCatalogDirectory,
+    environment: CrossProcessChildEnvironment,
     catalogs: Vec<CatalogPurpose>,
     bindings: serde_json::Value,
 }
@@ -140,11 +143,9 @@ impl FixtureCatalogs {
                 .map(|scope| Ok(format!("{scope}/{group}")))
                 .unwrap_or_else(|| field(key))
         };
-        let credentials = if purposes.is_empty() {
-            Vec::new()
-        } else {
-            endpoints.catalog_credentials()?
-        };
+        let access = (!purposes.is_empty())
+            .then(|| endpoints.role_local_catalog_access())
+            .transpose()?;
         let mut entries = Vec::with_capacity(purposes.len());
         let mut bindings = serde_json::Map::new();
         for purpose in &purposes {
@@ -180,21 +181,36 @@ impl FixtureCatalogs {
                 ),
             };
             let mut properties = BTreeMap::from([
-                ("type".into(), "iceberg".into()),
+                ("connector.name".into(), "iceberg".into()),
                 ("iceberg.catalog.type".into(), kind.into()),
-                ("aws.s3.endpoint".into(), field("oss_endpoint")?),
-                ("aws.s3.region".into(), field("oss_region")?),
-                (
-                    "aws.s3.enable_path_style_access".into(),
-                    field("oss_path_style")?,
-                ),
+                ("fs.s3.enabled".into(), "true".into()),
+                ("s3.endpoint".into(), field("oss_endpoint")?),
+                ("s3.region".into(), field("oss_region")?),
+                ("s3.path-style-access".into(), field("oss_path_style")?),
             ]);
+            let access = access
+                .as_ref()
+                .expect("a configured catalog uses fixture storage");
+            properties.extend(access.properties.clone());
+            let mut extension = access.extension.clone();
             if let Some(warehouse) = &warehouse {
-                properties.insert("iceberg.catalog.warehouse".into(), warehouse.clone());
+                match kind {
+                    "rest" => {
+                        properties
+                            .insert("iceberg.rest-catalog.warehouse".into(), warehouse.clone());
+                    }
+                    "hadoop" => {
+                        properties.insert("iceberg.catalog.warehouse".into(), warehouse.clone());
+                    }
+                    "hive" => {
+                        extension.insert("hms.warehouse".into(), warehouse.clone());
+                    }
+                    _ => unreachable!("closed fixture catalog binding"),
+                }
             }
             if *purpose == CatalogPurpose::Hms {
                 properties.insert(
-                    "iceberg.catalog.hive.metastore.uris".into(),
+                    "hive.metastore.uri".into(),
                     config
                         .values
                         .get("iceberg_hms_uris")
@@ -210,7 +226,7 @@ impl FixtureCatalogs {
                     .map(|(key, value)| ((*key).into(), (*value).into())),
             );
             let physical = if let Some(origin) = &origin {
-                properties.insert("iceberg.catalog.uri".into(), origin.clone());
+                properties.insert("iceberg.rest-catalog.uri".into(), origin.clone());
                 Catalog::Rest(origin.trim_end_matches('/').to_owned())
             } else if purpose.dataset_suite().is_some() {
                 Catalog::ReadyDataset
@@ -224,12 +240,19 @@ impl FixtureCatalogs {
                 Catalog::Other
             };
             let name = purpose.name();
-            entries.push(PreconfiguredCatalog::new(
-                name,
-                "iceberg",
+            let trino_compatible = kind != "hadoop";
+            let extension = if trino_compatible {
+                (!extension.is_empty()).then_some(extension)
+            } else {
+                properties.extend(extension);
+                None
+            };
+            entries.push(RoleCatalogFixture {
+                name: name.to_owned(),
                 properties,
-                credentials.clone(),
-            )?);
+                extension,
+                trino_compatible,
+            });
             facts.bind_preconfigured(name, physical)?;
             bindings.insert(
                 name.into(),
@@ -240,18 +263,47 @@ impl FixtureCatalogs {
         let directory = launch_dir
             .or_else(|| source_dir.as_ref().map(tempfile::TempDir::path))
             .context("fixture catalog directory absent")?;
-        let snapshot =
-            PreconfiguredCatalogSnapshot::prepare(&directory.join("catalogs.toml"), &entries)?;
+        let scopes = access.as_ref().map(|access| &access.scope_files);
+        let write_role = |role| match scopes {
+            Some(scopes) => PreparedRoleCatalogDirectory::prepare_with_scope_files(
+                &directory.join(role),
+                &entries,
+                scopes,
+            ),
+            None => PreparedRoleCatalogDirectory::prepare(&directory.join(role), &entries),
+        };
+        let frontend = write_role("fe-catalogs")?;
+        let backend = write_role("be-catalogs")?;
         Ok(Self {
             _source_dir: source_dir,
-            snapshot,
+            frontend,
+            backend,
+            environment: access.map(|access| access.environment).unwrap_or_default(),
             catalogs: purposes.into_iter().collect(),
             bindings: bindings.into(),
         })
     }
 
     pub fn evidence(&self) -> serde_json::Value {
-        serde_json::json!({"snapshot_sha256":self.snapshot.sha256(),"bindings":self.bindings})
+        serde_json::json!({"frontend_catalog_sha256":self.frontend.sha256(),"backend_catalog_sha256":self.backend.sha256(),"bindings":self.bindings})
+    }
+
+    pub fn launch_inputs(
+        &self,
+        backends: usize,
+    ) -> Result<(CrossProcessConfigOverlay, CrossProcessChildEnvironment)> {
+        Ok((
+            CrossProcessConfigOverlay {
+                fe: Some(self.frontend.overlay()?),
+                be: Some(self.backend.overlay()?),
+                fe_catalog_root: Some(self.frontend.root().to_owned()),
+                be_catalog_roots: (0..backends)
+                    .map(|index| (index, self.backend.root().to_owned()))
+                    .collect(),
+                ..Default::default()
+            },
+            self.environment.clone(),
+        ))
     }
 
     pub fn hadoop_warehouse(&self) -> Option<&str> {
@@ -301,10 +353,27 @@ struct PreparedExternalFixture {
     version: u8,
     run_context: FixtureRunContext,
     selection_sha256: String,
-    catalog_path: Option<PathBuf>,
-    catalog_sha256: Option<String>,
+    catalogs: Option<[ExternalCatalogInputs; 2]>,
     fe_config_path: PathBuf,
     fe_config_sha256: String,
+    be_config_path: PathBuf,
+    be_config_sha256: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ExternalCatalogInputs {
+    root: PathBuf,
+    sha256: String,
+}
+
+impl From<&PreparedRoleCatalogDirectory> for ExternalCatalogInputs {
+    fn from(value: &PreparedRoleCatalogDirectory) -> Self {
+        Self {
+            root: value.root().to_owned(),
+            sha256: value.sha256().to_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -331,20 +400,24 @@ impl ExternalFixtureProof {
     ) -> Result<()> {
         let prepared: PreparedExternalFixture =
             serde_json::from_slice(&std::fs::read(&self.prepared)?)?;
+        let catalog_hashes_match = match (catalogs, &prepared.catalogs) {
+            (Some(catalogs), Some([frontend, backend])) => {
+                frontend.sha256 == catalogs.frontend.sha256()
+                    && backend.sha256 == catalogs.backend.sha256()
+                    && frontend.sha256 == PreparedRoleCatalogDirectory::digest(&frontend.root)?
+                    && backend.sha256 == PreparedRoleCatalogDirectory::digest(&backend.root)?
+            }
+            (None, None) => true,
+            _ => false,
+        };
         ensure!(
-            prepared.version == 1
+            prepared.version == 2
                 && serde_json::to_value(&prepared.run_context)?
                     == serde_json::to_value(budget.context())?
                 && prepared.selection_sha256 == selection_sha256
-                && prepared.catalog_sha256.as_deref()
-                    == catalogs.map(|value| value.snapshot.sha256())
+                && catalog_hashes_match
                 && prepared.fe_config_sha256 == file_digest(&prepared.fe_config_path)?
-                && prepared
-                    .catalog_path
-                    .as_deref()
-                    .map(file_digest)
-                    .transpose()?
-                    == prepared.catalog_sha256,
+                && prepared.be_config_sha256 == file_digest(&prepared.be_config_path)?,
             "external fixture launch proof differs from the selected invocation"
         );
         Ok(())
@@ -382,13 +455,14 @@ impl ExternalFixtureProof {
 
 pub(crate) fn prepare_external_fixture(
     directory: &Path,
-    base_config: &Path,
+    fe_config: &Path,
+    be_config: &Path,
     budget: &RunBudget,
     selection_sha256: String,
     catalogs: Option<&FixtureCatalogs>,
 ) -> Result<()> {
     let directory = std::fs::canonicalize(directory)?;
-    let contents = std::fs::read_to_string(base_config)?;
+    let contents = std::fs::read_to_string(fe_config)?;
     let mut config: toml::Table = toml::from_str(&contents)?;
     if let Some(state_store) = config
         .get_mut("state_store")
@@ -405,20 +479,33 @@ pub(crate) fn prepare_external_fixture(
         );
     }
     let contents = toml::to_string(&config)?;
-    let contents = match catalogs {
-        Some(catalogs) => catalogs.snapshot.apply_to_fe_config(&contents)?,
-        None => contents,
+    let (fe_contents, fe_config_path, be_contents, be_config_path) = match catalogs {
+        Some(catalogs) => (
+            catalogs.frontend.apply_to_config(&contents)?,
+            catalogs.frontend.root().join("fe.toml"),
+            catalogs
+                .backend
+                .apply_to_config(&std::fs::read_to_string(be_config)?)?,
+            catalogs.backend.root().join("be.toml"),
+        ),
+        None => (
+            contents,
+            directory.join("fe.toml"),
+            std::fs::read_to_string(be_config)?,
+            directory.join("be.toml"),
+        ),
     };
-    let fe_config_path = directory.join("fe.toml");
-    publish_new_file(&fe_config_path, contents.as_bytes())?;
+    publish_new_file(&fe_config_path, fe_contents.as_bytes())?;
+    publish_new_file(&be_config_path, be_contents.as_bytes())?;
     let prepared = PreparedExternalFixture {
-        version: 1,
+        version: 2,
         run_context: budget.context().clone(),
         selection_sha256,
-        catalog_path: catalogs.map(|_| directory.join("catalogs.toml")),
-        catalog_sha256: catalogs.map(|value| value.snapshot.sha256().to_owned()),
+        catalogs: catalogs.map(|value| [(&value.frontend).into(), (&value.backend).into()]),
         fe_config_sha256: file_digest(&fe_config_path)?,
+        be_config_sha256: file_digest(&be_config_path)?,
         fe_config_path,
+        be_config_path,
     };
     publish_new_file(
         &directory.join("prepared.json"),

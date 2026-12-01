@@ -157,16 +157,17 @@ PY
 ci_start_external_sql_fixture() {
   local directory="$1" runner="$2" fe_config="$3" be_config="$4" fixture_env="$5"
   shift 5
-  local generated_fe startup_seconds code=0
+  local generated_fe generated_be startup_seconds code=0
   [ -z "$CI_SERVER_PID" ] && [ -z "$CI_EXTERNAL_PREPARED" ] || return 1
   (umask 077; mkdir "$directory") || return
   (
     unset NOVA_FIXTURE_RUN_CONTEXT NOVA_FIXTURE_RUN_STORAGE
-    "$runner" "$@" --prepare-fixture-catalogs "$directory" --external-fe-config "$fe_config"
+    "$runner" "$@" --prepare-fixture-catalogs "$directory" --external-fe-config "$fe_config" --external-be-config "$be_config"
   ) >"$directory/prepare.log" 2>&1 || return $?
   CI_EXTERNAL_PREPARED="$directory/prepared.json"
   CI_EXTERNAL_ENV_FILE="$fixture_env"
   generated_fe="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fe_config_path"])' "$CI_EXTERNAL_PREPARED")" || return 1
+  generated_be="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["be_config_path"])' "$CI_EXTERNAL_PREPARED")" || return 1
   CI_EXTERNAL_RUN_CONTEXT="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["run_context"], separators=(",",":")))' "$CI_EXTERNAL_PREPARED")" || return
   (
     unset NOVA_FIXTURE_RUN_STORAGE
@@ -183,7 +184,7 @@ if remaining < 1:
 print(min(60, int(remaining)))
 PY
 )" || return 1
-  ci_start_all_in_one_server "$generated_fe" "$be_config" "$directory/server.log" "$startup_seconds" \
+  ci_start_all_in_one_server "$generated_fe" "$generated_be" "$directory/server.log" "$startup_seconds" \
     "${NOVA_CI_CARGO_PROFILE:-dev}" || return 1
   ci_external_sql_launch_proof "$CI_EXTERNAL_PREPARED" "$directory/proof.json" 127.0.0.1 "$CI_SERVER_PORT" "$CI_SERVER_PID" \
     >"$directory/coordinator.log" 2>&1 || code=$?

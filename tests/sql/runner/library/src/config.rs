@@ -17,7 +17,7 @@
 
 use crate::suite_manifest::SuiteManifest;
 use crate::types::*;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::isolated_iceberg_rest::{
     IsolatedIcebergRestEndpoints, IsolatedS3Identity,
 };
@@ -171,6 +171,65 @@ pub(crate) struct FixtureEndpoints {
     generation: String,
     env_file: PathBuf,
     isolated_hadoop_roots: Option<[String; 2]>,
+}
+
+pub(crate) struct FixtureCatalogAccess {
+    pub properties: BTreeMap<String, String>,
+    pub extension: BTreeMap<String, String>,
+    pub scope_files: BTreeMap<String, Vec<String>>,
+    pub environment: novarocks_cluster_harness::CrossProcessChildEnvironment,
+}
+
+fn admitted_ecs_fixture_input(
+    path: &Path,
+    purpose: &str,
+    name: &str,
+    generation: &str,
+) -> Result<(String, Vec<String>)> {
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("read projected ECS fixture role {}", path.display()))?;
+    let config: toml::Table = toml::from_str(&text)
+        .map_err(|_| anyhow::anyhow!("invalid projected ECS fixture role TOML"))?;
+    let credentials = config
+        .get("connector")
+        .and_then(|value| value.get("credentials"))
+        .and_then(toml::Value::as_array)
+        .context("projected ECS fixture role has no credential inputs")?;
+    let purpose = format!("object-store-{purpose}");
+    let mut matching = credentials.iter().filter(|entry| {
+        [
+            ("purpose", purpose.as_str()),
+            ("kind", "aliyun-ecs-ram-role"),
+            ("name", name),
+            ("generation", generation),
+        ]
+        .into_iter()
+        .all(|(key, expected)| entry.get(key).and_then(toml::Value::as_str) == Some(expected))
+    });
+    let selected = matching
+        .next()
+        .context("projected ECS fixture role does not contain its exact selected source")?;
+    ensure!(
+        matching.next().is_none(),
+        "projected ECS fixture role selected more than one source"
+    );
+    let role = selected
+        .get("role_name")
+        .and_then(toml::Value::as_str)
+        .context("projected ECS fixture source has no role name")?;
+    let prefixes = selected
+        .get("scope_prefixes")
+        .and_then(toml::Value::as_array)
+        .context("projected ECS fixture source has no scope")?
+        .iter()
+        .map(|entry| {
+            entry
+                .as_str()
+                .map(str::to_owned)
+                .context("projected ECS fixture scope must contain paths")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((role.to_owned(), prefixes))
 }
 
 impl FixtureEndpoints {
@@ -377,41 +436,69 @@ impl FixtureEndpoints {
         matches!(self.object_store, FixtureObjectStore::NodeLocal)
     }
 
-    pub(crate) fn catalog_credentials(
-        &self,
-    ) -> Result<Vec<novarocks_spi::connector::CatalogCredentialBinding>> {
-        use novarocks_spi::connector::{
-            CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
-            CredentialConsumerRole, NodeLocalCredentialReference, StaticCredentialReference,
+    pub(crate) fn role_local_catalog_access(&self) -> Result<FixtureCatalogAccess> {
+        let mut access = FixtureCatalogAccess {
+            properties: BTreeMap::new(),
+            extension: BTreeMap::new(),
+            scope_files: BTreeMap::new(),
+            environment: Default::default(),
         };
-        [
-            (
-                &self.metadata_name,
-                CatalogCredentialPurpose::ObjectStoreMetadata,
-                CredentialConsumerRole::Frontend,
-            ),
-            (
-                &self.data_name,
-                CatalogCredentialPurpose::ObjectStoreData,
-                CredentialConsumerRole::Backend,
-            ),
-        ]
-        .into_iter()
-        .map(|(name, purpose, role)| {
-            let mode = if self.is_node_local() {
-                CatalogCredentialMode::NodeLocal(NodeLocalCredentialReference::try_new(
-                    name,
-                    &self.generation,
-                )?)
-            } else {
-                CatalogCredentialMode::Static(StaticCredentialReference::try_new(
-                    name,
-                    &self.generation,
-                )?)
-            };
-            Ok(CatalogCredentialBinding::try_new(purpose, role, mode)?)
-        })
-        .collect()
+        match &self.object_store {
+            FixtureObjectStore::Static {
+                access_key,
+                secret_key,
+            } => {
+                for (property, key, material) in [
+                    ("s3.aws-access-key", "AWS_S3_ACCESS_KEY_ID", access_key),
+                    ("s3.aws-secret-key", "AWS_S3_SECRET_ACCESS_KEY", secret_key),
+                ] {
+                    access
+                        .properties
+                        .insert(property.into(), format!("${{ENV:{key}}}"));
+                    access.environment.fe.insert(key.into(), material.clone());
+                    access.environment.be.insert(key.into(), material.clone());
+                }
+            }
+            FixtureObjectStore::NodeLocal => {
+                access
+                    .extension
+                    .insert("s3.credential-source".into(), "aliyun-ecs-ram-role".into());
+                access
+                    .extension
+                    .insert("s3.role-name".into(), "${ENV:NOVA_OSS_ROLE_NAME}".into());
+                for (slot, purpose, name, target) in [
+                    (
+                        "NOVAROCKS_FE_CONFIG",
+                        "metadata",
+                        &self.metadata_name,
+                        &mut access.environment.fe,
+                    ),
+                    (
+                        "NOVAROCKS_BE_CONFIG",
+                        "data",
+                        &self.data_name,
+                        &mut access.environment.be,
+                    ),
+                ] {
+                    let config = std::env::var_os(slot)
+                        .with_context(|| format!("fixture requires {slot}"))?;
+                    let (role, prefixes) = admitted_ecs_fixture_input(
+                        Path::new(&config),
+                        purpose,
+                        name,
+                        &self.generation,
+                    )?;
+                    target.insert("NOVA_OSS_ROLE_NAME".into(), role);
+                    let filename = format!("ecs-{purpose}-scope.json");
+                    access.extension.insert(
+                        format!("s3.{purpose}.scope-prefixes-file"),
+                        filename.clone(),
+                    );
+                    access.scope_files.insert(filename, prefixes);
+                }
+            }
+        }
+        Ok(access)
     }
 
     pub(crate) fn storage_kind(config: &RunnerConfig) -> Result<FixtureStorageKind> {

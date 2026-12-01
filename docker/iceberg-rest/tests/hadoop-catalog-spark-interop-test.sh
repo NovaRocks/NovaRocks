@@ -225,10 +225,55 @@ printf '%s\n' "$receipt" > "$tmp_dir/artifact-receipt.path"
 cp "$receipt" "$tmp_dir/artifacts-used.json"
 python3 "$fixture_dir/fixture_run.py" command --env-file "$publication/env.sh" -- \
     "$NOVAROCKS_BIN" --build-info > "$tmp_dir/server-build-info.json"
+python3 - "$tmp_dir" "$catalog" "$warehouse" "$AWS_S3_ENDPOINT" "$NOVAROCKS_FE_CONFIG" "$NOVAROCKS_BE_CONFIG" <<'PY'
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+root, catalog, warehouse, endpoint, fe, be = sys.argv[1:]
+if re.fullmatch(r"[a-z0-9_]+", catalog) is None:
+    raise SystemExit("invalid private catalog fixture name")
+for role, source in (("fe", fe), ("be", be)):
+    original = Path(source).read_text()
+    expected = tomllib.loads(original)
+    if expected.get("cluster", {}).get("role") != role or "catalog" in expected:
+        raise SystemExit("unexpected base fixture role config")
+    expected.get("connector", {}).pop("credentials", None)
+    if expected.get("connector") == {}:
+        del expected["connector"]
+    expected.pop("catalog_source", None)
+    lines = []
+    skip = False
+    for line in original.splitlines(keepends=True):
+        if line.lstrip().startswith("["):
+            skip = line.strip() in ("[[connector.credentials]]", "[catalog_source]")
+        if not skip:
+            lines.append(line)
+    settings = "".join(lines) + '\n[catalog]\nmanagement = "static"\n'
+    expected["catalog"] = {"management": "static"}
+    if tomllib.loads(settings) != expected:
+        raise SystemExit("role rendering changed unrelated fixture settings")
+    role_root = Path(root) / role
+    catalogs = role_root / "novarocks" / "catalog"
+    catalogs.mkdir(parents=True)
+    (role_root / f"{role}.toml").write_text(settings)
+    (catalogs / f"{catalog}.properties").write_text(
+        "connector.name=iceberg\n"
+        "iceberg.catalog.type=hadoop\n"
+        f"iceberg.catalog.warehouse={warehouse}\n"
+        "fs.s3.enabled=true\n"
+        f"s3.endpoint={endpoint}\n"
+        "s3.region=us-east-1\n"
+        "s3.path-style-access=true\n"
+        "s3.aws-access-key=${ENV:AWS_S3_ACCESS_KEY_ID}\n"
+        "s3.aws-secret-key=${ENV:AWS_S3_SECRET_ACCESS_KEY}\n"
+    )
+PY
 NO_PROXY=127.0.0.1,localhost python3 "$process_owner" run --kind server \
     --env-file "$publication/env.sh" --receipt "$server_receipt" --stop-file "$server_stop_file" -- \
     "$NOVAROCKS_BIN" standalone --role all-in-one \
-    --fe-config "$NOVAROCKS_FE_CONFIG" --be-config "$NOVAROCKS_BE_CONFIG" > "$server_log" 2>&1 &
+    --fe-config "$tmp_dir/fe/fe.toml" --be-config "$tmp_dir/be/be.toml" > "$server_log" 2>&1 &
 server_owner_pid=$!
 # A BE ready line does not prove that the FE HTTP listener is serving.
 fe_ready_marker="^NOVAROCKS_READY role=fe trino_port=${NOVA_ENV_TRINO_PORT} pid=[0-9]+$"
@@ -247,31 +292,15 @@ grep -Eq "$fe_ready_marker" "$server_log" || fail "timed out waiting for NovaRoc
 grep -E "$fe_ready_marker" "$server_log" | tee -a "$artifact"
 
 log "phase=novarocks-load-spark-table"
-trino_exec no-rows "CREATE EXTERNAL CATALOG $catalog PROPERTIES(\
-\"type\"=\"iceberg\",\
-\"iceberg.catalog.type\"=\"hadoop\",\
-\"iceberg.catalog.warehouse\"=\"$warehouse\",\
-\"aws.s3.endpoint\"=\"$AWS_S3_ENDPOINT\",\
-\"credential.object-store-metadata.consumer-role\"=\"frontend\",\
-\"credential.object-store-metadata.mode\"=\"static\",\
-\"credential.object-store-metadata.name\"=\"$iceberg_object_store_credential_name\",\
-\"credential.object-store-metadata.generation\"=\"$iceberg_object_store_credential_generation\",\
-\"credential.object-store-data.consumer-role\"=\"backend\",\
-\"credential.object-store-data.mode\"=\"static\",\
-\"credential.object-store-data.name\"=\"$iceberg_object_store_credential_name\",\
-\"credential.object-store-data.generation\"=\"$iceberg_object_store_credential_generation\",\
-\"aws.s3.region\"=\"us-east-1\",\
-\"aws.s3.enable_path_style_access\"=\"true\"\
-);"
 # Iceberg's HadoopCatalog has no durable namespace object. NovaRocks uses its
 # own namespace marker for SQL admission, so install that marker before testing
 # table-protocol interoperability over Spark's already-created table.
-trino_exec no-rows "CREATE DATABASE IF NOT EXISTS $catalog.$namespace;"
+trino_exec no-rows "CREATE SCHEMA IF NOT EXISTS $catalog.$namespace;"
 spark_rows=$(trino_exec scalar-integer "SELECT COUNT(*) FROM $catalog.$namespace.$spark_table;")
 [[ "$spark_rows" == "0" ]] || fail "NovaRocks returned unexpected Spark table row count: $spark_rows"
-trino_exec no-rows "CREATE TABLE IF NOT EXISTS $catalog.$namespace.$spark_table (id BIGINT, payload STRING);"
+trino_exec no-rows "CREATE TABLE IF NOT EXISTS $catalog.$namespace.$spark_table (id BIGINT, payload VARCHAR);"
 
-if trino_exec no-rows "CREATE TABLE $catalog.$namespace.$spark_table (id BIGINT, payload STRING);" \
+if trino_exec no-rows "CREATE TABLE $catalog.$namespace.$spark_table (id BIGINT, payload VARCHAR);" \
     >"$tmp_dir/novarocks-strict.out" 2>"$tmp_dir/novarocks-strict.error.json"; then
     fail "NovaRocks strict CREATE unexpectedly replaced the Spark table"
 fi
@@ -289,7 +318,7 @@ log "novarocks_strict_outcome=AlreadyExists"
 log "novarocks_noop_outcome=success"
 
 log "phase=novarocks-create"
-trino_exec no-rows "CREATE TABLE $catalog.$namespace.$novarocks_table (id BIGINT, payload STRING);"
+trino_exec no-rows "CREATE TABLE $catalog.$namespace.$novarocks_table (id BIGINT, payload VARCHAR);"
 novarocks_metadata=$(mc_cat "$novarocks_v1_object")
 novarocks_uuid=$(printf '%s' "$novarocks_metadata" | metadata_field table-uuid)
 novarocks_location=$(printf '%s' "$novarocks_metadata" | metadata_field location)
