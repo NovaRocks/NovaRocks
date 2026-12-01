@@ -150,7 +150,7 @@ fn suspended_regexp_in_lambda_preserves_rows_and_first_work_refusal() {
     use novarocks_functions::{
         AggregateStateAllocator, KernelCapacityRefusal, opaque_memory::OpaqueAllocationHost,
     };
-    use std::{alloc::Layout, ptr::NonNull};
+    use std::{alloc::Layout, convert::Infallible, ptr::NonNull};
 
     fn has_body_request() -> bool {
         EVENTS.with_borrow(|slot| {
@@ -210,6 +210,49 @@ fn suspended_regexp_in_lambda_preserves_rows_and_first_work_refusal() {
         }
     }
 
+    struct DriverHost {
+        leaf: Arc<dyn AggregateStateAllocator>,
+        continuation: Arc<dyn AggregateStateAllocator>,
+    }
+    impl ScalarCallHost for DriverHost {
+        type Refusal = Infallible;
+
+        fn begin_call(&mut self) {}
+
+        fn run_admitted(
+            &mut self,
+            phase: ScalarCallPhase,
+            facts: ScalarCallRequestFacts,
+            body: &mut dyn FnMut() -> Result<(), ScalarCallFailure<Infallible>>,
+        ) -> Result<(), ScalarCallFailure<Infallible>> {
+            PassThroughCallHost.run_admitted(phase, facts, body)
+        }
+
+        fn validate_frame_allocator(
+            &self,
+            original: Option<&Arc<dyn AggregateStateAllocator>>,
+        ) -> Result<(), KernelFailure> {
+            assert!(Arc::ptr_eq(original.unwrap(), &self.leaf));
+            Ok(())
+        }
+
+        fn continuation_allocator(
+            &self,
+            original: Option<&Arc<dyn AggregateStateAllocator>>,
+        ) -> Result<Option<Arc<dyn AggregateStateAllocator>>, KernelFailure> {
+            self.validate_frame_allocator(original)?;
+            Ok(Some(Arc::clone(&self.continuation)))
+        }
+
+        fn callback_request_facts(
+            &mut self,
+            allocator: Option<&Arc<dyn AggregateStateAllocator>>,
+        ) -> Result<ScalarCallRequestFacts, ScalarCallFailure<Infallible>> {
+            self.validate_frame_allocator(allocator).unwrap();
+            PassThroughCallHost.callback_request_facts(allocator)
+        }
+    }
+
     struct CancelBody(bool);
     impl KernelEvaluationControl for CancelBody {
         fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
@@ -260,11 +303,16 @@ fn suspended_regexp_in_lambda_preserves_rows_and_first_work_refusal() {
             actual: CountingAllocator::with_capacity_reason(limit, reason),
             refusal: refuse.map(|at| (at, KernelFailure::Capacity(refusal))),
         });
+        let leaf = Arc::new(CountingAllocator::new(usize::MAX));
+        let mut host = DriverHost {
+            leaf: leaf.clone(),
+            continuation: allocator.clone(),
+        };
         let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
             Arc::clone(&compiled),
             RootOrdinal::new(0),
             &HarnessControl,
-            Some(allocator.clone()),
+            Some(Arc::clone(&host.leaf)),
         )
         .unwrap();
         let selection = Selection::all(batch.num_rows());
@@ -277,7 +325,7 @@ fn suspended_regexp_in_lambda_preserves_rows_and_first_work_refusal() {
                 ScalarInvocationScope::new(selection, selection),
                 novarocks_functions::ScalarInvocationActivation::Activated,
                 &CancelBody(cancel),
-                &mut PassThroughCallHost,
+                &mut host,
             )
         });
         let requests = events
@@ -321,6 +369,7 @@ fn suspended_regexp_in_lambda_preserves_rows_and_first_work_refusal() {
             assert_eq!(requests, 2);
         }
         drop(evaluator);
+        assert_eq!(leaf.outstanding(), 0);
         assert_eq!(allocator.actual.outstanding(), 0);
     }
 }

@@ -81,6 +81,16 @@ pub trait ScalarCallHost {
         Ok(())
     }
 
+    /// Lend the original Work's allocator for frames and suspended state.
+    /// The leaf invocation keeps the allocator it was installed with.
+    fn continuation_allocator(
+        &self,
+        original: Option<&Arc<dyn AggregateStateAllocator>>,
+    ) -> Result<Option<Arc<dyn AggregateStateAllocator>>, KernelFailure> {
+        self.validate_frame_allocator(original)?;
+        Ok(original.cloned())
+    }
+
     /// The actual guarded frame lends the owner for allocations whose demand
     /// becomes known while walking the SQL/JSON path.
     fn json_path_allocator(

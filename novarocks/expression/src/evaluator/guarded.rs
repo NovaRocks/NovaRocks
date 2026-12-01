@@ -1564,12 +1564,16 @@ pub(super) fn evaluate_tree<'a, R>(
         return Err(KernelFailure::ResourceExhausted.into());
     }
     work.step()?;
-    if let Some(host) = work.scalar_host.as_deref() {
-        host.validate_frame_allocator(allocator)?;
-    }
+    let continuation_allocator = match work.scalar_host.as_deref() {
+        Some(host) => host.continuation_allocator(allocator)?,
+        None => allocator.cloned(),
+    };
+    let continuation_allocator = continuation_allocator.as_ref();
     work.flush()?;
-    let root_rows =
-        super::mapped::reserve(allocator, super::mapped::bytes::<usize>(selection.len())?)?;
+    let root_rows = super::mapped::reserve(
+        continuation_allocator,
+        super::mapped::bytes::<usize>(selection.len())?,
+    )?;
     let mut rows = super::mapped::buffer(selection.len())?;
     for row in selection.iter() {
         rows.push(row);
@@ -1639,7 +1643,7 @@ pub(super) fn evaluate_tree<'a, R>(
         needs_original.contains(&root_use),
         activation,
         Vec::new(),
-        allocator.map(|host| BodyFrameMemory::new(host, root_rows, None)),
+        continuation_allocator.map(|host| BodyFrameMemory::new(host, root_rows, None)),
         work,
     )?;
     let mut driver = TreeDriver {
@@ -1648,6 +1652,7 @@ pub(super) fn evaluate_tree<'a, R>(
         input,
         input_scope,
         allocator,
+        continuation_allocator,
         needs_original,
         source_captured: false,
         source_custody: None,
@@ -1680,6 +1685,7 @@ struct TreeDriver<'s, 'input> {
     input: FrameInput<'input>,
     input_scope: RootScope,
     allocator: Option<&'s Arc<dyn novarocks_functions::AggregateStateAllocator>>,
+    continuation_allocator: Option<&'s Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     needs_original: BTreeSet<ExpressionUseId>,
     source_captured: bool,
     source_custody: Option<input_source::CapturedInputSource>,
@@ -1918,7 +1924,7 @@ impl TreeDriver<'_, '_> {
         use super::mapped;
         use crate::compiler::lambda::LambdaReuseScope;
 
-        let allocator = self.allocator;
+        let allocator = self.continuation_allocator;
         let ancestor = match scope {
             LambdaReuseScope::TopLevel => None,
             LambdaReuseScope::Ancestor(definition) => Some(lambda.ancestor(definition, rows[0])?.0),
@@ -2031,7 +2037,7 @@ impl TreeDriver<'_, '_> {
     ) -> Result<OwnedValue, KernelFailure> {
         use super::mapped;
 
-        let allocator = self.allocator;
+        let allocator = self.continuation_allocator;
         let ReuseCompletion {
             use_id,
             batch_rows,
@@ -2223,12 +2229,9 @@ impl TreeDriver<'_, '_> {
         if !Arc::ptr_eq(prepared.body_contract(), &body.contract) {
             return Err(invalid("prepared higher-order call belongs to a different body").into());
         }
-        let allocator = self.allocator.ok_or_else(|| {
+        let allocator = self.continuation_allocator.ok_or_else(|| {
             invalid("higher-order evaluation requires its original allocation host")
         })?;
-        if let Some(host) = work.scalar_host.as_deref() {
-            host.validate_frame_allocator(Some(allocator))?;
-        }
         let children = std::mem::take(&mut frame.children);
         let mut values = Vec::with_capacity(children.len());
         let mut inherited = super::mapped::ScopedMap::new();
@@ -2285,7 +2288,7 @@ impl TreeDriver<'_, '_> {
                 Value::Selected(value) if inherited_count != 0 => Some(super::mapped::take_rows(
                     value.values(),
                     active_ordinals.iter().copied().map(Some),
-                    Some(allocator),
+                    self.allocator,
                     work,
                 )?),
                 _ => None,
@@ -2361,7 +2364,7 @@ impl TreeDriver<'_, '_> {
         use novarocks_functions::ResumableHigherOrderStep;
         use scalar_invocation::CallInstance;
 
-        let allocator = self.allocator.ok_or_else(|| {
+        let allocator = self.continuation_allocator.ok_or_else(|| {
             invalid("higher-order evaluation requires its original allocation host")
         })?;
         let program = self.program;
@@ -2379,7 +2382,9 @@ impl TreeDriver<'_, '_> {
                 let output = constant_projection::rebuild_lambda_body_output(
                     output.value,
                     body.contract.result_type(),
-                    allocator,
+                    self.allocator.ok_or_else(|| {
+                        invalid("lambda output requires its original allocation host")
+                    })?,
                     work,
                 )?;
                 work.flush()?;
@@ -2498,7 +2503,7 @@ impl TreeDriver<'_, '_> {
                     None
                 }
             }),
-            Some(allocator),
+            self.allocator,
             work,
         )?;
         let mut errors = super::mapped::buffer(inherited_count)?;
@@ -2525,6 +2530,7 @@ impl TreeDriver<'_, '_> {
         let input = self.input;
         let input_scope = self.input_scope;
         let allocator = self.allocator;
+        let continuation_allocator = self.continuation_allocator;
         let flow = program.control_flow();
         let definitions = program.definitions();
         let mut layer = DriveLayer {
@@ -2533,7 +2539,7 @@ impl TreeDriver<'_, '_> {
             reused_use: None,
             lexical_floor: 0,
         };
-        layer.frames.push(first, allocator, work)?;
+        layer.frames.push(first, continuation_allocator, work)?;
         let mut suspended = FrameStack::<SuspendedDrive>::new();
         let mut lambda_frames = FrameStack::<LambdaFrame>::new();
         let mut returned = None;
@@ -2678,8 +2684,8 @@ impl TreeDriver<'_, '_> {
                         child_memory,
                         work,
                     )?;
-                    layer.frames.push(frame, allocator, work)?;
-                    layer.frames.push(child, allocator, work)?;
+                    layer.frames.push(frame, continuation_allocator, work)?;
+                    layer.frames.push(child, continuation_allocator, work)?;
                     continue;
                 }
                 // Row domains are immutable once traversal finishes this frame. Move
@@ -2778,7 +2784,7 @@ impl TreeDriver<'_, '_> {
                             work,
                         )?)
                     } else {
-                        let allocator = allocator.ok_or_else(|| {
+                        let allocator = continuation_allocator.ok_or_else(|| {
                             invalid("ordered regexp requires its actual allocation host")
                         })?;
                         let state = regexp::RegexpEvaluation::begin(prepared, allocator, work)?;
@@ -3040,10 +3046,10 @@ impl TreeDriver<'_, '_> {
                             completion,
                             pending,
                         },
-                        allocator,
+                        continuation_allocator,
                         work,
                     )?;
-                    next.frames.push(first, allocator, work)?;
+                    next.frames.push(first, continuation_allocator, work)?;
                     layer = next;
                     continue;
                 }

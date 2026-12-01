@@ -313,7 +313,7 @@ impl TreeDriver<'_, '_> {
             Arc::clone(&parent.domain)
         };
         let body_memory = self
-            .allocator
+            .continuation_allocator
             .map(|host| {
                 let input = super::super::mapped::reserve(Some(host), size_of::<usize>())?;
                 Ok::<_, KernelFailure>(BodyFrameMemory::new(host, input, None))

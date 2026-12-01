@@ -238,6 +238,13 @@ impl ScalarCallHost for RuntimeScalarMemoryScope<'_> {
             })
     }
 
+    fn continuation_allocator(
+        &self,
+        original: Option<&Arc<dyn AggregateStateAllocator>>,
+    ) -> Result<Option<Arc<dyn AggregateStateAllocator>>, KernelFailure> {
+        self.control.continuation_allocator(original)
+    }
+
     fn json_path_allocator(
         &self,
         original: &Arc<dyn AggregateStateAllocator>,

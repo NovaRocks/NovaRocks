@@ -60,6 +60,166 @@ fn control(
     control.bind_runtime_memory(&state);
     control
 }
+const CONTINUATION_WORK_LIMIT: u64 = 64 << 20;
+const CONTINUATION_REFUSED_REQUEST: u64 = 96 << 20;
+
+fn continuation_work() -> QueryMemoryBinding {
+    let mut config = AuthorityConfig::new(256 << 20, 192 << 20, 64 << 20);
+    config.max_accounts = 32;
+    config.max_active_owners = 4;
+    config.metadata_budget_bytes = 16 * 1024;
+    config.top_up = novarocks_memory::TopUpPolicy::uniform(1024);
+    let authority = Arc::new(MemoryAuthority::new(config).unwrap());
+    let account = authority
+        .create_governed_work(
+            ExternalRef::NONE,
+            std::num::NonZeroU64::new(CONTINUATION_WORK_LIMIT).unwrap(),
+        )
+        .unwrap();
+    let execution =
+        QueryExecutionId::new(QueryId::new(37, 302), AttemptId::new(1).unwrap()).unwrap();
+    QueryMemoryBinding::try_new(execution, authority, account).unwrap()
+}
+
+fn unchanged_continuation_work_refusal(
+    error: &KernelFailure,
+    account: &novarocks_memory::Account,
+    requested: u64,
+    committed: u64,
+) {
+    let mut source: &dyn std::error::Error = error;
+    let refused = loop {
+        if let Some(original) = source.downcast_ref::<CapacityError>() {
+            let CapacityError::QueryLimit(refused) = original else {
+                panic!("expected the original query Work refusal: {original:?}");
+            };
+            break refused;
+        }
+        source = source.source().expect("original typed capacity cause");
+    };
+    assert_eq!(
+        refused.dimension,
+        Some(novarocks_memory::LimitDimension::Work)
+    );
+    assert_eq!(refused.constraint_account, account.id());
+    assert_eq!(refused.limit, CONTINUATION_WORK_LIMIT);
+    assert_eq!(refused.requested, requested);
+    assert_eq!(refused.required_growth, requested);
+    assert_eq!(refused.committed, committed + requested);
+    assert_eq!(account.work_committed_bytes(), Some(committed));
+}
+
+#[test]
+fn runtime_continuation_allocator_reuses_one_work_author_and_refunds_after_last_holder() {
+    use novarocks_functions::opaque_memory::OpaqueRetainedCharge;
+
+    let binding = continuation_work();
+    let account = binding.account();
+    let original_commitment = account.work_committed_bytes().unwrap();
+    let mut control = control(Some(&binding), Arc::default());
+    let mut sibling = control.clone();
+    let tracker = crate::runtime::mem_tracker::MemTracker::new_root("continuation Work fixture");
+    control.bind_mem_tracker(Arc::clone(&tracker));
+    let original = control.allocator().unwrap();
+    let alias = control.clone();
+
+    let mut journal = RuntimeScalarMemoryJournal::default();
+    let host = RuntimeScalarMemoryScope::new(&control, &mut journal)
+        .continuation_allocator(Some(&original))
+        .unwrap()
+        .unwrap();
+    let reused = RuntimeScalarMemoryScope::new(&alias, &mut journal)
+        .continuation_allocator(Some(&original))
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&host, &reused));
+    assert!(!Arc::ptr_eq(&host, &original));
+    let state_base = account.work_committed_bytes().unwrap();
+    assert!(state_base > original_commitment);
+    sibling.bind_mem_tracker(crate::runtime::mem_tracker::MemTracker::new_root(
+        "sibling continuation Work fixture",
+    ));
+    let sibling_original = sibling.allocator().unwrap();
+    let sibling_host = RuntimeScalarMemoryScope::new(&sibling, &mut journal)
+        .continuation_allocator(Some(&sibling_original))
+        .unwrap()
+        .unwrap();
+    assert!(!Arc::ptr_eq(&host, &sibling_host));
+    assert!(account.work_committed_bytes().unwrap() > state_base);
+    drop((sibling, sibling_host));
+    assert_eq!(account.work_committed_bytes(), Some(state_base));
+
+    let charge = OpaqueRetainedCharge::try_new(Arc::clone(&host)).unwrap();
+    let requested = CONTINUATION_REFUSED_REQUEST;
+    let error = charge.reserve_operation(requested as usize).err().unwrap();
+    unchanged_continuation_work_refusal(&error, account, requested, state_base);
+
+    let retained = charge.reserve_operation(1024).unwrap();
+    let live = account.work_committed_bytes().unwrap();
+    assert_eq!(live, state_base + 1024);
+    let error = charge.reserve_operation(requested as usize).err().unwrap();
+    unchanged_continuation_work_refusal(&error, account, requested, live);
+    assert_eq!(
+        tracker.current(),
+        0,
+        "frame state uses its original Work author"
+    );
+
+    control.bind_mem_tracker(Arc::clone(&tracker));
+    let current = control.allocator().unwrap();
+    assert!(Arc::ptr_eq(&current, &original));
+
+    drop((control, alias, host, reused, charge));
+    assert_eq!(account.work_committed_bytes(), Some(live));
+    drop(retained);
+    assert_eq!(account.work_committed_bytes(), Some(original_commitment));
+}
+
+#[test]
+fn runtime_continuation_allocator_refuses_rebinding_and_checks_stop_before_first_host() {
+    let binding = continuation_work();
+    let other = continuation_work();
+    let other_commitment = other.account().work_committed_bytes();
+    let stop = Arc::new(RuntimeErrorState::default());
+    let mut control = control(Some(&binding), Arc::clone(&stop));
+    let tracker = crate::runtime::mem_tracker::MemTracker::new_root("continuation binding");
+    control.bind_mem_tracker(Arc::clone(&tracker));
+    let original = control.allocator().unwrap();
+    let mut unopened = control.for_receiver();
+    unopened.bind_mem_tracker(tracker);
+    let unopened_original = unopened.allocator().unwrap();
+    let mut journal = RuntimeScalarMemoryJournal::default();
+
+    let local = RuntimeKernelControl::new(Arc::default());
+    let local_host = RuntimeScalarMemoryScope::new(&local, &mut journal)
+        .continuation_allocator(Some(&original))
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&local_host, &original));
+
+    let host = RuntimeScalarMemoryScope::new(&control, &mut journal)
+        .continuation_allocator(Some(&original))
+        .unwrap()
+        .unwrap();
+    control.bind_runtime_memory(&RuntimeState::default().with_query_memory(Some(other.clone())));
+    let error = RuntimeScalarMemoryScope::new(&control, &mut journal)
+        .continuation_allocator(Some(&original))
+        .err()
+        .unwrap();
+    assert!(matches!(error, KernelFailure::InvalidProgram(_)));
+    assert_eq!(other.account().work_committed_bytes(), other_commitment);
+
+    stop.set_error(KernelFailure::Cancelled);
+    let prior = binding.account().work_committed_bytes();
+    let error = RuntimeScalarMemoryScope::new(&unopened, &mut journal)
+        .continuation_allocator(Some(&unopened_original))
+        .err()
+        .unwrap();
+    assert!(matches!(error, KernelFailure::Cancelled));
+    assert_eq!(binding.account().work_committed_bytes(), prior);
+    drop(host);
+}
+
 fn request(binding: &QueryMemoryBinding, peak: usize) -> KernelMemoryAdmission {
     kernel_memory::request_complete_operation(Some(binding), peak)
 }

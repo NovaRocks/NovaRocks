@@ -103,6 +103,13 @@ pub(crate) fn json_path_allocation_host(
     tracker: Arc<MemTracker>,
     binding: Option<&QueryMemoryBinding>,
 ) -> Result<Arc<dyn AggregateStateAllocator>, KernelFailure> {
+    opaque_state_allocation_host(tracker, binding)
+}
+
+fn opaque_state_allocation_host(
+    tracker: Arc<MemTracker>,
+    binding: Option<&QueryMemoryBinding>,
+) -> Result<Arc<dyn AggregateStateAllocator>, KernelFailure> {
     let mut host = TrackedStateAllocator::for_aggregate(tracker, binding)?;
     if let Some(funded) = &host.funded {
         host.opaque_work = Some(Mutex::new(
@@ -110,6 +117,19 @@ pub(crate) fn json_path_allocation_host(
         ));
     }
     Ok(Arc::new(host))
+}
+
+/// Fund explicitly retained continuation state on the already governed Work.
+pub(crate) fn continuation_work_allocation_host(
+    tracker: Arc<MemTracker>,
+    binding: &QueryMemoryBinding,
+) -> Result<Arc<dyn AggregateStateAllocator>, KernelFailure> {
+    if binding.delivery_account().is_none() {
+        return Err(KernelFailure::InvalidProgram(KernelDiagnostic::new(
+            "expression state requires an original Work budget",
+        )));
+    }
+    opaque_state_allocation_host(tracker, Some(binding))
 }
 
 /// Actual expression and aggregate backing share the same tracker adapter.
@@ -308,7 +328,7 @@ impl<C: Send + Sync> novarocks_functions::opaque_memory::OpaqueAllocationHost
             let remaining = backing
                 .remaining_bytes()
                 .checked_sub(bytes)
-                .expect("exact SQL/JSON refund");
+                .expect("exact opaque Work refund");
             backing.shrink_to(remaining);
             funded.domain.trim_idle_to(0);
             return;

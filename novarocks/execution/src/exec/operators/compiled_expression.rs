@@ -51,6 +51,7 @@ use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::{EvaluationInput, InputColumnProjection, RequiredExpressionRowError};
 use novarocks_functions::ScalarInvocationScope;
+use once_cell::sync::OnceCell;
 
 #[cfg(test)]
 pub(super) use crate::runtime::kernel_memory as runtime_kernel_memory;
@@ -60,6 +61,25 @@ mod runtime_kernel_memory_tests;
 #[cfg(novarocks_dev_controls)]
 #[path = "runtime_scalar_memory_test_support.rs"]
 pub(crate) mod runtime_scalar_memory_test_support;
+
+struct ContinuationAllocation {
+    binding: crate::runtime::query_memory::QueryMemoryBinding,
+    original: Arc<crate::runtime::tracked_state_allocator::TrackedStateAllocator>,
+    host: Arc<dyn novarocks_functions::AggregateStateAllocator>,
+}
+
+impl ContinuationAllocation {
+    fn matches(
+        &self,
+        binding: &crate::runtime::query_memory::QueryMemoryBinding,
+        original: &Arc<crate::runtime::tracked_state_allocator::TrackedStateAllocator>,
+    ) -> bool {
+        self.binding.execution() == binding.execution()
+            && Arc::ptr_eq(self.binding.authority(), binding.authority())
+            && self.binding.account().id() == binding.account().id()
+            && Arc::ptr_eq(&self.original, original)
+    }
+}
 
 /// Kernel control backed by the fragment's runtime error state: a recorded
 /// failure or cancellation refuses the next checkpoint, and waits are
@@ -71,6 +91,7 @@ pub(crate) struct RuntimeKernelControl {
     expression_node: Option<ProgramNodeId>,
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
     allocator: Option<Arc<crate::runtime::tracked_state_allocator::TrackedStateAllocator>>,
+    continuation: Option<Arc<OnceCell<ContinuationAllocation>>>,
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     #[cfg(novarocks_dev_controls)]
     task_protocol_observation: Option<crate::runtime::runtime_state::TaskProtocolTestObservation>,
@@ -87,6 +108,7 @@ impl RuntimeKernelControl {
             expression_node: None,
             query_memory: None,
             allocator: None,
+            continuation: None,
             construction: None,
             #[cfg(novarocks_dev_controls)]
             task_protocol_observation: None,
@@ -111,6 +133,7 @@ impl RuntimeKernelControl {
             expression_node: self.expression_node,
             query_memory: self.query_memory.clone(),
             allocator: None,
+            continuation: None,
             construction: self.construction.clone(),
             #[cfg(novarocks_dev_controls)]
             task_protocol_observation: self.task_protocol_observation.clone(),
@@ -161,6 +184,24 @@ impl RuntimeKernelControl {
         &mut self,
         tracker: Arc<crate::runtime::mem_tracker::MemTracker>,
     ) {
+        if self
+            .allocator
+            .as_ref()
+            .and_then(|host| host.tracker())
+            .is_some_and(|original| Arc::ptr_eq(original, &tracker))
+        {
+            return;
+        }
+        // Factory clones bind their own drivers. Preserve any already-used
+        // binding so a later attempt to change its author is rejected.
+        if self
+            .continuation
+            .as_deref()
+            .and_then(OnceCell::get)
+            .is_none()
+        {
+            self.continuation = Some(Arc::default());
+        }
         self.allocator =
             Some(crate::runtime::tracked_state_allocator::expression_allocation_host(tracker));
     }
@@ -172,6 +213,66 @@ impl RuntimeKernelControl {
             actual
         })
     }
+    /// Loan the same Work allocator to each evaluated root and suspended
+    /// continuation. The legacy instance host keeps its separate leaf duties.
+    pub(crate) fn continuation_allocator(
+        &self,
+        original: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
+    ) -> Result<Option<Arc<dyn novarocks_functions::AggregateStateAllocator>>, KernelFailure> {
+        let changed =
+            || invalid_continuation_allocation("continuation allocation binding changed after use");
+        let Some(binding) = self
+            .query_memory()
+            .filter(|binding| binding.delivery_account().is_some())
+        else {
+            if self
+                .continuation
+                .as_deref()
+                .and_then(OnceCell::get)
+                .is_some()
+            {
+                return Err(changed());
+            }
+            return Ok(original.cloned());
+        };
+        let host = self.invocation_host(original).map_err(|_| {
+            invalid_continuation_allocation(
+                "continuation allocation requires its original frame host",
+            )
+        })?;
+        let installed = self
+            .allocator
+            .as_ref()
+            .expect("the invocation validated the installed host");
+        let allocation = self
+            .continuation
+            .as_deref()
+            .expect("the installed frame host established the continuation cache")
+            .get_or_try_init(|| -> Result<_, KernelFailure> {
+                self.checkpoint(0)?;
+                let tracker = host.tracker().ok_or_else(|| {
+                    invalid_continuation_allocation(
+                        "continuation allocation requires its frame tracker",
+                    )
+                })?;
+                let host =
+                    crate::runtime::tracked_state_allocator::continuation_work_allocation_host(
+                        Arc::clone(tracker),
+                        binding,
+                    )?;
+                self.checkpoint(0)?;
+                Ok(ContinuationAllocation {
+                    binding: binding.clone(),
+                    original: Arc::clone(installed),
+                    host,
+                })
+            })?;
+        if !allocation.matches(binding, installed) {
+            return Err(changed());
+        }
+        Ok(Some(Arc::clone(&allocation.host)))
+    }
+
     /// Borrow the SAME concrete host whose original dyn Arc created this
     /// instance. Equality checks existing owners; it grants no new authority.
     pub(crate) fn invocation_host(
@@ -195,6 +296,10 @@ impl RuntimeKernelControl {
         Ok(host)
     }
 }
+fn invalid_continuation_allocation(detail: &'static str) -> KernelFailure {
+    KernelFailure::InvalidProgram(KernelDiagnostic::new(detail))
+}
+
 impl RuntimeKernelControl {
     // The hot kernel port carries only a stop signal. Retain the exact
     // originating fact only when that port actually observes its owner stop;
