@@ -20,12 +20,139 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use arrow_schema::DataType;
-use novarocks_type_contract::{CompileCheckpoints, CompileControlError};
+use novarocks_type_contract::{
+    CompileCheckpoints, CompileControlError, ControlOwnedResourceFacts, ControlResourceCounter,
+};
 
 use crate::{
     EdgeId, Fragment, FragmentId, FragmentSink, NodeId, NodeKind, PhysicalPlan,
     RuntimeFilterEndpoint, ValueId,
 };
+
+#[derive(Default)]
+pub(crate) struct RuntimeFilterScratch<'a> {
+    caller: Option<(
+        &'a mut ControlResourceCounter,
+        &'a mut dyn FnMut(&ControlOwnedResourceFacts) -> Result<(), CompileControlError>,
+    )>,
+}
+
+impl<'a> RuntimeFilterScratch<'a> {
+    pub(crate) fn borrowed(
+        resources: &'a mut ControlResourceCounter,
+        admit: &'a mut dyn FnMut(&ControlOwnedResourceFacts) -> Result<(), CompileControlError>,
+    ) -> Self {
+        Self {
+            caller: Some((resources, admit)),
+        }
+    }
+
+    pub(crate) fn reserve<T>(
+        &mut self,
+        count: usize,
+        trace: &mut SemanticTraceWorkBudget<'_, '_>,
+    ) -> Result<Vec<T>, CompileControlError> {
+        self.reserve_with_work(count, 0, trace)
+    }
+
+    fn reserve_with_work<T>(
+        &mut self,
+        count: usize,
+        work: usize,
+        trace: &mut SemanticTraceWorkBudget<'_, '_>,
+    ) -> Result<Vec<T>, CompileControlError> {
+        let mut entries = Vec::new();
+        if count == 0 {
+            return Ok(entries);
+        }
+        trace.flush()?;
+        if let Some((resources, admit)) = &mut self.caller {
+            // These fixed-key buffers own only scratch backing. The package
+            // source and all retained endpoint fields were admitted earlier.
+            resources
+                .buffer::<T>(count, 1)
+                .and_then(|()| resources.work(work))
+                .map_err(|_| CompileControlError::ResourceExhausted)?;
+            admit(&resources.facts())?;
+        }
+        entries
+            .try_reserve_exact(count)
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
+        Ok(entries)
+    }
+
+    pub(crate) fn index<T: Ord>(
+        &mut self,
+        count: usize,
+        source: impl Iterator<Item = Option<T>>,
+        trace: &mut SemanticTraceWorkBudget<'_, '_>,
+    ) -> Result<Vec<T>, CompileControlError> {
+        let height = (usize::BITS - count.leading_zeros()) as usize + 1;
+        // Both heap passes plus the original fill and subsequent dedup.
+        let sort_work = count
+            .checked_mul(height)
+            .and_then(|units| units.checked_mul(32))
+            .ok_or(CompileControlError::ResourceExhausted)?;
+        let mut entries = self.reserve_with_work(count, sort_work, trace)?;
+        for entry in source {
+            trace.visit()?;
+            if let Some(entry) = entry {
+                if entries.len() == count {
+                    return Err(CompileControlError::ResourceExhausted);
+                }
+                entries.push(entry);
+            }
+        }
+        for root in (0..entries.len() / 2).rev() {
+            sift_runtime_filter_index(&mut entries, root, trace)?;
+        }
+        for end in (1..entries.len()).rev() {
+            trace.visit()?;
+            entries.swap(0, end);
+            sift_runtime_filter_index(&mut entries[..end], 0, trace)?;
+        }
+        Ok(entries)
+    }
+}
+
+fn sift_runtime_filter_index<T: Ord>(
+    entries: &mut [T],
+    mut root: usize,
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<(), CompileControlError> {
+    while root < entries.len() / 2 {
+        trace.visit()?;
+        let left = 2 * root + 1;
+        let right = left + 1;
+        let child = if right < entries.len() && entries[left] < entries[right] {
+            right
+        } else {
+            left
+        };
+        if entries[child] <= entries[root] {
+            return Ok(());
+        }
+        entries.swap(root, child);
+        root = child;
+    }
+    Ok(())
+}
+
+fn dedup_runtime_filter_index<T: Ord>(
+    index: &mut Vec<T>,
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<(), CompileControlError> {
+    let mut distinct = 0;
+    for read in 0..index.len() {
+        trace.visit()?;
+        if distinct == 0 || index[read] != index[distinct - 1] {
+            index.swap(read, distinct);
+            distinct += 1;
+        }
+    }
+    index.truncate(distinct);
+    Ok(())
+}
 
 pub(crate) fn validate_runtime_filters_in(
     plan: &PhysicalPlan,
@@ -34,15 +161,17 @@ pub(crate) fn validate_runtime_filters_in(
 ) -> Result<(), CompileControlError> {
     let mut lineage_indexes = RuntimeFilterLineageIndexes::default();
     let mut trace = SemanticTraceWorkBudget::observed(errors.limits(), work);
+    let mut scratch = RuntimeFilterScratch::default();
     let attachments = runtime_filter_attachment_index(plan);
     let inbound_edges = runtime_filter_inbound_edge_index(plan);
     for filter in plan.runtime_filters().values() {
         trace.visit()?;
         let path = format!("runtime_filters[{}]", filter.id.get());
-        if !validate_runtime_filter_shape(filter, &path, errors, &mut trace)? {
+        if !validate_runtime_filter_shape(filter, &path, errors, &mut trace, &mut scratch)? {
             continue;
         }
-        let witnesses = runtime_filter_witness_index(&filter.equality_witnesses);
+        let witnesses =
+            runtime_filter_witness_index_in(&filter.equality_witnesses, &mut scratch, &mut trace)?;
         for witness in &filter.equality_witnesses {
             trace.visit()?;
             match plan.fragments().get(&witness.fragment) {
@@ -228,22 +357,37 @@ pub(crate) fn validate_runtime_filter_attachment(
     }
 }
 
-pub(crate) type RuntimeFilterWitnessIndex<'a> = BTreeMap<
-    crate::RuntimeFilterEqualityWitnessId,
-    Option<&'a crate::RuntimeFilterEqualityWitness>,
->;
+pub(crate) struct RuntimeFilterWitnessIndex<'a> {
+    witnesses: &'a [crate::RuntimeFilterEqualityWitness],
+    by_id: Vec<(crate::RuntimeFilterEqualityWitnessId, usize)>,
+}
 
+#[cfg(test)]
 pub(crate) fn runtime_filter_witness_index(
     witnesses: &[crate::RuntimeFilterEqualityWitness],
 ) -> RuntimeFilterWitnessIndex<'_> {
-    let mut index = BTreeMap::new();
-    for witness in witnesses {
-        index
-            .entry(witness.id)
-            .and_modify(|existing| *existing = None)
-            .or_insert(Some(witness));
-    }
-    index
+    runtime_filter_witness_index_in(
+        witnesses,
+        &mut RuntimeFilterScratch::default(),
+        &mut SemanticTraceWorkBudget::new(&PlanLimits::FROZEN),
+    )
+    .unwrap()
+}
+
+pub(crate) fn runtime_filter_witness_index_in<'a>(
+    witnesses: &'a [crate::RuntimeFilterEqualityWitness],
+    scratch: &mut RuntimeFilterScratch<'_>,
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<RuntimeFilterWitnessIndex<'a>, CompileControlError> {
+    let by_id = scratch.index(
+        witnesses.len(),
+        witnesses
+            .iter()
+            .enumerate()
+            .map(|(index, witness)| Some((witness.id, index))),
+        trace,
+    )?;
+    Ok(RuntimeFilterWitnessIndex { witnesses, by_id })
 }
 
 pub(crate) fn runtime_filter_attachment_index(
@@ -278,6 +422,7 @@ pub(crate) fn validate_runtime_filter_shape(
     path: &str,
     errors: &mut ValidationContext,
     trace: &mut SemanticTraceWorkBudget<'_, '_>,
+    scratch: &mut RuntimeFilterScratch<'_>,
 ) -> Result<bool, CompileControlError> {
     // Zero is reserved: a runtime filter's identity is the channel a
     // deployment addresses, and an absent wire field must not read back as a
@@ -348,65 +493,94 @@ pub(crate) fn validate_runtime_filter_shape(
             "runtime filter has no consumers",
         ));
     }
-    let equality_witnesses = filter
-        .equality_witnesses
-        .iter()
-        .map(|witness| witness.id)
-        .collect::<BTreeSet<_>>();
+    let mut equality_witnesses = scratch.index(
+        filter.equality_witnesses.len(),
+        filter
+            .equality_witnesses
+            .iter()
+            .map(|witness| Some(witness.id)),
+        trace,
+    )?;
+    dedup_runtime_filter_index(&mut equality_witnesses, trace)?;
     if equality_witnesses.len() != filter.equality_witnesses.len() {
         errors.push(ValidationError::new(
             path,
             "runtime filter equality witness identities are not unique",
         ));
     }
-    let equality_anchors = filter
-        .equality_witnesses
-        .iter()
-        .map(|witness| {
-            (
+    let mut equality_anchors = scratch.index(
+        filter.equality_witnesses.len(),
+        filter.equality_witnesses.iter().map(|witness| {
+            Some((
                 witness.fragment,
                 witness.join,
                 witness.key_ordinal,
                 witness.domain_side,
-            )
-        })
-        .collect::<BTreeSet<_>>();
+            ))
+        }),
+        trace,
+    )?;
+    dedup_runtime_filter_index(&mut equality_anchors, trace)?;
     if equality_anchors.len() != filter.equality_witnesses.len() {
         errors.push(ValidationError::new(
             path,
             "runtime filter equality witnesses duplicate one hash-join key direction",
         ));
     }
-    let producer_equalities = filter
-        .producers
-        .iter()
-        .filter_map(|producer| match &producer.target {
-            crate::RuntimeFilterProducerTarget::JoinBuildKey { equality } => Some(*equality),
-            crate::RuntimeFilterProducerTarget::AggregateTopNKey { .. }
-            | crate::RuntimeFilterProducerTarget::ContentDemand { .. } => None,
-        })
-        .collect::<BTreeSet<_>>();
-    let consumer_equalities = filter
-        .consumers
-        .iter()
-        .filter_map(|consumer| match &consumer.target {
-            crate::RuntimeFilterConsumerTarget::JoinProbeKey { equality }
-            | crate::RuntimeFilterConsumerTarget::ScanField { equality, .. } => Some(*equality),
-            crate::RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
-            | crate::RuntimeFilterConsumerTarget::ContentDemandScanField { .. } => None,
-        })
-        .collect::<BTreeSet<_>>();
-    if !consumer_equalities.is_subset(&producer_equalities) {
+    let mut producer_equalities = scratch.index(
+        filter.producers.len(),
+        filter
+            .producers
+            .iter()
+            .map(|producer| match &producer.target {
+                crate::RuntimeFilterProducerTarget::JoinBuildKey { equality } => Some(*equality),
+                crate::RuntimeFilterProducerTarget::AggregateTopNKey { .. }
+                | crate::RuntimeFilterProducerTarget::ContentDemand { .. } => None,
+            }),
+        trace,
+    )?;
+    dedup_runtime_filter_index(&mut producer_equalities, trace)?;
+    let mut consumer_equalities = scratch.index(
+        filter.consumers.len(),
+        filter
+            .consumers
+            .iter()
+            .map(|consumer| match &consumer.target {
+                crate::RuntimeFilterConsumerTarget::JoinProbeKey { equality }
+                | crate::RuntimeFilterConsumerTarget::ScanField { equality, .. } => Some(*equality),
+                crate::RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
+                | crate::RuntimeFilterConsumerTarget::ContentDemandScanField { .. } => None,
+            }),
+        trace,
+    )?;
+    dedup_runtime_filter_index(&mut consumer_equalities, trace)?;
+    if !runtime_filter_index_contains_all(consumer_equalities.iter(), &producer_equalities, trace)?
+    {
         errors.push(ValidationError::new(
             path,
             "runtime filter consumer equality witness has no producer for the same join key",
         ));
     }
-    let referenced_equalities = producer_equalities
-        .union(&consumer_equalities)
-        .copied()
-        .collect::<BTreeSet<_>>();
-    if equality_witnesses != referenced_equalities {
+    let mut referenced_equalities = scratch.index(
+        producer_equalities
+            .len()
+            .checked_add(consumer_equalities.len())
+            .ok_or(CompileControlError::ResourceExhausted)?,
+        producer_equalities
+            .iter()
+            .chain(&consumer_equalities)
+            .copied()
+            .map(Some),
+        trace,
+    )?;
+    dedup_runtime_filter_index(&mut referenced_equalities, trace)?;
+    if equality_witnesses.len() != referenced_equalities.len()
+        || !runtime_filter_index_contains_all(
+            referenced_equalities.iter(),
+            &equality_witnesses,
+            trace,
+        )?
+    {
         errors.push(ValidationError::new(
             path,
             "runtime filter equality witness references differ from their definitions",
@@ -447,11 +621,15 @@ pub(crate) fn validate_runtime_filter_shape(
             "runtime filter domain and reduction are inconsistent",
         )),
     }
-    let producer_witnesses = filter
-        .producers
-        .iter()
-        .map(|producer| producer.witness)
-        .collect::<BTreeSet<_>>();
+    let mut producer_witnesses = scratch.index(
+        filter.producers.len(),
+        filter
+            .producers
+            .iter()
+            .map(|producer| Some(producer.witness)),
+        trace,
+    )?;
+    dedup_runtime_filter_index(&mut producer_witnesses, trace)?;
     if producer_witnesses.len() != filter.producers.len() {
         errors.push(ValidationError::new(
             path,
@@ -465,7 +643,9 @@ pub(crate) fn validate_runtime_filter_shape(
         errors,
         trace,
     )?;
-    if availability != producer_witnesses {
+    if availability.len() != producer_witnesses.len()
+        || !runtime_filter_index_contains_all(availability.iter(), &producer_witnesses, trace)?
+    {
         errors.push(ValidationError::new(
             path,
             "runtime filter availability coverage differs from its producer witnesses",
@@ -478,13 +658,14 @@ pub(crate) fn validate_runtime_filter_shape(
         errors,
         trace,
     )?;
-    if !terminal.is_subset(&producer_witnesses) {
+    if !runtime_filter_index_contains_all(terminal.iter(), &producer_witnesses, trace)? {
         errors.push(ValidationError::new(
             path,
             "runtime filter terminal coverage references an unknown producer witness",
         ));
     }
     for producer in &filter.producers {
+        trace.visit()?;
         if producer.contribution_kinds.is_empty() {
             errors.push(ValidationError::new(
                 path,
@@ -493,6 +674,7 @@ pub(crate) fn validate_runtime_filter_shape(
         }
     }
     for consumer in &filter.consumers {
+        trace.visit()?;
         if consumer.capabilities.is_empty() {
             errors.push(ValidationError::new(
                 path,
@@ -500,30 +682,75 @@ pub(crate) fn validate_runtime_filter_shape(
             ));
         }
     }
-    validate_runtime_filter_matrix(filter, availability_safe && terminal_safe, path, errors);
+    validate_runtime_filter_matrix_in(
+        filter,
+        availability_safe && terminal_safe,
+        path,
+        errors,
+        trace,
+    )?;
     Ok(true)
 }
 
+fn runtime_filter_index_contains_all<'a, T: Ord + 'a>(
+    keys: impl Iterator<Item = &'a T>,
+    index: &[T],
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<bool, CompileControlError> {
+    for key in keys {
+        trace.visit()?;
+        if index.binary_search(key).is_err() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
 pub(crate) fn validate_runtime_filter_matrix(
     filter: &crate::RuntimeFilter,
     coverage_comparison_safe: bool,
     path: &str,
     errors: &mut ValidationContext,
 ) {
-    if filter.producers.iter().any(|producer| {
-        matches!(
+    validate_runtime_filter_matrix_in(
+        filter,
+        coverage_comparison_safe,
+        path,
+        errors,
+        &mut SemanticTraceWorkBudget::new(&PlanLimits::FROZEN),
+    )
+    .unwrap()
+}
+
+fn validate_runtime_filter_matrix_in(
+    filter: &crate::RuntimeFilter,
+    coverage_comparison_safe: bool,
+    path: &str,
+    errors: &mut ValidationContext,
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<(), CompileControlError> {
+    let mut has_content_demand = false;
+    for producer in &filter.producers {
+        trace.visit()?;
+        if matches!(
             producer.target,
             crate::RuntimeFilterProducerTarget::ContentDemand { .. }
-        )
-    }) && (filter.producers.len() != 1
-        || filter.consumers.len() != 1
-        || !filter.equality_witnesses.is_empty()
-        || !coverage_is_all_of_only(&filter.availability_coverage)
-        || !matches!(
-            filter.consumers[0].target,
-            crate::RuntimeFilterConsumerTarget::ContentDemandScanField { .. }
-        )
-        || filter.producers[0].completion != crate::RuntimeFilterCompletion::ProducerClosed)
+        ) {
+            has_content_demand = true;
+            break;
+        }
+    }
+    if has_content_demand
+        && (filter.producers.len() != 1
+            || filter.consumers.len() != 1
+            || !filter.equality_witnesses.is_empty()
+            || !coverage_is_all_of_only(&filter.availability_coverage)
+            || !matches!(
+                filter.consumers[0].target,
+                crate::RuntimeFilterConsumerTarget::ContentDemandScanField { .. }
+            )
+            || filter.producers[0].completion != crate::RuntimeFilterCompletion::ProducerClosed)
     {
         errors.push(ValidationError::new(
             path,
@@ -555,11 +782,17 @@ pub(crate) fn validate_runtime_filter_matrix(
                         "membership runtime filter requires complete-once identical coverage",
                     ));
                 }
-                let has_final_shard = filter.producers.iter().any(|producer| {
-                    producer
-                        .contribution_kinds
-                        .contains(&crate::RuntimeFilterContributionKind::FinalDomainShard)
-                });
+                let mut has_final_shard = false;
+                'producers: for producer in &filter.producers {
+                    trace.visit()?;
+                    for kind in &producer.contribution_kinds {
+                        trace.visit()?;
+                        if *kind == crate::RuntimeFilterContributionKind::FinalDomainShard {
+                            has_final_shard = true;
+                            break 'producers;
+                        }
+                    }
+                }
                 if has_final_shard
                     && (*null_semantics != crate::RuntimeFilterNullSemantics::NullSafeEqual
                         || !coverage_is_all_of_only(&filter.availability_coverage))
@@ -570,15 +803,15 @@ pub(crate) fn validate_runtime_filter_matrix(
                     ));
                 }
                 let contributions = if has_final_shard {
-                    BTreeSet::from([
+                    [
                         crate::RuntimeFilterContributionKind::FinalDomainShard,
                         crate::RuntimeFilterContributionKind::ProducerClosed,
-                    ])
+                    ]
                 } else {
-                    BTreeSet::from([
+                    [
                         crate::RuntimeFilterContributionKind::ValueDomainDelta,
                         crate::RuntimeFilterContributionKind::ProducerClosed,
-                    ])
+                    ]
                 };
                 (
                     contributions,
@@ -587,10 +820,10 @@ pub(crate) fn validate_runtime_filter_matrix(
                     } else {
                         crate::RuntimeFilterCompletion::ProducerClosed
                     },
-                    BTreeSet::from([
+                    &[
                         crate::RuntimeFilterArtifactCapability::Membership,
                         crate::RuntimeFilterArtifactCapability::EmptyDomain,
-                    ]),
+                    ][..],
                     false,
                 )
             }
@@ -609,15 +842,15 @@ pub(crate) fn validate_runtime_filter_matrix(
                     ));
                 }
                 (
-                    BTreeSet::from([
+                    [
                         crate::RuntimeFilterContributionKind::FinalOrderedHullShard,
                         crate::RuntimeFilterContributionKind::ProducerClosed,
-                    ]),
+                    ],
                     crate::RuntimeFilterCompletion::FencedCommittedDomain,
-                    BTreeSet::from([
+                    &[
                         crate::RuntimeFilterArtifactCapability::OrderedRange,
                         crate::RuntimeFilterArtifactCapability::EmptyDomain,
-                    ]),
+                    ][..],
                     true,
                 )
             }
@@ -632,31 +865,21 @@ pub(crate) fn validate_runtime_filter_matrix(
                     ));
                 }
                 (
-                    BTreeSet::from([
+                    [
                         crate::RuntimeFilterContributionKind::OrderedBoundUpdate,
                         crate::RuntimeFilterContributionKind::ProducerClosed,
-                    ]),
+                    ],
                     crate::RuntimeFilterCompletion::ProducerClosed,
-                    BTreeSet::from([crate::RuntimeFilterArtifactCapability::OrderedRange]),
+                    &[crate::RuntimeFilterArtifactCapability::OrderedRange][..],
                     true,
                 )
             }
-            _ => return,
+            _ => return Ok(()),
         };
 
     for producer in &filter.producers {
-        let contributions = producer
-            .contribution_kinds
-            .iter()
-            .copied()
-            .collect::<BTreeSet<_>>();
-        if contributions.len() != producer.contribution_kinds.len()
-            || producer
-                .contribution_kinds
-                .windows(2)
-                .any(|pair| pair[0] >= pair[1])
-            || contributions != expected_contributions
-        {
+        trace.visit()?;
+        if producer.contribution_kinds.as_ref() != expected_contributions {
             errors.push(ValidationError::new(
                 path,
                 "runtime filter producer contributions differ from the channel matrix",
@@ -670,20 +893,24 @@ pub(crate) fn validate_runtime_filter_matrix(
         }
     }
     for consumer in &filter.consumers {
-        let capabilities = consumer
-            .capabilities
-            .iter()
-            .copied()
-            .collect::<BTreeSet<_>>();
-        let invalid = capabilities.len() != consumer.capabilities.len()
-            || consumer
-                .capabilities
-                .windows(2)
-                .any(|pair| pair[0] >= pair[1])
+        trace.visit()?;
+        let mut strictly_ordered = true;
+        for pair in consumer.capabilities.windows(2) {
+            trace.visit()?;
+            if pair[0] >= pair[1] {
+                strictly_ordered = false;
+                break;
+            }
+        }
+        let invalid = !strictly_ordered
             || if exact_capabilities {
-                capabilities != required_capabilities
+                consumer.capabilities.as_ref() != required_capabilities
             } else {
-                !required_capabilities.is_subset(&capabilities)
+                !runtime_filter_index_contains_all(
+                    required_capabilities.iter(),
+                    &consumer.capabilities,
+                    trace,
+                )?
             };
         if invalid {
             errors.push(ValidationError::new(
@@ -703,6 +930,7 @@ pub(crate) fn validate_runtime_filter_matrix(
             ));
         }
     }
+    Ok(())
 }
 
 pub(crate) fn coverage_is_all_of_only(coverage: &crate::RuntimeFilterCoverage) -> bool {
@@ -1058,7 +1286,17 @@ pub(crate) fn runtime_filter_equality_witness<'a>(
     witnesses: &RuntimeFilterWitnessIndex<'a>,
     id: crate::RuntimeFilterEqualityWitnessId,
 ) -> Option<&'a crate::RuntimeFilterEqualityWitness> {
-    witnesses.get(&id).copied().flatten()
+    let first = witnesses.by_id.partition_point(|(other, _)| *other < id);
+    let (found, ordinal) = *witnesses.by_id.get(first)?;
+    if found != id
+        || witnesses
+            .by_id
+            .get(first + 1)
+            .is_some_and(|(other, _)| *other == id)
+    {
+        return None;
+    }
+    witnesses.witnesses.get(ordinal)
 }
 
 pub(crate) fn equality_key_value(

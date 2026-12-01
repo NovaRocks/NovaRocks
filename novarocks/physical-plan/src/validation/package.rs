@@ -198,8 +198,8 @@ fn validate_package_core(
             "fragment package plan contract revision differs",
         ));
     }
-    if let Some((resources, admit, _)) = scratch {
-        validate_fragment_structure_into_in(fragment, &mut errors, resources, admit, work)
+    if let Some((resources, admit, _)) = scratch.as_mut() {
+        validate_fragment_structure_into_in(fragment, &mut errors, resources, *admit, work)
             .map_err(crate::package::package_resource_error)?;
     } else {
         validate_fragment_structure_into(fragment, &mut errors);
@@ -209,8 +209,18 @@ fn validate_package_core(
             ValidationErrors::from_collector(errors),
         ));
     }
-    validate_fragment_cuts_into_in(fragment, &input.cuts, &mut errors, work)
-        .map_err(crate::FragmentPackageError::Control)?;
+    let mut rf_scratch = match scratch {
+        Some((resources, admit, _)) => RuntimeFilterScratch::borrowed(resources, admit),
+        None => RuntimeFilterScratch::default(),
+    };
+    validate_fragment_cuts_with_rf_scratch_in(
+        fragment,
+        &input.cuts,
+        &mut errors,
+        &mut rf_scratch,
+        work,
+    )
+    .map_err(crate::FragmentPackageError::Control)?;
     validate_fragment_partition_identities(fragment, &input.cuts, &mut errors);
     match (fragment.sink(), &input.result) {
         (FragmentSink::Result | FragmentSink::RootResult(_), Some(result)) => {

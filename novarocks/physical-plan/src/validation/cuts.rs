@@ -775,6 +775,22 @@ pub(crate) fn validate_fragment_cuts_into_in(
     errors: &mut ValidationContext,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), CompileControlError> {
+    validate_fragment_cuts_with_rf_scratch_in(
+        fragment,
+        cuts,
+        errors,
+        &mut RuntimeFilterScratch::default(),
+        work,
+    )
+}
+
+pub(crate) fn validate_fragment_cuts_with_rf_scratch_in(
+    fragment: &Fragment,
+    cuts: &FragmentCuts,
+    errors: &mut ValidationContext,
+    rf_scratch: &mut RuntimeFilterScratch<'_>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
     let path = format!("fragments[{}].cuts", fragment.id().get());
     let mut inbound_ids = BTreeSet::new();
     for cut in &cuts.inbound {
@@ -1297,14 +1313,17 @@ pub(crate) fn validate_fragment_cuts_into_in(
     }
     validate_fragment_writer_results(fragment, cuts, &path, errors);
     validate_fragment_summary_inputs(fragment, cuts, errors);
-    validate_fragment_runtime_filter_cuts_in(fragment, cuts, &path, errors, work)?;
+    validate_fragment_runtime_filter_cuts_in(fragment, cuts, &path, errors, rf_scratch, work)?;
+    let mut trace = SemanticTraceWorkBudget::observed(errors.limits(), work);
     validate_fragment_runtime_filter_binding_cuts(
         fragment,
         cuts,
         &format!("{path}.runtime_filter_bindings"),
         errors,
-    );
-    work.flush()
+        rf_scratch,
+        &mut trace,
+    )?;
+    trace.flush()
 }
 
 fn validate_inbound_position_contribution(
@@ -1773,11 +1792,12 @@ pub(crate) fn validate_fragment_writer_results(
     }
 }
 
-pub(crate) fn validate_fragment_runtime_filter_cuts_in(
+fn validate_fragment_runtime_filter_cuts_in(
     fragment: &Fragment,
     cuts: &FragmentCuts,
     path: &str,
     errors: &mut ValidationContext,
+    scratch: &mut RuntimeFilterScratch<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), CompileControlError> {
     let mut trace = SemanticTraceWorkBudget::observed(errors.limits(), work);
@@ -1821,10 +1841,11 @@ pub(crate) fn validate_fragment_runtime_filter_cuts_in(
     }
     for filter in &cuts.runtime_filters {
         trace.visit()?;
-        if !validate_runtime_filter_shape(filter, path, errors, &mut trace)? {
+        if !validate_runtime_filter_shape(filter, path, errors, &mut trace, scratch)? {
             continue;
         }
-        let witnesses = runtime_filter_witness_index(&filter.equality_witnesses);
+        let witnesses =
+            runtime_filter_witness_index_in(&filter.equality_witnesses, scratch, &mut trace)?;
         for witness in &filter.equality_witnesses {
             trace.visit()?;
             if witness.fragment == fragment.id() {
@@ -1946,38 +1967,99 @@ pub(crate) fn validate_fragment_runtime_filter_binding_cuts(
     cuts: &FragmentCuts,
     path: &str,
     errors: &mut ValidationContext,
-) {
-    let filters = cuts
-        .runtime_filters
-        .iter()
-        .map(|filter| (filter.id, filter))
-        .collect::<BTreeMap<_, _>>();
-    let mut attached = BTreeSet::new();
-    let mut local = Vec::new();
-    for id in fragment.runtime_filters() {
-        // Duplicate or unsupplied attachments are refused by the
-        // runtime-filter cut law; each attached filter is expected once here.
-        if !attached.insert(*id) {
-            continue;
-        }
-        let Some(filter) = filters.get(id) else {
-            continue;
-        };
-        for (index, producer) in filter.producers.iter().enumerate() {
-            if producer.endpoint.fragment == fragment.id() {
-                local.push((filter.id, RuntimeFilterBindingRole::Producer(index)));
+    scratch: &mut RuntimeFilterScratch<'_>,
+    trace: &mut SemanticTraceWorkBudget<'_, '_>,
+) -> Result<(), CompileControlError> {
+    let filters = scratch.index(
+        cuts.runtime_filters.len(),
+        cuts.runtime_filters
+            .iter()
+            .enumerate()
+            .map(|(ordinal, filter)| Some((filter.id, ordinal))),
+        trace,
+    )?;
+    let attached = scratch.index(
+        fragment.runtime_filters().len(),
+        fragment
+            .runtime_filters()
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(ordinal, id)| Some((id, ordinal))),
+        trace,
+    )?;
+    let filter_at = |id| {
+        let upper = filters.partition_point(|(other, _)| *other <= id);
+        let (found, ordinal) = filters.get(upper.checked_sub(1)?)?;
+        (*found == id).then(|| &cuts.runtime_filters[*ordinal])
+    };
+    let visit_local = |emit: &mut dyn FnMut(
+        (crate::RuntimeFilterId, RuntimeFilterBindingRole),
+    ) -> Result<(), CompileControlError>,
+                       trace: &mut SemanticTraceWorkBudget<'_, '_>| {
+        for (ordinal, id) in fragment.runtime_filters().iter().copied().enumerate() {
+            trace.visit()?;
+            let first = attached.partition_point(|(other, _)| *other < id);
+            // Expected slots use the first attachment and the last supplied
+            // filter definition, even if duplicate shape errors were recorded.
+            if attached[first].1 != ordinal {
+                continue;
+            }
+            let Some(filter) = filter_at(id) else {
+                continue;
+            };
+            for (index, producer) in filter.producers.iter().enumerate() {
+                trace.visit()?;
+                if producer.endpoint.fragment == fragment.id() {
+                    emit((id, RuntimeFilterBindingRole::Producer(index)))?;
+                }
+            }
+            for (index, consumer) in filter.consumers.iter().enumerate() {
+                trace.visit()?;
+                if consumer.endpoint.fragment == fragment.id() {
+                    emit((id, RuntimeFilterBindingRole::Consumer(index)))?;
+                }
             }
         }
-        for (index, consumer) in filter.consumers.iter().enumerate() {
-            if consumer.endpoint.fragment == fragment.id() {
-                local.push((filter.id, RuntimeFilterBindingRole::Consumer(index)));
-            }
-        }
-    }
+        Ok::<_, CompileControlError>(())
+    };
+    let mut local_count = 0usize;
+    visit_local(
+        &mut |_| {
+            local_count = local_count
+                .checked_add(1)
+                .ok_or(CompileControlError::ResourceExhausted)?;
+            Ok(())
+        },
+        trace,
+    )?;
+    let mut local = scratch.reserve(local_count, trace)?;
+    visit_local(
+        &mut |slot| {
+            local.push(slot);
+            Ok(())
+        },
+        trace,
+    )?;
+    let identities = scratch.index(
+        cuts.runtime_filter_bindings.len(),
+        cuts.runtime_filter_bindings
+            .iter()
+            .enumerate()
+            .map(|(ordinal, binding)| Some((binding.binding_id, ordinal))),
+        trace,
+    )?;
+    let bound = scratch.index(
+        cuts.runtime_filter_bindings.len(),
+        cuts.runtime_filter_bindings
+            .iter()
+            .enumerate()
+            .map(|(ordinal, binding)| Some((binding.filter, binding.role, ordinal))),
+        trace,
+    )?;
     let previous_errors = errors.len();
-    let mut identities = BTreeSet::new();
-    let mut bound = BTreeSet::new();
     for (ordinal, binding) in cuts.runtime_filter_bindings.iter().enumerate() {
+        trace.visit()?;
         let entry = format!("{path}[{ordinal}]");
         if binding.binding_id == 0 {
             errors.push(ValidationError::new(
@@ -1985,7 +2067,8 @@ pub(crate) fn validate_fragment_runtime_filter_binding_cuts(
                 "runtime-filter binding identity 0 is never numbered",
             ));
         }
-        if !identities.insert(binding.binding_id) {
+        let first = identities.partition_point(|(id, _)| *id < binding.binding_id);
+        if identities[first].1 != ordinal {
             errors.push(ValidationError::new(
                 &entry,
                 format!(
@@ -1994,18 +2077,16 @@ pub(crate) fn validate_fragment_runtime_filter_binding_cuts(
                 ),
             ));
         }
-        let endpoint = filters
-            .get(&binding.filter)
-            .and_then(|filter| match binding.role {
-                RuntimeFilterBindingRole::Producer(index) => filter
-                    .producers
-                    .get(index)
-                    .map(|producer| &producer.endpoint),
-                RuntimeFilterBindingRole::Consumer(index) => filter
-                    .consumers
-                    .get(index)
-                    .map(|consumer| &consumer.endpoint),
-            });
+        let endpoint = filter_at(binding.filter).and_then(|filter| match binding.role {
+            RuntimeFilterBindingRole::Producer(index) => filter
+                .producers
+                .get(index)
+                .map(|producer| &producer.endpoint),
+            RuntimeFilterBindingRole::Consumer(index) => filter
+                .consumers
+                .get(index)
+                .map(|consumer| &consumer.endpoint),
+        });
         match endpoint {
             None => errors.push(ValidationError::new(
                 &entry,
@@ -2027,7 +2108,9 @@ pub(crate) fn validate_fragment_runtime_filter_binding_cuts(
                 ))
             }
             Some(_) => {
-                if !bound.insert((binding.filter, binding.role)) {
+                let slot = (binding.filter, binding.role);
+                let first = bound.partition_point(|(filter, role, _)| (*filter, *role) < slot);
+                if bound[first].2 != ordinal {
                     errors.push(ValidationError::new(
                         &entry,
                         format!(
@@ -2041,11 +2124,15 @@ pub(crate) fn validate_fragment_runtime_filter_binding_cuts(
         }
         if errors.is_saturated() {
             errors.mark_truncated();
-            return;
+            return Ok(());
         }
     }
     for (filter, role) in &local {
-        if !bound.contains(&(*filter, *role)) {
+        trace.visit()?;
+        if bound
+            .binary_search_by_key(&(*filter, *role), |(filter, role, _)| (*filter, *role))
+            .is_err()
+        {
             errors.push(ValidationError::new(
                 path,
                 format!(
@@ -2056,12 +2143,12 @@ pub(crate) fn validate_fragment_runtime_filter_binding_cuts(
             ));
             if errors.is_saturated() {
                 errors.mark_truncated();
-                return;
+                return Ok(());
             }
         }
     }
     if errors.len() != previous_errors {
-        return;
+        return Ok(());
     }
     // The table is now a bijection onto the local endpoints. Only the
     // numbering order and consecutive identities remain to be proven.
@@ -2072,6 +2159,7 @@ pub(crate) fn validate_fragment_runtime_filter_binding_cuts(
     for (ordinal, (binding, (filter, role))) in
         cuts.runtime_filter_bindings.iter().zip(&local).enumerate()
     {
+        trace.visit()?;
         let expected_id = first.and_then(|first| {
             u32::try_from(ordinal)
                 .ok()
@@ -2086,16 +2174,17 @@ pub(crate) fn validate_fragment_runtime_filter_binding_cuts(
                     filter.get()
                 ),
             ));
-            return;
+            return Ok(());
         }
         if expected_id != Some(binding.binding_id) {
             errors.push(ValidationError::new(
                 format!("{path}[{ordinal}]"),
                 "runtime-filter binding identities of one fragment are not consecutive",
             ));
-            return;
+            return Ok(());
         }
     }
+    Ok(())
 }
 
 fn binding_role_text(role: RuntimeFilterBindingRole) -> String {

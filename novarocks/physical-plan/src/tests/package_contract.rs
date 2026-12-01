@@ -1489,8 +1489,7 @@ fn duplicate_scan_payloads_keep_runtime_filter_assignment_occurrences() {
     }
 }
 
-#[test]
-fn package_refuses_a_runtime_filter_binding_table_other_than_its_plan_slice() {
+fn runtime_filter_binding_package_input() -> FragmentPackageInput {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
     let plan = super::runtime_filter_binding_contract::numbered_plan();
     let fragment = plan.fragments()[&FragmentId::new(412)].clone();
@@ -1503,6 +1502,12 @@ fn package_refuses_a_runtime_filter_binding_table_other_than_its_plan_slice() {
         crate::project_fragment_constants_observed(plan.constants(), &fragment, &mut constant_work)
             .unwrap();
     constant_work.finish().unwrap();
+    input
+}
+
+#[test]
+fn package_refuses_a_runtime_filter_binding_table_other_than_its_plan_slice() {
+    let input = runtime_filter_binding_package_input();
     let package = FragmentPackage::try_new(input.clone(), package_admission(), &Control).unwrap();
     assert_eq!(
         package.cuts().runtime_filter_bindings,
@@ -1535,6 +1540,146 @@ fn package_refuses_a_runtime_filter_binding_table_other_than_its_plan_slice() {
             == "fragments[412].cuts.runtime_filter_bindings"
             && error.message() == "local producer 0 of runtime filter 410 has no binding"),
         "{errors}"
+    );
+}
+
+#[test]
+fn borrowed_runtime_filter_scratch_keeps_late_visits_and_original_capacity_refusal() {
+    use crate::validation::{
+        RuntimeFilterScratch, SemanticTraceWorkBudget, ValidationContext,
+        validate_fragment_runtime_filter_binding_cuts, validate_package_in,
+    };
+    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+    use novarocks_type_contract::{
+        CompileCheckpoints, ControlOwnedResourceFacts, ControlResourceCounter,
+    };
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Trace {
+        units: Mutex<Vec<u32>>,
+        refusal: Option<(usize, CompileControlError)>,
+    }
+    impl PureCompileControl for Trace {
+        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+            assert_eq!(phase, CompilePhase::Validate);
+            let mut trace = self.units.lock().unwrap();
+            let index = trace.len();
+            trace.push(units);
+            if let Some((at, cause)) = &self.refusal
+                && index == *at
+            {
+                return Err(cause.clone());
+            }
+            Ok(())
+        }
+    }
+
+    let input = runtime_filter_binding_package_input();
+    let limits = PlanLimits::FROZEN;
+    let run_bindings = |control: &Trace| {
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
+        let mut budget = SemanticTraceWorkBudget::observed(&limits, &mut work);
+        let mut resources = ControlResourceCounter::default();
+        let mut admissions = Vec::new();
+        let mut admit = |facts: &ControlOwnedResourceFacts| {
+            admissions.push((control.units.lock().unwrap().len(), *facts));
+            Ok(())
+        };
+        let mut scratch = RuntimeFilterScratch::borrowed(&mut resources, &mut admit);
+        let mut errors = ValidationContext::new();
+        validate_fragment_runtime_filter_binding_cuts(
+            &input.fragment,
+            &input.cuts,
+            "runtime_filter_bindings",
+            &mut errors,
+            &mut scratch,
+            &mut budget,
+        )?;
+        work.finish()?;
+        assert!(errors.is_empty());
+        Ok::<_, CompileControlError>(admissions)
+    };
+    let baseline = Trace::default();
+    let admissions = run_bindings(&baseline).unwrap();
+    let successful_trace = baseline.units.into_inner().unwrap();
+    // The fourth request is the binding ID index. Its checkpoint covers
+    // re-reading the actual expected endpoint slots into their admitted Vec.
+    let (checkpoints, id_index) = admissions[3];
+    assert_eq!(
+        id_index.allocation_request_bytes_upper_bound
+            - admissions[2].1.allocation_request_bytes_upper_bound,
+        std::mem::size_of::<(u32, usize)>() * input.cuts.runtime_filter_bindings.len(),
+    );
+    assert_eq!(successful_trace[checkpoints - 1], 3);
+    for cause in [
+        CompileControlError::Cancelled,
+        CompileControlError::DeadlineExceeded,
+        CompileControlError::from_domain(LayoutResourceError::Arithmetic),
+    ] {
+        let control = Trace {
+            refusal: Some((checkpoints - 1, cause.clone())),
+            ..Trace::default()
+        };
+        assert_eq!(run_bindings(&control).unwrap_err(), cause);
+        assert_eq!(
+            *control.units.lock().unwrap(),
+            successful_trace[..checkpoints]
+        );
+        assert_eq!(run_bindings(&Trace::default()).unwrap(), admissions);
+    }
+
+    let run_package = |ceiling: Option<usize>| {
+        let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
+        let mut resources = ControlResourceCounter::default();
+        let mut admissions = Vec::new();
+        let result = validate_package_in(
+            &input,
+            limits,
+            0,
+            package_admission().source_retained_bytes,
+            &mut resources,
+            &mut |facts| {
+                admissions.push(*facts);
+                if ceiling.is_some_and(|bytes| facts.allocation_request_bytes_upper_bound > bytes) {
+                    Err(CompileControlError::ResourceExhausted)
+                } else {
+                    Ok(())
+                }
+            },
+            &mut work,
+        );
+        (result, admissions)
+    };
+    let (result, admitted) = run_package(None);
+    result.unwrap();
+    let final_request = admitted
+        .last()
+        .unwrap()
+        .allocation_request_bytes_upper_bound;
+    let prior_request = admitted[admitted.len() - 2].allocation_request_bytes_upper_bound;
+    assert_eq!(
+        final_request - prior_request,
+        std::mem::size_of::<(RuntimeFilterId, RuntimeFilterBindingRole, usize)>()
+            * input.cuts.runtime_filter_bindings.len(),
+    );
+    let (result, rejected) = run_package(Some(final_request - 1));
+    assert!(matches!(
+        result,
+        Err(FragmentPackageError::Control(
+            CompileControlError::ResourceExhausted
+        ))
+    ));
+    assert_eq!(rejected, admitted);
+    let (result, repeated) = run_package(Some(final_request));
+    result.unwrap();
+    assert_eq!(repeated, admitted);
+    assert_eq!(
+        FragmentPackage::try_new_input_derived(input.clone(), limits, &Control)
+            .unwrap()
+            .cuts()
+            .runtime_filter_bindings,
+        input.cuts.runtime_filter_bindings,
     );
 }
 
