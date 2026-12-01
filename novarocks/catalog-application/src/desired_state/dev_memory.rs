@@ -203,7 +203,7 @@ mod tests {
     use novarocks_spi::connector::{ConnectorControlRuntimeId, ConnectorProviderId};
 
     use super::*;
-    use crate::{CatalogGenerationOwner, PreparedCatalogGeneration};
+    use crate::{CatalogGenerationError, CatalogGenerationOwner, PreparedCatalogGeneration};
 
     fn config(name: &str) -> CatalogLogicalConfig {
         CatalogLogicalConfig::try_new(
@@ -279,7 +279,6 @@ mod tests {
         let old_query = generations.acquire_current(name).unwrap();
 
         source.remove_exact(old_handle).unwrap();
-        generations.retire(name).unwrap();
         let new = create(&source, catalog.clone());
         let new_handle = new.properties().handle();
         generations
@@ -289,6 +288,10 @@ mod tests {
                 "new runtime",
             ))
             .unwrap();
+        assert_eq!(
+            generations.retire_exact(old_handle),
+            Err(CatalogGenerationError::NotFound)
+        );
         let new_query = generations.acquire_current(name).unwrap();
         assert_eq!(old_query.handle(), Some(old_handle));
         assert_eq!(old_query.runtime(), &"old runtime");
@@ -300,6 +303,13 @@ mod tests {
             generations.retained_handles().unwrap(),
             [new_handle.clone()]
         );
+        source.remove_exact(new_handle).unwrap();
+        generations.retire_exact(new_handle).unwrap();
+        assert!(matches!(
+            generations.acquire_current(name),
+            Err(CatalogGenerationError::NotFound)
+        ));
+        assert_eq!(new_query.runtime(), &"new runtime");
     }
 
     #[test]

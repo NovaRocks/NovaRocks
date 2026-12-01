@@ -294,21 +294,34 @@ impl<T> CatalogGenerationOwner<T> {
     /// Remove current-name admission and begin retirement. An already-admitted
     /// exact lease remains valid until its owner drops it.
     pub fn retire(&self, name: &ConnectorInstanceId) -> Result<(), CatalogGenerationError> {
+        self.retire_current(name, None)
+    }
+
+    /// Retire the observed catalog only if its handle is still current.
+    pub fn retire_exact(&self, handle: &CatalogHandle) -> Result<(), CatalogGenerationError> {
+        self.retire_current(handle.catalog_name(), Some(handle))
+    }
+
+    fn retire_current(
+        &self,
+        name: &ConnectorInstanceId,
+        expected: Option<&CatalogHandle>,
+    ) -> Result<(), CatalogGenerationError> {
         let mut state = self.lock()?;
         let runtime_id = state
             .current
             .get(name)
             .copied()
             .ok_or(CatalogGenerationError::NotFound)?;
-        if !state.generations.contains_key(&runtime_id) {
-            return Err(CatalogGenerationError::CorruptOwner);
-        }
-        state.current.remove(name);
         let generation = state
             .generations
             .get_mut(&runtime_id)
-            .expect("current generation was validated");
+            .ok_or(CatalogGenerationError::CorruptOwner)?;
+        if expected.is_some_and(|handle| generation.handle.as_ref() != Some(handle)) {
+            return Err(CatalogGenerationError::NotFound);
+        }
         generation.state = GenerationState::Retiring;
+        state.current.remove(name);
         let retired = reap_if_unleased(&mut state, runtime_id);
         drop(state);
         self.notify_retirement(retired);
