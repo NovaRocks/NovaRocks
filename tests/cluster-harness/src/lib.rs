@@ -943,6 +943,9 @@ pub struct CrossProcessConfigOverlay {
     /// Per-index BE TOML overlays applied after `be`. Each fragment passes the
     /// same harness-owned-key guard as the common overlay.
     pub be_by_index: BTreeMap<usize, String>,
+    /// Prepared fixture roots for the role TOMLs and their catalog sidecars.
+    pub fe_catalog_root: Option<PathBuf>,
+    pub be_catalog_roots: BTreeMap<usize, PathBuf>,
 }
 
 /// Typed inputs for one ephemeral 1FE+NBE cross-process cluster.
@@ -4266,7 +4269,14 @@ impl CrossProcessCluster {
             })
             .collect::<Vec<_>>();
         for i in 0..cluster_size {
-            let be_config_path = runtime_dir.path().join(format!("be_{i}.toml"));
+            let be_config_path = role_catalog_config_path(
+                runtime_dir.path(),
+                config_overlay
+                    .be_catalog_roots
+                    .get(&i)
+                    .map(PathBuf::as_path),
+                &format!("be_{i}.toml"),
+            )?;
             let rendered = render(ClusterProcessRole::Be, i)?;
             fs::write(&be_config_path, &rendered)
                 .with_context(|| format!("write {}", be_config_path.display()))?;
@@ -4275,7 +4285,11 @@ impl CrossProcessCluster {
         }
 
         // Write FE config.
-        let fe_config_path = runtime_dir.path().join("fe.toml");
+        let fe_config_path = role_catalog_config_path(
+            runtime_dir.path(),
+            config_overlay.fe_catalog_root.as_deref(),
+            "fe.toml",
+        )?;
         let rendered_fe_config = render(ClusterProcessRole::Fe, 0)?;
         fs::write(&fe_config_path, &rendered_fe_config)
             .with_context(|| format!("write {}", fe_config_path.display()))?;
@@ -6770,8 +6784,13 @@ fn merge_safe_config_overlay(
     {
         bail!("cross-process config overlay cannot modify frontend listener ports");
     }
-    if overlay.contains_key("catalog_source") {
+    ensure!(
+        !(overlay.contains_key("catalog_source") && overlay.contains_key("catalog")),
+        "cross-process config overlay cannot combine catalog sources"
+    );
+    if overlay.contains_key("catalog_source") || overlay.contains_key("catalog") {
         root.remove("catalog_source");
+        root.remove("catalog");
     }
     merge_toml_table(root, overlay);
     Ok(())
@@ -6791,6 +6810,32 @@ fn merge_toml_table(
             }
         }
     }
+}
+
+fn role_catalog_config_path(runtime: &Path, fixture: Option<&Path>, toml: &str) -> Result<PathBuf> {
+    let Some(fixture) = fixture else {
+        return Ok(runtime.join(toml));
+    };
+    let role_root = runtime.join(format!("{toml}.d"));
+    fs::create_dir(&role_root).context("create fixture role config directory")?;
+    for relative in ["novarocks/catalog", "novarocks/catalog-extensions"] {
+        let source = match fs::read_dir(fixture.join(relative)) {
+            Ok(source) => source,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error).context("read fixture catalog sidecars"),
+        };
+        let destination = role_root.join(relative);
+        fs::create_dir_all(&destination)?;
+        for entry in source {
+            let entry = entry?;
+            ensure!(
+                entry.file_type()?.is_file(),
+                "fixture catalog sidecars must be regular files"
+            );
+            fs::copy(entry.path(), destination.join(entry.file_name()))?;
+        }
+    }
+    Ok(role_root.join(toml))
 }
 
 fn resolve_be_environments(

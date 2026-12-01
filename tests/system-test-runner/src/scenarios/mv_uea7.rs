@@ -154,6 +154,70 @@ impl ManagedMvRestFixture {
         Ok(launch)
     }
 
+    pub(super) fn role_local_static_launch(
+        &self,
+        scenario_root: &Path,
+        name: &str,
+        rest_uri: &str,
+        backend_count: usize,
+    ) -> Result<ScenarioLaunchConfig> {
+        use novarocks_cluster_harness::preconfigured_catalog::{
+            PreparedRoleCatalogDirectory, RoleCatalogFixture,
+        };
+
+        let endpoints = self.rest.endpoints();
+        let properties = BTreeMap::from([
+            ("connector.name".into(), "iceberg".into()),
+            ("iceberg.catalog.type".into(), "rest".into()),
+            ("iceberg.rest-catalog.uri".into(), rest_uri.to_owned()),
+            (
+                "iceberg.rest-catalog.warehouse".into(),
+                endpoints.rest_warehouse.clone(),
+            ),
+            ("fs.s3.enabled".into(), "true".into()),
+            ("s3.endpoint".into(), endpoints.minio_endpoint.clone()),
+            ("s3.region".into(), "us-east-1".into()),
+            ("s3.path-style-access".into(), "true".into()),
+            (
+                "s3.aws-access-key".into(),
+                format!("${{ENV:{ACCESS_KEY_ENV}}}"),
+            ),
+            (
+                "s3.aws-secret-key".into(),
+                format!("${{ENV:{SECRET_KEY_ENV}}}"),
+            ),
+        ]);
+        let definitions = [RoleCatalogFixture {
+            name: name.to_owned(),
+            properties,
+            extension: None,
+            trino_compatible: true,
+        }];
+        let mut launch = self.role_config();
+        let fe = PreparedRoleCatalogDirectory::prepare(
+            &scenario_root.join("role-catalog-fe"),
+            &definitions,
+        )?;
+        launch.config_overlay.fe = Some(fe.overlay()?);
+        launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
+        launch.config_overlay.be = None;
+        for index in 0..backend_count {
+            let be = PreparedRoleCatalogDirectory::prepare(
+                &scenario_root.join(format!("role-catalog-be-{index}")),
+                &definitions,
+            )?;
+            launch
+                .config_overlay
+                .be_by_index
+                .insert(index, be.overlay()?);
+            launch
+                .config_overlay
+                .be_catalog_roots
+                .insert(index, be.root().to_owned());
+        }
+        Ok(launch)
+    }
+
     fn role_config(&self) -> ScenarioLaunchConfig {
         let identity = self.rest.static_s3_identity();
         let mut child_environment = CrossProcessChildEnvironment::default();

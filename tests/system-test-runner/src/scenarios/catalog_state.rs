@@ -1,9 +1,10 @@
-use super::mv_uea7::{ManagedMvRestFixture, assert_rows, mv_public_error};
+use super::mv_uea7::{assert_rows, mv_public_error};
 use crate::actors::sql::{self, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioHeavyReason, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::fixture_run::RunBudget;
+use novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Mutex;
@@ -35,6 +36,10 @@ impl Scenario for CatalogAttachmentRestart {
         "catalog-state/catalog-attachment-restart"
     }
 
+    fn launch_config(&self, _root: &Path) -> Result<ScenarioLaunchConfig> {
+        Ok(development_catalog_launch())
+    }
+
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         context.remaining("connect catalog attachment client")?;
@@ -51,11 +56,12 @@ impl Scenario for CatalogAttachmentRestart {
             )
         })?;
         let warehouse = warehouse.to_string_lossy().replace('\'', "''");
+        let create_catalog = format!(
+            "CREATE CATALOG tst3_attachment USING iceberg WITH (\"iceberg.catalog.type\" = 'hadoop', \"iceberg.catalog.warehouse\" = '{warehouse}')"
+        );
         connection
-            .execute(format!(
-                "CREATE CATALOG tst3_attachment USING iceberg WITH (\"iceberg.catalog.type\" = 'hadoop', \"iceberg.catalog.warehouse\" = '{warehouse}')"
-            ))
-            .context("create durable catalog attachment")?;
+            .execute(&create_catalog)
+            .context("create development catalog")?;
         connection
             .execute("CREATE SCHEMA tst3_attachment.ns")
             .context("create catalog attachment namespace")?;
@@ -81,34 +87,48 @@ impl Scenario for CatalogAttachmentRestart {
         context
             .handle()
             .restart_fe_until(deadline)
-            .context("restart FE with durable catalog attachment")?;
-        context.action("restarted FE with the attachment in its durable StateStore");
+            .context("restart FE with its StateStore retained")?;
+        require_catalog_absent(context, "tst3_attachment")?;
+        context.action("verified the process-local catalog disappeared after ordinary FE restart");
         context.remaining("reconnect after catalog attachment restart")?;
         let mut connection =
             sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+        connection
+            .execute(&create_catalog)
+            .context("recreate development catalog with the same definition")?;
         let restored = attachment_rows(
             &connection
                 .execute("SELECT id, amount FROM tst3_attachment.ns.orders ORDER BY id")
-                .context("query catalog attachment restored by FE restart")?,
+                .context("query the same lake through the recreated catalog")?,
         )?;
         ensure!(
             restored == before,
             "attachment rows changed after FE restart: {restored:?}"
         );
-        context
-            .action("verified catalog attachment restored and served the same distributed query");
+        context.action("verified the recreated catalog reads the original lake rows");
         connection
             .execute("DROP CATALOG tst3_attachment")
-            .context("drop durable catalog attachment")?;
+            .context("drop the recreated development catalog")?;
         drop(connection);
         require_catalog_absent(context, "tst3_attachment")?;
         Ok(())
     }
 }
 
+fn development_catalog_launch() -> ScenarioLaunchConfig {
+    ScenarioLaunchConfig {
+        config_overlay: novarocks_cluster_harness::CrossProcessConfigOverlay {
+            fe: Some("[catalog]\nmanagement = 'dynamic'\nstore = 'memory'\n".to_owned()),
+            be: Some("[catalog]\nmanagement = 'dynamic'\n".to_owned()),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 #[derive(Default)]
 struct CatalogDropBlockedByMv {
-    fixture: Mutex<Option<ManagedMvRestFixture>>,
+    fixture: Mutex<Option<LocalWarehouseRestFixture>>,
 }
 
 impl Scenario for CatalogDropBlockedByMv {
@@ -124,11 +144,11 @@ impl Scenario for CatalogDropBlockedByMv {
         let mut declaration =
             super::declarations::for_module("catalog_state", self.name(), true, false);
         declaration.basis = Some(
-            "Fresh native 1FE+3BE with a private authenticated REST/S3 warehouse and explicit DynamicStateStore catalog authority. The same catalog must survive its original MV reference rejection, then drop after SQL cleanup. The isolated fixture owns provider shutdown.",
+            "Fresh native 1FE+3BE with a private stock REST catalog and one shared absolute local warehouse. The development catalog survives its original MV reference rejection, then drops after SQL cleanup. The isolated fixture owns provider shutdown.",
         );
         declaration.heavy = Some(ScenarioHeavyReason {
             reason: "fixture",
-            detail: "requires an isolated authenticated Iceberg REST/S3 fixture and native 1FE+3BE",
+            detail: "requires an isolated local-warehouse Iceberg REST fixture and native 1FE+3BE",
         });
         declaration
     }
@@ -138,20 +158,14 @@ impl Scenario for CatalogDropBlockedByMv {
         root: &Path,
         budget: &RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
-        let (fixture, mut launch) =
-            ManagedMvRestFixture::start_private_with_budget(root, W6_CATALOG, budget)?;
-        launch
-            .config_overlay
-            .fe
-            .get_or_insert_with(String::new)
-            .push_str("\n[catalog_source]\nmode = \"dynamic-state-store\"\n");
+        let fixture = LocalWarehouseRestFixture::start(root, budget)?;
         let mut slot = self
             .fixture
             .lock()
             .map_err(|_| anyhow::anyhow!("W6 fixture lock poisoned"))?;
         ensure!(slot.is_none(), "W6 fixture was initialized twice");
         *slot = Some(fixture);
-        Ok(launch)
+        Ok(development_catalog_launch())
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -164,9 +178,13 @@ impl Scenario for CatalogDropBlockedByMv {
             let fixture = slot
                 .as_ref()
                 .context("W6 fixture is missing after launch")?;
+            let rest_uri = fixture.uri().to_owned();
+            let warehouse = fixture.warehouse_uri().replace('\'', "''");
             (
-                fixture.create_catalog_sql().to_owned(),
-                fixture.rest_uri().to_owned(),
+                format!(
+                    "CREATE CATALOG {W6_CATALOG} USING iceberg WITH (\"iceberg.catalog.type\"='rest', \"iceberg.rest-catalog.uri\"='{rest_uri}', \"iceberg.rest-catalog.warehouse\"='{warehouse}')"
+                ),
+                rest_uri,
             )
         };
         let mut connection =

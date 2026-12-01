@@ -425,9 +425,13 @@ fn run_one_inner(
         launch_config.native_root_reply_fault,
         Some(&prepared_check),
         None,
-        scenario_budget
-            .clone()
-            .with_work_deadline_limit(original_deadline),
+        scenario_budget.clone().with_work_deadline_limit(
+            launch_config
+                .native_startup_deadline
+                .map_or(original_deadline, |deadline| {
+                    deadline.min(original_deadline)
+                }),
+        ),
     )
     .with_context(|| format!("launch system scenario {}", scenario.name()));
     let handle = match handle {

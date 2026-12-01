@@ -1626,6 +1626,191 @@ impl IsolatedIcebergRestFixture {
     }
 }
 
+/// A private, unauthenticated stock REST catalog whose FileIO and the native
+/// test roles use the same absolute local warehouse.
+pub struct LocalWarehouseRestFixture {
+    repository: PathBuf,
+    warehouse: PathBuf,
+    warehouse_uri: String,
+    container: String,
+    label: String,
+    uri: String,
+    cleanup_deadline: Instant,
+    registration: Registration,
+    closed: bool,
+}
+
+impl LocalWarehouseRestFixture {
+    pub fn start(root: &Path, budget: &RunBudget) -> Result<Self> {
+        let repository = repository_root()?;
+        let deadline = budget.work_deadline();
+        let tag = "apache/iceberg-rest-fixture:1.10.1";
+        let image = run_docker_until(
+            &repository,
+            &["image", "inspect", "--format", "{{.Id}}", tag],
+            Some(deadline),
+        )?;
+        ensure!(
+            image.status.success(),
+            "the stock local-warehouse REST fixture image is unavailable"
+        );
+        let image = String::from_utf8(image.stdout)?.trim().to_owned();
+        ensure!(
+            image.strip_prefix("sha256:").is_some_and(
+                |hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+            ),
+            "stock REST fixture did not resolve an immutable image"
+        );
+
+        let warehouse = root.join("w6-local-warehouse");
+        fs::create_dir(&warehouse)?;
+        let warehouse = warehouse.canonicalize()?;
+        let warehouse_uri = reqwest::Url::from_directory_path(&warehouse)
+            .map_err(|_| anyhow::anyhow!("W6 local warehouse has no file URI"))?
+            .to_string();
+        let container = budget.identity().resource_name("w6-rest")?;
+        let label = format!("novarocks.w6-fixture={container}");
+        let registration = register(root, "w6-local-rest", &container, &label)?;
+        let mut fixture = Self {
+            repository,
+            warehouse,
+            warehouse_uri,
+            container,
+            label,
+            uri: String::new(),
+            cleanup_deadline: budget.deadline(),
+            registration,
+            closed: false,
+        };
+        let start = fixture.open(&image, deadline);
+        if let Err(error) = start {
+            return match fixture.shutdown() {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(anyhow::anyhow!(
+                    "W6 local REST startup failed: {error:#}; cleanup failed: {cleanup:#}"
+                )),
+            };
+        }
+        Ok(fixture)
+    }
+
+    fn open(&mut self, image: &str, deadline: Instant) -> Result<()> {
+        let warehouse = self
+            .warehouse
+            .to_str()
+            .context("W6 local warehouse path must be UTF-8")?;
+        let mount = format!("type=bind,source={warehouse},target={warehouse}");
+        let warehouse_env = format!("CATALOG_WAREHOUSE={}", self.warehouse_uri);
+        let output = run_docker_until(
+            &self.repository,
+            &[
+                "run",
+                "--detach",
+                "--name",
+                &self.container,
+                "--label",
+                &self.label,
+                "--publish",
+                "127.0.0.1::8181",
+                "--mount",
+                &mount,
+                "--env",
+                &warehouse_env,
+                "--env",
+                "CATALOG_IO__IMPL=org.apache.iceberg.hadoop.HadoopFileIO",
+                "--env",
+                "CATALOG_URI=jdbc:sqlite:/tmp/novarocks-local-rest.db",
+                image,
+            ],
+            Some(deadline),
+        )?;
+        ensure!(
+            output.status.success(),
+            "start private local-warehouse REST container"
+        );
+        let output = run_docker_until(
+            &self.repository,
+            &["port", &self.container, "8181/tcp"],
+            Some(deadline),
+        )?;
+        ensure!(
+            output.status.success(),
+            "resolve private local-warehouse REST endpoint"
+        );
+        let endpoint: std::net::SocketAddr = String::from_utf8(output.stdout)?.trim().parse()?;
+        ensure!(
+            endpoint.ip().is_loopback(),
+            "private local REST endpoint is not loopback"
+        );
+        self.uri = format!("http://{endpoint}");
+        let client = reqwest::blocking::Client::builder().no_proxy().build()?;
+        loop {
+            let timeout = remaining_command_timeout(Duration::from_secs(1), Some(deadline))?;
+            if client
+                .get(format!("{}/v1/config", self.uri))
+                .timeout(timeout)
+                .send()
+                .is_ok_and(|reply| reply.status().is_success())
+            {
+                return Ok(());
+            }
+            thread::sleep(
+                Duration::from_millis(25).min(deadline.saturating_duration_since(Instant::now())),
+            );
+        }
+    }
+
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
+    pub fn warehouse_uri(&self) -> &str {
+        &self.warehouse_uri
+    }
+
+    pub fn shutdown(&mut self) -> Result<()> {
+        if self.closed {
+            return Ok(());
+        }
+        let filter = format!("label={}", self.label);
+        let deadline = Some(self.cleanup_deadline);
+        let cleanup = (|| -> Result<()> {
+            let containers = docker_ids_until(
+                &self.repository,
+                &["ps", "-aq", "--filter", &filter],
+                deadline,
+            )?;
+            ensure!(
+                containers.len() <= 1,
+                "W6 label resolved more than one private container"
+            );
+            if let Some(id) = containers.first() {
+                let output = run_docker_until(&self.repository, &["rm", "--force", id], deadline)?;
+                ensure!(output.status.success(), "remove private W6 REST container");
+            }
+            ensure!(
+                docker_ids_until(
+                    &self.repository,
+                    &["ps", "-aq", "--filter", &filter],
+                    deadline
+                )?
+                .is_empty(),
+                "private W6 REST container still exists"
+            );
+            fs::remove_dir_all(&self.warehouse).context("remove private W6 local warehouse")?;
+            Ok(())
+        })();
+        self.closed = cleanup.is_ok();
+        let receipt = self.registration.settle(&cleanup);
+        cleanup.and(receipt)
+    }
+}
+
+impl Drop for LocalWarehouseRestFixture {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
+    }
+}
+
 impl Drop for IsolatedIcebergRestFixture {
     fn drop(&mut self) {
         if let Err(error) = self.shutdown() {

@@ -158,6 +158,9 @@ pub struct ResolvedScenarioArtifacts {
 pub struct ScenarioLaunchConfig {
     /// Actual role artifacts resolved by the runner before finite intent freezing.
     pub resolved_artifacts: Option<ResolvedScenarioArtifacts>,
+    /// Optional fixture-frozen startup limit. The enclosing work budget also
+    /// applies and remains available to independent post-native fixture work.
+    pub native_startup_deadline: Option<Instant>,
     pub binary_layout: ScenarioBinaryLayout,
     /// `None` preserves the runner's full-cluster topology barrier.
     pub expected_eligible_backend_count: Option<usize>,

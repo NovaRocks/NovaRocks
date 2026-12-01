@@ -2,7 +2,8 @@ use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, Tr
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::preconfigured_catalog::{
-    PreconfiguredCatalog, PreconfiguredCatalogSnapshot,
+    PreconfiguredCatalog, PreconfiguredCatalogSnapshot, PreparedRoleCatalogDirectory,
+    RoleCatalogFixture,
 };
 use novarocks_cluster_harness::{CrossProcessConfigOverlay, TestClusterOwner};
 use std::fs;
@@ -178,27 +179,36 @@ impl Scenario for StaticFileDisposableCarrier {
         let warehouse = warehouse
             .to_str()
             .context("StaticFile warehouse path must be UTF-8")?;
-        let catalog = PreconfiguredCatalog::new(
-            "lnp8_static",
-            "iceberg",
-            [
-                ("type".into(), "iceberg".into()),
+        let catalogs = [RoleCatalogFixture {
+            name: "lnp8_static".to_owned(),
+            properties: [
+                ("connector.name".into(), "iceberg".into()),
                 ("iceberg.catalog.type".into(), "hadoop".into()),
                 ("iceberg.catalog.warehouse".into(), warehouse.into()),
             ]
             .into(),
-            Vec::new(),
+            extension: None,
+            trino_compatible: false,
+        }];
+        let fe = PreparedRoleCatalogDirectory::prepare(
+            &scenario_root.join("role-catalog-fe"),
+            &catalogs,
         )?;
-        let snapshot = PreconfiguredCatalogSnapshot::prepare(
-            &scenario_root.join("catalogs.toml"),
-            &[catalog],
-        )?;
+        let mut overlay = CrossProcessConfigOverlay {
+            fe: Some(fe.overlay()?),
+            fe_catalog_root: Some(fe.root().to_owned()),
+            ..Default::default()
+        };
+        for index in 0..REQUIRED_BACKENDS {
+            let be = PreparedRoleCatalogDirectory::prepare(
+                &scenario_root.join(format!("role-catalog-be-{index}")),
+                &catalogs,
+            )?;
+            overlay.be_by_index.insert(index, be.overlay()?);
+            overlay.be_catalog_roots.insert(index, be.root().to_owned());
+        }
         Ok(ScenarioLaunchConfig {
-            config_overlay: CrossProcessConfigOverlay {
-                fe: Some(snapshot.fe_overlay()?),
-                be: None,
-                ..Default::default()
-            },
+            config_overlay: overlay,
             ..Default::default()
         })
     }
@@ -206,7 +216,10 @@ impl Scenario for StaticFileDisposableCarrier {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let frontend_before = context.process_launch_identities().0.clone();
-        let snapshot_path = context.handle().runtime_dir().join("catalogs.toml");
+        let snapshot_path = context
+            .handle()
+            .runtime_dir()
+            .join("fe.toml.d/novarocks/catalog/lnp8_static.properties");
         let snapshot_contents = fs::read(&snapshot_path).context("read launched FE snapshot")?;
         let mut connection = {
             context.remaining("connect StaticFile client")?;

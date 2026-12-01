@@ -18,6 +18,7 @@
 //! Static catalog snapshots authored by the test fixture owner.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -33,6 +34,124 @@ use toml::Value;
 use crate::effective_launch_config::sha256_bytes;
 
 const STATIC_CATALOG_VERSION: u8 = 3;
+
+/// The exact declaration files authored for a role by its fixture owner.
+#[derive(Clone)]
+pub struct RoleCatalogFixture {
+    pub name: String,
+    pub properties: BTreeMap<String, String>,
+    pub extension: Option<BTreeMap<String, String>>,
+    pub trino_compatible: bool,
+}
+
+/// A frozen fixture directory. If it contains a NovaRocks-only catalog or a
+/// role extension, its role TOML must be placed directly in `root()`.
+pub struct PreparedRoleCatalogDirectory {
+    root: PathBuf,
+    sha256: String,
+}
+
+impl PreparedRoleCatalogDirectory {
+    pub fn prepare(root: &Path, catalogs: &[RoleCatalogFixture]) -> Result<Self> {
+        let root = std::path::absolute(root).context("resolve role fixture directory")?;
+        let mut files = BTreeMap::new();
+        let mut used = std::collections::BTreeSet::new();
+        for fixture in catalogs {
+            let name = ConnectorInstanceId::try_from_canonical(&fixture.name)?;
+            let mut parts = Path::new(name.as_str()).components();
+            anyhow::ensure!(
+                matches!(parts.next(), Some(std::path::Component::Normal(part)) if part == name.as_str())
+                    && parts.next().is_none(),
+                "fixture catalog name must fit one path component"
+            );
+            anyhow::ensure!(used.insert(name.clone()), "duplicate fixture catalog name");
+            let filename = format!("{}.properties", name.as_str());
+            let parent = if fixture.trino_compatible {
+                "catalog"
+            } else {
+                "novarocks/catalog"
+            };
+            if let Some(extension) = &fixture.extension {
+                anyhow::ensure!(
+                    fixture.trino_compatible,
+                    "only a Trino fixture has an extension"
+                );
+                files.insert(
+                    format!("novarocks/catalog-extensions/{filename}"),
+                    java_properties(extension),
+                );
+            }
+            files.insert(
+                format!("{parent}/{filename}"),
+                java_properties(&fixture.properties),
+            );
+        }
+        std::fs::create_dir(&root).context("create exclusive role fixture directory")?;
+        std::fs::create_dir(root.join("catalog"))?;
+        let mut canonical = Vec::new();
+        for (relative, text) in files {
+            let path = root.join(&relative);
+            std::fs::create_dir_all(path.parent().expect("fixture catalog has a parent"))?;
+            std::fs::write(&path, &text)
+                .with_context(|| format!("write role catalog fixture {}", path.display()))?;
+            for part in [relative.as_bytes(), text.as_bytes()] {
+                canonical.extend_from_slice(&(part.len() as u64).to_be_bytes());
+                canonical.extend_from_slice(part);
+            }
+        }
+        Ok(Self {
+            root,
+            sha256: sha256_bytes(&canonical),
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
+    pub fn overlay(&self) -> Result<String> {
+        let directory = self.root.join("catalog");
+        let directory = directory
+            .to_str()
+            .context("role fixture catalog directory must be UTF-8")?;
+        let source = toml::Table::from_iter([
+            ("management".into(), Value::String("static".into())),
+            ("config_dir".into(), Value::String(directory.into())),
+        ]);
+        Ok(toml::to_string(&toml::Table::from_iter([(
+            "catalog".into(),
+            Value::Table(source),
+        )]))?)
+    }
+}
+
+fn java_properties(properties: &BTreeMap<String, String>) -> String {
+    let mut text = String::new();
+    for (key, value) in properties {
+        push_property_text(&mut text, key);
+        text.push('=');
+        push_property_text(&mut text, value);
+        text.push('\n');
+    }
+    text
+}
+
+fn push_property_text(destination: &mut String, text: &str) {
+    for unit in text.encode_utf16() {
+        match unit {
+            0x20 | 0x21 | 0x23 | 0x3a | 0x3d | 0x5c => {
+                destination.push('\\');
+                destination.push(char::from(unit as u8));
+            }
+            0x22..=0x7e => destination.push(char::from(unit as u8)),
+            _ => write!(destination, "\\u{unit:04x}").expect("writing into a String cannot fail"),
+        }
+    }
+}
 
 pub struct PreconfiguredCatalog(CatalogLogicalConfig);
 
