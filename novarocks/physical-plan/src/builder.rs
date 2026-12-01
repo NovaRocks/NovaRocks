@@ -1824,9 +1824,8 @@ pub fn validate_plan_observed(
             .map_err(PlanConstructionError::from)?;
     }
     crate::constants::validate_plan_constants_observed(plan, control)?;
-    // The shared wait graph observes bounded work using this original scope.
-    // Other structural passes retain their opaque legacy boundary; neither
-    // observation nor the plan's shape grants scratch allocation capacity.
+    // Fragment topology, wait dependencies and semantic proofs borrow this
+    // original control. Checkpoints do not grant scratch allocation capacity.
     let mut work = novarocks_type_contract::CompileCheckpoints::try_new(
         control,
         novarocks_type_contract::CompilePhase::Validate,
