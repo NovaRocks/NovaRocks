@@ -1,0 +1,349 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::sync::{Arc, Mutex};
+
+use novarocks_spi::connector::{
+    CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
+};
+use novarocks_types::FrontendProcessId;
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use super::{
+    CatalogDesiredStateEntry, CatalogLogicalConfig, CatalogSourceEntryIdentity, projection_error,
+};
+use crate::{CatalogApplicationError, CatalogApplicationErrorKind, validate_catalog_create_name};
+
+const DEV_MEMORY_VERSION_DOMAIN: &[u8] = b"novarocks/frontend/catalog/dev-memory-definition/v1";
+
+/// The exact desired entry and its immutable execution definition.
+#[derive(Debug)]
+pub struct DevMemoryCatalogEntry {
+    desired: CatalogDesiredStateEntry,
+    properties: CatalogProperties,
+}
+
+impl DevMemoryCatalogEntry {
+    pub const fn desired(&self) -> &CatalogDesiredStateEntry {
+        &self.desired
+    }
+
+    pub const fn properties(&self) -> &CatalogProperties {
+        &self.properties
+    }
+}
+
+/// One unpublished CREATE candidate. A caller may validate the provider
+/// configuration before consuming this value to publish the new entry.
+#[derive(Debug)]
+pub struct PreparedDevMemoryCatalog {
+    frontend: FrontendProcessId,
+    entry: DevMemoryCatalogEntry,
+}
+
+impl PreparedDevMemoryCatalog {
+    pub const fn entry(&self) -> &DevMemoryCatalogEntry {
+        &self.entry
+    }
+}
+
+/// The process-local desired authority used by development dynamic catalogs.
+/// Construction always starts empty and takes no StateStore repository.
+pub struct DevMemoryCatalogSource {
+    frontend: FrontendProcessId,
+    entries: Mutex<BTreeMap<ConnectorInstanceId, Arc<DevMemoryCatalogEntry>>>,
+}
+
+impl DevMemoryCatalogSource {
+    pub fn new(frontend: FrontendProcessId) -> Self {
+        Self {
+            frontend,
+            entries: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Freeze the configuration after dynamic property admission and before
+    /// provider validation. No readers can observe a prepared candidate.
+    pub fn prepare_create(
+        &self,
+        config: CatalogLogicalConfig,
+    ) -> Result<PreparedDevMemoryCatalog, CatalogApplicationError> {
+        validate_catalog_create_name(config.instance_id())?;
+        if !config.credential_bindings().is_empty()
+            || config
+                .durable_properties()
+                .iter()
+                .any(|(_, value)| value.contains("${"))
+        {
+            return Err(CatalogApplicationError::new(
+                CatalogApplicationErrorKind::InvalidRequest,
+                "development dynamic catalogs do not admit credential bindings or references",
+            ));
+        }
+        let creation = CatalogSourceEntryIdentity::new(Uuid::now_v7());
+        let version = version(self.frontend, creation, &config)?;
+        let properties = config
+            .durable_properties()
+            .iter()
+            .map(|(key, value)| CatalogProperty::new(key, value))
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(|properties| {
+                CatalogProperties::new(
+                    CatalogHandle::new(config.instance_id().clone(), version),
+                    config.provider_id().clone(),
+                    u32::from(config.config_format_version()),
+                    properties,
+                    Vec::new(),
+                )
+            })
+            .map_err(|error| projection_error(&config, error))?;
+        Ok(PreparedDevMemoryCatalog {
+            frontend: self.frontend,
+            entry: DevMemoryCatalogEntry {
+                desired: CatalogDesiredStateEntry::new(creation, config),
+                properties,
+            },
+        })
+    }
+
+    pub fn publish(
+        &self,
+        prepared: PreparedDevMemoryCatalog,
+    ) -> Result<Arc<DevMemoryCatalogEntry>, CatalogApplicationError> {
+        if prepared.frontend != self.frontend {
+            return Err(CatalogApplicationError::new(
+                CatalogApplicationErrorKind::Conflict,
+                "catalog CREATE candidate belongs to a different frontend incarnation",
+            ));
+        }
+        let entry = Arc::new(prepared.entry);
+        let mut entries = self.entries.lock().map_err(|_| poisoned())?;
+        match entries.entry(entry.properties.handle().catalog_name().clone()) {
+            Entry::Vacant(slot) => {
+                slot.insert(Arc::clone(&entry));
+                Ok(entry)
+            }
+            Entry::Occupied(_) => Err(CatalogApplicationError::new(
+                CatalogApplicationErrorKind::AlreadyExists,
+                "development dynamic catalog already exists",
+            )),
+        }
+    }
+
+    pub fn locate(
+        &self,
+        name: &ConnectorInstanceId,
+    ) -> Result<Option<Arc<DevMemoryCatalogEntry>>, CatalogApplicationError> {
+        let entries = self.entries.lock().map_err(|_| poisoned())?;
+        Ok(entries.get(name).cloned())
+    }
+
+    /// Observe a whole point-in-time set in name order for reconciliation.
+    pub fn snapshot(&self) -> Result<Vec<Arc<DevMemoryCatalogEntry>>, CatalogApplicationError> {
+        let entries = self.entries.lock().map_err(|_| poisoned())?;
+        Ok(entries.values().cloned().collect())
+    }
+
+    /// Remove only the version observed before the MV reference check.
+    /// The reference check runs outside this authority's lock.
+    pub fn remove_exact(&self, expected: &CatalogHandle) -> Result<(), CatalogApplicationError> {
+        let mut entries = self.entries.lock().map_err(|_| poisoned())?;
+        if let Entry::Occupied(slot) = entries.entry(expected.catalog_name().clone())
+            && slot.get().properties.handle() == expected
+        {
+            slot.remove();
+            return Ok(());
+        }
+        Err(CatalogApplicationError::new(
+            CatalogApplicationErrorKind::Conflict,
+            "development dynamic catalog changed before drop",
+        ))
+    }
+}
+
+fn version(
+    frontend: FrontendProcessId,
+    creation: CatalogSourceEntryIdentity,
+    config: &CatalogLogicalConfig,
+) -> Result<CatalogVersion, CatalogApplicationError> {
+    let mut hasher = Sha256::new();
+    hasher.update(DEV_MEMORY_VERSION_DOMAIN);
+    hasher.update(frontend.to_bytes());
+    hasher.update(creation.as_uuid().as_bytes());
+    config.update_digest(&mut hasher)?;
+    Ok(CatalogVersion::from_bytes(hasher.finalize().into()))
+}
+
+fn poisoned() -> CatalogApplicationError {
+    CatalogApplicationError::new(
+        CatalogApplicationErrorKind::Internal,
+        "development dynamic catalog source lock is poisoned",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use novarocks_spi::connector::{ConnectorControlRuntimeId, ConnectorProviderId};
+
+    use super::*;
+    use crate::{CatalogGenerationOwner, PreparedCatalogGeneration};
+
+    fn config(name: &str) -> CatalogLogicalConfig {
+        CatalogLogicalConfig::try_new(
+            ConnectorInstanceId::parse(name).unwrap(),
+            ConnectorProviderId::parse("iceberg").unwrap(),
+            name,
+            vec![("warehouse".into(), "file:///warehouse".into())],
+            Vec::new(),
+            1,
+        )
+        .unwrap()
+    }
+
+    fn create(
+        source: &DevMemoryCatalogSource,
+        config: CatalogLogicalConfig,
+    ) -> Arc<DevMemoryCatalogEntry> {
+        let prepared = source.prepare_create(config).unwrap();
+        source.publish(prepared).unwrap()
+    }
+
+    #[test]
+    fn preparing_has_no_effect_and_publication_does_not_overwrite() {
+        let source = DevMemoryCatalogSource::new(FrontendProcessId::new_v7());
+        let catalog = config("iceberg-local");
+        let first = source.prepare_create(catalog.clone()).unwrap();
+        let concurrent = source.prepare_create(catalog.clone()).unwrap();
+        assert!(source.snapshot().unwrap().is_empty());
+        let published = source.publish(first).unwrap();
+        let error = source.publish(concurrent).unwrap_err();
+        assert_eq!(error.kind(), CatalogApplicationErrorKind::AlreadyExists);
+        assert!(Arc::ptr_eq(
+            &source.locate(catalog.instance_id()).unwrap().unwrap(),
+            &published
+        ));
+    }
+
+    #[test]
+    fn drop_with_an_old_observation_preserves_same_name_recreation() {
+        let source = DevMemoryCatalogSource::new(FrontendProcessId::new_v7());
+        let catalog = config("iceberg-local");
+        let old = create(&source, catalog.clone());
+        let observed_before_ref_check = source.locate(catalog.instance_id()).unwrap().unwrap();
+        source.remove_exact(old.properties().handle()).unwrap();
+        let new = create(&source, catalog.clone());
+        assert_ne!(old.properties().handle(), new.properties().handle());
+        let error = source
+            .remove_exact(observed_before_ref_check.properties().handle())
+            .unwrap_err();
+        assert_eq!(error.kind(), CatalogApplicationErrorKind::Conflict);
+        assert!(Arc::ptr_eq(
+            &source.locate(catalog.instance_id()).unwrap().unwrap(),
+            &new
+        ));
+        assert_eq!(observed_before_ref_check.desired().config(), &catalog);
+    }
+
+    #[test]
+    fn same_name_recreation_keeps_the_original_runtime_pin() {
+        let source = DevMemoryCatalogSource::new(FrontendProcessId::new_v7());
+        let catalog = config("iceberg-local");
+        let name = catalog.instance_id();
+        let generations = CatalogGenerationOwner::new();
+        let old = create(&source, catalog.clone());
+        let old_handle = old.properties().handle();
+        generations
+            .publish(PreparedCatalogGeneration::new(
+                ConnectorControlRuntimeId::new(),
+                old_handle.clone(),
+                "old runtime",
+            ))
+            .unwrap();
+        let old_query = generations.acquire_current(name).unwrap();
+
+        source.remove_exact(old_handle).unwrap();
+        generations.retire(name).unwrap();
+        let new = create(&source, catalog.clone());
+        let new_handle = new.properties().handle();
+        generations
+            .publish(PreparedCatalogGeneration::new(
+                ConnectorControlRuntimeId::new(),
+                new_handle.clone(),
+                "new runtime",
+            ))
+            .unwrap();
+        let new_query = generations.acquire_current(name).unwrap();
+        assert_eq!(old_query.handle(), Some(old_handle));
+        assert_eq!(old_query.runtime(), &"old runtime");
+        assert_eq!(new_query.handle(), Some(new_handle));
+        assert_eq!(new_query.runtime(), &"new runtime");
+        assert_eq!(generations.retained_generation_count().unwrap(), 2);
+        drop(old_query);
+        assert_eq!(
+            generations.retained_handles().unwrap(),
+            [new_handle.clone()]
+        );
+    }
+
+    #[test]
+    fn new_frontend_starts_empty_and_cannot_publish_an_old_candidate() {
+        let first_process = FrontendProcessId::new_v7();
+        let second_process = FrontendProcessId::new_v7();
+        let config = config("iceberg-local");
+        let first = DevMemoryCatalogSource::new(first_process);
+        let previous = create(&first, config.clone());
+        let stale = first.prepare_create(config.clone()).unwrap();
+        let next = DevMemoryCatalogSource::new(second_process);
+        assert!(next.snapshot().unwrap().is_empty());
+        assert_eq!(
+            next.publish(stale).unwrap_err().kind(),
+            CatalogApplicationErrorKind::Conflict
+        );
+        let recreated = create(&next, config.clone());
+        assert_ne!(
+            previous.properties().handle(),
+            recreated.properties().handle()
+        );
+        let creation = previous.desired().identity();
+        assert_ne!(
+            version(first_process, creation, &config).unwrap(),
+            version(second_process, creation, &config).unwrap(),
+        );
+    }
+
+    #[test]
+    fn rejects_deployment_references_before_publishing() {
+        let source = DevMemoryCatalogSource::new(FrontendProcessId::new_v7());
+        let catalog = CatalogLogicalConfig::try_new(
+            ConnectorInstanceId::parse("lake").unwrap(),
+            ConnectorProviderId::parse("iceberg").unwrap(),
+            "lake",
+            vec![("warehouse".into(), "${ENV:WAREHOUSE}".into())],
+            Vec::new(),
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            source.prepare_create(catalog).unwrap_err().kind(),
+            CatalogApplicationErrorKind::InvalidRequest,
+        );
+        assert!(source.snapshot().unwrap().is_empty());
+    }
+}

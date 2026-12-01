@@ -47,6 +47,7 @@ pub use desired_state::{
     CatalogDesiredStateEntry, CatalogDesiredStateSnapshot, CatalogDesiredStateSnapshotIdentity,
     CatalogDesiredStateSource, CatalogDesiredStateSourceInput, CatalogDesiredStateSourceMode,
     CatalogLogicalConfig, CatalogSourceEntryIdentity, CatalogSqlMutationAdmission,
+    DevMemoryCatalogEntry, DevMemoryCatalogSource, PreparedDevMemoryCatalog,
 };
 pub use generation::{
     CatalogGenerationError, CatalogGenerationOwner, CatalogGenerationPin, PreparedCatalogGeneration,
