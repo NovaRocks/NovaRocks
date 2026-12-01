@@ -3381,6 +3381,9 @@ pub fn render_cross_process_config(
     if role == ClusterProcessRole::Be {
         root.remove("state_store");
         root.remove("catalog_source");
+        if let Some(catalog) = root.get_mut("catalog").and_then(Value::as_table_mut) {
+            catalog.remove("store");
+        }
     }
 
     project_connector_credentials_for_role(root, role);
@@ -6792,6 +6795,15 @@ fn merge_safe_config_overlay(
     );
     if overlay.contains_key("catalog_source") || overlay.contains_key("catalog") {
         root.remove("catalog_source");
+        root.remove("catalog");
+    }
+    if overlay
+        .get("connector")
+        .and_then(Value::as_table)
+        .is_some_and(|connector| connector.contains_key("credentials"))
+    {
+        // Credentialed legacy fixtures still select their original runtime
+        // through P09. Their replacement uses an explicit role catalog input.
         root.remove("catalog");
     }
     if overlay.contains_key("catalog")

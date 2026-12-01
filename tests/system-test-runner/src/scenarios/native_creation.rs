@@ -49,9 +49,9 @@ use crate::actors::trino_protocol::{HeldHttpResponse, TrinoClient as RawTrinoCli
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 
 use super::native_compatibility::{
-    HEARTBEAT_PATH, RawUnaryResponse, authorization_header, decode_hex_32, only_successful_receipt,
-    raw_acquire_admission_ticket, raw_apply_task_operations_until, raw_establish,
-    raw_operation_envelope, raw_unary, raw_unary_response, raw_unary_until,
+    HEARTBEAT_PATH, RawUnaryResponse, authorization_header, decode_hex_32, heartbeat_catalog_mode,
+    only_successful_receipt, raw_acquire_admission_ticket, raw_apply_task_operations_until,
+    raw_establish, raw_operation_envelope, raw_unary, raw_unary_response, raw_unary_until,
 };
 use super::native_sql_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use super::query_lifecycle::{
@@ -525,6 +525,7 @@ impl RawBackendSession {
             },
             context.deadline(),
         )?;
+        let catalog_mode = heartbeat_catalog_mode(&heartbeat)?;
         let admission_epoch = heartbeat
             .admission_epoch_capability
             .context("the target heartbeat omitted its admission epoch capability")?;
@@ -557,8 +558,12 @@ impl RawBackendSession {
         let ticket = ticket
             .ticket_id
             .context("the admission acknowledgement omitted its ticket id")?;
-        let establish_request =
-            raw_establish(target_participation, ticket, Some(compatibility.to_vec()));
+        let establish_request = raw_establish(
+            target_participation,
+            ticket,
+            Some(compatibility.to_vec()),
+            catalog_mode,
+        );
         let establish = session.apply(establish_request.clone(), "Establish")?;
         session.establish_request = Some(establish_request);
         ensure!(
@@ -1146,7 +1151,7 @@ impl RawCreate {
         let metadata = proto::CreationMetadata {
             participation: Some(participation),
             descriptor: Some(proto::TaskDescriptor {
-                catalog_handles: None,
+                catalog_handles: Some(Default::default()),
                 identity: Some(proto::TaskIdentity {
                     query_execution_id: Some(execution),
                     stage_id: 1,

@@ -1632,7 +1632,9 @@ pub struct LocalWarehouseRestFixture {
     repository: PathBuf,
     warehouse: PathBuf,
     warehouse_uri: String,
+    warehouse_created: bool,
     container: String,
+    network: String,
     label: String,
     uri: String,
     cleanup_deadline: Instant,
@@ -1662,20 +1664,21 @@ impl LocalWarehouseRestFixture {
             "stock REST fixture did not resolve an immutable image"
         );
 
-        let warehouse = root.join("w6-local-warehouse");
-        fs::create_dir(&warehouse)?;
-        let warehouse = warehouse.canonicalize()?;
+        let warehouse = root.canonicalize()?.join("w6-local-warehouse");
         let warehouse_uri = reqwest::Url::from_directory_path(&warehouse)
             .map_err(|_| anyhow::anyhow!("W6 local warehouse has no file URI"))?
             .to_string();
         let container = budget.identity().resource_name("w6rest")?;
+        let network = budget.identity().resource_name("w6net")?;
         let label = format!("novarocks.w6-fixture={container}");
         let registration = register(root, "w6-local-rest", &container, &label)?;
         let mut fixture = Self {
             repository,
             warehouse,
             warehouse_uri,
+            warehouse_created: false,
             container,
+            network,
             label,
             uri: String::new(),
             cleanup_deadline: budget.deadline(),
@@ -1695,6 +1698,14 @@ impl LocalWarehouseRestFixture {
     }
 
     fn open(&mut self, image: &str, deadline: Instant) -> Result<()> {
+        fs::create_dir(&self.warehouse).context("create the private W6 local warehouse")?;
+        self.warehouse_created = true;
+        let output = run_docker_until(
+            &self.repository,
+            &["network", "create", "--label", &self.label, &self.network],
+            Some(deadline),
+        )?;
+        ensure!(output.status.success(), "create the private W6 network");
         let warehouse = self
             .warehouse
             .to_str()
@@ -1710,6 +1721,8 @@ impl LocalWarehouseRestFixture {
                 &self.container,
                 "--label",
                 &self.label,
+                "--network",
+                &self.network,
                 "--publish",
                 "127.0.0.1::8181",
                 "--mount",
@@ -1796,7 +1809,35 @@ impl LocalWarehouseRestFixture {
                 .is_empty(),
                 "private W6 REST container still exists"
             );
-            fs::remove_dir_all(&self.warehouse).context("remove private W6 local warehouse")?;
+            let networks = docker_ids_until(
+                &self.repository,
+                &["network", "ls", "--quiet", "--filter", &filter],
+                deadline,
+            )?;
+            ensure!(
+                networks.len() <= 1,
+                "W6 label resolved more than one private network"
+            );
+            if let Some(id) = networks.first() {
+                let output = run_docker_until(&self.repository, &["network", "rm", id], deadline)?;
+                ensure!(output.status.success(), "remove the private W6 network");
+            }
+            ensure!(
+                docker_ids_until(
+                    &self.repository,
+                    &["network", "ls", "--quiet", "--filter", &filter],
+                    deadline,
+                )?
+                .is_empty(),
+                "private W6 network still exists"
+            );
+            if self.warehouse_created {
+                match fs::remove_dir_all(&self.warehouse) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error).context("remove private W6 local warehouse"),
+                }
+            }
             Ok(())
         })();
         self.closed = cleanup.is_ok();

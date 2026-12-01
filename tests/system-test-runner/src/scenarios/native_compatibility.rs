@@ -28,9 +28,9 @@ use bytes::Bytes;
 use compatibility_sql_intent::{CompatibilityIntent, CompatibilitySql};
 use h2::client;
 use http::{Request, header};
-use novarocks_cluster_harness::TestClusterOwner;
+use novarocks_cluster_harness::{CrossProcessConfigOverlay, TestClusterOwner};
 use novarocks_native_trust::{NativeEndpointConnector, NativeTrust};
-use novarocks_proto_models::{common, novarocks as proto};
+use novarocks_proto_models::{catalog, common, novarocks as proto};
 use novarocks_types::identity::{BackendProcessId, FrontendProcessId};
 use prost::Message;
 use std::collections::BTreeSet;
@@ -44,6 +44,14 @@ const REQUIRED_BACKENDS: usize = 3;
 const ADMISSION_OBSERVATION_INTERVAL: Duration = Duration::from_millis(25);
 const BASELINE_QUERY: &str = "SELECT v FROM (SELECT 1 AS v UNION ALL SELECT 2) t ORDER BY v";
 pub(super) const HEARTBEAT_PATH: &str = "/novarocks.NovaRocksGrpc/Heartbeat";
+
+fn static_catalog_overlay() -> CrossProcessConfigOverlay {
+    CrossProcessConfigOverlay {
+        fe: Some("[catalog]\nmanagement = 'static'\n".into()),
+        be: Some("[catalog]\nmanagement = 'static'\n".into()),
+        ..Default::default()
+    }
+}
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
@@ -86,6 +94,7 @@ impl Scenario for MixedBuildSameIsland {
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
         Ok(ScenarioLaunchConfig {
+            config_overlay: static_catalog_overlay(),
             binary_layout: ScenarioBinaryLayout {
                 frontend: ScenarioBinary::Primary,
                 backends: vec![
@@ -210,6 +219,13 @@ impl Scenario for RawEstablishCompatibilityAdmission {
         "native-compatibility/raw-establish-compatibility-admission"
     }
 
+    fn launch_config(&self, _: &std::path::Path) -> Result<ScenarioLaunchConfig> {
+        Ok(ScenarioLaunchConfig {
+            config_overlay: static_catalog_overlay(),
+            ..Default::default()
+        })
+    }
+
     fn test_session_plan(
         &self,
         launch: &ScenarioLaunchConfig,
@@ -274,6 +290,7 @@ impl Scenario for RawEstablishCompatibilityAdmission {
             },
             context.deadline(),
         )?;
+        let catalog_mode = heartbeat_catalog_mode(&heartbeat)?;
         let admission_epoch_capability = heartbeat
             .admission_epoch_capability
             .context("raw Establish target heartbeat omitted its admission epoch capability")?;
@@ -353,6 +370,7 @@ impl Scenario for RawEstablishCompatibilityAdmission {
                     target_participation.clone(),
                     admission_ticket_id.clone(),
                     compatibility_id,
+                    catalog_mode,
                 )],
                 context.deadline(),
             )?;
@@ -380,6 +398,7 @@ impl Scenario for RawEstablishCompatibilityAdmission {
                 target_participation.clone(),
                 admission_ticket_id.clone(),
                 Some(foreign.to_vec()),
+                catalog_mode,
             )],
             context.deadline(),
         )?;
@@ -474,6 +493,7 @@ impl Scenario for RawEstablishCompatibilityAdmission {
                 target_participation,
                 renewed_ticket_id,
                 Some(native_compatibility_id.to_vec()),
+                catalog_mode,
             )],
             context.deadline(),
         )?;
@@ -643,6 +663,7 @@ impl Scenario for OtherIslandHardCut {
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
         Ok(ScenarioLaunchConfig {
+            config_overlay: static_catalog_overlay(),
             binary_layout: ScenarioBinaryLayout {
                 frontend: ScenarioBinary::Primary,
                 backends: vec![
@@ -764,6 +785,7 @@ impl Scenario for TargetIslandCutover {
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
         Ok(ScenarioLaunchConfig {
+            config_overlay: static_catalog_overlay(),
             binary_layout: ScenarioBinaryLayout {
                 frontend: ScenarioBinary::Primary,
                 backends: vec![
@@ -922,6 +944,7 @@ impl Scenario for IslandDrainAndReplacement {
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
         Ok(ScenarioLaunchConfig {
+            config_overlay: static_catalog_overlay(),
             binary_layout: ScenarioBinaryLayout {
                 frontend: ScenarioBinary::Primary,
                 backends: vec![
@@ -1233,16 +1256,32 @@ pub(super) fn raw_establish(
     target_participation: proto::ParticipationRef,
     admission_ticket_id: proto::AdmissionTicketId,
     native_compatibility_id: Option<Vec<u8>>,
+    catalog_mode: catalog::CatalogManagementMode,
 ) -> proto::TaskOperation {
+    use catalog::participation_catalog_assignment::Mode;
+    let mode = match catalog_mode {
+        catalog::CatalogManagementMode::Static => Mode::StaticHandles(Default::default()),
+        catalog::CatalogManagementMode::DevMemory => {
+            Mode::DevMemory(catalog::DevelopmentCatalogAssignment {
+                required_handles: Some(Default::default()),
+                definitions: Vec::new(),
+            })
+        }
+        catalog::CatalogManagementMode::Unspecified => {
+            unreachable!("the raw managed Establish requires an admitted BE catalog mode");
+        }
+    };
     proto::TaskOperation {
         envelope: Some(raw_operation_envelope(15_000)),
         operation: Some(proto::task_operation::Operation::UpdateParticipation(
             proto::UpdateParticipationRequest {
                 command: Some(proto::update_participation_request::Command::Establish(
                     proto::EstablishParticipationRequest {
-                        catalog_assignment: None,
+                        catalog_assignment: Some(catalog::ParticipationCatalogAssignment {
+                            mode: Some(mode),
+                        }),
                         participation: Some(target_participation),
-                        catalog_set: Some(Default::default()),
+                        catalog_set: None,
                         initial_runtime_filter: Some(Default::default()),
                         initial_credential: Some(proto::ParticipationCredentialDomain {
                             credential_domain_id: 1,
@@ -1262,6 +1301,22 @@ pub(super) fn raw_establish(
             },
         )),
     }
+}
+
+pub(super) fn heartbeat_catalog_mode(
+    heartbeat: &proto::HeartbeatResponse,
+) -> Result<catalog::CatalogManagementMode> {
+    let commitment = heartbeat
+        .descriptor
+        .as_ref()
+        .and_then(|descriptor| descriptor.catalog_manifest.as_ref())
+        .context("heartbeat omitted the catalog commitment")?;
+    let mode = catalog::CatalogManagementMode::try_from(commitment.mode)?;
+    ensure!(
+        mode != catalog::CatalogManagementMode::Unspecified,
+        "heartbeat omitted the catalog mode"
+    );
+    Ok(mode)
 }
 
 pub(super) fn raw_acquire_admission_ticket(
@@ -1310,7 +1365,7 @@ fn raw_create_task(target_participation: proto::ParticipationRef) -> proto::Task
     let creation_metadata = proto::CreationMetadata {
         participation: Some(target_participation),
         descriptor: Some(proto::TaskDescriptor {
-            catalog_handles: None,
+            catalog_handles: Some(catalog::CatalogHandles::default()),
             identity: Some(proto::TaskIdentity {
                 query_execution_id: Some(execution),
                 stage_id: 1,
