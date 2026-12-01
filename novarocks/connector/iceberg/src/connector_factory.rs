@@ -77,6 +77,7 @@ pub struct IcebergConnectorFactory {
     provider_id: ConnectorProviderId,
     table_coordination: Arc<crate::catalog::table_coordination::IcebergTableCoordination>,
     read_control_installer: Option<IcebergReadControlInstaller>,
+    role_deployment: Option<Arc<crate::role_binding::IcebergControlCatalogDeployment>>,
 }
 
 impl IcebergConnectorFactory {
@@ -89,7 +90,16 @@ impl IcebergConnectorFactory {
                 crate::catalog::table_coordination::IcebergTableCoordination::default(),
             ),
             read_control_installer: None,
+            role_deployment: None,
         }
+    }
+
+    pub(crate) fn with_role_deployment(
+        mut self,
+        deployment: Option<Arc<crate::role_binding::IcebergControlCatalogDeployment>>,
+    ) -> Self {
+        self.role_deployment = deployment;
+        self
     }
 
     pub(crate) fn with_table_coordination(
@@ -145,6 +155,32 @@ impl IcebergConnectorFactory {
                 ConnectorErrorKind::InvalidRequest,
                 "Iceberg control factory received catalog properties for another provider",
             ));
+        }
+        if let Some(deployment) = &self.role_deployment {
+            let planning_binding = self
+                .control_resources
+                .planning_binding()
+                .bind_role_deployment(catalog_properties, deployment.storage.as_ref())?;
+            let resources = self
+                .control_resources
+                .clone()
+                .with_planning_binding(planning_binding);
+            let state = IcebergCatalogControlState::new(deployment.configuration.clone());
+            let runtime = match &deployment.rest_access {
+                Some(access) => IcebergMetadataContext::try_new_with_deployment_rest_access(
+                    state,
+                    resources,
+                    access.clone(),
+                    control.cloned(),
+                ),
+                None => IcebergMetadataContext::try_new_with_rest_access_delegation_and_control(
+                    state,
+                    resources,
+                    RestAccessDelegationMode::Static,
+                    control.cloned(),
+                ),
+            };
+            return self.finish_unpublished(runtime, Vec::new(), control);
         }
         let properties = catalog_properties
             .execution_properties()
@@ -202,6 +238,15 @@ impl IcebergConnectorFactory {
             rest_access_delegation,
             control.cloned(),
         );
+        self.finish_unpublished(runtime, durable_properties, control)
+    }
+
+    fn finish_unpublished(
+        &self,
+        runtime: Result<IcebergMetadataContext, String>,
+        durable_properties: Vec<(String, String)>,
+        control: Option<&MaterializationContext>,
+    ) -> Result<IcebergUnpublishedControl, ConnectorError> {
         if let Some(control) = control {
             ConnectorOperationControl::check_active(control)?;
         }

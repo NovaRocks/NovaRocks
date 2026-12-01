@@ -3045,6 +3045,14 @@ where
         self.retained_eligible_backends()
     }
 
+    fn catalog_placement(
+        &self,
+    ) -> Option<novarocks_query_application::api::CatalogPlacementFacts<'_>> {
+        self.dormant_inputs
+            .as_ref()
+            .and_then(SnapshotBoundDormantAttemptInputs::catalog_placement)
+    }
+
     fn poll_bind_qualification(
         &mut self,
         schedule: &AttemptSchedule,

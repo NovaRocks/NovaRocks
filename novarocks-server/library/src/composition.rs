@@ -44,7 +44,9 @@ use novarocks_fs::{
     TokioFileIoRuntime, TokioFileIoSpawner,
 };
 use novarocks_native_adapter::FrontendTaskTransportBudget;
-use novarocks_native_adapter::backend_application::BackendServerConfig;
+use novarocks_native_adapter::backend_application::{
+    BackendCatalogDeployment, BackendServerConfig,
+};
 use novarocks_query_application::coordination::{
     LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig,
 };
@@ -467,8 +469,18 @@ pub fn compose_backend_server_config(
         .map_err(|error| anyhow::anyhow!("parse [cluster].frontend_endpoint: {error}"))?;
     #[cfg(novarocks_dev_controls)]
     let test_slots = crate::provider_test_slots::ProviderTestSlots::default();
+    let catalog_deployment = match &config.prepared_catalogs {
+        Some(deployment) => match deployment.static_desired_state_snapshot()? {
+            Some(snapshot) => Some(BackendCatalogDeployment::Static(
+                snapshot.catalog_properties()?,
+            )),
+            None => Some(BackendCatalogDeployment::DevMemory),
+        },
+        None => None,
+    };
     Ok(BackendServerConfig {
         build_identity: build.native_build_identity.to_owned(),
+        catalog_deployment,
         #[cfg(novarocks_dev_controls)]
         test_session: test_session.map(|prepared| {
             let slots = test_slots.clone();
@@ -627,11 +639,19 @@ pub fn compose_frontend_role_config(
     let runtime_config = &config.runtime;
     let runtime_filter_worker_count = NonZeroUsize::new(runtime_config.actual_exec_threads())
         .ok_or_else(|| anyhow::anyhow!("frontend runtime-filter worker count must be nonzero"))?;
-    let catalog_source = config
-        .catalog_source
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("compose frontend server without catalog source preflight"))?
-        .input()?;
+    let catalog_source = match &config.prepared_catalogs {
+        Some(deployment) => match deployment.static_desired_state_snapshot()? {
+            Some(snapshot) => {
+                novarocks_catalog_application::CatalogDesiredStateSourceInput::StaticFile(snapshot)
+            }
+            None => novarocks_catalog_application::CatalogDesiredStateSourceInput::DevMemory,
+        },
+        None => config
+            .catalog_source
+            .as_ref()
+            .ok_or_else(|| anyhow!("compose frontend server without catalog source preflight"))?
+            .input()?,
+    };
     let task_execution_budgets = compose_task_execution_budgets(config)?;
     let (logical_supervisor, workload, result_profile, capacity_inputs) =
         compose_frontend_workload_runtime(runtime_config)?;
@@ -718,6 +738,10 @@ pub fn compose_frontend_role_config(
         Duration::from_millis(config.cluster.backend_announce_lease_ttl_ms()),
     )
     .map_err(|error| anyhow::anyhow!("open frontend backend cluster configuration: {error}"))?;
+    let backend_open = match &config.prepared_catalogs {
+        Some(deployment) => backend_open.with_required_catalog_manifest(deployment.mode()),
+        None => backend_open,
+    };
     let trino_listener = novarocks_trino_adapter::TrinoListenerSettings {
         port: trino_settings.trino_port,
         user: trino_settings.user,

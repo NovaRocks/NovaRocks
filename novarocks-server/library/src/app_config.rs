@@ -440,6 +440,13 @@ pub struct NovaRocksConfig {
     #[serde(default)]
     pub catalog_source: Option<CatalogSourceConfig>,
 
+    /// Role-local catalog properties. Kept separate from the transitional 3b source.
+    #[serde(default)]
+    pub catalog: Option<crate::deployment_config::CatalogDeploymentConfig>,
+
+    #[serde(skip)]
+    pub(crate) prepared_catalogs: Option<crate::deployment_config::PreparedCatalogDeployment>,
+
     #[serde(default)]
     pub runtime: RuntimeConfig,
 
@@ -518,7 +525,30 @@ impl NovaRocksConfig {
                 path.display()
             );
         }
-        preflight_catalog_source(&mut cfg, path)?;
+        let transitional_backend = cfg.cluster.role == novarocks_types::ClusterRole::Be
+            && cfg.catalog.is_none()
+            && !cfg.connector.credentials.is_empty();
+        if cfg.catalog_source.is_some() || transitional_backend {
+            if cfg.catalog.is_some() {
+                bail!("[catalog] and [catalog_source] cannot be combined");
+            }
+            preflight_catalog_source(&mut cfg, path)?;
+        } else {
+            if !cfg.connector.credentials.is_empty() {
+                bail!("[catalog] role-local definitions cannot use [[connector.credentials]]");
+            }
+            crate::catalog_source_config::validate_frontend_timeouts(
+                &cfg,
+                cfg.cluster.role == novarocks_types::ClusterRole::Fe,
+            )?;
+            let deployment = cfg.catalog.as_ref().cloned().unwrap_or_default();
+            cfg.prepared_catalogs = Some(deployment.prepare_with_env(
+                cfg.cluster.role,
+                path,
+                None,
+                |key| std::env::var_os(key),
+            )?);
+        }
         Ok(cfg)
     }
 }
@@ -686,6 +716,8 @@ impl Default for NovaRocksConfig {
             sys_log_roll_num: default_sys_log_roll_num(),
             server: ServerConfig::default(),
             catalog_source: None,
+            catalog: None,
+            prepared_catalogs: None,
             runtime: RuntimeConfig::default(),
             state_store: None,
             application: ApplicationConfig::default(),

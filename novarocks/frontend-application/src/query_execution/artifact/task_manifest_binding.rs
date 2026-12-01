@@ -314,7 +314,7 @@ impl BoundManifestEdge {
 /// bind endpoint, admission epoch, and compatibility facts into the Task
 /// manifest. There is no API that accepts a later live snapshot at activation.
 pub(crate) struct FrozenAttemptTopology {
-    revision: u64,
+    snapshot: BackendTopologySnapshot,
     eligible_backends: Box<[BackendProcessId]>,
     backends: BTreeMap<BackendProcessId, BoundManifestBackend>,
 }
@@ -323,7 +323,7 @@ impl std::fmt::Debug for FrozenAttemptTopology {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("FrozenAttemptTopology")
-            .field("revision", &self.revision)
+            .field("revision", &self.revision())
             .field("eligible_backends", &self.eligible_backends)
             .finish_non_exhaustive()
     }
@@ -343,7 +343,6 @@ impl FrozenAttemptTopology {
         snapshot: BackendTopologySnapshot,
         requirement: novarocks_query_application::api::NativeAttemptTopologyRequirement,
     ) -> Result<Self, DistributedQueryError> {
-        let revision = snapshot.revision();
         // Retain every exact owner-provided target. Selection constrains this
         // attempt's placement, never the registry's membership snapshot.
         let backends = validate_backend_snapshot(snapshot.targets())?;
@@ -357,7 +356,7 @@ impl FrozenAttemptTopology {
             .collect::<Vec<_>>()
             .into_boxed_slice();
         Ok(Self {
-            revision,
+            snapshot,
             eligible_backends,
             backends,
         })
@@ -368,7 +367,18 @@ impl FrozenAttemptTopology {
     }
 
     pub(crate) const fn revision(&self) -> u64 {
-        self.revision
+        self.snapshot.revision()
+    }
+
+    pub(crate) fn catalog_placement(
+        &self,
+    ) -> Option<novarocks_query_application::api::CatalogPlacementFacts<'_>> {
+        self.snapshot.catalog_management_mode().map(|mode| {
+            novarocks_query_application::api::CatalogPlacementFacts::new(
+                mode,
+                self.snapshot.targets(),
+            )
+        })
     }
 
     fn into_parts(
@@ -378,7 +388,11 @@ impl FrozenAttemptTopology {
         BTreeMap<BackendProcessId, BoundManifestBackend>,
         Box<[BackendProcessId]>,
     ) {
-        (self.revision, self.backends, self.eligible_backends)
+        (
+            self.snapshot.revision(),
+            self.backends,
+            self.eligible_backends,
+        )
     }
 }
 

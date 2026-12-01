@@ -57,8 +57,16 @@ use crate::typed_read::page_source_provider::IcebergPageSourceProviderOptions;
 #[derive(Clone)]
 pub struct IcebergControlRoleBindingFactory {
     resources: IcebergMetadataResources,
-
+    static_catalogs: Option<Arc<BTreeMap<CatalogHandle, Arc<IcebergControlCatalogDeployment>>>>,
     blocking_materialization_permits: Arc<tokio::sync::Semaphore>,
+}
+
+/// The preflighted local settings accompanying a static catalog handle.
+#[derive(Clone)]
+pub struct IcebergControlCatalogDeployment {
+    pub configuration: crate::catalog_config::IcebergCatalogConfiguration,
+    pub rest_access: Option<crate::catalog_config::IcebergRestDeploymentAccess>,
+    pub storage: Option<crate::catalog_config::IcebergS3Deployment>,
 }
 
 impl IcebergControlRoleBindingFactory {
@@ -68,11 +76,38 @@ impl IcebergControlRoleBindingFactory {
     ) -> Self {
         Self {
             resources,
-
+            static_catalogs: None,
             blocking_materialization_permits: Arc::new(tokio::sync::Semaphore::new(
                 max_blocking_materializations.get(),
             )),
         }
+    }
+
+    pub fn with_static_catalogs(
+        mut self,
+        catalogs: BTreeMap<CatalogHandle, Arc<IcebergControlCatalogDeployment>>,
+    ) -> Self {
+        self.static_catalogs = Some(Arc::new(catalogs));
+        self
+    }
+
+    fn static_catalog(
+        &self,
+        properties: &CatalogProperties,
+    ) -> Result<Option<Arc<IcebergControlCatalogDeployment>>, ConnectorMaterializationError> {
+        let Some(catalogs) = &self.static_catalogs else {
+            return Ok(None);
+        };
+        require_public_static_properties(properties)?;
+        catalogs
+            .get(properties.handle())
+            .cloned()
+            .map(Some)
+            .ok_or_else(|| {
+                invalid_definition(
+                    "Iceberg FE requires the exact role-local catalog definition".to_owned(),
+                )
+            })
     }
 }
 
@@ -86,6 +121,7 @@ impl ConnectorControlRoleBindingFactory for IcebergControlRoleBindingFactory {
         properties: CatalogProperties,
     ) -> Result<NormalizedCatalogProperties, ConnectorMaterializationError> {
         ensure_iceberg(&properties)?;
+        self.static_catalog(&properties)?;
         NormalizedCatalogProperties::try_new(properties).map_err(invalid_definition)
     }
 
@@ -134,9 +170,13 @@ impl novarocks_spi::connector::ProviderCatalogControlFactory for IcebergCatalogC
             .with_activity(activity.clone());
         let coordination = Arc::clone(&self.coordination);
         let identity = self.identity.clone();
+        let deployment = self
+            .factory
+            .static_catalog(properties.as_catalog_properties());
 
         let permits = Arc::clone(&self.factory.blocking_materialization_permits);
         Box::pin(async move {
+            let deployment = deployment?;
             let waiting = activity
                 .enter(novarocks_spi::connector::CatalogActivityPhase::MaterializationWaiting);
             context.check_active()?;
@@ -167,7 +207,13 @@ impl novarocks_spi::connector::ProviderCatalogControlFactory for IcebergCatalogC
                 // The activity guard drops last, after the job's permit.
                 let _worker = worker;
                 let _permit = permit;
-                materialize_control_blocking(resources, coordination, properties, worker_context)
+                materialize_control_blocking(
+                    resources,
+                    coordination,
+                    properties,
+                    worker_context,
+                    deployment,
+                )
             })
             .await
             .map_err(|error| {
@@ -188,6 +234,7 @@ fn materialize_control_blocking(
     coordination: Arc<crate::catalog::table_coordination::IcebergTableCoordination>,
     properties: NormalizedCatalogProperties,
     context: MaterializationContext,
+    deployment: Option<Arc<IcebergControlCatalogDeployment>>,
 ) -> Result<ConnectorControlRoleBinding, ConnectorMaterializationError> {
     context.check_active()?;
     let catalog_properties = properties.as_catalog_properties().clone();
@@ -201,6 +248,7 @@ fn materialize_control_blocking(
     #[cfg(novarocks_dev_controls)]
     let observation_slot = resources.planning_binding().test_observation().cloned();
     let factory = IcebergConnectorFactory::new(resources)
+        .with_role_deployment(deployment)
         .with_table_coordination(coordination)
         .with_read_control_installer(Arc::new(
             move |_handle, metadata, splits, encoder, request_factory| {
@@ -322,6 +370,18 @@ fn materialize_control_blocking(
     Ok(binding)
 }
 
+fn require_public_static_properties(
+    properties: &CatalogProperties,
+) -> Result<(), ConnectorMaterializationError> {
+    if !properties.execution_properties().is_empty() || !properties.credential_bindings().is_empty()
+    {
+        return Err(invalid_definition(
+            "Iceberg static catalog carries role-local public identity only".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// BE-only factory for a frozen Iceberg catalog definition.
 ///
 /// Its only inputs are the startup-composed local resources and immutable
@@ -333,6 +393,8 @@ pub struct IcebergExecutionRoleBindingFactory {
     read_options: IcebergPageSourceProviderOptions,
     rest_authorities:
         Option<Arc<BTreeMap<CatalogHandle, Arc<crate::IcebergExecutionRestAuthority>>>>,
+    static_storage:
+        Arc<BTreeMap<CatalogHandle, Option<crate::catalog_config::IcebergS3Deployment>>>,
 }
 
 impl IcebergExecutionRoleBindingFactory {
@@ -344,7 +406,16 @@ impl IcebergExecutionRoleBindingFactory {
             resources,
             read_options,
             rest_authorities: None,
+            static_storage: Arc::new(BTreeMap::new()),
         }
+    }
+
+    pub fn with_static_storage(
+        mut self,
+        storage: BTreeMap<CatalogHandle, Option<crate::catalog_config::IcebergS3Deployment>>,
+    ) -> Self {
+        self.static_storage = Arc::new(storage);
+        self
     }
 
     /// Seal the prepared REST authority of every locally installed vended
@@ -393,33 +464,26 @@ impl ConnectorExecutionRoleBindingFactory for IcebergExecutionRoleBindingFactory
             .rest_authorities
             .as_ref()
             .and_then(|authorities| authorities.get(&catalog_handle));
-        if self.rest_authorities.is_some()
-            && authority.is_none()
-            && catalog_properties
-                .credential_bindings()
-                .iter()
-                .any(|binding| {
-                    matches!(
-                        binding.mode(),
-                        novarocks_spi::connector::CatalogCredentialMode::Vended
-                    )
-                })
-        {
-            return Err(invalid_definition(
-                "Iceberg BE vended storage requires a REST authority for the exact catalog handle"
-                    .to_string(),
-            ));
+        let storage = self.static_storage.get(&catalog_handle);
+        if storage.is_some() {
+            require_public_static_properties(catalog_properties)?;
         }
-        let bind_resources = |binding: &crate::access_binding::IcebergReadBinding| {
-            let binding = binding
-                .clone()
-                .with_catalog_runtime(self.resources.catalog_runtime().clone());
-            match authority {
-                Some(authority) => binding.with_execution_rest_authority(Arc::clone(authority)),
-                None => binding,
-            }
-        };
-        let read_binding = bind_resources(self.resources.read_binding());
+        let bind_resources =
+            |binding: &crate::access_binding::IcebergReadBinding| -> Result<_, ConnectorError> {
+                let mut binding = binding
+                    .clone()
+                    .with_catalog_runtime(self.resources.catalog_runtime().clone());
+                if let Some(authority) = authority {
+                    binding = binding.with_execution_rest_authority(Arc::clone(authority));
+                }
+                match storage {
+                    Some(storage) => {
+                        binding.bind_role_deployment(catalog_properties, storage.as_ref())
+                    }
+                    None => Ok(binding),
+                }
+            };
+        let read_binding = bind_resources(self.resources.read_binding())?;
         let typed_read = IcebergTypedProviderFactory::new(read_binding, self.read_options.clone())
             .build(catalog_properties)
             .map_err(ConnectorMaterializationError::from)?;
@@ -429,7 +493,7 @@ impl ConnectorExecutionRoleBindingFactory for IcebergExecutionRoleBindingFactory
         // adapter over it. A handle another generation encoded therefore cannot
         // open a writer here.
         let descriptor = iceberg_descriptor(&catalog_handle);
-        let write_binding = bind_resources(self.resources.write_binding());
+        let write_binding = bind_resources(self.resources.write_binding())?;
         let write_execution =
             IcebergWriteStackExecutionFactory::new(descriptor.clone(), write_binding)
                 .build(catalog_properties)

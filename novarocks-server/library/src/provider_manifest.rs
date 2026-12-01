@@ -17,6 +17,7 @@
 
 //! Server-owned provider manifest and role-local factory projection.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -28,9 +29,11 @@ use novarocks_connector_iceberg::commit::write_stack::{
     IcebergWriteLayoutRecipeCompiler, IcebergWriteRecipeCompiler,
 };
 use novarocks_connector_iceberg::resources::IcebergMetadataResources;
+use novarocks_connector_iceberg::role_binding::IcebergControlCatalogDeployment;
 use novarocks_connector_iceberg::typed_read::codec::IcebergReadRecipeCompiler;
 use novarocks_connector_iceberg::{
-    IcebergControlRoleBindingFactory, IcebergExecutionRoleBindingFactory,
+    IcebergControlRoleBindingFactory, IcebergExecutionRestAuthority,
+    IcebergExecutionRoleBindingFactory,
 };
 use novarocks_connector_paimon::role_binding::{
     PaimonControlRoleBindingFactory, PaimonExecutionRoleBindingFactory,
@@ -42,6 +45,9 @@ use novarocks_spi::connector::{
 };
 
 use crate::app_config::NovaRocksConfig;
+use crate::deployment_config::{
+    PreparedCatalogDeployment, PreparedRoleCatalog, RoleIcebergCatalog,
+};
 use crate::scan_io::ScanIoServices;
 use crate::static_plan::CompositionControl;
 
@@ -447,7 +453,34 @@ fn build_iceberg_control_factory(
     let resources = IcebergMetadataResources::new(metadata_binding, runtime);
     #[cfg(novarocks_dev_controls)]
     let resources = resources.with_test_observation(input.test_slots.iceberg.clone());
-    let factory = IcebergControlRoleBindingFactory::new(resources, max_inflight);
+    let mut factory = IcebergControlRoleBindingFactory::new(resources, max_inflight);
+    if let Some(PreparedCatalogDeployment::Static(catalogs)) = &config.prepared_catalogs {
+        let mut local = BTreeMap::new();
+        for entry in catalogs.values() {
+            let PreparedRoleCatalog::Iceberg(entry) = entry else {
+                continue;
+            };
+            let (configuration, rest_access) = match &entry.catalog {
+                RoleIcebergCatalog::Rest(prepared) => {
+                    (prepared.catalog.clone(), Some(prepared.access.clone()))
+                }
+                RoleIcebergCatalog::Hive(Some(configuration))
+                | RoleIcebergCatalog::Hadoop(configuration) => (configuration.clone(), None),
+                RoleIcebergCatalog::Hive(None) => {
+                    anyhow::bail!("FE static Iceberg HMS definition was not prepared")
+                }
+            };
+            local.insert(
+                entry.handle.clone(),
+                Arc::new(IcebergControlCatalogDeployment {
+                    configuration,
+                    rest_access,
+                    storage: entry.storage.clone(),
+                }),
+            );
+        }
+        factory = factory.with_static_catalogs(local);
+    }
 
     Ok(Arc::new(factory))
 }
@@ -465,9 +498,27 @@ fn build_iceberg_execution_factory(
     #[cfg(novarocks_dev_controls)]
     let resources = resources.with_test_observation(input.test_slots.iceberg.clone());
     let options = iceberg_execution_reader_options(input.config);
-    Ok(Arc::new(IcebergExecutionRoleBindingFactory::new(
-        resources, options,
-    )))
+    let mut factory = IcebergExecutionRoleBindingFactory::new(resources, options);
+    if let Some(PreparedCatalogDeployment::Static(catalogs)) = &input.config.prepared_catalogs {
+        let mut storage = BTreeMap::new();
+        let mut rest = Vec::new();
+        for entry in catalogs.values() {
+            let PreparedRoleCatalog::Iceberg(entry) = entry else {
+                continue;
+            };
+            if let RoleIcebergCatalog::Rest(prepared) = &entry.catalog
+                && let Some(authority) =
+                    IcebergExecutionRestAuthority::for_deployment(entry.handle.clone(), prepared)?
+            {
+                rest.push(authority);
+            }
+            storage.insert(entry.handle.clone(), entry.storage.clone());
+        }
+        factory = factory
+            .with_static_storage(storage)
+            .with_rest_deployment_authorities(rest)?;
+    }
+    Ok(Arc::new(factory))
 }
 
 fn iceberg_execution_reader_options(
@@ -493,15 +544,48 @@ fn iceberg_pure_program(
 }
 
 fn build_paimon_control_factory(
-    _input: &ProviderFactoryInput<'_>,
+    input: &ProviderFactoryInput<'_>,
 ) -> anyhow::Result<Arc<dyn ConnectorControlRoleBindingFactory>> {
-    Ok(Arc::new(PaimonControlRoleBindingFactory))
+    let factory = match paused_paimon_catalogs(input.config) {
+        Some(catalogs) => PaimonControlRoleBindingFactory::with_static_catalogs(catalogs),
+        None => PaimonControlRoleBindingFactory::default(),
+    };
+    Ok(Arc::new(factory))
 }
 fn build_paimon_execution_factory(
-    _input: &ProviderFactoryInput<'_>,
+    input: &ProviderFactoryInput<'_>,
     _scan_io: &ScanIoServices,
 ) -> anyhow::Result<Arc<dyn ConnectorExecutionRoleBindingFactory>> {
-    Ok(Arc::new(PaimonExecutionRoleBindingFactory))
+    let factory = match paused_paimon_catalogs(input.config) {
+        Some(catalogs) => PaimonExecutionRoleBindingFactory::with_static_catalogs(catalogs),
+        None => PaimonExecutionRoleBindingFactory::default(),
+    };
+    Ok(Arc::new(factory))
+}
+
+fn paused_paimon_catalogs(
+    config: &NovaRocksConfig,
+) -> Option<
+    BTreeMap<
+        novarocks_connector_contract::CatalogHandle,
+        novarocks_connector_paimon::role_binding::PausedPaimonDeployment,
+    >,
+> {
+    let Some(PreparedCatalogDeployment::Static(catalogs)) = &config.prepared_catalogs else {
+        return None;
+    };
+    Some(
+        catalogs
+            .values()
+            .filter_map(|entry| match entry {
+                PreparedRoleCatalog::PausedPaimon {
+                    handle,
+                    configuration,
+                } => Some((handle.clone(), configuration.clone())),
+                PreparedRoleCatalog::Iceberg(_) => None,
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]

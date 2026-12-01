@@ -339,10 +339,11 @@ impl IcebergMetadataContext {
     }
 
     /// Construct the FE generation with its preflighted local REST authority.
-    pub fn try_new_with_deployment_rest_access(
+    pub(crate) fn try_new_with_deployment_rest_access(
         control_state: IcebergCatalogControlState,
         resources: IcebergMetadataResources,
         access: crate::catalog_config::IcebergRestDeploymentAccess,
+        control: Option<MaterializationContext>,
     ) -> Result<Self, String> {
         if access.role() != novarocks_types::ClusterRole::Fe
             || control_state.configuration().kind != crate::catalog_config::IcebergCatalogKind::Rest
@@ -354,7 +355,7 @@ impl IcebergMetadataContext {
         } else {
             crate::catalog_runtime::RestAccessDelegationMode::Static
         };
-        Self::try_new_with_catalog_access(control_state, resources, mode, None, Some(access))
+        Self::try_new_with_catalog_access(control_state, resources, mode, control, Some(access))
     }
 
     fn try_new_with_catalog_access(

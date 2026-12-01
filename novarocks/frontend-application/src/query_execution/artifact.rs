@@ -312,6 +312,12 @@ impl SnapshotBoundDormantAttemptInputs {
         self.topology.eligible_backends()
     }
 
+    pub(crate) fn catalog_placement(
+        &self,
+    ) -> Option<novarocks_query_application::api::CatalogPlacementFacts<'_>> {
+        self.topology.catalog_placement()
+    }
+
     pub(crate) fn bind_manifest(
         self,
         schedule: &novarocks_query_application::coordination::AttemptSchedule,

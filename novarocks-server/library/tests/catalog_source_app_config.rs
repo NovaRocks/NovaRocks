@@ -89,6 +89,52 @@ static_file_path = "catalogs.toml"
 }
 
 #[test]
+fn deployable_frontend_reads_the_default_catalog_directory_before_starting() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("fe.toml");
+    fs::write(&config, fe_config("")).unwrap();
+    assert!(NovaRocksConfig::load_deployable_from_file(&config).is_ok());
+
+    let catalogs = temp.path().join("catalog");
+    fs::create_dir(&catalogs).unwrap();
+    fs::write(
+        catalogs.join("orders.properties"),
+        "connector.name=iceberg\n",
+    )
+    .unwrap();
+    let error = NovaRocksConfig::load_deployable_from_file(&config)
+        .err()
+        .expect("invalid local catalog");
+    assert!(error.to_string().contains("orders.properties"));
+
+    fs::write(
+        catalogs.join("orders.properties"),
+        concat!(
+            "connector.name=iceberg\n",
+            "iceberg.catalog.type=rest\n",
+            "iceberg.rest-catalog.uri=https://orders.example\n",
+        ),
+    )
+    .unwrap();
+    assert!(NovaRocksConfig::load_deployable_from_file(&config).is_ok());
+}
+
+#[test]
+fn deployable_frontend_rejects_mixing_role_local_and_transitional_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("fe.toml");
+    fs::write(&config, fe_config("[catalog]\n[catalog_source]\n")).unwrap();
+    let error = NovaRocksConfig::load_deployable_from_file(&config)
+        .err()
+        .expect("conflicting catalog sources");
+    assert!(
+        error
+            .to_string()
+            .contains("[catalog] and [catalog_source] cannot be combined")
+    );
+}
+
+#[test]
 fn deployable_role_cross_validation_is_closed_and_fail_closed() {
     let temp = tempfile::tempdir().expect("temporary directory");
     let missing_static = temp.path().join("missing-static.toml");
