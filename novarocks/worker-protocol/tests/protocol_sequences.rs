@@ -22,9 +22,10 @@ use novarocks_control_runtime_core::identity::{
 };
 use novarocks_execution_contract::{
     AbortCause, AcquireParticipationAdmissionTicket, AdmissionTicketId, CancelReason,
-    LeaseSequence, LeaseValidFor, OperationOutcome, ParticipationRef, ParticipationState,
-    TaskConclusion, TaskIdentity, TaskOperationId, TaskOutputFacts, TaskState, TaskStatus,
-    TaskStatusCursor, TaskStatusVersion, TerminationDetail,
+    LeaseSequence, LeaseValidFor, OperationOutcome, ParticipationConvergenceReceipt,
+    ParticipationConvergenceState, ParticipationConvergenceVersion, ParticipationRef,
+    ParticipationState, TaskConclusion, TaskIdentity, TaskOperationId, TaskOutputFacts, TaskState,
+    TaskStatus, TaskStatusCursor, TaskStatusVersion, TerminationDetail,
 };
 use novarocks_types::{
     NativeCompatibilityId,
@@ -45,10 +46,11 @@ use novarocks_worker_protocol::{
         ObservationSource, SubscriptionId,
     },
     participation::{
-        ParticipationCommand, ParticipationConfig, ParticipationCore, ParticipationEffect,
-        ParticipationEstablishment, ParticipationEstablishmentDecision, ParticipationInput,
-        ParticipationMaterialized, ParticipationReplyBody, ParticipationRequestSettlement,
-        ParticipationStep, PhysicalFact, RequestResult,
+        ParticipationAbortOrigin, ParticipationClose, ParticipationCommand, ParticipationConfig,
+        ParticipationCore, ParticipationEffect, ParticipationEstablishment,
+        ParticipationEstablishmentDecision, ParticipationInput, ParticipationMaterialized,
+        ParticipationReplyBody, ParticipationRequestSettlement, ParticipationStep, PhysicalFact,
+        RequestResult,
     },
     proposal_summary::Proposal,
     retention::RetentionOrigin,
@@ -857,12 +859,22 @@ fn release_waits_for_each_physical_fact_and_for_actual_host_release() {
         &mut port,
     )
     .unwrap();
-    core.apply_fixture(
-        at(0),
-        rpc(operation(6), ParticipationCommand::Quiesce),
-        &mut port,
-    )
-    .unwrap();
+    let quiescing = core
+        .apply_fixture(
+            at(0),
+            rpc(operation(6), ParticipationCommand::Quiesce),
+            &mut port,
+        )
+        .unwrap();
+    assert!(
+        quiescing
+            .effects
+            .contains(&ParticipationEffect::CloseExternalAdmission {
+                participation: participation(),
+                generation: core.generation(),
+                close: ParticipationClose::NormalQuiesce,
+            })
+    );
     core.handle(at(0), ParticipationInput::ContinueQuiesce, &mut port)
         .unwrap();
     let refused = core
@@ -930,6 +942,25 @@ fn release_waits_for_each_physical_fact_and_for_actual_host_release() {
         .handle(at(0), ParticipationInput::HostReleased, &mut port)
         .unwrap();
     assert_eq!(core.state(), ParticipationState::TerminalRetained);
+    assert_eq!(
+        released
+            .effects
+            .iter()
+            .filter(|effect| matches!(
+                effect,
+                ParticipationEffect::PublishParticipationConvergence { .. }
+            ))
+            .collect::<Vec<_>>(),
+        vec![&ParticipationEffect::PublishParticipationConvergence {
+            close_epoch: core.generation(),
+            receipt: ParticipationConvergenceReceipt::new(
+                participation(),
+                ParticipationConvergenceVersion::FIRST,
+                ParticipationConvergenceState::WorkerStoppedAndParticipationFenced,
+            ),
+            abort_observation: None,
+        }],
+    );
     let original = released
         .requests
         .iter()
@@ -1319,6 +1350,14 @@ fn current_input_time_expires_a_lease_before_a_delayed_timer_arrives() {
         .unwrap();
     assert_eq!(core.state(), ParticipationState::Aborting);
     assert_eq!(core.generation().get(), 2);
+    assert!(
+        step.effects
+            .contains(&ParticipationEffect::CloseExternalAdmission {
+                participation: participation(),
+                generation: core.generation(),
+                close: ParticipationClose::Abort(ParticipationAbortOrigin::LocalLeaseExpiry),
+            })
+    );
     assert_participation_acknowledgement(
         &step.requests,
         port.request_token(operation(7)),
@@ -1331,6 +1370,69 @@ fn current_input_time_expires_a_lease_before_a_delayed_timer_arrives() {
             .is_err()
     );
 }
+#[test]
+fn a_timely_renewal_suppresses_the_old_deadline_and_only_the_new_deadline_closes() {
+    let mut core = core(8, 1);
+    let mut port = Port::default();
+    activate(&mut core, &mut port);
+    let generation = core.generation();
+    let renew = || ParticipationCommand::Renew {
+        sequence: LeaseSequence::new(1),
+        valid_for: LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
+    };
+    let renewed = core
+        .apply_fixture(at(28), rpc(operation(7), renew()), &mut port)
+        .unwrap();
+    assert_participation_acknowledgement(
+        &renewed.requests,
+        port.request_token(operation(7)),
+        OperationOutcome::Accepted,
+        ParticipationState::Active,
+        None,
+    );
+    assert!(renewed.effects.is_empty());
+
+    let old_tick = core
+        .handle(at(30), ParticipationInput::Tick, &mut port)
+        .unwrap();
+    assert!(old_tick.effects.is_empty());
+    let replay = core
+        .apply_fixture(at(32), rpc(operation(8), renew()), &mut port)
+        .unwrap();
+    assert_participation_acknowledgement(
+        &replay.requests,
+        port.request_token(operation(8)),
+        OperationOutcome::Idempotent,
+        ParticipationState::Active,
+        None,
+    );
+    assert!(replay.effects.is_empty());
+    assert_eq!(core.generation(), generation);
+
+    let expired = core
+        .handle(at(33), ParticipationInput::Tick, &mut port)
+        .unwrap();
+    assert_eq!(core.generation(), generation.next().unwrap());
+    assert!(
+        expired
+            .effects
+            .contains(&ParticipationEffect::CloseExternalAdmission {
+                participation: participation(),
+                generation: core.generation(),
+                close: ParticipationClose::Abort(ParticipationAbortOrigin::LocalLeaseExpiry),
+            })
+    );
+    let repeat = core
+        .handle(at(33), ParticipationInput::Tick, &mut port)
+        .unwrap();
+    assert_eq!(core.generation(), generation.next().unwrap());
+    assert!(repeat.effects.iter().all(|effect| !matches!(
+        effect,
+        ParticipationEffect::CloseExternalAdmission { .. }
+            | ParticipationEffect::PublishParticipationConvergence { .. }
+    )));
+}
+
 #[test]
 fn redemption_preserves_exact_receipts_until_explicit_close_and_replay_expiry() {
     use novarocks_worker_protocol::admission::{

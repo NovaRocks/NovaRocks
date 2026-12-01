@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use crate::scenarios::native_sql_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 
+mod fe_crash;
 mod limit_zero;
 
 const REQUIRED_BACKENDS: usize = 3;
@@ -63,6 +64,8 @@ fn fault_statement(sql: &str, fault: &'static str) -> StatementSpec {
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(DistributedBaseline::default()),
+        Box::new(fe_crash::FrontendCrash::slow_read()),
+        Box::new(fe_crash::FrontendCrash::retained_build()),
         Box::new(ClientAbandonment),
         Box::new(QueryTimeout),
         Box::new(NoEffectReadAfterBackendExit::default()),

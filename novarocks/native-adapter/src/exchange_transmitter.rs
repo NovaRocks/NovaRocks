@@ -91,6 +91,36 @@ impl GrpcExchangeFrameTransmitter {
         })
     }
 
+    /// The selected probe waits inside its original Native Data Unit call.
+    /// The earlier pre-dispatch control still owns strict-delivery scenarios.
+    fn selected_probe_call_hold(
+        &self,
+        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+    ) -> Result<Option<crate::test_controls::NativeFaultClaim>, String> {
+        let Some(scope) = self.grant_probe(stream)? else {
+            return Ok(None);
+        };
+        use novarocks_failpoint::target_binding::{
+            exchange_probe_selector_path, read_exchange_probe_selector,
+        };
+        let path = exchange_probe_selector_path(scope.root(), scope.backend_index, &scope.token);
+        let selected = match read_exchange_probe_selector(&path) {
+            Ok(selection) => selection,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        let actual = [
+            stream.source().task().stage_id().get(),
+            stream.destination().stage_id().get(),
+            u32::try_from(stream.destination_node().get()).map_err(|error| error.to_string())?,
+        ];
+        if selected != actual {
+            return Ok(None);
+        }
+        scope.record_hit()?;
+        Ok(Some(scope))
+    }
+
     fn probe_observer(
         &self,
         stream: novarocks_execution_contract::ExchangeStreamIdentity,
@@ -328,6 +358,22 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             drop(activity);
             return;
         }
+        #[cfg(novarocks_dev_controls)]
+        let probe_hold = if carries_data {
+            match self.selected_probe_call_hold(stream) {
+                Ok(hold) => hold,
+                Err(_) => {
+                    done(ExchangeCallOutcome::Refused(unit_failure(
+                        novarocks_execution_contract::failure::FailureClass::Invariant,
+                        464,
+                    )));
+                    drop(activity);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let request = codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
             stream,
             sender_count: frame.receiver.sender_count,
@@ -358,6 +404,30 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         let runtime = self.runtime.clone();
         let timeout = self.send_timeout;
         spawn_exchange_call(&self.runtime, activity, async move {
+            #[cfg(novarocks_dev_controls)]
+            if let Some(scope) = probe_hold {
+                observe_grant_only(observer.as_deref(), stream, "dispatch_parked");
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => {
+                        observe_grant_only(observer.as_deref(), stream, "parked_dispatch_stopped");
+                        done(ExchangeCallOutcome::NotProcessed(
+                            "selected probe stopped before its Native call".into(),
+                        ));
+                        return;
+                    }
+                    released = scope.wait_for_action_end() => {
+                        observe_grant_only(observer.as_deref(), stream, "dispatch_unparked");
+                        if released.is_err() {
+                            done(ExchangeCallOutcome::Refused(unit_failure(
+                                novarocks_execution_contract::failure::FailureClass::Invariant,
+                                464,
+                            )));
+                            return;
+                        }
+                    }
+                }
+            }
             #[cfg(novarocks_dev_controls)]
             observe_grant_only(observer.as_deref(), stream, "deliver_started");
             let client = NativeRpcClient::new_backend_endpoint(

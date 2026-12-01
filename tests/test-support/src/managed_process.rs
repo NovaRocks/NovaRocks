@@ -378,6 +378,19 @@ impl std::fmt::Debug for ManagedProcess {
     }
 }
 
+/// Exit and cleanup facts from the same independent payload monitor.
+#[derive(Debug)]
+pub struct ManagedKillReceipt {
+    pub pid: u32,
+    pub status_raw: i32,
+    pub signal: Option<i32>,
+    pub group_exit_observed: bool,
+    pub cleanup_complete: bool,
+    pub owner_lost: bool,
+    pub lifetime_expired: bool,
+    pub errors: Vec<String>,
+}
+
 impl ManagedProcess {
     /// Exact observation contracts use stdout. Stderr remains independently
     /// available; diagnostics never pretend the two streams have a total order.
@@ -605,6 +618,28 @@ impl ManagedProcess {
         self.wait_until(Instant::now() + Duration::from_secs(10))?;
         Ok(())
     }
+    /// Kill a still-live original payload and wait for its monitor's Final fact.
+    pub fn kill_live_until(&mut self, deadline: Instant) -> Result<ManagedKillReceipt> {
+        ensure!(!self.settled, "cannot kill {} after final stop", self.label);
+        ensure!(
+            self.owner.is_running_until(deadline)?,
+            "cannot kill {} after the original payload exited",
+            self.label
+        );
+        self.owner.send_until(b'K', deadline)?;
+        let final_record = self.wait_until(deadline)?;
+        Ok(ManagedKillReceipt {
+            pid: self.owner.pid,
+            status_raw: final_record.status.into_raw(),
+            signal: final_record.status.signal(),
+            group_exit_observed: final_record.group_exit_observed,
+            cleanup_complete: final_record.cleanup_complete,
+            owner_lost: final_record.owner_lost,
+            lifetime_expired: final_record.lifetime_expired,
+            errors: final_record.errors,
+        })
+    }
+
     pub fn request_termination(&mut self) -> Result<()> {
         ensure!(
             !self.settled,
@@ -883,6 +918,31 @@ mod lifetime_tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn strong_kill_reports_original_signal_and_actual_group_exit_once() {
+        let directory = Directory::new();
+        let mut request = ManagedCommand::new("/bin/sh");
+        request.args(["-c", "printf 'READY\n'; exec sleep 30"]);
+        let mut process = ManagedProcess::spawn(
+            "strong-kill role".into(),
+            request,
+            ReadyMarker::StdoutContains("READY".into()),
+            Duration::from_secs(5),
+            directory.0.join("locator"),
+        )
+        .unwrap();
+        let original = process.pid();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let final_record = process.kill_live_until(deadline).unwrap();
+        assert_eq!(final_record.pid, original);
+        assert_eq!(final_record.signal, Some(9));
+        assert!(final_record.group_exit_observed);
+        assert!(final_record.cleanup_complete);
+        assert!(final_record.errors.is_empty());
+        assert!(process.cleanup_settled());
+        assert!(process.kill_live_until(deadline).is_err());
     }
 
     #[test]

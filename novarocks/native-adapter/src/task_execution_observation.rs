@@ -68,6 +68,9 @@ pub fn backend_task_execution_ports(
     #[cfg(novarocks_dev_controls)] observations: Option<
         Arc<crate::test_observation_controls::NativeObservationControls>,
     >,
+    #[cfg(novarocks_dev_controls)] participation_observer: Option<
+        Arc<dyn novarocks_worker::ParticipationLifecycleObserver>,
+    >,
 ) -> TaskExecutionPorts {
     let adapter = Arc::new(NativeTaskExecutionPorts {
         #[cfg(novarocks_dev_controls)]
@@ -76,7 +79,13 @@ pub fn backend_task_execution_ports(
     let observer: Arc<dyn TaskProtocolObserver> = adapter.clone();
     let result_lifecycle: Arc<dyn TaskResultLifecycle> = adapter.clone();
     let metrics: Arc<dyn TaskExecutionMetrics> = adapter;
-    TaskExecutionPorts::new(observer, result_lifecycle, metrics, execution_health)
+    let ports = TaskExecutionPorts::new(observer, result_lifecycle, metrics, execution_health);
+    #[cfg(novarocks_dev_controls)]
+    let ports = match participation_observer {
+        Some(observer) => ports.with_participation_observer(observer),
+        None => ports,
+    };
+    ports
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -193,8 +202,6 @@ fn emit(
         | TaskProtocolEvent::ParticipationEstablishConflict { participation }
         | TaskProtocolEvent::LeaseRenewed { participation, .. }
         | TaskProtocolEvent::ParticipationReleaseApplied { participation, .. }
-        | TaskProtocolEvent::ParticipationLeaseExpired { participation }
-        | TaskProtocolEvent::ParticipationTerminationCompleted { participation, .. }
         | TaskProtocolEvent::ParticipationAbortApplied { participation } => (
             participation.query_execution_id(),
             participation.backend_process_id(),
@@ -269,29 +276,6 @@ fn emit(
                 participation,
                 &format!("runtime_filter={runtime_filter}"),
             );
-        }
-        TaskProtocolEvent::ParticipationLeaseExpired { participation } => {
-            emit_participation(
-                observer.as_ref(),
-                novarocks_failpoint::observation_marker::PARTICIPATION_LEASE_EXPIRED,
-                participation,
-            );
-        }
-        TaskProtocolEvent::ParticipationTerminationCompleted {
-            participation,
-            cause,
-            retained_tasks,
-        } => {
-            let execution = participation.query_execution_id();
-            observer.observe(&format!(
-                "{} execution_id={}:{}:{} frontend={} backend={} cause={} retained_tasks={retained_tasks}", novarocks_failpoint::observation_marker::PARTICIPATION_TERMINATION_COMPLETED,
-                execution.query_id().high(),
-                execution.query_id().low(),
-                execution.attempt_id().get(),
-                participation.frontend_process_id(),
-                participation.backend_process_id(),
-                cause,
-            ));
         }
         TaskProtocolEvent::TaskTerminalRetained { identity, state } => {
             let execution = identity.query_execution_id();

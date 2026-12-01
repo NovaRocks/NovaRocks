@@ -28,11 +28,16 @@ use std::sync::Arc;
 use novarocks_execution::runtime::execution_health::ExecutionHealth;
 use novarocks_execution_contract::task_execution::identity::TaskIdentity;
 
-use crate::TaskProtocolEvent;
+use crate::{ParticipationLifecycleEvent, TaskProtocolEvent};
 
 /// Renders one already-classified Worker lifecycle fact.
 pub trait TaskProtocolObserver: Send + Sync {
     fn observe(&self, event: TaskProtocolEvent);
+}
+
+/// Submits an accepted fact without waiting for diagnostics or external I/O.
+pub trait ParticipationLifecycleObserver: Send + Sync {
+    fn try_observe(&self, event: ParticipationLifecycleEvent);
 }
 
 /// Reclaims role-local result material for an exact Worker task identity.
@@ -61,6 +66,7 @@ pub trait TaskExecutionMetrics: Send + Sync {
 #[derive(Clone)]
 pub struct TaskExecutionPorts {
     observer: Arc<dyn TaskProtocolObserver>,
+    participation_observer: Option<Arc<dyn ParticipationLifecycleObserver>>,
     result_lifecycle: Arc<dyn TaskResultLifecycle>,
     metrics: Arc<dyn TaskExecutionMetrics>,
     execution_health: Arc<ExecutionHealth>,
@@ -75,9 +81,24 @@ impl TaskExecutionPorts {
     ) -> Self {
         Self {
             observer,
+            participation_observer: None,
             result_lifecycle,
             metrics,
             execution_health,
+        }
+    }
+
+    pub fn with_participation_observer(
+        mut self,
+        observer: Arc<dyn ParticipationLifecycleObserver>,
+    ) -> Self {
+        self.participation_observer = Some(observer);
+        self
+    }
+
+    pub(crate) fn try_observe_participation(&self, event: ParticipationLifecycleEvent) {
+        if let Some(observer) = &self.participation_observer {
+            observer.try_observe(event);
         }
     }
 

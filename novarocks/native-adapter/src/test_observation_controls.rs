@@ -30,12 +30,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod participation;
+pub(crate) use participation::ParticipationObservationOutput;
+
 pub const DOMAIN: &str = "native-observation";
 const MAX_EVENTS: usize = 16_384;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Action {
     TaskProtocol,
+    ParticipationLifecycle,
     Reader,
     Writer,
     CatalogMaterialization,
@@ -48,6 +52,9 @@ impl Action {
     fn parse(value: &str) -> Result<Self, String> {
         Ok(match value {
             value if value == ObservationAction::TaskProtocol.as_str() => Self::TaskProtocol,
+            value if value == ObservationAction::ParticipationLifecycle.as_str() => {
+                Self::ParticipationLifecycle
+            }
             value if value == ObservationAction::ReaderMarker.as_str() => Self::Reader,
             value if value == ObservationAction::WriterMarker.as_str() => Self::Writer,
             value if value == ObservationAction::CatalogMaterialization.as_str() => {
@@ -67,6 +74,7 @@ impl Action {
     fn name(self) -> &'static str {
         match self {
             Self::TaskProtocol => ObservationAction::TaskProtocol.as_str(),
+            Self::ParticipationLifecycle => ObservationAction::ParticipationLifecycle.as_str(),
             Self::Reader => ObservationAction::ReaderMarker.as_str(),
             Self::Writer => ObservationAction::WriterMarker.as_str(),
             Self::CatalogMaterialization => ObservationAction::CatalogMaterialization.as_str(),
@@ -158,6 +166,12 @@ impl NativeObservationControls {
             let direct = object.contains_key("query_execution");
             if direct && (bind || action.injection()) {
                 return Err("direct Native query identity requires a BE observation action".into());
+            }
+            if direct && action == Action::ParticipationLifecycle {
+                return Err(
+                    "Participation lifecycle observation requires the selected statement binding"
+                        .into(),
+                );
             }
             let allowed = if direct {
                 &[
@@ -291,6 +305,11 @@ impl NativeObservationControls {
                     .filter(|n| *n > 0 && *n <= MAX_EVENTS)
                     .ok_or("Native observation grant needs a bounded positive max_events")?
             };
+            if !bind && action == Action::ParticipationLifecycle && max_events < 2 {
+                return Err(
+                    "Participation lifecycle grant needs both observation positions".into(),
+                );
+            }
             if actions.iter().any(|old| {
                 old.action == action
                     && old.bind == bind
@@ -545,6 +564,9 @@ impl NativeObservationControls {
         let action = Action::parse(action)?;
         if action.injection() {
             return Err("catalog injection cannot be granted by observation".into());
+        }
+        if action == Action::ParticipationLifecycle {
+            return Err("Participation lifecycle uses the independent private output".into());
         }
         for authorized in &self.actions {
             if authorized.bind
@@ -888,6 +910,179 @@ mod tests {
             grant["max_events"] = json!(2);
         }
         grant
+    }
+
+    #[test]
+    fn participation_output_publishes_exact_ordered_facts_and_rejects_foreign_execution() {
+        use novarocks_execution_contract::task_execution::identity::ParticipationRef;
+        use novarocks_failpoint::target_binding::ParticipationObservationRecord;
+        use novarocks_types::FrontendProcessId;
+        use novarocks_worker::{
+            ParticipationAbortOrigin, ParticipationLifecycleEvent, ParticipationLifecycleFact,
+        };
+
+        let action = ObservationAction::ParticipationLifecycle.as_str();
+        let session = Session::new(vec![grant(action)], SessionRole::Be);
+        session.bind(action, execution(1), session.process());
+        let mut output =
+            ParticipationObservationOutput::start(Arc::new(session.controls().unwrap()))
+                .unwrap()
+                .unwrap();
+        let observer = output.observer();
+        let frontend = FrontendProcessId::new_v7();
+        let expired = ParticipationLifecycleEvent {
+            participation: ParticipationRef::new(execution(1), frontend, session.process()),
+            close_epoch: 2,
+            fact: ParticipationLifecycleFact::LocalLeaseExpired,
+        };
+        observer.try_observe(ParticipationLifecycleEvent {
+            participation: ParticipationRef::new(execution(2), frontend, session.process()),
+            ..expired
+        });
+        observer.try_observe(expired);
+        let binding = binding_path(&session.root, action, 2, "statement-run");
+        let limit = session.role.scope().deadline();
+        let expiry = loop {
+            match ParticipationObservationRecord::LeaseExpired.read_private(&binding) {
+                Ok(line) => break line,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        && std::time::Instant::now() < limit =>
+                {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(error) => panic!("wait for private expiry: {error}"),
+            }
+        };
+        assert!(expiry.contains("execution_id=7:9:1 "));
+        assert!(expiry.ends_with("close_epoch=2\n"));
+        assert!(
+            ParticipationObservationRecord::TerminationCompleted
+                .read_private(&binding)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        );
+        observer.try_observe(ParticipationLifecycleEvent {
+            fact: ParticipationLifecycleFact::AbortConverged(
+                ParticipationAbortOrigin::LocalLeaseExpiry,
+            ),
+            ..expired
+        });
+        output.join().unwrap();
+        let convergence = ParticipationObservationRecord::TerminationCompleted
+            .read_private(&binding)
+            .unwrap();
+        assert!(convergence.contains("execution_id=7:9:1 "));
+        assert!(convergence.ends_with("close_epoch=2 cause=LEASE_EXPIRED\n"));
+        assert_eq!(
+            session
+                .role
+                .scope()
+                .observations()
+                .iter()
+                .filter(|record| record.event == "hit")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn participation_output_preserves_external_same_name_abort_without_expiry() {
+        use novarocks_execution_contract::task_execution::{
+            identity::ParticipationRef, status::AbortCause,
+        };
+        use novarocks_failpoint::target_binding::ParticipationObservationRecord;
+        use novarocks_types::FrontendProcessId;
+        use novarocks_worker::{
+            ParticipationAbortOrigin, ParticipationLifecycleEvent, ParticipationLifecycleFact,
+        };
+
+        let action = ObservationAction::ParticipationLifecycle.as_str();
+        let session = Session::new(vec![grant(action)], SessionRole::Be);
+        session.bind(action, execution(1), session.process());
+        let mut output =
+            ParticipationObservationOutput::start(Arc::new(session.controls().unwrap()))
+                .unwrap()
+                .unwrap();
+        output.observer().try_observe(ParticipationLifecycleEvent {
+            participation: ParticipationRef::new(
+                execution(1),
+                FrontendProcessId::new_v7(),
+                session.process(),
+            ),
+            close_epoch: 2,
+            fact: ParticipationLifecycleFact::AbortConverged(
+                ParticipationAbortOrigin::RequestOrPolicy {
+                    cause: AbortCause::LeaseExpired,
+                },
+            ),
+        });
+        output.join().unwrap();
+        let binding = binding_path(&session.root, action, 2, "statement-run");
+        assert!(
+            ParticipationObservationRecord::LeaseExpired
+                .read_private(&binding)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        );
+        assert!(
+            ParticipationObservationRecord::TerminationCompleted
+                .read_private(&binding)
+                .unwrap()
+                .ends_with("close_epoch=2 cause=LEASE_EXPIRED\n")
+        );
+        let ordinary = Session::new(
+            vec![grant(ObservationAction::TaskProtocol.as_str())],
+            SessionRole::Be,
+        );
+        assert!(
+            ParticipationObservationOutput::start(Arc::new(ordinary.controls().unwrap()))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn participation_output_reports_a_private_publication_conflict_on_join() {
+        use novarocks_execution_contract::task_execution::identity::ParticipationRef;
+        use novarocks_failpoint::target_binding::ParticipationObservationRecord;
+        use novarocks_types::FrontendProcessId;
+        use novarocks_worker::{ParticipationLifecycleEvent, ParticipationLifecycleFact};
+
+        let action = ObservationAction::ParticipationLifecycle.as_str();
+        let session = Session::new(vec![grant(action)], SessionRole::Be);
+        session.bind(action, execution(1), session.process());
+        let binding = binding_path(&session.root, action, 2, "statement-run");
+        let initial = format!(
+            "{} example=immutable\n",
+            ParticipationObservationRecord::LeaseExpired.marker()
+        );
+        ParticipationObservationRecord::LeaseExpired
+            .write_private(&binding, &initial)
+            .unwrap();
+        let mut output =
+            ParticipationObservationOutput::start(Arc::new(session.controls().unwrap()))
+                .unwrap()
+                .unwrap();
+        output.observer().try_observe(ParticipationLifecycleEvent {
+            participation: ParticipationRef::new(
+                execution(1),
+                FrontendProcessId::new_v7(),
+                session.process(),
+            ),
+            close_epoch: 2,
+            fact: ParticipationLifecycleFact::LocalLeaseExpired,
+        });
+        assert!(
+            output
+                .join()
+                .unwrap_err()
+                .contains("publish Participation observation")
+        );
+        assert_eq!(
+            ParticipationObservationRecord::LeaseExpired
+                .read_private(&binding)
+                .unwrap(),
+            initial
+        );
     }
 
     fn direct_grant() -> Value {

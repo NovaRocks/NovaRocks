@@ -701,7 +701,7 @@ impl ParticipationHostRecord {
             };
             let WorkerAction::Participation(
                 novarocks_worker_protocol::participation::ParticipationEffect::CloseExternalAdmission {
-                    reason,
+                    close,
                     ..
                 },
             ) = ticket.effect
@@ -712,9 +712,13 @@ impl ParticipationHostRecord {
             let gate = self.resources.pending_host_jobs.close_fanouts[index]
                 .gate
                 .clone();
-            if let Err(refusal) = self
-                .handoff_failed_participation_admission_close(ticket, reason, ports, stage, gate)
-            {
+            if let Err(refusal) = self.handoff_failed_participation_admission_close(
+                ticket,
+                close.abort_cause(),
+                ports,
+                stage,
+                gate,
+            ) {
                 self.resources.pending_host_jobs.close_fanouts[index].ticket = refusal.ticket;
                 return Err(super::ParticipationIoHandoffError::Task(refusal.error));
             }

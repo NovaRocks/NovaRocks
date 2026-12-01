@@ -257,7 +257,7 @@ impl std::error::Error for ExchangeFailure {
 }
 
 /// The scenario owns and joins this original query job on every path.
-struct QueryJob {
+pub(super) struct QueryJob {
     client_query_id: String,
     cancel: CancelHandle,
     selected: SelectedStatement,
@@ -269,7 +269,7 @@ struct QueryJob {
 }
 
 impl QueryJob {
-    fn start(
+    pub(super) fn start(
         context: &mut ScenarioContext,
         selected: SelectedStatement,
         settings: Vec<String>,
@@ -317,6 +317,41 @@ impl QueryJob {
             deadline,
             settled: false,
         })
+    }
+
+    pub(super) fn is_in_flight(&self) -> bool {
+        self.actor
+            .as_ref()
+            .is_some_and(|actor| !actor.is_finished())
+    }
+
+    pub(super) fn has_unjoined_client(&self) -> bool {
+        self.actor.is_some()
+    }
+
+    /// The original FE is gone, so finish the client without issuing a new
+    /// control request against its successor.
+    pub(super) fn finish_after_frontend_exit(&mut self, deadline: Instant) -> Result<Value> {
+        let receiver = self
+            .result
+            .take()
+            .context("original client already consumed")?;
+        let outcome = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        let actor = self
+            .actor
+            .take()
+            .context("original client already joined")?;
+        let joined = join_actor(actor);
+        self.settled = true;
+        let result = combine(outcome.context("receive original client result"), joined)?;
+        match result {
+            Err(error @ StatementFailure::Transport(_)) => Ok(json!({
+                "client_query_id": self.client_query_id,
+                "outcome": "transport_failure",
+                "failure": error,
+            })),
+            actual => bail!("expected original client transport failure: {actual:?}"),
+        }
     }
 
     fn cancel(&self) -> Result<()> {
@@ -409,7 +444,7 @@ impl QueryJob {
         combine(primary, cleanup)
     }
 
-    fn settle(&mut self, context: &mut ScenarioContext) -> Result<()> {
+    pub(super) fn settle(&mut self, context: &mut ScenarioContext) -> Result<()> {
         if self.settled {
             return Ok(());
         }
@@ -648,7 +683,7 @@ fn broadcast_join_sql() -> String {
     format!("SELECT p.k FROM {TABLE} p LEFT JOIN {BROADCAST_BUILD} b ON p.k=b.k")
 }
 
-fn settings(partitioned: bool, seconds: u64) -> Vec<String> {
+pub(super) fn settings(partitioned: bool, seconds: u64) -> Vec<String> {
     vec![
         format!("SET SESSION query_timeout = {seconds}"),
         format!(
@@ -933,6 +968,10 @@ struct ExplainedReceiver {
 }
 
 fn receiver_contract(plan: &str, node: i32) -> Result<ExplainedReceiver> {
+    receiver_contract_at(plan, node, None)
+}
+
+fn receiver_contract_at(plan: &str, node: i32, fragment: Option<u32>) -> Result<ExplainedReceiver> {
     let nodes = plan_nodes(plan)?;
     // The transport selector accepts a node within an actual Task. It cannot
     // reconstruct the scheduler's StageId from a display fragment ordinal.
@@ -940,7 +979,11 @@ fn receiver_contract(plan: &str, node: i32) -> Result<ExplainedReceiver> {
     // this original node ID before using that selector across its Tasks.
     let receivers: Vec<_> = nodes
         .iter()
-        .filter(|actual| actual.node == node && actual.header.contains("(EXCHANGE ID:"))
+        .filter(|actual| {
+            actual.node == node
+                && fragment.is_none_or(|fragment| actual.fragment == fragment)
+                && actual.header.contains("(EXCHANGE ID:")
+        })
         .collect();
     ensure!(
         receivers.len() == 1,
@@ -1107,6 +1150,10 @@ where
 /// EXPLAIN is an independent shape oracle; the actor later binds the actual
 /// Task/query/BE identities. A node number alone never supplies Task authority.
 fn build_receiver_node(plan: &str) -> Result<i32> {
+    input_receiver_location(plan, true).map(|(_, node)| node)
+}
+
+fn input_receiver_location(plan: &str, build: bool) -> Result<(u32, i32)> {
     let lines: Vec<_> = plan.lines().collect();
     let nodes = plan_nodes(plan)?;
     let joins: Vec<_> = nodes
@@ -1139,7 +1186,8 @@ fn build_receiver_node(plan: &str) -> Result<i32> {
         .filter(|(_, node)| node.depth == join.depth + 1)
         .collect();
     ensure!(children.len() == 2, "hash join has no exact two-input tree");
-    let branch_index = join_index + 1 + children[ordinal].0;
+    let input = if build { ordinal } else { 1 - ordinal };
+    let branch_index = join_index + 1 + children[input].0;
     let branch = &nodes[branch_index];
     let exchanges: Vec<_> = nodes[branch_index..]
         .iter()
@@ -1152,9 +1200,62 @@ fn build_receiver_node(plan: &str) -> Result<i32> {
         .collect();
     ensure!(
         exchanges.len() == 1,
-        "build input is not one actual remote Exchange: {plan}"
+        "join input is not one actual remote Exchange: {plan}"
     );
-    Ok(exchanges[0])
+    Ok((join.fragment, exchanges[0]))
+}
+
+/// Return candidate [source stage, destination stage, receiver node] for the
+/// two actual plan edges. The scenario must still bind the deployed streams
+/// to its selected statement and their original Task and process identities.
+pub(super) fn explain_partitioned_join_streams(
+    context: &mut ScenarioContext,
+    sql: &str,
+) -> Result<[[u32; 3]; 2]> {
+    let plan = explain(context, sql, true)?;
+    retain(context, "join-explain.json", &plan)?;
+    ensure!(
+        plan.physical_tree.contains("HASH JOIN (PARTITIONED,")
+            && plan.contract.contains("HASH JOIN (PARTITIONED,"),
+        "expected the original partitioned hash join"
+    );
+    let branch = |build| {
+        let (fragment, node) = input_receiver_location(&plan.contract, build)?;
+        receiver_contract_at(&plan.contract, node, Some(fragment))
+    };
+    let build = branch(true)?;
+    let probe = branch(false)?;
+    ensure!(
+        build.source_fragment != probe.source_fragment
+            && build.destination_fragment == probe.destination_fragment,
+        "original join does not have distinct remote build/probe edges"
+    );
+    // The scheduler allocates the original StageIds in sorted FragmentId order.
+    let fragments = plan_nodes(&plan.contract)?
+        .into_iter()
+        .map(|node| node.fragment)
+        .collect::<std::collections::BTreeSet<_>>();
+    let stage_of = |fragment| -> Result<u32> {
+        let index = fragments
+            .iter()
+            .position(|candidate| *candidate == fragment)
+            .context("original join fragment has no stage candidate")?;
+        Ok(u32::try_from(index + 1)?)
+    };
+    let stream = |receiver: &ExplainedReceiver| -> Result<[u32; 3]> {
+        Ok([
+            stage_of(receiver.source_fragment)?,
+            stage_of(receiver.destination_fragment)?,
+            u32::try_from(receiver.node)?,
+        ])
+    };
+    let candidates = [stream(&build)?, stream(&probe)?];
+    retain(
+        context,
+        "join-stream-candidates.json",
+        &json!({"build":build, "probe":probe, "candidates":candidates}),
+    )?;
+    Ok(candidates)
 }
 
 fn capture(

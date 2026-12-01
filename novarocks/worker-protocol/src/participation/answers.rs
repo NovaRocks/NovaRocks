@@ -140,7 +140,7 @@ impl<'a> AnswerView<'a> {
             state: core.state,
             lease: core.lease,
             establishment: core.establishment,
-            cause: core.closing.map(|closing| closing.cause),
+            cause: core.closing.map(|closing| closing.origin.cause()),
             domains: &core.participation_domains,
             quiesce: core.quiesce_decision.as_ref(),
             max_tasks: core.config.max_tasks,
