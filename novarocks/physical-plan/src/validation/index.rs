@@ -493,6 +493,10 @@ impl<'work, 'control> SemanticTraceWorkBudget<'work, 'control> {
         self.remaining = remaining;
         true
     }
+
+    pub(crate) fn set_topn_grouped_charging(&mut self, grouped: bool) {
+        self.bounded = grouped;
+    }
 }
 
 #[derive(Default)]

@@ -1487,6 +1487,29 @@ fn grouped_topn_merges_new_exact_intermediate_states_in_both_sequences() {
         crate::expression_value(fragment, grouped.id, calls[0].arguments[0]).unwrap()
     );
 }
+
+#[test]
+fn grouped_topn_fuel_bounds_grouped_and_mixed_row_paths() {
+    let limits = PlanLimits {
+        plan_semantic_trace_work: 1,
+        ..PlanLimits::FROZEN
+    };
+    for fixture in [
+        GroupedReductionFixture::Valid,
+        GroupedReductionFixture::CompleteRowBudget,
+        GroupedReductionFixture::OrdinaryBeforeGrouping,
+    ] {
+        let plan = grouped_reduction_plan(fixture).unwrap();
+        let error = validate_plan_with_limits(&plan, limits).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("topn_sequences[811]: TopN partial paths do not reduce exactly"),
+            "{fixture:?}: {error}",
+        );
+    }
+}
+
 #[test]
 fn grouped_topn_rejects_missing_contributions_row_budgets_and_binding_drift() {
     for fixture in [

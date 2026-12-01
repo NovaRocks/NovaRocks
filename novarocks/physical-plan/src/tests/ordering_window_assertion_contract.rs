@@ -815,20 +815,28 @@ fn topn_reduction_requires_each_related_input_to_map_the_complete_key() {
 }
 
 #[test]
-fn topn_reduction_keeps_the_shared_semantic_work_gate() {
-    let plan = topn_reconverging_orderings(4, TopNFixtureMappings::Identical, Some(10)).unwrap();
+fn topn_reduction_ordinary_single_and_multilevel_paths_do_not_spend_grouped_fuel() {
+    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let sequence = TopNSequenceId::new(1);
+    let split = finish_topn_reduction(
+        sequence,
+        Some(sequence),
+        15,
+        0,
+        10,
+        5,
+        &mut fixture_constants,
+    )
+    .unwrap();
+    let multilevel =
+        topn_reconverging_orderings(4, TopNFixtureMappings::Identical, Some(10)).unwrap();
     let limits = PlanLimits {
         plan_semantic_trace_work: 1,
         ..PlanLimits::FROZEN
     };
-    let error = validate_plan_with_limits(&plan, limits).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("TopN partial paths do not reduce exactly"),
-        "{error}",
-    );
-    validate_plan(&plan).unwrap();
+    for plan in [&split, &multilevel] {
+        validate_plan_with_limits(plan, limits).unwrap();
+    }
 }
 
 #[test]

@@ -1209,7 +1209,7 @@ pub(crate) fn validate_topn_reductions_in(
         trace_budget.visit()?;
         sequences.insert(*sequence);
     }
-    let mut trace_indexes = SemanticTraceIndexes::default();
+    let mut trace_indexes = TopNTraceIndexes::default();
     let mut trace_parents = None;
     let empty_partials = BTreeSet::new();
     for sequence in sequences {
@@ -1258,23 +1258,19 @@ pub(crate) fn validate_topn_reductions_in(
         let Some(input) = final_node.inputs.first().copied() else {
             continue;
         };
-        // One member cannot reach itself in the checked DAG. Otherwise use
-        // structural reachability only to decide where proof is still needed.
-        // The forward trace still checks each candidate's exact path and keys.
-        let member_regions = if expected_partials.len() == 1 {
-            TopNMemberRegions::default()
-        } else {
-            if trace_parents.is_none() {
-                trace_parents = Some(topn_trace_parents(plan, &mut trace_budget)?);
-            }
-            topn_member_regions(
-                sequence,
-                expected_partials,
-                plan,
-                trace_parents.as_ref().expect("parent index checked above"),
-                &mut trace_budget,
-            )?
-        };
+        // Structural reachability classifies the first path even when the
+        // sequence declares only one member. The forward trace checks each
+        // candidate's exact path and keys.
+        if trace_parents.is_none() {
+            trace_parents = Some(topn_trace_parents(plan, &mut trace_budget)?);
+        }
+        let member_regions = topn_member_regions(
+            sequence,
+            expected_partials,
+            plan,
+            trace_parents.as_ref().expect("parent index checked above"),
+            &mut trace_budget,
+        )?;
         let mut matched = BTreeSet::new();
         let all_paths_match = trace_topn_reduction_inputs(
             plan,
@@ -1316,6 +1312,16 @@ struct Traced {
     comparator: Option<crate::OrderedComparisonAlgorithm>,
 }
 
+impl Traced {
+    fn has_grouping_obligations(self) -> bool {
+        self.by_grouping
+            || self.duplicate_states_covered
+            || self.key_contract_pending
+            || self.row_unique_pending
+            || self.comparator.is_some()
+    }
+}
+
 fn trace_orderings_match(
     actual: &[crate::OrderingKey],
     expected: &[crate::OrderingKey],
@@ -1348,6 +1354,13 @@ struct RowProof {
     complete: bool,
 }
 
+#[derive(Default)]
+struct TopNTraceIndexes {
+    rows: SemanticTraceIndexes,
+    // Grouped work owns and charges its own first index builds.
+    grouped: SemanticTraceIndexes,
+}
+
 fn trace_topn_reduction_inputs(
     plan: &PhysicalPlan,
     sequence: crate::TopNSequenceId,
@@ -1357,7 +1370,7 @@ fn trace_topn_reduction_inputs(
     member_regions: &TopNMemberRegions,
     matched: &mut BTreeSet<(FragmentId, NodeId)>,
     trace_budget: &mut SemanticTraceWorkBudget<'_, '_>,
-    trace_indexes: &mut SemanticTraceIndexes,
+    indexes: &mut TopNTraceIndexes,
 ) -> Result<bool, CompileControlError> {
     // A matched member does not discharge its input obligations. Grouped
     // reductions must reach the full producing grouping; ordinary row budgets
@@ -1372,6 +1385,7 @@ fn trace_topn_reduction_inputs(
     )];
     let mut visited = BTreeSet::new();
     let mut row_proofs = BTreeMap::<(TopNNodeRef, TopNNodeRef), RowProof>::new();
+    let ordinary_prefix = member_regions.data.get(&start) == Some(&false);
     while let Some(step) = pending.pop() {
         trace_budget.visit()?;
         let (node_ref, expected_ordering, traced, row_segment) = match step {
@@ -1386,6 +1400,40 @@ fn trace_topn_reduction_inputs(
                     .complete = true;
                 continue;
             }
+        };
+        macro_rules! dead_end {
+            () => {{
+                if row_segment.is_some() || traced.key_contract_pending {
+                    return Ok(false);
+                }
+                if traced.reduced {
+                    continue;
+                } else {
+                    return Ok(false);
+                }
+            }};
+        }
+        let Some(fragment) = plan.fragments().get(&node_ref.0) else {
+            dead_end!();
+        };
+        let Some(node) = fragment.nodes().get(&node_ref.1) else {
+            dead_end!();
+        };
+        let grouped = traced.has_grouping_obligations()
+            || matches!(
+                &node.kind,
+                NodeKind::Aggregate { .. }
+                    | NodeKind::TopN {
+                        reduction: crate::TopNReduction::GroupedStates { .. },
+                        ..
+                    }
+            )
+            || row_segment.is_none() && (traced.reduced || !ordinary_prefix);
+        trace_budget.set_topn_grouped_charging(grouped);
+        let trace_indexes = if grouped {
+            &mut indexes.grouped
+        } else {
+            &mut indexes.rows
         };
         if !trace_budget.charge(expected_ordering.len().saturating_add(1)) {
             return Ok(false);
@@ -1415,24 +1463,6 @@ fn trace_topn_reduction_inputs(
                 return Ok(false);
             }
         }
-        macro_rules! dead_end {
-            () => {{
-                if row_segment.is_some() || traced.key_contract_pending {
-                    return Ok(false);
-                }
-                if traced.reduced {
-                    continue;
-                } else {
-                    return Ok(false);
-                }
-            }};
-        }
-        let Some(fragment) = plan.fragments().get(&node_ref.0) else {
-            dead_end!();
-        };
-        let Some(node) = fragment.nodes().get(&node_ref.1) else {
-            dead_end!();
-        };
         match &node.kind {
             NodeKind::TopN {
                 limit,
