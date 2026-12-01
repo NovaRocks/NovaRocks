@@ -169,6 +169,24 @@ pub(super) fn analyze_table_free(
     functions: &dyn novarocks_sql::compiler::SqlFunctionCatalog,
     control: &SqlCompileControl,
 ) -> Result<novarocks_sql::compiler::SqlAnalyzeOutput, novarocks_sql::compiler::SqlCompileError> {
+    analyze_table_free_with_execution(
+        sql,
+        intent,
+        session,
+        functions,
+        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        control,
+    )
+}
+
+fn analyze_table_free_with_execution(
+    sql: &str,
+    intent: SqlCompileIntent,
+    session: SqlSessionContext,
+    functions: &dyn novarocks_sql::compiler::SqlFunctionCatalog,
+    installed: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    control: &SqlCompileControl,
+) -> Result<novarocks_sql::compiler::SqlAnalyzeOutput, novarocks_sql::compiler::SqlCompileError> {
     use novarocks_sql::compiler::{SqlAnalyzeRequest, SqlPlannerTableSnapshot};
 
     let catalog = novarocks_sql::planning::catalog::PlannerMemoryCatalog::default();
@@ -180,7 +198,7 @@ pub(super) fn analyze_table_free(
         SqlPlanningEnvironment::Distributed,
         &tables,
         functions,
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        installed,
         None,
         novarocks_sql_testkit::sql_fixture_constant_policy(),
         control.clone(),
@@ -195,6 +213,13 @@ pub(super) fn optimize_table_free(
 ) -> Result<(), novarocks_sql::compiler::SqlCompileError> {
     let analyzed = analyze_table_free(sql, SqlCompileIntent::Query, session, functions, control)?
         .into_pending()?;
+    optimize_captured(analyzed, control)
+}
+
+fn optimize_captured(
+    analyzed: novarocks_sql::compiler::SqlAnalyzedQuery,
+    control: &SqlCompileControl,
+) -> Result<(), novarocks_sql::compiler::SqlCompileError> {
     let statistics = novarocks_sql::planning::dml::DmlStatisticsSnapshot::empty();
     SqlCompiler::optimize(novarocks_sql::compiler::SqlOptimizeRequest::new(
         analyzed,
@@ -206,9 +231,12 @@ pub(super) fn optimize_table_free(
 
 pub(super) mod table_parent {
 
-    use super::{optimize_table_free, session};
+    use super::{SqlCompileIntent, analyze_table_free_with_execution, optimize_captured, session};
     use crate::fold_observation::FoldProbe;
-    use novarocks_functions::{FunctionBindingError, FunctionBindingSelection, FunctionKind};
+    use novarocks_functions::{
+        EngineFunctionCatalogBuilder, FunctionBindingError, FunctionBindingSelection, FunctionKind,
+        PureEngineFunctionCatalog,
+    };
     use novarocks_sql::{
         binding::SqlFunctionBinding,
         compiler::{SqlCompileError, SqlFunctionCatalog, builtin_sql_function_catalog},
@@ -230,7 +258,6 @@ pub(super) mod table_parent {
         outcome: Outcome,
         pub(crate) calls: Arc<AtomicUsize>,
         pub(crate) sources: Arc<Mutex<Vec<FunctionBindingSelection>>>,
-        parent: Arc<Mutex<Option<novarocks_functions::ResolvedFunctionBinding>>>,
     }
     impl SqlFunctionCatalog for TableParentCatalog {
         fn snapshot(&self) -> Arc<dyn SqlFunctionCatalog> {
@@ -269,38 +296,6 @@ pub(super) mod table_parent {
             novarocks_functions::PureOverloadDeclaration<'a>,
             novarocks_functions::FunctionSpecializationFailure,
         > {
-            if kind == FunctionKind::Table {
-                let parent = self
-                    .parent
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .expect("the actual Table resolver supplied this admission's parent")
-                    .clone();
-                assert_eq!(&parent.function_id, function_id);
-                assert_eq!(parent.kind, kind);
-                assert_eq!(&parent.selected.overload, overload);
-                self.calls.fetch_add(1, Ordering::Relaxed);
-                self.sources.lock().unwrap().push(parent.selected);
-                control
-                    .checkpoint(CompilePhase::FunctionSpecialization, 0)
-                    .map_err(novarocks_functions::FunctionSpecializationFailure::Control)?;
-                match self.outcome.clone() {
-                    Outcome::Allow => {}
-                    Outcome::Unavailable => {
-                        return Err(
-                        novarocks_functions::FunctionSpecializationFailure::MissingPureImplementation(
-                            overload.clone(),
-                        ),
-                    );
-                    }
-                    Outcome::Control(cause) => {
-                        return Err(novarocks_functions::FunctionSpecializationFailure::Control(
-                            cause,
-                        ));
-                    }
-                }
-            }
             self.inner
                 .pure_overload_declaration_observed(function_id, kind, overload, control)
         }
@@ -400,7 +395,13 @@ pub(super) mod table_parent {
             novarocks_functions::FunctionBindingError,
         > {
             let binding = self.inner.resolve_table_binding(name, arguments, control)?;
-            *self.parent.lock().unwrap() = Some(binding.clone());
+            assert_eq!(binding.kind, FunctionKind::Table);
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            self.sources.lock().unwrap().push(binding.selected.clone());
+            if let Outcome::Control(cause) = &self.outcome {
+                control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
+                return Err(FunctionBindingError::Control(cause.clone()));
+            }
             Ok(binding)
         }
         fn contains_aggregate(&self, name: &str) -> bool {
@@ -488,19 +489,51 @@ pub(super) mod table_parent {
             outcome,
             calls: Arc::new(AtomicUsize::new(0)),
             sources: Arc::new(Mutex::new(Vec::new())),
-            parent: Arc::new(Mutex::new(None)),
         }
+    }
+
+    fn execution(outcome: &Outcome) -> Arc<PureEngineFunctionCatalog> {
+        let stock = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+        if !matches!(outcome, Outcome::Unavailable) {
+            return stock;
+        }
+
+        // Retain UNNEST in the original statement's binding catalogue while
+        // the deliberately smaller execution fixture excludes its actual entry.
+        let stock = stock.metadata();
+        let excluded = stock.definition("unnest", FunctionKind::Table).unwrap();
+        let function = excluded.binding_declaration().unwrap().function_id();
+        let mut builder = EngineFunctionCatalogBuilder::new();
+        for definition in stock.definitions() {
+            if !std::ptr::eq(definition, excluded) {
+                builder.register(definition.clone()).unwrap();
+            }
+        }
+        Arc::new(
+            builder
+                .seal_checked_pure(
+                    stock
+                        .checked_pure_installations()
+                        .filter(|entry| &entry.identity().function != function),
+                )
+                .unwrap(),
+        )
     }
 
     pub(crate) fn optimize(
         catalog: &TableParentCatalog,
         probe: &Arc<FoldProbe>,
     ) -> Result<(), SqlCompileError> {
-        optimize_table_free(
+        let control = probe.control();
+        let analyzed = analyze_table_free_with_execution(
             "SELECT u.value FROM (SELECT 1 AS seed) q CROSS JOIN UNNEST(ARRAY[REVERSE('abc')]) AS u(value)",
+            SqlCompileIntent::Query,
             session(Default::default(), true),
             catalog,
-            &probe.control(),
-        )
+            execution(&catalog.outcome),
+            &control,
+        )?
+        .into_pending()?;
+        optimize_captured(analyzed, &control)
     }
 }

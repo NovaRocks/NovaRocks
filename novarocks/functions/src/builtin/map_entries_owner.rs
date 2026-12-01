@@ -178,6 +178,8 @@ impl PureFunctionMetadataOwner for MapEntriesOwner {
 }
 
 impl FunctionEffectOwner for MapEntriesOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -215,6 +217,8 @@ impl FunctionEffectOwner for MapEntriesOwner {
 }
 
 impl PureScalarImplementation for MapEntriesOwner {
+    crate::register_checked_pure_preparation!(scalar, "map-entries-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

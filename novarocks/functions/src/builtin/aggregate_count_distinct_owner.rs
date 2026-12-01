@@ -228,6 +228,8 @@ impl PureFunctionMetadataOwner for CountDistinctOwner {
     }
 }
 impl FunctionEffectOwner for CountDistinctOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
     fn declaration(
         &self,
@@ -262,6 +264,20 @@ impl FunctionEffectOwner for CountDistinctOwner {
     }
 }
 impl PureAggregateImplementation for CountDistinctOwner {
+    crate::register_checked_pure_preparation!(aggregate, "count-distinct-aggregate-profile-v1");
+
+    fn installed_state_format(
+        &self,
+        overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::AggregateStateFormatIdentity> {
+        let format = match overload.as_str() {
+            LEGACY_OVERLOAD => LEGACY_STATE_FORMAT,
+            VARIANT_OVERLOAD => VARIANT_STATE_FORMAT,
+            _ => return None,
+        };
+        crate::AggregateStateFormatIdentity::try_new(format).ok()
+    }
+
     type Kernel = CountDistinctKernel;
     fn prepare_aggregate(
         &self,

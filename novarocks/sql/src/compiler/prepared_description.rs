@@ -150,6 +150,23 @@ impl DescriptionAnalysis {
         })
     }
 
+    pub(crate) fn parameter_backings(
+        &self,
+        control: &SqlCompileControl,
+    ) -> Result<Arc<[novarocks_constant_contract::ConstantBackingIdentity]>, SqlCompileError> {
+        let mut backings = Vec::new();
+        backings
+            .try_reserve_exact(self.parameter_pools.len())
+            .map_err(|_| SqlCompileError::ResourceExhausted)?;
+        for pool in &self.parameter_pools {
+            control.check()?;
+            backings.push(pool.backing_identity());
+        }
+        backings.sort_unstable();
+        control.check()?;
+        Ok(backings.into())
+    }
+
     pub(crate) fn parameter(&self, ordinal: usize) -> Result<TypedExpr, AnalyzeError> {
         if ordinal >= self.parameter_types.len() {
             return Err(AnalyzeError::internal(

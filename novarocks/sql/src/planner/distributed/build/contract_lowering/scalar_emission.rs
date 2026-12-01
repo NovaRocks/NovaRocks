@@ -1545,6 +1545,9 @@ pub(super) fn select_canonical_request_with_constraint(
         novarocks_functions::FunctionBindingError::Control(cause) => {
             ContractLoweringError::Control(cause)
         }
+        error @ novarocks_functions::FunctionBindingError::UnavailableImplementation(_) => {
+            ContractLoweringError::FunctionBinding(error)
+        }
         error => ContractLoweringError::InvalidFunctionBinding {
             detail: format!("canonical call selection: {error}"),
         },

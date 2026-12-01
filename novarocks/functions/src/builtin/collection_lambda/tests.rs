@@ -40,7 +40,6 @@ use crate::{
     KernelEvaluationControl, LambdaBodyBatch, RowDataError, ScopedExpressionEffects,
     SelectedValues, Selection, UnaccountedAggregateStateAllocator,
     opaque_memory::{OpaqueAllocationHost, OpaqueRetainedCharge},
-    specialize_higher_order,
 };
 
 struct Control;
@@ -132,19 +131,12 @@ fn prepared(
         arguments: &arguments,
         expected_result_type: None,
     };
-    let selected = Arc::new(signature.select(request, &Control).unwrap());
-    let function = signature.function();
-    let owner = CollectionLambdaOwner {
-        signature,
-        declaration: FunctionBindingDeclaration::try_new(
-            function.clone(),
-            FunctionKind::Scalar,
-            [signature.declaration()],
-        )
-        .unwrap(),
-        implementations: Box::from([signature.implementation().unwrap()]),
-        prepare: Some(prepare_kernel),
-    };
+    let catalog = crate::testkit::shared_installed_builtin_owner_catalogue();
+    let resolved = catalog
+        .metadata()
+        .resolve_bound_user(name, FunctionKind::Scalar, request, &Control)
+        .unwrap();
+    let selected = Arc::new(resolved.selected);
     let outer = ExpressionEffectContext {
         use_id: ExpressionUseId::new(0),
         region: EvaluationRegionId::new(0),
@@ -156,34 +148,38 @@ fn prepared(
         demand: EvaluationDemand::Value,
     };
     let parameters = SemanticParameters::default();
-    specialize_higher_order(
-        &owner,
-        CallEffectInput {
-            context: outer.into(),
-            argument_uses: CallArgumentUses::SelectedChannels(&[
-                Some(ExpressionUseId::new(1)),
-                Some(ExpressionUseId::new(2)),
-            ]),
-            function_id: &function,
-            kind: FunctionKind::Scalar,
-            selected: &selected,
-            request,
-            environment: &[],
-            parameters: &parameters,
-            decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-            proof_scope: CallProofScope::Region(outer.region),
-        },
-        Arc::clone(&selected),
-        HigherOrderPreparationOptions {
-            arguments: ScopedExpressionEffects::primitive(outer, ExpressionEffects::PURE_VALUE),
-            body_context: inner,
-            body_effects: ScopedExpressionEffects::primitive(inner, effects),
-            capture_types: Box::default(),
-        },
-        &Control,
-    )
-    .unwrap()
-    .into_prepared()
+    let prepared = catalog
+        .prepare_fresh(
+            CallEffectInput {
+                context: outer.into(),
+                argument_uses: CallArgumentUses::SelectedChannels(&[
+                    Some(ExpressionUseId::new(1)),
+                    Some(ExpressionUseId::new(2)),
+                ]),
+                function_id: &resolved.function_id,
+                kind: FunctionKind::Scalar,
+                selected: &selected,
+                request,
+                environment: &[],
+                parameters: &parameters,
+                decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
+                proof_scope: CallProofScope::Region(outer.region),
+            },
+            Arc::clone(&selected),
+            crate::PureCallPreparation::HigherOrder(HigherOrderPreparationOptions {
+                arguments: ScopedExpressionEffects::primitive(outer, ExpressionEffects::PURE_VALUE),
+                body_context: inner,
+                body_effects: ScopedExpressionEffects::primitive(inner, effects),
+                capture_types: Box::default(),
+            }),
+            &Control,
+        )
+        .unwrap();
+    assert_eq!(prepared.implementation().abi, PureKernelAbi::HigherOrderV1);
+    let crate::PreparedPureKernel::HigherOrder(kernel) = prepared.into_prepared() else {
+        panic!("expected the sealed higher-order implementation");
+    };
+    kernel
 }
 
 type BatchRecord = Vec<(usize, Vec<usize>)>;
@@ -731,6 +727,44 @@ fn effectful_keys_stop_at_null_and_unknown_keys_have_no_demand() {
     assert!(actual.keys().as_any().is::<NullArray>());
     assert_eq!(unknown.errors[0].message(), "map key cannot be null");
     unknown.check_release();
+}
+
+#[test]
+fn collection_lambda_array_sort_keeps_the_comparator_due_without_a_callback() {
+    let name = "array_sort";
+    let signatures = super::super::registry::scalar_signatures(name)
+        .unwrap()
+        .iter()
+        .map(|signature| signature.canonical())
+        .collect::<Vec<_>>();
+    let (declaration, resolver) =
+        super::super::catalogue::scalar_definition_parts(name, &signatures, FunctionKind::Scalar)
+            .unwrap();
+    let function = declaration.function_id().clone();
+    let comparator = signature(name).unwrap().overload();
+    let definition =
+        super::super::array_order_owner::definition(name, declaration, resolver, None).unwrap();
+    assert!(!definition.is_declared_only_pure_overload(&comparator));
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    builder.register(definition.clone()).unwrap();
+    let metadata = builder.seal_bound().unwrap();
+    let actual: Vec<_> = metadata.checked_pure_installations().collect();
+    assert_eq!(actual.len(), 1);
+    assert_eq!(
+        actual[0].identity().implementation.abi,
+        PureKernelAbi::ScalarV1
+    );
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    builder.register(definition).unwrap();
+    assert!(matches!(
+        builder.seal_checked_pure(actual),
+        Err(crate::PureCatalogError::CheckedInstallationMismatch {
+            function: missing_function,
+            kind: FunctionKind::Scalar,
+            overload,
+            reason: "missing checked installation",
+        }) if missing_function == function && overload == comparator
+    ));
 }
 
 #[test]

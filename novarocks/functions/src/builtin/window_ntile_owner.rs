@@ -179,6 +179,8 @@ impl PureFunctionMetadataOwner for WindowNtileOwner {
 }
 
 impl FunctionEffectOwner for WindowNtileOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -216,6 +218,8 @@ impl FunctionEffectOwner for WindowNtileOwner {
 }
 
 impl PureWindowImplementation for WindowNtileOwner {
+    crate::register_checked_pure_preparation!(window, "window-ntile-profile-v1");
+
     fn prepare_window(
         &self,
         input: CallEffectInput<'_>,

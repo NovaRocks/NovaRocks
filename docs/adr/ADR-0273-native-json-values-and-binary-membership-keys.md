@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0285
+  - id: ADR-0286
     scope: "Item 1 format version and retained numeric presentation facts."
-    link: "ADR-0285-native-variant-value-and-relation-contract.md"
+    link: "ADR-0286-native-variant-value-and-relation-contract.md"
 partially-supersedes:
   - id: ADR-0220
     scope: "Items 2 and 3 on JSON representation and 483 equality, and the JSON normalization and depth details in item 7."

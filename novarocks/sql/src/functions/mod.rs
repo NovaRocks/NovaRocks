@@ -667,17 +667,15 @@ pub(crate) fn resolve_sql_aggregate_call(
                 catalog.resolve_distinct_aggregate(aggregate, request, control)
             }
         }?;
-        if distinct
-            && matches!(
-                bound.function_id.as_str(),
-                "builtin.aggregate/approx_percentile/v1"
-                    | "builtin.aggregate/approx_most_frequent/v1"
-            )
-        {
-            return Err(FunctionBindingError::UnavailableImplementation(
-                bound.selected.overload,
-            ));
-        }
+        catalog.admit_call_lifecycle_observed(
+            &bound,
+            request.arguments,
+            novarocks_functions::PureCallLifecycle::AggregateModifiers {
+                distinct,
+                ordered: !order_by.is_empty(),
+            },
+            control,
+        )?;
         Ok(bound)
     })
 }
@@ -705,7 +703,12 @@ pub(crate) fn resolve_sql_aggregate_window_call(
             ordered: !order_by.is_empty(),
         };
         if order_by.is_empty() {
-            catalog.admit_bound_lifecycle_observed(&logical, lifecycle, control)?;
+            catalog.admit_call_lifecycle_observed(
+                &logical,
+                request.arguments,
+                lifecycle,
+                control,
+            )?;
             return Ok(logical);
         }
         let selected = catalog
@@ -730,7 +733,7 @@ pub(crate) fn resolve_sql_aggregate_window_call(
                 "function ORDER BY changed the selected aggregate window overload".into(),
             ));
         }
-        catalog.admit_bound_lifecycle_observed(&selected, lifecycle, control)?;
+        catalog.admit_call_lifecycle_observed(&selected, request.arguments, lifecycle, control)?;
         Ok(selected)
     })
 }
@@ -992,6 +995,27 @@ pub(crate) fn test_installed_blob_aggregate_catalog() -> EngineFunctionCatalog {
         )
         .expect("register installed test aggregate");
     builder.seal_bound().expect("test aggregate catalogue")
+}
+
+#[cfg(test)]
+pub(crate) fn test_installed_blob_aggregate_seal()
+-> Arc<novarocks_functions::PureEngineFunctionCatalog> {
+    let builtin = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let builtin = builtin.metadata();
+    let theta = test_installed_blob_aggregate_catalog();
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    for definition in builtin.definitions().iter().chain(theta.definitions()) {
+        builder.register(definition.clone()).unwrap();
+    }
+    Arc::new(
+        builder
+            .seal_checked_pure(
+                builtin
+                    .checked_pure_installations()
+                    .chain(theta.checked_pure_installations()),
+            )
+            .unwrap(),
+    )
 }
 
 /// Build a test-only catalog whose custom aggregate has the same exact,

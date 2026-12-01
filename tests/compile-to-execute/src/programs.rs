@@ -25,15 +25,21 @@ use arrow::{
 use novarocks_connector_contract::*;
 use novarocks_functions::*;
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    LocalCompileOptions, compile_fragment, compile_fragment_with_creation,
+    validate_fragment_providers,
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram, ProgramNodeKind, ProgramRootRef};
 use novarocks_physical_plan::*;
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
 use novarocks_type_contract::{
-    CompileControlError, CompilePhase, PureCompileControl, ValueTypeStorageLifetime,
+    CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
+    ValueSchemaCreationFactory, ValueSchemaCreationScope, ValueSchemaScopeBeginFailure,
+    ValueTypeStorageHold, ValueTypeStorageLifetime,
 };
-use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{
+    alloc::Layout, cell::RefCell, collections::BTreeMap, num::NonZeroUsize, sync::Arc,
+    time::Duration,
+};
 struct Control;
 impl PureCompileControl for Control {
     fn checkpoint(&self, _: CompilePhase, n: u32) -> Result<(), CompileControlError> {
@@ -383,6 +389,91 @@ fn programs_with_original_frozen_reads(
     })
     .collect()
 }
+struct FixtureCreationFactory;
+
+struct FixtureCreationHold;
+impl ValueTypeStorageHold for FixtureCreationHold {}
+
+struct FixtureCreationScope {
+    storage: ValueTypeStorageLifetime,
+    remaining: usize,
+}
+
+impl ValueSchemaCreationScope<&'static str> for FixtureCreationScope {
+    fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
+        self.storage.clone()
+    }
+
+    fn request_layout(&mut self, layout: Layout) -> Result<(), &'static str> {
+        self.observe_opaque_upper_bound(layout.size())
+    }
+
+    fn observe_opaque_upper_bound(&mut self, bytes: usize) -> Result<(), &'static str> {
+        self.remaining = self
+            .remaining
+            .checked_sub(bytes)
+            .ok_or("fragment compilation exceeded its fixture creation scope")?;
+        Ok(())
+    }
+}
+
+impl ValueSchemaCreationFactory<&'static str> for FixtureCreationFactory {
+    type Scope<'a> = FixtureCreationScope;
+
+    fn begin_scope(&self) -> Result<FixtureCreationScope, &'static str> {
+        Ok(FixtureCreationScope {
+            storage: ValueTypeStorageLifetime::held(Arc::new(FixtureCreationHold)),
+            remaining: fixture_package_admission().source_retained_bytes,
+        })
+    }
+
+    fn begin_scope_observed<O>(
+        &self,
+        observe: &mut dyn FnMut(Layout) -> Result<(), O>,
+    ) -> Result<FixtureCreationScope, ValueSchemaScopeBeginFailure<O, &'static str>> {
+        let layout = novarocks_type_contract::owned_resources::layout::arc_layout(Layout::new::<
+            FixtureCreationHold,
+        >())
+        .map_err(|_| ValueSchemaScopeBeginFailure::Creator("invalid fixture lifetime layout"))?;
+        observe(layout).map_err(ValueSchemaScopeBeginFailure::Observer)?;
+        self.begin_scope()
+            .map_err(ValueSchemaScopeBeginFailure::Creator)
+    }
+}
+
+/// Exercise checked call preparation with fixture-owned construction scopes.
+pub fn programs_with_checked_catalogue(
+    source: &SqlAuthoredPhysicalPlan,
+    functions: &PureEngineFunctionCatalog,
+) -> BTreeMap<FragmentId, Arc<LocalProgram>> {
+    let providers = providers();
+    let factory = FixtureCreationFactory;
+    fragment_packages_with_original_frozen_reads(source, false, false)
+        .into_iter()
+        .map(|(id, package)| {
+            let main = RefCell::new(factory.begin_scope().unwrap());
+            let mut temporary = factory.begin_scope().unwrap();
+            let storage = main.borrow().storage_lifetime();
+            let mut request = |layout| main.borrow_mut().request_layout(layout);
+            let mut opaque = |bytes| main.borrow_mut().observe_opaque_upper_bound(bytes);
+            let mut creation = ValueSchemaCreation::new(storage, &mut request, &mut opaque);
+            let validated =
+                validate_fragment_providers(Arc::new(package), &providers, &Control).unwrap();
+            let program = compile_fragment_with_creation(
+                validated,
+                functions,
+                fixture_local_options(),
+                &mut creation,
+                &mut temporary,
+                &factory,
+                &Control,
+            )
+            .unwrap();
+            (id, Arc::new(program))
+        })
+        .collect()
+}
+
 pub fn producer_root(
     programs: &BTreeMap<FragmentId, Arc<LocalProgram>>,
 ) -> (Arc<LocalProgram>, ProgramRootRef) {
@@ -622,13 +713,13 @@ fn approx_distinct_final_local_compiler_refuses_a_nonconstant_frozen_accuracy() 
     let cause: &(dyn Error + 'static) = &error;
     let owner_failure = std::iter::successors(Some(cause), |&cause| cause.source())
         .find_map(|cause| cause.downcast_ref::<FunctionSpecializationFailure>());
-    let Some(FunctionSpecializationFailure::Kernel(KernelFailure::InvalidProgram(detail))) =
+    let Some(FunctionSpecializationFailure::Binding(FunctionBindingError::InvalidBinding(detail))) =
         owner_failure
     else {
-        panic!("expected the original phase-qualification failure, got {error:?}");
+        panic!("expected a typed phase-qualification failure, got {error:?}");
     };
     assert_eq!(
-        detail.message(),
+        detail.as_ref(),
         "approx_distinct stages require fixed legal accuracy"
     );
 }

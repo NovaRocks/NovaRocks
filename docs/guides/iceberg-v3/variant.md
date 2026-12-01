@@ -48,7 +48,7 @@ WHERE id < 1000;
 
 字符串下标查对象成员，整数下标从 1 开始访问数组。缺失成员返回 SQL NULL。嵌入的 Variant null 保留为 Variant 值，可用 `variant_is_null(v)` 识别。错误下标和不支持的转换按原行报告。用 `TRY` 捕获下标或转换的行错误，用 `TRY_CAST` 捕获转换自己的行错误。
 
-`CAST(json_value AS VARIANT)` 从 SQL JSON 构造相应的对象、数组或原语。`CAST(text AS VARIANT)` 构造 Variant 字符串。需要解析 JSON 文本时，先把文本解析成 JSON，再转为 VARIANT。`CAST(v AS JSON)` 保留 JSON 可见的结构与数字呈现。Variant 的 SQL 转换与关系键规则见 [ADR-0285](../../adr/ADR-0285-native-variant-value-and-relation-contract.md)。
+`CAST(json_value AS VARIANT)` 从 SQL JSON 构造相应的对象、数组或原语。`CAST(text AS VARIANT)` 构造 Variant 字符串。需要解析 JSON 文本时，先把文本解析成 JSON，再转为 VARIANT。`CAST(v AS JSON)` 保留 JSON 可见的结构与数字呈现。Variant 的 SQL 转换与关系键规则见 [ADR-0286](../../adr/ADR-0286-native-variant-value-and-relation-contract.md)。
 
 ## Manifest 统计限制
 

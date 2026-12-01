@@ -369,6 +369,18 @@ pub(super) fn supported<E>(
         _ => false,
     })
 }
+pub(super) fn supports_argument<E>(
+    operation: Operation,
+    distinct: bool,
+    ordinal: usize,
+    value: &FunctionValueType,
+    step: &mut impl FnMut() -> Result<(), E>,
+) -> Result<bool, E> {
+    let json_payload = (ordinal == 0 && matches!(operation, Operation::Array) && !distinct)
+        .then_some(value.value_type());
+    supported(value.data_type(), json_payload, step)
+}
+
 pub(super) fn validate_contract(
     operation: Operation,
     contract: &AggregateCallContract,
@@ -403,11 +415,9 @@ pub(super) fn validate_contract(
         let FunctionArgumentType::Value(value) = arg else {
             return Err(invalid("ARRAY aggregate requires canonical value channels"));
         };
-        // The value channel may carry JSON bytes across partial and final
-        // aggregation. Order and distinct still require their existing domains.
-        let json_payload = (index == 0 && matches!(operation, Operation::Array) && !distinct)
-            .then_some(value.value_type());
-        if !supported(value.data_type(), json_payload, &mut || {
+        // JSON payloads may cross ordinary or window stages. Key channels
+        // still require the exact domain their DISTINCT and order readers use.
+        if !supports_argument(operation, distinct, index, value, &mut || {
             work.step().map_err(compile_failure)
         })? {
             return Err(invalid(&format!(

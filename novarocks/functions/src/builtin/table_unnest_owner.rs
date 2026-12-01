@@ -137,6 +137,8 @@ impl PureFunctionMetadataOwner for Owner {
     }
 }
 impl FunctionEffectOwner for Owner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
     fn declaration(
         &self,
@@ -171,6 +173,8 @@ impl FunctionEffectOwner for Owner {
     }
 }
 impl PureTableImplementation for Owner {
+    crate::register_checked_pure_preparation!(table, "table-unnest-profile-v1");
+
     fn prepare_table(
         &self,
         input: CallEffectInput<'_>,

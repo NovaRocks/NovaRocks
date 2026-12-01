@@ -13995,7 +13995,15 @@ impl From<novarocks_functions::FunctionBindingError> for ContractLoweringError {
 }
 impl From<super::package_semantics::PackageSemanticsError> for ContractLoweringError {
     fn from(error: super::package_semantics::PackageSemanticsError) -> Self {
+        use super::package_semantics::PackageSemanticsError;
+        use novarocks_functions::{FunctionBindingError, FunctionSpecializationFailure};
         match error {
+            PackageSemanticsError::FunctionSource(
+                FunctionSpecializationFailure::MissingPureImplementation(overload),
+            ) => Self::from(FunctionBindingError::UnavailableImplementation(overload)),
+            PackageSemanticsError::FunctionSource(FunctionSpecializationFailure::Binding(
+                error @ FunctionBindingError::UnavailableImplementation(_),
+            )) => Self::from(error),
             super::package_semantics::PackageSemanticsError::Control(cause) => Self::Control(cause),
             super::package_semantics::PackageSemanticsError::ConstantSource(cause) => {
                 Self::from(cause)

@@ -19,8 +19,8 @@
 //! Producer DISTINCT/ORDER facts survive all phases and public ARRAY OVER.
 
 use super::{
-    aggregate_array::{ArrayKernel, Operation, supported, validate_contract},
-    aggregate_window_adapter::{TrackedWindowOwner, admit_frame_modifiers},
+    aggregate_array::{ArrayKernel, Operation, supports_argument, validate_contract},
+    aggregate_window_adapter::{TrackedWindowOwner, admit_known_frame_modifiers},
     catalogue::BuiltinAggregateResolver,
 };
 use crate::kernel_control::{compile_failure, invalid};
@@ -62,6 +62,7 @@ pub(super) fn definition(
     })
 }
 struct ArrayOwner {
+    state_format: crate::AggregateStateFormatIdentity,
     resolver: Arc<BuiltinAggregateResolver>,
     declaration: FunctionBindingDeclaration,
     operation: Operation,
@@ -73,21 +74,28 @@ impl ArrayOwner {
         declaration: FunctionBindingDeclaration,
         resolver: Arc<BuiltinAggregateResolver>,
     ) -> Result<Self, FunctionCatalogError> {
+        let state_format = crate::AggregateStateFormatIdentity::try_from_boxed(
+            format!("novarocks/{name}/state-v1").into_boxed_str(),
+        )
+        .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+            subject: "installed aggregate state format",
+            value: error.to_string().into(),
+        })?;
         let expected = effects();
-        let valid = matches!(
-            name,
-            "array_agg" | "array_agg_distinct" | "array_unique_agg"
-        ) && declaration.function_id().as_str()
-            == format!("builtin.aggregate/{name}/v1")
-            && declaration.kind() == FunctionKind::Aggregate
-            && declaration.overloads().len() == 1
-            && declaration.overloads().iter().all(|overload| {
-                overload.identity.as_str() == format!("builtin.aggregate/{name}/derived-v1")
-                    && overload.effects.as_ref() == Some(&expected)
-                    && overload.aggregate.as_ref().is_some_and(|state| {
-                        state.state_format.as_str() == format!("novarocks/{name}/state-v1")
-                    })
-            });
+        let valid =
+            matches!(
+                name,
+                "array_agg" | "array_agg_distinct" | "array_unique_agg"
+            ) && declaration.function_id().as_str() == format!("builtin.aggregate/{name}/v1")
+                && declaration.kind() == FunctionKind::Aggregate
+                && declaration.overloads().len() == 1
+                && declaration.overloads().iter().all(|overload| {
+                    overload.identity.as_str() == format!("builtin.aggregate/{name}/derived-v1")
+                        && overload.effects.as_ref() == Some(&expected)
+                        && overload.aggregate.as_ref().is_some_and(|state| {
+                            state.state_format.as_str() == state_format.as_str()
+                        })
+                });
         if !valid {
             return Err(FunctionCatalogError::InvalidStableIdentity {
                 subject: "builtin ARRAY family aggregate pure declaration",
@@ -110,6 +118,7 @@ impl ArrayOwner {
             })
             .collect();
         Ok(Self {
+            state_format,
             resolver,
             declaration,
             operation: match name {
@@ -210,6 +219,26 @@ impl PureFunctionMetadataOwner for ArrayOwner {
     fn implementation_declarations(&self) -> &[PureImplementationDeclaration] {
         &self.implementations
     }
+    fn admit_selected_modifiers_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        lifecycle: PureCallLifecycle,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
+        if matches!(self.operation, Operation::Unique)
+            && matches!(
+                lifecycle,
+                PureCallLifecycle::AggregateModifiers { ordered: true, .. }
+            )
+        {
+            return Err(FunctionBindingError::UnavailableImplementation(
+                selected.overload.clone(),
+            ));
+        }
+        Ok(())
+    }
+
     fn admit_selected_lifecycle_profile_observed(
         &self,
         selected: &FunctionBindingSelection,
@@ -217,51 +246,133 @@ impl PureFunctionMetadataOwner for ArrayOwner {
         lifecycle: PureCallLifecycle,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
-        self.admit_selected_profile_observed(selected, logical_argument_count, control)?;
-        let PureCallLifecycle::AggregateWindow { distinct, ordered } = lifecycle else {
-            return Ok(());
-        };
-        if !matches!(self.operation, Operation::Array) {
-            return Err(FunctionBindingError::UnavailableImplementation(
-                selected.overload.clone(),
-            ));
-        }
-        self.declaration.effect_declaration(&selected.overload)?;
-        admit_frame_modifiers(selected, logical_argument_count, distinct, ordered, control)?;
-        let (Some(FunctionArgumentType::Value(argument)), FunctionResultType::Scalar(result)) =
-            (selected.argument_types.first(), &selected.result_type)
-        else {
-            return Err(FunctionBindingError::InvalidBinding(
-                "ARRAY window requires its exact value and List result".into(),
-            ));
-        };
-        if logical_argument_count != 1
-            || !crate::control_values::supports_indexed_result(argument.data_type())
-            || !crate::control_values::supports_indexed_result(result.data_type())
-        {
-            return Err(FunctionBindingError::UnavailableImplementation(
-                selected.overload.clone(),
-            ));
-        }
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
-        for (ordinal, argument) in selected.argument_types.iter().enumerate() {
-            let FunctionArgumentType::Value(argument) = argument else {
+        self.admit_known_array_profile(
+            selected,
+            logical_argument_count,
+            lifecycle,
+            &|_| false,
+            control,
+        )
+    }
+
+    fn admit_partially_known_profile_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        logical_argument_count: usize,
+        lifecycle: PureCallLifecycle,
+        is_unresolved: &dyn Fn(usize) -> bool,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        self.admit_known_array_profile(
+            selected,
+            logical_argument_count,
+            lifecycle,
+            is_unresolved,
+            control,
+        )
+    }
+}
+
+impl ArrayOwner {
+    fn admit_known_array_profile(
+        &self,
+        selected: &FunctionBindingSelection,
+        logical_argument_count: usize,
+        lifecycle: PureCallLifecycle,
+        is_unresolved: &dyn Fn(usize) -> bool,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        let distinct = match lifecycle {
+            PureCallLifecycle::AggregateWindow { distinct, ordered } => {
+                if !matches!(self.operation, Operation::Array) {
+                    return Err(FunctionBindingError::UnavailableImplementation(
+                        selected.overload.clone(),
+                    ));
+                }
+                admit_known_frame_modifiers(
+                    selected,
+                    logical_argument_count,
+                    distinct,
+                    ordered,
+                    is_unresolved,
+                    control,
+                )?;
+                let (
+                    Some(FunctionArgumentType::Value(argument)),
+                    FunctionResultType::Scalar(result),
+                ) = (selected.argument_types.first(), &selected.result_type)
+                else {
+                    return Err(FunctionBindingError::InvalidBinding(
+                        "ARRAY window requires its exact value and List result".into(),
+                    ));
+                };
+                if !is_unresolved(0)
+                    && (!crate::control_values::supports_indexed_result(argument.data_type())
+                        || !crate::control_values::supports_indexed_result(result.data_type()))
+                {
+                    return Err(FunctionBindingError::UnavailableImplementation(
+                        selected.overload.clone(),
+                    ));
+                }
+                distinct
+            }
+            PureCallLifecycle::AggregateModifiers { distinct, .. } => distinct,
+            PureCallLifecycle::Aggregate => false,
+            _ => {
                 return Err(FunctionBindingError::InvalidBinding(
-                    "ARRAY window requires exact Value arguments".into(),
-                ));
-            };
-            let json_payload = (ordinal == 0 && !distinct).then_some(argument.value_type());
-            if !supported(argument.data_type(), json_payload, &mut || work.step())? {
-                return Err(FunctionBindingError::UnavailableImplementation(
-                    selected.overload.clone(),
+                    "ARRAY admission requires its aggregate lifecycle".into(),
                 ));
             }
+        };
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
+        let supported = (|| {
+            if logical_argument_count != 1 || selected.argument_types.is_empty() {
+                return Err(FunctionBindingError::InvalidBinding(
+                    "ARRAY requires its original one logical Value channel".into(),
+                ));
+            }
+            // Before SQL validates full modifiers, only the logical payload
+            // has its role established. The exact ORDER channels are checked
+            // with the complete ordinary or window lifecycle.
+            let count = if lifecycle == PureCallLifecycle::Aggregate {
+                logical_argument_count
+            } else {
+                selected.argument_types.len()
+            };
+            for (ordinal, argument) in selected.argument_types.iter().take(count).enumerate() {
+                let FunctionArgumentType::Value(argument) = argument else {
+                    return Err(FunctionBindingError::InvalidBinding(
+                        "ARRAY requires exact Value arguments".into(),
+                    ));
+                };
+                if is_unresolved(ordinal) {
+                    work.step()?;
+                    continue;
+                }
+                let valid_shape = ordinal != 0
+                    || !matches!(self.operation, Operation::Unique)
+                    || matches!(argument.data_type(), DataType::List(_));
+                if !valid_shape
+                    || !supports_argument(self.operation, distinct, ordinal, argument, &mut || {
+                        work.step()
+                    })?
+                {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })();
+        if !work.finish_result(supported, FunctionBindingError::from)? {
+            return Err(FunctionBindingError::UnavailableImplementation(
+                selected.overload.clone(),
+            ));
         }
-        work.finish()?;
         Ok(())
     }
 }
 impl FunctionEffectOwner for ArrayOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
     fn declaration(
         &self,
@@ -296,6 +407,15 @@ impl FunctionEffectOwner for ArrayOwner {
     }
 }
 impl PureAggregateImplementation for ArrayOwner {
+    crate::register_checked_pure_preparation!(aggregate, "array-aggregate-profile-v1");
+
+    fn installed_state_format(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::AggregateStateFormatIdentity> {
+        Some(self.state_format.clone())
+    }
+
     type Kernel = ArrayKernel;
     fn prepare_aggregate(
         &self,

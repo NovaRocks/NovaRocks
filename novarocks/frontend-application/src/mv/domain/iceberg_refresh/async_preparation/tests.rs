@@ -38,6 +38,7 @@ fn definition_analysis_failure_keeps_only_confirmed_effect_rejections() {
         current_database: "db".to_owned(),
         catalog: &catalog,
         functions: &functions,
+        sealed_functions: novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
         constant_policy: crate::application::test_constant_policy(),
         control: SqlCompileControl::unbounded(),
     })

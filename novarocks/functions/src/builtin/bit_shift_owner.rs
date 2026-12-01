@@ -187,6 +187,8 @@ impl PureFunctionMetadataOwner for BitShiftOwner {
 }
 
 impl FunctionEffectOwner for BitShiftOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -224,6 +226,8 @@ impl FunctionEffectOwner for BitShiftOwner {
 }
 
 impl PureScalarImplementation for BitShiftOwner {
+    crate::register_checked_pure_preparation!(scalar, "bit-shift-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

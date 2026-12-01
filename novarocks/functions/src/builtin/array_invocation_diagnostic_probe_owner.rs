@@ -184,6 +184,8 @@ impl PureFunctionMetadataOwner for ArrayProjectionDiagnosticProbeOwner {
 }
 
 impl FunctionEffectOwner for ArrayProjectionDiagnosticProbeOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -234,6 +236,11 @@ impl FunctionEffectOwner for ArrayProjectionDiagnosticProbeOwner {
 }
 
 impl PureInvocationScalarImplementation for ArrayProjectionDiagnosticProbeOwner {
+    crate::register_checked_pure_preparation!(
+        invocation_scalar,
+        "array-invocation-diagnostic-probe-profile-v1"
+    );
+
     fn prepare_invocation_scalar(
         &self,
         input: CallEffectInput<'_>,

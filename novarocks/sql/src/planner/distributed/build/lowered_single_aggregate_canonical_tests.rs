@@ -84,6 +84,15 @@ fn aggregate(
     order: Vec<SortItem>,
     child: PhysicalPlanNode,
 ) -> PhysicalPlanNode {
+    aggregate_with_modifiers(name, arguments, order, false, child)
+}
+fn aggregate_with_modifiers(
+    name: &str,
+    arguments: Vec<TypedExpr>,
+    order: Vec<SortItem>,
+    distinct: bool,
+    child: PhysicalPlanNode,
+) -> PhysicalPlanNode {
     let control = Control::default();
     let request = arguments
         .iter()
@@ -103,7 +112,6 @@ fn aggregate(
         result.nullable(),
     );
     output.value_type = result.clone();
-    let distinct = false;
     let state_source = novarocks_type_contract::AggregateStateInterpretation {
         distinct,
         order_keys: novarocks_type_contract::AggregateStateOrderKeys::from_pure_boxed(
@@ -151,12 +159,15 @@ fn authored(
     plan: &PhysicalPlanNode,
     control: &dyn PureCompileControl,
 ) -> Result<SqlAuthoredPhysicalPlan, ContractLoweringError> {
+    let installed = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        crate::functions::builtin_sql_function_catalog().snapshot_with_execution(installed.clone());
     lower_final_physical_plan(
         plan,
         version(),
         dop(),
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        functions,
+        installed,
         policy(),
         control,
     )?
@@ -227,11 +238,11 @@ fn repeat(child: PhysicalPlanNode, original: &OutputColumn) -> PhysicalPlanNode 
 use super::original_emission_test_observer::{
     OriginalEmissionObserver, OriginalEmissionView, lower_read_with_original_emission_observer,
 };
-struct MinEmissionObserver<F> {
+struct AggregateEmissionObserver<F> {
     calls: usize,
     check: F,
 }
-impl<F> OriginalEmissionObserver for MinEmissionObserver<F>
+impl<F> OriginalEmissionObserver for AggregateEmissionObserver<F>
 where
     F: for<'source, 'control> FnMut(
         OriginalEmissionView<'source>,
@@ -247,7 +258,7 @@ where
         (self.check)(view, work)
     }
 }
-fn observe_original_min(
+fn observe_original_aggregate(
     plan: &PhysicalPlanNode,
     control: &dyn PureCompileControl,
     check: impl for<'source, 'control> FnMut(
@@ -258,7 +269,7 @@ fn observe_original_min(
     Result<LoweredSqlPhysicalDraft, ContractLoweringError>,
     usize,
 ) {
-    let mut observer = MinEmissionObserver { calls: 0, check };
+    let mut observer = AggregateEmissionObserver { calls: 0, check };
     let result = lower_read_with_original_emission_observer(
         plan,
         version(),
@@ -270,18 +281,6 @@ fn observe_original_min(
         &mut observer,
     );
     (result, observer.calls)
-}
-fn assert_min_carrier_refusal(result: Result<LoweredSqlPhysicalDraft, ContractLoweringError>) {
-    let Err(ContractLoweringError::Semantics(
-        super::super::package_semantics::PackageSemanticsError::Effects(detail),
-    )) = result
-    else {
-        panic!("the actual MIN carrier owner must refuse after original source observation")
-    };
-    assert_eq!(
-        detail,
-        "Aggregate(Function(Function(Kernel(InvalidProgram(KernelDiagnostic(\"MIN/MAX pure owner does not implement this input carrier\"))))))"
-    );
 }
 // Only actual original references; this is not a CheckedAggregate or a plan.
 struct OriginalAggregateEmission<'source> {
@@ -454,7 +453,7 @@ fn single_aggregate_keeps_nested_field_metadata_and_nominal_json_source_facts() 
         .into(),
     );
     for (name, ty) in [
-        ("min", ValueType::new(nested, false)),
+        ("any_value", ValueType::new(nested, false)),
         (
             "any_value",
             ValueType::try_with_logical_type(
@@ -467,8 +466,7 @@ fn single_aggregate_keeps_nested_field_metadata_and_nominal_json_source_facts() 
     ] {
         let mut input = column(7, "full_source", ty.data_type().clone(), ty.nullable());
         input.value_type = ty.clone();
-        // Empty Values publishes a real typed channel without fabricating a
-        // nested literal or claiming a pure MIN kernel for the Struct profile.
+        // Empty Values publishes a real typed channel without fabricating a nested literal.
         let plan = aggregate(
             name,
             vec![reference(&input)],
@@ -476,19 +474,20 @@ fn single_aggregate_keeps_nested_field_metadata_and_nominal_json_source_facts() 
             values(vec![input], vec![]),
         );
         if matches!(ty.data_type(), DataType::Struct(_)) {
-            let (result, calls) = observe_original_min(&plan, &Control::default(), |view, work| {
-                let actual =
-                    original_aggregate(&view, |phase| phase == AggregatePhase::Single, work)?;
-                assert_nullable_value_signature(
-                    actual.source,
-                    actual.captured(),
-                    actual.canonical(),
-                    &ty,
-                );
-                Ok(())
-            });
+            let (result, calls) =
+                observe_original_aggregate(&plan, &Control::default(), |view, work| {
+                    let actual =
+                        original_aggregate(&view, |phase| phase == AggregatePhase::Single, work)?;
+                    assert_nullable_value_signature(
+                        actual.source,
+                        actual.captured(),
+                        actual.canonical(),
+                        &ty,
+                    );
+                    Ok(())
+                });
             assert_eq!(calls, 1);
-            assert_min_carrier_refusal(result);
+            assert!(result.is_ok(), "{:?}", result.err());
         } else {
             let owner = authored(&plan, &Control::default()).unwrap();
             let actual = loan(&owner);
@@ -500,6 +499,60 @@ fn single_aggregate_keeps_nested_field_metadata_and_nominal_json_source_facts() 
             );
         }
     }
+}
+
+#[test]
+fn emitted_row_min_refusal_keeps_the_selected_overload_before_publication() {
+    let row = DataType::Struct(vec![Arc::new(Field::new("x", DataType::Int64, false))].into());
+    let input = column(7, "row_value", row, false);
+    let plan = aggregate(
+        "min",
+        vec![reference(&input)],
+        vec![],
+        values(vec![input], vec![]),
+    );
+    let Err(error) = authored(&plan, &Control::default()) else {
+        panic!("ROW MIN cannot publish a physical plan");
+    };
+    assert!(
+        matches!(
+            &error,
+            ContractLoweringError::FunctionBinding(
+                novarocks_functions::FunctionBindingError::UnavailableImplementation(overload),
+            ) if overload.as_str() == "builtin.aggregate/min/derived-v1"
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn emitted_rank_aggregate_distinct_shape_refuses_on_the_same_weighted_overload() {
+    let input = column(7, "percentile_input", DataType::Int64, false);
+    let floating = |value| TypedExpr {
+        kind: ExprKind::Literal(LiteralValue::Float(value)),
+        value_type: ValueType::new(DataType::Float64, false),
+    };
+    let plan = |distinct| {
+        aggregate_with_modifiers(
+            "approx_percentile",
+            vec![reference(&input), floating(1.0), floating(0.5)],
+            vec![],
+            distinct,
+            values(vec![input.clone()], vec![]),
+        )
+    };
+    let admitted = authored(&plan(false), &Control::default()).unwrap();
+    let loan = loan(&admitted);
+    let installed = &loan.source().binding.function.overload;
+    assert!(installed.as_str().ends_with("bigint-weighted-scalar-v1"));
+
+    let Err(ContractLoweringError::FunctionBinding(
+        novarocks_functions::FunctionBindingError::UnavailableImplementation(rejected),
+    )) = authored(&plan(true), &Control::default())
+    else {
+        panic!("the final physical DISTINCT shape must refuse before publishing a plan");
+    };
+    assert_eq!(&rejected, installed);
 }
 
 #[test]
@@ -807,13 +860,13 @@ fn single_wide_nested_metadata_emission_observes_bounded_original_control() {
     let mut input = column(7, "wide_source", ty.data_type().clone(), ty.nullable());
     input.value_type = ty.clone();
     let plan = aggregate(
-        "min",
+        "any_value",
         vec![reference(&input)],
         vec![],
         values(vec![input], vec![]),
     );
     let invoke = |control: &Control| {
-        observe_original_min(&plan, control, |view, work| {
+        observe_original_aggregate(&plan, control, |view, work| {
             let actual = original_aggregate(&view, |phase| phase == AggregatePhase::Single, work)?;
             assert_eq!(value(&actual.canonical().request().arguments[0]).0, &ty);
             assert_eq!(value(&actual.captured().request().arguments[0]).0, &ty);
@@ -823,7 +876,7 @@ fn single_wide_nested_metadata_emission_observes_bounded_original_control() {
     let baseline = Control::default();
     let (result, calls) = invoke(&baseline);
     assert_eq!(calls, 1);
-    assert_min_carrier_refusal(result);
+    assert!(result.is_ok(), "{:?}", result.err());
     let expected = baseline.trace.into_inner().unwrap();
     assert!(expected.iter().any(|(_, units)| *units == 256));
     for at in 0..expected.len() {

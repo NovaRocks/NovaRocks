@@ -17,12 +17,13 @@
 
 //! Immutable __array_literal binding, eager effects and original-core preparation owner.
 
+use arrow_schema::DataType;
 use std::sync::Arc;
 
 use novarocks_type_contract::{
-    ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
-    FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
-    PureCompileControl,
+    ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompileControlError,
+    CompilePhase, FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior,
+    ObservableEffects, PureCompileControl,
 };
 
 use super::catalogue::BuiltinDynamicScalarResolver;
@@ -31,10 +32,11 @@ use crate::{
     CallEffectInput, FunctionBindingDeclaration, FunctionBindingError, FunctionBindingRequest,
     FunctionBindingResolver, FunctionBindingSelection, FunctionCatalogError, FunctionDefinition,
     FunctionEffectOwner, FunctionEffectOwnerError, FunctionFailureBehavior, FunctionId,
-    FunctionIntrinsicRowError, FunctionKind, FunctionVisibility, FunctionVolatility,
-    KernelEvaluationControl, KernelFailure, PreparedScalarKernel, PureFunctionMetadataOwner,
-    PureImplementationDeclaration, PureImplementationId, PureKernelAbi, PureScalarImplementation,
-    ScalarCallContract, ScalarCallInput, ScalarKernelInstance, SelectedValues,
+    FunctionIntrinsicRowError, FunctionKind, FunctionResultType, FunctionVisibility,
+    FunctionVolatility, KernelEvaluationControl, KernelFailure, PreparedScalarKernel,
+    PureFunctionMetadataOwner, PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
+    PureScalarImplementation, ScalarCallContract, ScalarCallInput, ScalarKernelInstance,
+    SelectedValues,
 };
 
 pub(super) fn operation(name: &str) -> bool {
@@ -204,9 +206,56 @@ impl PureFunctionMetadataOwner for ArrayLiteralOwner {
     fn implementation_declarations(&self) -> &[PureImplementationDeclaration] {
         &self.implementations
     }
+
+    fn admit_selected_profile_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        _logical_argument_count: usize,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        if matches!(self.constructor, Constructor::Array) {
+            return control
+                .checkpoint(CompilePhase::FunctionSpecialization, 0)
+                .map_err(Into::into);
+        }
+
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
+        let FunctionResultType::Scalar(result) = &selected.result_type else {
+            return Err(FunctionBindingError::InvalidBinding(
+                "MAP requires its original scalar result".into(),
+            ));
+        };
+        let key = result
+            .value_type()
+            .child_type_at(0)
+            .filter(|_| matches!(result.data_type(), DataType::Map(_, _)))
+            .ok_or_else(|| {
+                FunctionBindingError::InvalidBinding(
+                    "MAP result lacks its frozen key declaration".into(),
+                )
+            })?;
+        let supported = super::map_constructor::KEY_RELATION
+            .validate_type_observed(key, |units| {
+                for _ in 0..units {
+                    work.step()?;
+                }
+                Ok::<_, CompileControlError>(())
+            })?
+            .is_ok();
+        work.finish()?;
+        if supported {
+            Ok(())
+        } else {
+            Err(FunctionBindingError::UnavailableImplementation(
+                selected.overload.clone(),
+            ))
+        }
+    }
 }
 
 impl FunctionEffectOwner for ArrayLiteralOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -244,6 +293,8 @@ impl FunctionEffectOwner for ArrayLiteralOwner {
 }
 
 impl PureScalarImplementation for ArrayLiteralOwner {
+    crate::register_checked_pure_preparation!(scalar, "array-literal-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

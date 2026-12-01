@@ -32,6 +32,8 @@ use novarocks_type_contract::{
 };
 use std::sync::Arc;
 
+const STATE_FORMAT: &str = "novarocks/sum/state-v2";
+
 pub(super) fn effects() -> FunctionEffectDeclaration {
     FunctionEffectDeclaration {
         value_stability: FunctionVolatility::Immutable,
@@ -78,9 +80,10 @@ impl SumOwner {
             && declaration.overloads().iter().all(|overload| {
                 overload.identity.as_str() == "builtin.aggregate/sum/derived-v1"
                     && overload.effects.as_ref() == Some(&expected)
-                    && overload.aggregate.as_ref().is_some_and(|state| {
-                        state.state_format.as_str() == "novarocks/sum/state-v2"
-                    })
+                    && overload
+                        .aggregate
+                        .as_ref()
+                        .is_some_and(|state| state.state_format.as_str() == STATE_FORMAT)
             });
         if !valid {
             return Err(FunctionCatalogError::InvalidStableIdentity {
@@ -281,6 +284,8 @@ impl PureFunctionMetadataOwner for SumOwner {
 }
 
 impl FunctionEffectOwner for SumOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
     fn declaration(
         &self,
@@ -316,6 +321,15 @@ impl FunctionEffectOwner for SumOwner {
 }
 
 impl PureAggregateImplementation for SumOwner {
+    crate::register_checked_pure_preparation!(aggregate, "sum-aggregate-profile-v1");
+
+    fn installed_state_format(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::AggregateStateFormatIdentity> {
+        crate::AggregateStateFormatIdentity::try_new(STATE_FORMAT).ok()
+    }
+
     type Kernel = SumKernel;
     fn prepare_aggregate(
         &self,
@@ -442,7 +456,7 @@ impl SumOwner {
                 ));
             }
             let domain = domain(source, contract.final_type(), contract.intermediate_type())?;
-            let state = contract.state_format().as_str() == "novarocks/sum/state-v2";
+            let state = contract.state_format().as_str() == STATE_FORMAT;
             work.step().map_err(compile_failure)?;
             if !state {
                 return Err(invalid("SUM state format differs from its owner"));

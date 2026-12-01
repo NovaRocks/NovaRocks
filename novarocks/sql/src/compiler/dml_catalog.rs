@@ -221,7 +221,7 @@ impl SqlDmlCatalogPreparation {
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
         policy: ConstantValidation,
     ) -> Result<SqlDmlAnalysisProgress, SqlCompileError> {
-        let functions = functions.snapshot();
+        let functions = functions.snapshot_with_execution(Arc::clone(&sealed_functions));
         let pass = TableSequencePass::request(
             Arc::clone(&sealed_functions),
             self.catalog.next_need_ordinal(),

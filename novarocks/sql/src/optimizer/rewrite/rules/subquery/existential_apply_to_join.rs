@@ -380,7 +380,7 @@ mod tests {
 
     fn assert_correlation_condition(condition: &TypedExpr) {
         let Some((BinOp::Eq, [left, right])) =
-            crate::common::binary_operator::typed_comparison(&condition)
+            crate::common::binary_operator::typed_comparison(condition)
         else {
             panic!("expected binary condition, got: {condition:?}");
         };

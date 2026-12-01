@@ -178,6 +178,8 @@ impl PureFunctionMetadataOwner for MapConcatOwner {
 }
 
 impl FunctionEffectOwner for MapConcatOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -215,6 +217,8 @@ impl FunctionEffectOwner for MapConcatOwner {
 }
 
 impl PureScalarImplementation for MapConcatOwner {
+    crate::register_checked_pure_preparation!(scalar, "map-concat-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

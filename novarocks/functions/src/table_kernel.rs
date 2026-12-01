@@ -75,6 +75,17 @@ pub enum TableCursorStep {
     CapacityRequired(TableCapacityRequirements),
 }
 
+pub type CheckedTablePreparation<O> = for<'a, 'b> fn(
+    &O,
+    CallEffectInput<'a>,
+    &crate::CheckedCallEffectInput<'b>,
+    Arc<TableCallContract>,
+    &dyn PureCompileControl,
+) -> Result<
+    Arc<dyn PreparedTableKernel>,
+    crate::CheckedOwnerFailure<KernelFailure>,
+>;
+
 pub trait PreparedTableKernel: Send + Sync + fmt::Debug + 'static {
     fn contract(&self) -> &Arc<TableCallContract>;
     /// O(1) complete boxed cursor body/owned heap bound, including bounded
@@ -113,6 +124,17 @@ pub trait PureTableImplementation:
         contract: Arc<TableCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedTableKernel>, KernelFailure>;
+    /// Registered production entry point for this exact overload.
+    fn checked_table_preparation(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::CheckedPureRoute<CheckedTablePreparation<Self>>>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     fn prepare_table_checked(
         &self,
         _input: CallEffectInput<'_>,

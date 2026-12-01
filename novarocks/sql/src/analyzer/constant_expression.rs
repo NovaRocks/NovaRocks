@@ -99,7 +99,7 @@ pub(crate) fn author_standalone(
         control,
         "standalone scalar expressions cannot contain subqueries",
     )?;
-    let functions = functions.snapshot_for_scalar_presence();
+    let functions = functions.snapshot_with_execution(std::sync::Arc::clone(&sealed_functions));
     let context = scalar_context(
         catalog,
         current_database,
