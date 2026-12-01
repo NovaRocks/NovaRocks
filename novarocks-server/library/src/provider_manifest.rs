@@ -975,14 +975,27 @@ mod tests {
     fn native_carriers_and_both_role_projections_share_one_manifest() {
         let manifest = ServerProviderManifest::seal().expect("server provider manifest");
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let directory = tempfile::tempdir().expect("role configuration directory");
+        let prepare_config = |role, filename| {
+            let mut config = NovaRocksConfig::default();
+            config.cluster.role = role;
+            config.prepared_catalogs = Some(
+                config
+                    .catalog
+                    .prepare_with_env(role, &directory.path().join(filename), None, |_| None)
+                    .expect("role catalog preflight"),
+            );
+            config
+        };
+        let fe_config = prepare_config(ClusterRole::Fe, "fe.toml");
+        let be_config = prepare_config(ClusterRole::Be, "be.toml");
         let filesystem = crate::composition::compose_connector_file_planning_resources(
-            &NovaRocksConfig::default(),
+            &fe_config,
             runtime.handle().clone(),
         )
         .expect("explicit FS resources");
         #[cfg(novarocks_dev_controls)]
         let test_slots = crate::provider_test_slots::ProviderTestSlots::default();
-        let config = NovaRocksConfig::default();
         let contract_ids = manifest
             .contracts()
             .definitions()
@@ -997,7 +1010,7 @@ mod tests {
                 .collect::<Vec<_>>();
         let control_ids = manifest
             .compose_control_factories(
-                &config,
+                &fe_config,
                 runtime.handle().clone(),
                 &filesystem,
                 #[cfg(novarocks_dev_controls)]
@@ -1008,10 +1021,10 @@ mod tests {
             .map(|factory| factory.provider_id().as_str().to_owned())
             .collect::<Vec<_>>();
         let scan_io =
-            crate::scan_io::ScanIoRuntime::start(&config.runtime).expect("scan I/O runtime");
+            crate::scan_io::ScanIoRuntime::start(&be_config.runtime).expect("scan I/O runtime");
         let execution_ids = manifest
             .compose_execution_factories(
-                &config,
+                &be_config,
                 runtime.handle().clone(),
                 &filesystem,
                 &scan_io.services(),

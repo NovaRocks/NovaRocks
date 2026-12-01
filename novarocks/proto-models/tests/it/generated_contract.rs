@@ -172,24 +172,26 @@ fn the_catalog_contribution_is_carried_only_by_a_participation() {
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
 
     for (message_name, field_number) in [
-        ("novarocks.EstablishParticipationRequest", 2u32),
-        ("novarocks.ParticipationCatalogDomain", 2),
+        ("novarocks.EstablishParticipationRequest", 9u32),
+        ("novarocks.ParticipationCatalogDomain", 3),
     ] {
         let message = pool
             .get_message_by_name(message_name)
             .unwrap_or_else(|| panic!("{message_name} descriptor"));
-        let catalog_set = message
+        let assignment = message
             .get_field(field_number)
             .unwrap_or_else(|| panic!("{message_name} catalog contribution field"));
-        assert_eq!(catalog_set.name(), "catalog_set");
+        assert_eq!(assignment.name(), "catalog_assignment");
         assert_eq!(
-            catalog_set
+            assignment
                 .kind()
                 .as_message()
-                .expect("CatalogSet message")
+                .expect("ParticipationCatalogAssignment message")
                 .full_name(),
-            "novarocks.catalog.CatalogSet"
+            "novarocks.catalog.ParticipationCatalogAssignment"
         );
+        assert!(message.reserved_ranges().any(|range| range.contains(&2)));
+        assert!(message.reserved_names().any(|name| name == "catalog_set"));
     }
 
     let service = pool
@@ -1758,7 +1760,7 @@ fn establish_installs_shared_facts_without_a_task_manifest_or_digest() {
         .expect("EstablishParticipationRequest descriptor");
     for required in [
         "participation",
-        "catalog_set",
+        "catalog_assignment",
         "initial_runtime_filter",
         "initial_credential",
         "initial_lease",
@@ -1770,6 +1772,7 @@ fn establish_installs_shared_facts_without_a_task_manifest_or_digest() {
         );
     }
     for forbidden in [
+        "catalog_set",
         "expected_task_keys",
         "expected_task_identities",
         "task_set_digest",

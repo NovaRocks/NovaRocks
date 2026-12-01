@@ -44,7 +44,8 @@ use crate::query_execution::{
 use novarocks_coordination_contract::{AttemptFailureClass, MonotonicClock};
 use novarocks_execution_contract::failure::FailureProjection;
 use novarocks_execution_contract::{
-    AdmissionEpochCapability, BackendProcessDescriptor, RuntimeEndpoint, failure::FailureEvidence,
+    AdmissionEpochCapability, BackendProcessDescriptor, CatalogManagementMode, RuntimeEndpoint,
+    failure::FailureEvidence,
 };
 use novarocks_query_application::{
     admitted_query_context::QueryResultCapacityBinding,
@@ -103,6 +104,8 @@ impl OriginalPeers {
                 })
                 .collect(),
         )
+        .unwrap()
+        .with_catalog_management_mode(CatalogManagementMode::Static)
         .unwrap()
     }
     fn admit_only_successor(&self) {

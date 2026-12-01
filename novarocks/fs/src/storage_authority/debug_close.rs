@@ -84,7 +84,10 @@ impl TargetIntent {
                     table: text("table")?.to_owned(),
                 }
             }
-            _ => return Err("authority target intent capability or fields are invalid".into()),
+            "credentials-endpoint" | "deployment-credentials-endpoint" => {
+                return Err("authority target intent fields are invalid".into());
+            }
+            _ => return Err("authority target intent capability is unsupported".into()),
         };
         let catalog = ConnectorInstanceId::try_from_canonical(text("catalog")?)
             .map_err(|_| "authority target catalog is invalid")?;
