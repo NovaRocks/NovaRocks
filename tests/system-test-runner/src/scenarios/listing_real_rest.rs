@@ -411,6 +411,11 @@ impl PreparedListing {
                 launch = fixture.role_local_static_launch(root, "cl_normal", &observer.uri, 3)?;
                 "USE cl_normal.information_schema".to_owned()
             } else {
+                launch
+                    .config_overlay
+                    .fe
+                    .get_or_insert_with(String::new)
+                    .push_str("\n[catalog_source]\nmode = 'dynamic-state-store'\n");
                 ensure!(
                     fixture
                         .create_catalog_sql()
@@ -1083,6 +1088,20 @@ sys.exit(1)
         assert!(idle(&audit));
         audit["counters"]["metadata_loads"] = json!(16385);
         assert!(phase_work_matches(&audit, Some(16384)).is_err());
+    }
+
+    #[test]
+    fn a_zero_load_window_rejects_a_forwarded_missing_table() {
+        let mut audit = json!({
+            "valid_observation":true,
+            "counters":{"metadata_loads":0,"metadata_load_attempts":0,"listing_active_peak":0},
+            "routes":{},"statuses":{}
+        });
+        assert!(phase_work_matches(&audit, Some(0)).unwrap());
+        audit["routes"]["load_tables"] = json!(1);
+        audit["statuses"]["404"] = json!(1);
+        audit["counters"]["metadata_load_attempts"] = json!(1);
+        assert!(phase_work_matches(&audit, Some(0)).is_err());
     }
 
     #[test]

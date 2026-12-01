@@ -314,7 +314,7 @@ pub struct CatalogManager<T> {
     state: Arc<Mutex<CatalogManagerState<T>>>,
     config: CatalogManagerConfig,
     provider_changed: Arc<Condvar>,
-    static_catalogs: Option<StaticCatalogDefinitions<Arc<T>>>,
+    static_catalogs: Option<Arc<StaticCatalogDefinitions<Arc<T>>>>,
 }
 
 /// A bounded, provider-neutral view of catalog leases held by admitted
@@ -482,7 +482,7 @@ impl<T> CatalogManager<T> {
 
     /// Installs the complete local inventory while the manager is still private.
     pub fn with_static_catalogs(mut self, catalogs: StaticCatalogDefinitions<Arc<T>>) -> Self {
-        self.static_catalogs = Some(catalogs);
+        self.static_catalogs = Some(Arc::new(catalogs));
         self
     }
 

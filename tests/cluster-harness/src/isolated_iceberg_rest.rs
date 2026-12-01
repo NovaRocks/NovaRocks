@@ -1668,7 +1668,7 @@ impl LocalWarehouseRestFixture {
         let warehouse_uri = reqwest::Url::from_directory_path(&warehouse)
             .map_err(|_| anyhow::anyhow!("W6 local warehouse has no file URI"))?
             .to_string();
-        let container = budget.identity().resource_name("w6-rest")?;
+        let container = budget.identity().resource_name("w6rest")?;
         let label = format!("novarocks.w6-fixture={container}");
         let registration = register(root, "w6-local-rest", &container, &label)?;
         let mut fixture = Self {
