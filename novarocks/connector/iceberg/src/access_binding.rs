@@ -188,6 +188,7 @@ enum DeploymentS3Material {
 #[derive(Clone)]
 pub struct IcebergReadBinding {
     deployment_catalog: Option<Arc<CatalogProperties>>,
+    development_catalogs: bool,
     execution_rest_authority: Option<Arc<crate::IcebergExecutionRestAuthority>>,
     #[cfg(novarocks_dev_controls)]
     observation_slot: Option<crate::test_observation::IcebergObservationSlot>,
@@ -285,8 +286,26 @@ impl IcebergReadBinding {
             catalog_runtime: None,
             execution_rest_authority: None,
             deployment_catalog: None,
+            development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
             observation_slot: None,
+        }
+    }
+
+    /// Build the process template for the admitted catalog management mode.
+    pub fn for_role_resources(
+        resources: FsAccessResources,
+        role: ClusterRole,
+        development_catalogs: bool,
+    ) -> Self {
+        let credential_purpose = match role {
+            ClusterRole::Fe => CatalogCredentialPurpose::ObjectStoreMetadata,
+            ClusterRole::Be => CatalogCredentialPurpose::ObjectStoreData,
+        };
+        Self {
+            credential_purpose,
+            development_catalogs: cfg!(novarocks_dev_controls) && development_catalogs,
+            ..Self::from_resources(resources)
         }
     }
 
@@ -308,6 +327,7 @@ impl IcebergReadBinding {
             catalog_runtime: None,
             execution_rest_authority: None,
             deployment_catalog: None,
+            development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
             observation_slot: None,
         }
@@ -331,6 +351,7 @@ impl IcebergReadBinding {
             catalog_runtime: None,
             execution_rest_authority: None,
             deployment_catalog: None,
+            development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
             observation_slot: None,
         }
@@ -470,6 +491,7 @@ impl IcebergReadBinding {
             catalog_runtime: None,
             execution_rest_authority: None,
             deployment_catalog: None,
+            development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
             observation_slot: None,
         })
@@ -482,7 +504,10 @@ impl IcebergReadBinding {
         properties: &CatalogProperties,
         storage: Option<&IcebergS3Deployment>,
     ) -> Result<Self, ConnectorError> {
-        if self.deployment_catalog.is_some() || properties.provider_id().as_str() != "iceberg" {
+        if self.deployment_catalog.is_some()
+            || self.development_catalogs
+            || properties.provider_id().as_str() != "iceberg"
+        {
             return Err(invalid(
                 "Iceberg access does not accept this static catalog definition",
             ));
@@ -578,8 +603,8 @@ impl IcebergReadBinding {
     }
 
     /// Rebind this role-local template to one immutable catalog definition.
-    /// Templates without a credential resolver are deliberately unusable for
-    /// catalog I/O: production composition must supply an exact resolver.
+    /// A deployed definition can only reuse its exact role-local binding.
+    /// Development templates accept validated uncredentialed definitions.
     pub fn bind_catalog(&self, properties: &CatalogProperties) -> Result<Self, ConnectorError> {
         if let Some(deployment) = &self.deployment_catalog {
             return (deployment.as_ref() == properties)
@@ -597,6 +622,9 @@ impl IcebergReadBinding {
                 "Iceberg REST authority belongs to another catalog generation",
             ));
         }
+        if self.development_catalogs {
+            return self.bind_development_catalog(properties);
+        }
         let resolver = self.credential_resolver.clone().ok_or_else(|| {
             invalid("Iceberg catalog access binding has no role-local credential resolver")
         })?;
@@ -610,11 +638,43 @@ impl IcebergReadBinding {
             catalog_runtime: self.catalog_runtime.clone(),
             execution_rest_authority: self.execution_rest_authority.clone(),
             deployment_catalog: self.deployment_catalog.clone(),
+            development_catalogs: self.development_catalogs,
             #[cfg(novarocks_dev_controls)]
             observation_slot: self.observation_slot.clone(),
             range_service: self.range_service.clone(),
             ..bound
         })
+    }
+
+    fn bind_development_catalog(
+        &self,
+        properties: &CatalogProperties,
+    ) -> Result<Self, ConnectorError> {
+        if properties.provider_id().as_str() != "iceberg" || self.execution_rest_authority.is_some()
+        {
+            return Err(invalid(
+                "Iceberg development access requires an uncredentialed Iceberg catalog",
+            ));
+        }
+        novarocks_spi::connector::DevMemoryCatalogDefinition::try_new(
+            properties.handle(),
+            properties.clone(),
+        )
+        .map_err(|error| invalid(error.to_string()))?;
+        let non_secret_properties = properties
+            .execution_properties()
+            .iter()
+            .map(|property| CatalogNonSecretProperty::try_new(property.key(), property.value()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut binding = self.clone();
+        binding.deployment_catalog = Some(Arc::new(properties.clone()));
+        binding.storage_access = Some(IcebergStorageAccess::Uncredentialed {
+            provider_id: properties.provider_id().clone(),
+            catalog_name: properties.handle().catalog_name().clone(),
+            config_format_version: properties.config_format_version(),
+            non_secret_properties,
+        });
+        Ok(binding)
     }
 
     /// Whether the catalog this binding was bound for declares a
@@ -734,6 +794,7 @@ impl IcebergReadBinding {
             catalog_runtime: None,
             execution_rest_authority: None,
             deployment_catalog: None,
+            development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
             observation_slot: None,
         }
@@ -758,6 +819,7 @@ impl IcebergReadBinding {
             catalog_runtime: self.catalog_runtime.clone(),
             execution_rest_authority: self.execution_rest_authority.clone(),
             deployment_catalog: self.deployment_catalog.clone(),
+            development_catalogs: self.development_catalogs,
             #[cfg(novarocks_dev_controls)]
             observation_slot: self.observation_slot.clone(),
         }
@@ -1006,6 +1068,7 @@ impl IcebergReadBinding {
             .parse_location(first)
             .map_err(file_error)?;
         if let Some(properties) = &self.deployment_catalog
+            && !self.development_catalogs
             && parsed.scheme() != FsScheme::ObjectStore
         {
             let domain = uncredentialed_access_domain(
@@ -3005,6 +3068,51 @@ mod deployment_tests {
             vec![],
         )
         .unwrap()
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    #[test]
+    fn development_binding_uses_local_access_and_refuses_object_store_credentials() {
+        use novarocks_spi::connector::CatalogProperty;
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let resources = template(&runtime).resources;
+        let public = definition(1);
+        let dynamic = CatalogProperties::new(
+            public.handle().clone(),
+            public.provider_id().clone(),
+            1,
+            vec![
+                CatalogProperty::new("iceberg.catalog.type", "hadoop").unwrap(),
+                CatalogProperty::new("iceberg.catalog.warehouse", "file:///tmp/warehouse").unwrap(),
+            ],
+            vec![],
+        )
+        .unwrap();
+        for role in [ClusterRole::Fe, ClusterRole::Be] {
+            let template = IcebergReadBinding::for_role_resources(resources.clone(), role, true);
+            assert!(template.bind_role_deployment(&public, None).is_err());
+            let binding = template.bind_catalog(&dynamic).unwrap();
+            assert!(binding.bind_catalog(&dynamic).is_ok());
+            assert!(binding.bind_catalog(&definition(2)).is_err());
+            assert!(
+                binding
+                    .access_resolution(["file:///tmp/warehouse/t"])
+                    .unwrap()
+                    .2
+                    .is_none()
+            );
+            assert!(
+                binding
+                    .access_resolution(["s3://bucket/warehouse/t"])
+                    .is_err()
+            );
+            assert!(
+                IcebergReadBinding::for_role_resources(resources.clone(), role, false)
+                    .bind_catalog(&dynamic)
+                    .is_err()
+            );
+        }
     }
 
     fn input(role: ClusterRole, endpoint: &str) -> IcebergS3DeploymentInput<'_> {

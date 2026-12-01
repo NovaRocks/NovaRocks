@@ -43,6 +43,7 @@ use novarocks_spi::connector::{
     ConnectorCodecError, ConnectorControlRoleBindingFactory, ConnectorExecutionRoleBindingFactory,
     ConnectorProviderId,
 };
+use novarocks_types::ClusterRole;
 
 use crate::app_config::NovaRocksConfig;
 use crate::deployment_config::{
@@ -445,8 +446,13 @@ fn build_iceberg_control_factory(
     let config = input.config;
     let runtime = input.runtime.clone();
     let metadata_binding =
-        novarocks_connector_iceberg::access_binding::IcebergReadBinding::from_resources(
+        novarocks_connector_iceberg::access_binding::IcebergReadBinding::for_role_resources(
             input.filesystem.clone(),
+            ClusterRole::Fe,
+            matches!(
+                config.require_prepared_catalogs()?,
+                PreparedCatalogDeployment::DevMemory
+            ),
         );
     let max_inflight = NonZeroUsize::new(config.runtime.catalog_materialization_max_inflight)
         .ok_or_else(|| anyhow::anyhow!("catalog materialization max inflight must be nonzero"))?;
@@ -493,6 +499,10 @@ fn build_iceberg_execution_factory(
         input.runtime.clone(),
         input.filesystem.clone(),
         scan_io,
+        matches!(
+            input.config.require_prepared_catalogs()?,
+            PreparedCatalogDeployment::DevMemory
+        ),
     );
     #[cfg(novarocks_dev_controls)]
     let resources = resources.with_test_observation(input.test_slots.iceberg.clone());

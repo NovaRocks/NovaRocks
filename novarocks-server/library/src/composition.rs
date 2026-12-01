@@ -1076,14 +1076,23 @@ pub fn compose_iceberg_execution_resources(
     runtime: tokio::runtime::Handle,
     write_resources: FsAccessResources,
     scan_io: &ScanIoServices,
+    development_catalogs: bool,
 ) -> IcebergExecutionResources {
     // Both I/O views use the same process-owned storage authority. The exact
     // catalog binding adds deployment authorization after local admission.
     let read_resources =
         write_resources.with_file_io(scan_io.file_runtime(), scan_io.file_io_spawner());
-    let read_binding = IcebergReadBinding::from_resources(read_resources)
-        .with_range_service(scan_io.range_service());
-    let write_binding = IcebergReadBinding::from_resources(write_resources);
+    let read_binding = IcebergReadBinding::for_role_resources(
+        read_resources,
+        novarocks_types::ClusterRole::Be,
+        development_catalogs,
+    )
+    .with_range_service(scan_io.range_service());
+    let write_binding = IcebergReadBinding::for_role_resources(
+        write_resources,
+        novarocks_types::ClusterRole::Be,
+        development_catalogs,
+    );
     IcebergExecutionResources::new(
         read_binding,
         write_binding,

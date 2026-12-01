@@ -730,7 +730,6 @@ fn invalid_logical_config(detail: impl std::fmt::Display) -> CatalogApplicationE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::CatalogAttachment;
 
     #[test]
     fn a_deployed_catalog_projects_only_its_exact_handle_and_provider() {

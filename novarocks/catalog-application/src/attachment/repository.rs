@@ -1974,10 +1974,3 @@ fn receiving_error(error: crate::CatalogApplicationError) -> CatalogAttachmentEr
     )
     .with_source(SharedFailureCause::new(error))
 }
-
-#[cfg(test)]
-impl CatalogAttachmentRepository {
-    pub(crate) fn original_read_fixture() -> original_tests::OriginalReadFixture {
-        original_tests::read_fixture()
-    }
-}
