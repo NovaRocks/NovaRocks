@@ -29,6 +29,7 @@ use compatibility_sql_intent::{CompatibilityIntent, CompatibilitySql};
 use h2::client;
 use http::{Request, header};
 use novarocks_cluster_harness::{CrossProcessConfigOverlay, TestClusterOwner};
+use novarocks_execution_contract::CatalogManagementMode;
 use novarocks_native_trust::{NativeEndpointConnector, NativeTrust};
 use novarocks_proto_models::{catalog, common, novarocks as proto};
 use novarocks_types::identity::{BackendProcessId, FrontendProcessId};
@@ -1256,19 +1257,16 @@ pub(super) fn raw_establish(
     target_participation: proto::ParticipationRef,
     admission_ticket_id: proto::AdmissionTicketId,
     native_compatibility_id: Option<Vec<u8>>,
-    catalog_mode: catalog::CatalogManagementMode,
+    catalog_mode: CatalogManagementMode,
 ) -> proto::TaskOperation {
     use catalog::participation_catalog_assignment::Mode;
     let mode = match catalog_mode {
-        catalog::CatalogManagementMode::Static => Mode::StaticHandles(Default::default()),
-        catalog::CatalogManagementMode::DevMemory => {
+        CatalogManagementMode::Static => Mode::StaticHandles(Default::default()),
+        CatalogManagementMode::DevMemory => {
             Mode::DevMemory(catalog::DevelopmentCatalogAssignment {
                 required_handles: Some(Default::default()),
                 definitions: Vec::new(),
             })
-        }
-        catalog::CatalogManagementMode::Unspecified => {
-            unreachable!("the raw managed Establish requires an admitted BE catalog mode");
         }
     };
     proto::TaskOperation {
@@ -1305,18 +1303,19 @@ pub(super) fn raw_establish(
 
 pub(super) fn heartbeat_catalog_mode(
     heartbeat: &proto::HeartbeatResponse,
-) -> Result<catalog::CatalogManagementMode> {
+) -> Result<CatalogManagementMode> {
     let commitment = heartbeat
         .descriptor
         .as_ref()
         .and_then(|descriptor| descriptor.catalog_manifest.as_ref())
         .context("heartbeat omitted the catalog commitment")?;
-    let mode = catalog::CatalogManagementMode::try_from(commitment.mode)?;
-    ensure!(
-        mode != catalog::CatalogManagementMode::Unspecified,
-        "heartbeat omitted the catalog mode"
-    );
-    Ok(mode)
+    match catalog::CatalogManagementMode::try_from(commitment.mode)? {
+        catalog::CatalogManagementMode::Static => Ok(CatalogManagementMode::Static),
+        catalog::CatalogManagementMode::DevMemory => Ok(CatalogManagementMode::DevMemory),
+        catalog::CatalogManagementMode::Unspecified => {
+            anyhow::bail!("heartbeat omitted the catalog mode")
+        }
+    }
 }
 
 pub(super) fn raw_acquire_admission_ticket(

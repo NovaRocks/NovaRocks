@@ -1598,7 +1598,7 @@ fn ticket_operation(
     deadline: Instant,
 ) -> Result<(
     proto::TaskOperation,
-    novarocks_proto_models::catalog::CatalogManagementMode,
+    novarocks_execution_contract::CatalogManagementMode,
 )> {
     let heartbeat: RawUnaryResponse<proto::HeartbeatResponse> = raw_unary_response_until(
         control_connector,

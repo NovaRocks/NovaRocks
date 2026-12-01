@@ -121,7 +121,7 @@ pub mod runtime_filter {
 pub use admission_epoch::WorkerAdmissionEpochAuthority;
 pub use catalog_manager::{
     CatalogManager, CatalogManagerError, CatalogPinSnapshot, CatalogPruneResult,
-    ConnectorExecutionRoleBindingFactorySet, DevMemoryCatalogDefinitions,
+    ConnectorExecutionRoleBindingFactorySet, DevMemoryCatalogDefinitions, DevMemoryCatalogSetError,
     StaticCatalogDefinitionError, StaticCatalogDefinitions,
 };
 pub use catalog_manager_config::{CatalogManagerConfig, DEFAULT_MAX_RETAINED_CATALOGS};
