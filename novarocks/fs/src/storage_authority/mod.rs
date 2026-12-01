@@ -105,6 +105,9 @@ pub enum AuthorityCapabilityPath {
         table: Arc<str>,
         table_uuid: Arc<str>,
     },
+    /// The execution node uses its prepared local REST deployment for this
+    /// route. The enclosing authority ID carries its exact catalog generation.
+    DeploymentRestRoute(novarocks_spi::connector::CredentialRenewalPath),
     /// The consumer's own process already holds the provider capability, so it
     /// renews through that rather than by authenticating a path itself.
     ///
@@ -130,10 +133,11 @@ impl AuthorityCapabilityPath {
 
     /// Where and with which public headers a refresh along this path is sent,
     /// when there is one.
-    pub const fn routing(&self) -> Option<&CredentialRoutingContext> {
+    pub fn routing(&self) -> Option<&CredentialRoutingContext> {
         match self {
             Self::CredentialsEndpoint { routing, .. }
             | Self::LoadTableDelegation { routing, .. } => Some(routing),
+            Self::DeploymentRestRoute(path) => Some(path.routing()),
             Self::NodeLocalProvider { .. }
             | Self::InProcessProvider(_)
             | Self::SeededWithoutRenewal { .. } => None,
@@ -147,7 +151,8 @@ impl AuthorityCapabilityPath {
         match self {
             Self::CredentialsEndpoint { principal, .. }
             | Self::LoadTableDelegation { principal, .. } => Some(principal),
-            Self::NodeLocalProvider { .. }
+            Self::DeploymentRestRoute(_)
+            | Self::NodeLocalProvider { .. }
             | Self::InProcessProvider(_)
             | Self::SeededWithoutRenewal { .. } => None,
         }

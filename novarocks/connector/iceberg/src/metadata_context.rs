@@ -344,8 +344,10 @@ impl IcebergMetadataContext {
         resources: IcebergMetadataResources,
         access: crate::catalog_config::IcebergRestDeploymentAccess,
     ) -> Result<Self, String> {
-        if control_state.configuration().kind != crate::catalog_config::IcebergCatalogKind::Rest {
-            return Err("local Iceberg REST authority requires a REST catalog".to_owned());
+        if access.role() != novarocks_types::ClusterRole::Fe
+            || control_state.configuration().kind != crate::catalog_config::IcebergCatalogKind::Rest
+        {
+            return Err("local Iceberg REST authority requires an FE REST deployment".to_owned());
         }
         let mode = if access.vended_credentials_enabled() {
             crate::catalog_runtime::RestAccessDelegationMode::Vended

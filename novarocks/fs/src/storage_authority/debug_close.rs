@@ -440,6 +440,12 @@ fn identity_record(id: &StorageAuthorityId, key: &str) -> String {
         AuthorityCapabilityPath::NodeLocalProvider { .. } => "node-local-provider",
         AuthorityCapabilityPath::CredentialsEndpoint { .. } => "credentials-endpoint",
         AuthorityCapabilityPath::LoadTableDelegation { .. } => "load-table-delegation",
+        AuthorityCapabilityPath::DeploymentRestRoute(
+            novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint { .. },
+        ) => "deployment-credentials-endpoint",
+        AuthorityCapabilityPath::DeploymentRestRoute(
+            novarocks_spi::connector::CredentialRenewalPath::LoadTableDelegation { .. },
+        ) => "deployment-load-table-delegation",
         AuthorityCapabilityPath::InProcessProvider(_) => "in-process-provider",
         AuthorityCapabilityPath::SeededWithoutRenewal { .. } => "seeded-without-renewal",
     };

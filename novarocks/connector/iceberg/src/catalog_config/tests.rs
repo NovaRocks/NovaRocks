@@ -590,7 +590,9 @@ fn hms_deployment_diagnostics_redact_expanded_inputs() {
     let rendered = format!("{config:?}");
     assert!(!rendered.contains("hms-private"));
     assert!(!rendered.contains("private-warehouse"));
-    assert_eq!(rendered.matches("<redacted>").count(), 2);
+    assert!(rendered.contains("hms_uris: Some(\"<redacted>\")"));
+    assert!(rendered.contains("warehouse_uri: \"<redacted>\""));
+    assert!(rendered.contains("warehouse_path: \"<redacted>\""));
 }
 
 #[test]

@@ -114,6 +114,7 @@ impl fmt::Debug for IcebergOAuth2Deployment {
 /// Persisted catalog properties and distributed routes do not own this type.
 #[derive(Clone)]
 pub struct IcebergRestDeploymentAccess {
+    role: ClusterRole,
     deployed_origin: Option<NetworkServiceOrigin>,
     uri_private: bool,
     prefix_private: bool,
@@ -124,6 +125,10 @@ pub struct IcebergRestDeploymentAccess {
 }
 
 impl IcebergRestDeploymentAccess {
+    pub const fn role(&self) -> ClusterRole {
+        self.role
+    }
+
     pub fn deployed_origin(&self) -> Option<&NetworkServiceOrigin> {
         self.deployed_origin.as_ref()
     }
@@ -310,6 +315,7 @@ pub fn prepare_role_rest_deployment_configuration(
     Ok(PreparedIcebergRestDeployment {
         catalog,
         access: IcebergRestDeploymentAccess {
+            role: input.role,
             deployed_origin,
             uri_private,
             prefix_private,

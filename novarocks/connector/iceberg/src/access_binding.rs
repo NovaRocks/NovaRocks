@@ -169,6 +169,7 @@ enum IcebergStorageAccess {
 
 #[derive(Clone)]
 pub struct IcebergReadBinding {
+    execution_rest_authority: Option<Arc<crate::IcebergExecutionRestAuthority>>,
     #[cfg(novarocks_dev_controls)]
     observation_slot: Option<crate::test_observation::IcebergObservationSlot>,
     resources: FsAccessResources,
@@ -263,6 +264,7 @@ impl IcebergReadBinding {
             data_credential_vending_declared: false,
             request_context: None,
             catalog_runtime: None,
+            execution_rest_authority: None,
             #[cfg(novarocks_dev_controls)]
             observation_slot: None,
         }
@@ -284,6 +286,7 @@ impl IcebergReadBinding {
             data_credential_vending_declared: false,
             request_context: None,
             catalog_runtime: None,
+            execution_rest_authority: None,
             #[cfg(novarocks_dev_controls)]
             observation_slot: None,
         }
@@ -305,6 +308,7 @@ impl IcebergReadBinding {
             data_credential_vending_declared: false,
             request_context: None,
             catalog_runtime: None,
+            execution_rest_authority: None,
             #[cfg(novarocks_dev_controls)]
             observation_slot: None,
         }
@@ -442,6 +446,7 @@ impl IcebergReadBinding {
             data_credential_vending_declared: vending_reference(properties).is_some(),
             request_context: None,
             catalog_runtime: None,
+            execution_rest_authority: None,
             #[cfg(novarocks_dev_controls)]
             observation_slot: None,
         })
@@ -451,6 +456,15 @@ impl IcebergReadBinding {
     /// Templates without a credential resolver are deliberately unusable for
     /// catalog I/O: production composition must supply an exact resolver.
     pub fn bind_catalog(&self, properties: &CatalogProperties) -> Result<Self, ConnectorError> {
+        if self
+            .execution_rest_authority
+            .as_ref()
+            .is_some_and(|authority| authority.handle() != properties.handle())
+        {
+            return Err(invalid(
+                "Iceberg REST authority belongs to another catalog generation",
+            ));
+        }
         let resolver = self.credential_resolver.clone().ok_or_else(|| {
             invalid("Iceberg catalog access binding has no role-local credential resolver")
         })?;
@@ -462,6 +476,7 @@ impl IcebergReadBinding {
         )?;
         Ok(Self {
             catalog_runtime: self.catalog_runtime.clone(),
+            execution_rest_authority: self.execution_rest_authority.clone(),
             #[cfg(novarocks_dev_controls)]
             observation_slot: self.observation_slot.clone(),
             range_service: self.range_service.clone(),
@@ -505,6 +520,15 @@ impl IcebergReadBinding {
         catalog_runtime: crate::resources::IcebergCatalogRuntime,
     ) -> Self {
         self.catalog_runtime = Some(catalog_runtime);
+        self
+    }
+
+    /// Share the exact catalog generation's prepared BE REST authority.
+    pub(crate) fn with_execution_rest_authority(
+        mut self,
+        authority: Arc<crate::IcebergExecutionRestAuthority>,
+    ) -> Self {
+        self.execution_rest_authority = Some(authority);
         self
     }
 
@@ -575,6 +599,7 @@ impl IcebergReadBinding {
             data_credential_vending_declared: false,
             request_context: None,
             catalog_runtime: None,
+            execution_rest_authority: None,
             #[cfg(novarocks_dev_controls)]
             observation_slot: None,
         }
@@ -597,6 +622,7 @@ impl IcebergReadBinding {
             data_credential_vending_declared: self.data_credential_vending_declared,
             request_context: Some(request_context),
             catalog_runtime: self.catalog_runtime.clone(),
+            execution_rest_authority: self.execution_rest_authority.clone(),
             #[cfg(novarocks_dev_controls)]
             observation_slot: self.observation_slot.clone(),
         }
@@ -975,9 +1001,17 @@ impl IcebergReadBinding {
             ));
         }
         let in_process_provider = selected.provider().cloned();
-        let renewal = match in_process_provider {
-            Some(_) => None,
-            None => {
+        let renewal = match (&self.execution_rest_authority, &in_process_provider) {
+            (Some(_), Some(_)) => {
+                return Err(invalid(
+                    "BE REST authority cannot use another role's acquisition provider",
+                ));
+            }
+            (Some(deployment), None) => {
+                Some(self.deployment_vended_renewal(deployment, selected.renewal_path())?)
+            }
+            (None, Some(_)) => None,
+            (None, None) => {
                 self.vended_renewal_identity(vending_reference.as_ref(), selected.renewal_path())?
             }
         };
@@ -1009,11 +1043,17 @@ impl IcebergReadBinding {
         // exchange per scan.
         // Expiry retires only the material. The original authority still
         // owns acquisition, even when no usable seed remains.
-        let seed_expiration = selected
-            .seed()
-            .map(|seed| credential_expiration(seed.not_after_unix_ms()))
-            .transpose()?
-            .flatten();
+        let seed_expiration = if self.execution_rest_authority.is_some() {
+            // The BE deployment acquires its first material along the same
+            // locally authorized route it will use for every renewal.
+            None
+        } else {
+            selected
+                .seed()
+                .map(|seed| credential_expiration(seed.not_after_unix_ms()))
+                .transpose()?
+                .flatten()
+        };
         let authority = self.resources.storage_authority_registry().authority(
             &authority_id,
             Instant::now(),
@@ -1097,11 +1137,37 @@ impl IcebergReadBinding {
             )
         })?;
         Ok(Some(VendedRenewalIdentity {
-            reference: reference.clone(),
+            authorization: VendedRenewalAuthorization::Legacy {
+                reference: reference.clone(),
+                material,
+            },
             path: crate::execution_authority::ExecutionNodeAcquisitionPath::project(announced)?,
-            material,
             runtime,
         }))
+    }
+
+    fn deployment_vended_renewal(
+        &self,
+        authority: &Arc<crate::IcebergExecutionRestAuthority>,
+        announced: Option<&CredentialRenewalPath>,
+    ) -> Result<VendedRenewalIdentity, ConnectorError> {
+        let announced = announced.ok_or_else(|| {
+            invalid("Iceberg BE REST credential vending requires the original table route")
+        })?;
+        let path = crate::execution_authority::ExecutionNodeAcquisitionPath::project(announced)?;
+        authority.require_route(path.routing())?;
+        let runtime = self
+            .catalog_runtime
+            .clone()
+            .ok_or_else(|| invalid("Iceberg BE REST authority has no catalog runtime to use it"))?;
+        Ok(VendedRenewalIdentity {
+            authorization: VendedRenewalAuthorization::Deployment {
+                authority: Arc::clone(authority),
+                route: announced.clone(),
+            },
+            path,
+            runtime,
+        })
     }
 
     fn node_local_object_store_access(
@@ -1311,12 +1377,30 @@ fn invalid(message: impl Into<String>) -> ConnectorError {
 /// Material still arrives through the coordinator's supply path, so an Iceberg
 /// One role's ability to acquire data credentials for itself, resolved before
 /// the authority identity is formed because the identity depends on it.
-#[derive(Debug)]
 struct VendedRenewalIdentity {
-    reference: StaticCredentialReference,
+    authorization: VendedRenewalAuthorization,
     path: crate::execution_authority::ExecutionNodeAcquisitionPath,
-    material: IcebergRestAuthMaterial,
     runtime: crate::resources::IcebergCatalogRuntime,
+}
+
+enum VendedRenewalAuthorization {
+    Legacy {
+        reference: StaticCredentialReference,
+        material: IcebergRestAuthMaterial,
+    },
+    Deployment {
+        authority: Arc<crate::IcebergExecutionRestAuthority>,
+        route: CredentialRenewalPath,
+    },
+}
+
+impl std::fmt::Debug for VendedRenewalIdentity {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("VendedRenewalIdentity")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
 }
 
 impl VendedRenewalIdentity {
@@ -1326,12 +1410,18 @@ impl VendedRenewalIdentity {
     /// along different paths, or under different principals, are different
     /// clients and must not share a provider-pool entry (CAD-1 D0, D7).
     fn capability_path(&self) -> AuthorityCapabilityPath {
+        let reference = match &self.authorization {
+            VendedRenewalAuthorization::Deployment { route, .. } => {
+                return AuthorityCapabilityPath::DeploymentRestRoute(route.clone());
+            }
+            VendedRenewalAuthorization::Legacy { reference, .. } => reference,
+        };
         match &self.path {
             crate::execution_authority::ExecutionNodeAcquisitionPath::CredentialsEndpoint {
                 routing,
                 table,
             } => AuthorityCapabilityPath::CredentialsEndpoint {
-                principal: self.reference.clone(),
+                principal: reference.clone(),
                 routing: routing.clone(),
                 table: table.clone(),
             },
@@ -1340,7 +1430,7 @@ impl VendedRenewalIdentity {
                 table,
                 expected_table_uuid,
             } => AuthorityCapabilityPath::LoadTableDelegation {
-                principal: self.reference.clone(),
+                principal: reference.clone(),
                 routing: routing.clone(),
                 namespace: Arc::from(table.namespace().to_url_string().as_str()),
                 table: Arc::from(table.name()),
@@ -1354,13 +1444,25 @@ impl VendedRenewalIdentity {
         catalog_name: String,
         catalog_definition: Arc<Vec<(String, String)>>,
     ) -> crate::execution_authority::ExecutionNodeCredentialsEndpointRefresher {
-        crate::execution_authority::ExecutionNodeCredentialsEndpointRefresher::new(
-            catalog_name,
-            catalog_definition.as_ref().clone(),
-            self.material,
-            self.runtime,
-            self.path,
-        )
+        use crate::execution_authority::ExecutionNodeCredentialsEndpointRefresher;
+        match self.authorization {
+            VendedRenewalAuthorization::Legacy { material, .. } => {
+                ExecutionNodeCredentialsEndpointRefresher::new(
+                    catalog_name,
+                    catalog_definition.as_ref().clone(),
+                    material,
+                    self.runtime,
+                    self.path,
+                )
+            }
+            VendedRenewalAuthorization::Deployment { authority, .. } => {
+                ExecutionNodeCredentialsEndpointRefresher::for_deployment(
+                    authority,
+                    self.runtime,
+                    self.path,
+                )
+            }
+        }
     }
 }
 
@@ -1975,7 +2077,10 @@ mod tests {
             .vended_renewal_identity(Some(&reference), Some(&endpoint_path()))
             .expect("resolved identity")
             .expect("both halves present");
-        assert_eq!(renewal.reference, reference);
+        assert!(matches!(
+            &renewal.authorization,
+            VendedRenewalAuthorization::Legacy { reference: selected, .. } if selected == &reference
+        ));
         assert!(matches!(
             renewal.capability_path(),
             AuthorityCapabilityPath::CredentialsEndpoint { routing: route, .. }
@@ -2087,7 +2192,11 @@ mod tests {
                 Some(&announced),
             )
             .expect_err("an unparseable table identity cannot be acquired against");
-        assert!(error.message().contains("uuid"));
+        assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+        assert_eq!(
+            error.message(),
+            "announced credential table identity must contain a UUID"
+        );
     }
 
     #[test]

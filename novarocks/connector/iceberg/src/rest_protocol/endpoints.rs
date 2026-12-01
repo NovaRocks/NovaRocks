@@ -937,7 +937,46 @@ pub(crate) async fn acquire_routed_in(
     load_table: bool,
     context: &RequestContext,
 ) -> Result<(Option<String>, RestDelegation), ConnectorError> {
+    acquire_routed_with_access(owner, routing, load_table, context, None).await
+}
+
+pub(crate) async fn acquire_routed_with_access(
+    owner: &RestAuthOwner,
+    routing: &novarocks_spi::connector::CredentialRoutingContext,
+    load_table: bool,
+    context: &RequestContext,
+    deployment: Option<&crate::catalog_config::IcebergRestDeploymentAccess>,
+) -> Result<(Option<String>, RestDelegation), ConnectorError> {
     const OPERATION: &str = "execution-node credential acquisition";
+    if let Some(access) = deployment {
+        let url = url::Url::parse(routing.url()).map_err(|_| {
+            ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "the REST routing address is not a valid URL",
+            )
+        })?;
+        crate::rest_protocol::routing::require_deployment_credential_origin(access, &url)?;
+        if routing.headers().iter().any(|header| {
+            let name = header.name();
+            super::binding::is_authentication_header(name)
+                || super::binding::is_protocol_header(name)
+                || matches!(
+                    name,
+                    "host"
+                        | "connection"
+                        | "content-length"
+                        | "transfer-encoding"
+                        | "upgrade"
+                        | "trailer"
+                        | "te"
+                )
+        }) {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "frozen REST credential route contains a protected request header",
+            ));
+        }
+    }
     let mut headers = crate::rest_protocol::binding::protocol_headers();
     for header in routing.headers() {
         let name = reqwest::header::HeaderName::from_bytes(header.name().as_bytes());
@@ -960,9 +999,13 @@ pub(crate) async fn acquire_routed_in(
         .await
         .map_err(|failure| {
             failure.into_connector(|step| {
-                retryable(unavailable(format!(
-                    "Iceberg REST {OPERATION} failed: no catalog token ({step:?})"
-                )))
+                let message =
+                    format!("Iceberg REST {OPERATION} failed: no catalog token ({step:?})");
+                if deployment.is_some() && step == super::evidence::BindingFailure::TokenRejected {
+                    ConnectorError::new(ConnectorErrorKind::PermissionDenied, message)
+                } else {
+                    retryable(unavailable(message))
+                }
             })
         })?;
     let (stage, body) = owner
@@ -980,6 +1023,12 @@ pub(crate) async fn acquire_routed_in(
     let body = match (stage, body) {
         (DispatchStage::Status { .. }, Some(body)) => body,
         (DispatchStage::Status { code, .. }, None) => {
+            if deployment.is_some() && matches!(code, 401 | 403 | 419) {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::PermissionDenied,
+                    format!("Iceberg REST {OPERATION} failed with HTTP {code}"),
+                ));
+            }
             return Err(retryable(status_error(OPERATION, code)));
         }
         (DispatchStage::NotWritten(cause), _) => {

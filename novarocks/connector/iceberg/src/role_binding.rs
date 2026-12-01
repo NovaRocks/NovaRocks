@@ -22,6 +22,7 @@
 //! definition and builds local, lazy reader and writer factories; it does not
 //! create a catalog client or contact REST, HMS, or object storage.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
@@ -29,8 +30,8 @@ use futures::future::BoxFuture;
 use novarocks_spi::connector::read_stack::ConnectorReadRegistrationPin;
 use novarocks_spi::connector::write_stack::ConnectorWriteExecutionFactory;
 use novarocks_spi::connector::{
-    CatalogProperties, ConnectorControlFactoryRequest, ConnectorDocumentStorageBinding,
-    ConnectorError, ConnectorErrorKind, ConnectorProviderId,
+    CatalogHandle, CatalogProperties, ConnectorControlFactoryRequest,
+    ConnectorDocumentStorageBinding, ConnectorError, ConnectorErrorKind, ConnectorProviderId,
 };
 use novarocks_spi::connector::{
     ConnectorControlReadBinding, ConnectorControlRoleBinding, ConnectorControlRoleBindingFactory,
@@ -330,6 +331,8 @@ fn materialize_control_blocking(
 pub struct IcebergExecutionRoleBindingFactory {
     resources: IcebergExecutionResources,
     read_options: IcebergPageSourceProviderOptions,
+    rest_authorities:
+        Option<Arc<BTreeMap<CatalogHandle, Arc<crate::IcebergExecutionRestAuthority>>>>,
 }
 
 impl IcebergExecutionRoleBindingFactory {
@@ -340,7 +343,30 @@ impl IcebergExecutionRoleBindingFactory {
         Self {
             resources,
             read_options,
+            rest_authorities: None,
         }
+    }
+
+    /// Seal the prepared REST authority of every locally installed vended
+    /// catalog before exposing the static execution factory.
+    pub fn with_rest_deployment_authorities(
+        mut self,
+        authorities: Vec<Arc<crate::IcebergExecutionRestAuthority>>,
+    ) -> Result<Self, ConnectorError> {
+        let mut by_handle = BTreeMap::new();
+        for authority in authorities {
+            if by_handle
+                .insert(authority.handle().clone(), authority)
+                .is_some()
+            {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    "duplicate Iceberg BE REST authority for an exact catalog handle",
+                ));
+            }
+        }
+        self.rest_authorities = Some(Arc::new(by_handle));
+        Ok(self)
     }
 }
 
@@ -362,11 +388,38 @@ impl ConnectorExecutionRoleBindingFactory for IcebergExecutionRoleBindingFactory
         // The catalog bridge is installed here and only here: it is what makes
         // a reader on this node able to acquire its own data credentials, and
         // an execution role binding is the one place that is true (CAD-1 D1).
-        let read_binding = self
-            .resources
-            .read_binding()
-            .clone()
-            .with_catalog_runtime(self.resources.catalog_runtime().clone());
+        let catalog_handle = catalog_properties.handle().clone();
+        let authority = self
+            .rest_authorities
+            .as_ref()
+            .and_then(|authorities| authorities.get(&catalog_handle));
+        if self.rest_authorities.is_some()
+            && authority.is_none()
+            && catalog_properties
+                .credential_bindings()
+                .iter()
+                .any(|binding| {
+                    matches!(
+                        binding.mode(),
+                        novarocks_spi::connector::CatalogCredentialMode::Vended
+                    )
+                })
+        {
+            return Err(invalid_definition(
+                "Iceberg BE vended storage requires a REST authority for the exact catalog handle"
+                    .to_string(),
+            ));
+        }
+        let bind_resources = |binding: &crate::access_binding::IcebergReadBinding| {
+            let binding = binding
+                .clone()
+                .with_catalog_runtime(self.resources.catalog_runtime().clone());
+            match authority {
+                Some(authority) => binding.with_execution_rest_authority(Arc::clone(authority)),
+                None => binding,
+            }
+        };
+        let read_binding = bind_resources(self.resources.read_binding());
         let typed_read = IcebergTypedProviderFactory::new(read_binding, self.read_options.clone())
             .build(catalog_properties)
             .map_err(ConnectorMaterializationError::from)?;
@@ -375,13 +428,8 @@ impl ConnectorExecutionRoleBindingFactory for IcebergExecutionRoleBindingFactory
         // to: one descriptor derived from this exact catalog handle, and one
         // adapter over it. A handle another generation encoded therefore cannot
         // open a writer here.
-        let catalog_handle = catalog_properties.handle().clone();
         let descriptor = iceberg_descriptor(&catalog_handle);
-        let write_binding = self
-            .resources
-            .write_binding()
-            .clone()
-            .with_catalog_runtime(self.resources.catalog_runtime().clone());
+        let write_binding = bind_resources(self.resources.write_binding());
         let write_execution =
             IcebergWriteStackExecutionFactory::new(descriptor.clone(), write_binding)
                 .build(catalog_properties)

@@ -32,15 +32,87 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorVendedS3CredentialLeaseRefresher,
+    CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorVendedS3CredentialLeaseRefresher,
     CredentialRoutingContext, VendedS3CredentialLeaseRefresh, VendedS3CredentialRefreshCallPolicy,
 };
 
 use crate::access_binding::IcebergRestAuthMaterial;
-use crate::catalog_config::{IcebergCatalogKind, parse_catalog_configuration};
+use crate::catalog_config::{
+    IcebergCatalogKind, IcebergRestDeploymentAccess, PreparedIcebergRestDeployment,
+    parse_catalog_configuration,
+};
 use crate::loaded_table::{IcebergAccessDelegation, parse_rest_delegation};
 use crate::resources::IcebergCatalogRuntime;
 use crate::rest_protocol::auth::{PersistentRestConfig, RestAuthOwner};
+use crate::rest_protocol::http::{RequestContext, RestHttpClient};
+use crate::rest_protocol::routing::require_deployment_credential_origin;
+use novarocks_types::ClusterRole;
+
+const ACQUISITION_OPERATION: &str = "Iceberg execution-node credential acquisition";
+
+/// The BE's REST credentials and origin policy for one installed catalog
+/// generation. Every table's storage authority may share this authenticator.
+pub struct IcebergExecutionRestAuthority {
+    handle: CatalogHandle,
+    access: Arc<IcebergRestDeploymentAccess>,
+    owner: Arc<RestAuthOwner>,
+}
+
+impl IcebergExecutionRestAuthority {
+    /// Build the role's REST authentication owner without a request. Catalogs
+    /// without BE credential vending require no REST authority.
+    pub fn for_deployment(
+        handle: CatalogHandle,
+        prepared: &PreparedIcebergRestDeployment,
+    ) -> Result<Option<Arc<Self>>, ConnectorError> {
+        let access = &prepared.access;
+        if access.role() != ClusterRole::Be || prepared.catalog.kind != IcebergCatalogKind::Rest {
+            return Err(invalid(
+                "REST execution authority requires a BE REST deployment",
+            ));
+        }
+        if !access.vended_credentials_enabled() {
+            return Ok(None);
+        }
+        let uri = prepared
+            .catalog
+            .rest_uri
+            .as_ref()
+            .ok_or_else(|| invalid("REST execution authority requires a local catalog URI"))?;
+        let persistent = PersistentRestConfig::from_properties(&HashMap::from([(
+            "uri".to_owned(),
+            uri.clone(),
+        )]))
+        .map_err(invalid)?;
+        let http = RestHttpClient::new()
+            .map_err(|error| ConnectorError::new(ConnectorErrorKind::Internal, error))?;
+        let owner =
+            RestAuthOwner::for_deployment(ClusterRole::Be, access.oauth2(), persistent, http, None)
+                .map_err(invalid)?;
+        Ok(Some(Arc::new(Self {
+            handle,
+            access: Arc::new(access.clone()),
+            owner,
+        })))
+    }
+
+    pub fn handle(&self) -> &CatalogHandle {
+        &self.handle
+    }
+
+    pub(crate) fn require_route(
+        &self,
+        routing: &CredentialRoutingContext,
+    ) -> Result<(), ConnectorError> {
+        let url = url::Url::parse(routing.url())
+            .map_err(|_| invalid("the REST routing address is not a valid URL"))?;
+        require_deployment_credential_origin(&self.access, &url)
+    }
+}
+
+fn invalid(message: impl Into<String>) -> ConnectorError {
+    ConnectorError::new(ConnectorErrorKind::InvalidRequest, message)
+}
 
 /// Which of the two advertised shapes this node acquires along.
 ///
@@ -145,11 +217,57 @@ impl ExecutionNodeAcquisitionPath {
 /// turning one storage refresh into two remote round trips.
 pub(crate) struct ExecutionNodeCredentialsEndpointRefresher {
     catalog_name: String,
-    non_secret_properties: Vec<(String, String)>,
-    principal: IcebergRestAuthMaterial,
+    authorization: RestAuthorization,
     runtime: IcebergCatalogRuntime,
     path: ExecutionNodeAcquisitionPath,
-    owner: Mutex<Option<Arc<RestAuthOwner>>>,
+}
+
+enum RestAuthorization {
+    Legacy {
+        non_secret_properties: Vec<(String, String)>,
+        principal: IcebergRestAuthMaterial,
+        owner: Mutex<Option<Arc<RestAuthOwner>>>,
+    },
+    Deployment(Arc<IcebergExecutionRestAuthority>),
+}
+
+#[derive(Clone)]
+struct CredentialRequest {
+    owner: Arc<RestAuthOwner>,
+    deployment: Option<Arc<IcebergExecutionRestAuthority>>,
+    routing: CredentialRoutingContext,
+    load_table: bool,
+}
+
+impl CredentialRequest {
+    async fn acquire(
+        self,
+        context: Option<RequestContext>,
+    ) -> Result<
+        (
+            Option<String>,
+            crate::rest_protocol::deferred::RestDelegation,
+        ),
+        ConnectorError,
+    > {
+        use crate::rest_protocol::endpoints::{acquire_routed, acquire_routed_with_access};
+        match (context, self.deployment) {
+            (None, None) => acquire_routed(&self.owner, &self.routing, self.load_table).await,
+            (context, deployment) => {
+                let context = context.unwrap_or_else(RequestContext::for_read);
+                acquire_routed_with_access(
+                    &self.owner,
+                    &self.routing,
+                    self.load_table,
+                    &context,
+                    deployment
+                        .as_ref()
+                        .map(|deployment| deployment.access.as_ref()),
+                )
+                .await
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for ExecutionNodeCredentialsEndpointRefresher {
@@ -179,27 +297,42 @@ impl ExecutionNodeCredentialsEndpointRefresher {
     ) -> Self {
         Self {
             catalog_name,
-            non_secret_properties,
-            principal,
+            authorization: RestAuthorization::Legacy {
+                non_secret_properties,
+                principal,
+                owner: Mutex::new(None),
+            },
             runtime,
             path,
-            owner: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn for_deployment(
+        deployment: Arc<IcebergExecutionRestAuthority>,
+        runtime: IcebergCatalogRuntime,
+        path: ExecutionNodeAcquisitionPath,
+    ) -> Self {
+        Self {
+            catalog_name: deployment.handle().catalog_name().as_str().to_owned(),
+            authorization: RestAuthorization::Deployment(deployment),
+            runtime,
+            path,
         }
     }
 
     /// The persistent, non-secret catalog definition the token request is
     /// derived from (L16). The principal never comes from it.
-    fn persistent_properties(&self) -> Result<HashMap<String, String>, ConnectorError> {
-        let configuration = parse_catalog_configuration(
-            &self.catalog_name,
-            &self.non_secret_properties,
-        )
-        .map_err(|error| {
-            ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                format!("parse Iceberg catalog definition for credential acquisition: {error}"),
-            )
-        })?;
+    fn persistent_properties(
+        &self,
+        non_secret_properties: &[(String, String)],
+    ) -> Result<HashMap<String, String>, ConnectorError> {
+        let configuration = parse_catalog_configuration(&self.catalog_name, non_secret_properties)
+            .map_err(|error| {
+                ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    format!("parse Iceberg catalog definition for credential acquisition: {error}"),
+                )
+            })?;
         if configuration.kind != IcebergCatalogKind::Rest {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::Unsupported,
@@ -225,19 +358,51 @@ impl ExecutionNodeCredentialsEndpointRefresher {
         Ok(properties)
     }
 
-    fn owner(&self) -> Result<Arc<RestAuthOwner>, ConnectorError> {
-        let mut slot = self.owner.lock().unwrap_or_else(|error| error.into_inner());
+    fn legacy_owner(
+        &self,
+        non_secret_properties: &[(String, String)],
+        principal: &IcebergRestAuthMaterial,
+        owner: &Mutex<Option<Arc<RestAuthOwner>>>,
+    ) -> Result<Arc<RestAuthOwner>, ConnectorError> {
+        let mut slot = owner.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(owner) = slot.as_ref() {
             return Ok(Arc::clone(owner));
         }
-        let persistent = PersistentRestConfig::from_properties(&self.persistent_properties()?)
-            .map_err(|error| ConnectorError::new(ConnectorErrorKind::InvalidRequest, error))?;
+        let persistent = PersistentRestConfig::from_properties(
+            &self.persistent_properties(non_secret_properties)?,
+        )
+        .map_err(|error| ConnectorError::new(ConnectorErrorKind::InvalidRequest, error))?;
         let http = crate::rest_protocol::http::RestHttpClient::new()
             .map_err(|error| ConnectorError::new(ConnectorErrorKind::Internal, error))?;
-        let owner = RestAuthOwner::backend(Some(self.principal.clone()), persistent, http)
+        let owner = RestAuthOwner::backend(Some(principal.clone()), persistent, http)
             .map_err(|error| ConnectorError::new(ConnectorErrorKind::InvalidRequest, error))?;
         *slot = Some(Arc::clone(&owner));
         Ok(owner)
+    }
+
+    fn request(&self) -> Result<CredentialRequest, ConnectorError> {
+        let (owner, deployment) = match &self.authorization {
+            RestAuthorization::Legacy {
+                non_secret_properties,
+                principal,
+                owner,
+            } => (
+                self.legacy_owner(non_secret_properties, principal, owner)?,
+                None,
+            ),
+            RestAuthorization::Deployment(deployment) => {
+                (Arc::clone(&deployment.owner), Some(Arc::clone(deployment)))
+            }
+        };
+        Ok(CredentialRequest {
+            owner,
+            deployment,
+            routing: self.path.routing().clone(),
+            load_table: matches!(
+                self.path,
+                ExecutionNodeAcquisitionPath::LoadTableDelegation { .. }
+            ),
+        })
     }
 }
 
@@ -246,24 +411,12 @@ impl ConnectorVendedS3CredentialLeaseRefresher for ExecutionNodeCredentialsEndpo
         &self,
         policy: VendedS3CredentialRefreshCallPolicy,
     ) -> Result<VendedS3CredentialLeaseRefresh, ConnectorError> {
-        let owner = self.owner()?;
-        let routing = self.path.routing().clone();
-        let load_table = matches!(
-            self.path,
-            ExecutionNodeAcquisitionPath::LoadTableDelegation { .. }
-        );
+        let request = self.request()?;
         let (observed_uuid, delegation) = crate::loaded_table::run_vended_renewal_with_policy(
             &self.runtime,
             policy,
-            "Iceberg execution-node credential acquisition",
-            move || {
-                let owner = Arc::clone(&owner);
-                let routing = routing.clone();
-                async move {
-                    crate::rest_protocol::endpoints::acquire_routed(&owner, &routing, load_table)
-                        .await
-                }
-            },
+            ACQUISITION_OPERATION,
+            move || request.clone().acquire(None),
         )?;
         self.project_refresh(observed_uuid, delegation)
     }
@@ -275,27 +428,12 @@ impl ConnectorVendedS3CredentialLeaseRefresher for ExecutionNodeCredentialsEndpo
     ) -> futures::future::BoxFuture<'a, Result<VendedS3CredentialLeaseRefresh, ConnectorError>>
     {
         Box::pin(async move {
-            let owner = self.owner()?;
-            let routing = self.path.routing().clone();
-            let load_table = matches!(
-                self.path,
-                ExecutionNodeAcquisitionPath::LoadTableDelegation { .. }
-            );
-            let context = crate::rest_protocol::http::RequestContext::from_connector(&request);
+            let call = self.request()?;
+            let context = RequestContext::from_connector(&request);
             let (uuid, delegation) = crate::loaded_table::run_vended_renewal_with_policy_async(
                 policy,
-                "Iceberg execution-node credential acquisition",
-                move || {
-                    let owner = Arc::clone(&owner);
-                    let routing = routing.clone();
-                    let context = context.clone();
-                    async move {
-                        crate::rest_protocol::endpoints::acquire_routed_in(
-                            &owner, &routing, load_table, &context,
-                        )
-                        .await
-                    }
-                },
+                ACQUISITION_OPERATION,
+                move || call.clone().acquire(Some(context.clone())),
             )
             .await?;
             self.project_refresh(uuid, delegation)
@@ -367,6 +505,11 @@ mod tests {
     };
 
     use super::*;
+    use crate::catalog_config::{
+        IcebergDeploymentText, IcebergOAuth2DeploymentInput, IcebergRestCredentialOrigins,
+        IcebergRestDeploymentAuthentication, IcebergRestDeploymentInput,
+        prepare_role_rest_deployment_configuration,
+    };
     use crate::rest_protocol::test_server::{Reply, Script, TestServer};
 
     const TABLE_UUID: &str = "8f1d0c6e-0000-4000-8000-000000000001";
@@ -483,6 +626,286 @@ mod tests {
             Arc::new(PermittedDispatch),
         )
         .expect("policy")
+    }
+
+    fn deployment(
+        role: ClusterRole,
+        server: &TestServer,
+        allowed: Option<&TestServer>,
+    ) -> PreparedIcebergRestDeployment {
+        let uri = server.url();
+        let token_url = format!("{uri}/idp/token");
+        prepare_role_rest_deployment_configuration(IcebergRestDeploymentInput {
+            role,
+            uri: Some(IcebergDeploymentText {
+                value: &uri,
+                sensitive: false,
+            }),
+            warehouse: None,
+            prefix: None,
+            http_headers: None,
+            server_routing_headers: None,
+            allowed_credential_origins: allowed
+                .map(|server| IcebergRestCredentialOrigins::parse(&server.url()).unwrap())
+                .unwrap_or_default(),
+            vended_credentials_enabled: true,
+            authentication: IcebergRestDeploymentAuthentication::OAuth2(
+                IcebergOAuth2DeploymentInput {
+                    credential: Some("be-local-secret"),
+                    server_uri: Some(IcebergDeploymentText {
+                        value: &token_url,
+                        sensitive: false,
+                    }),
+                    ..Default::default()
+                },
+            ),
+        })
+        .unwrap()
+    }
+
+    fn exact_handle() -> CatalogHandle {
+        use novarocks_spi::connector::{CatalogVersion, ConnectorInstanceId};
+        CatalogHandle::new(
+            ConnectorInstanceId::parse("warehouse").unwrap(),
+            CatalogVersion::from_bytes([7; 32]),
+        )
+    }
+
+    #[test]
+    fn prepared_be_routes_use_one_generation_token_for_cold_acquisitions_and_renewal() {
+        let server = TestServer::start(
+            Script::new()
+                .on_sequence("POST", "/idp/token", vec![
+                    Reply::json(200, &serde_json::json!({
+                        "access_token": "first-be-token", "token_type": "Bearer", "expires_in": 1,
+                    })),
+                    Reply::token("next-be-token"),
+                ])
+                .on("GET", "/credentials", Reply::json(200, &serde_json::json!({
+                    "storage-credentials": credentials(),
+                })))
+                .on("GET", TABLE_PATH, load_response(TABLE_UUID)),
+        );
+        let prepared = deployment(ClusterRole::Be, &server, None);
+        let generation = IcebergExecutionRestAuthority::for_deployment(exact_handle(), &prepared)
+            .unwrap()
+            .unwrap();
+        assert_eq!(generation.handle(), &exact_handle());
+        assert!(server.requests().is_empty());
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let runtime = IcebergCatalogRuntime::new(runtime.handle().clone());
+        let endpoint = ExecutionNodeCredentialsEndpointRefresher::for_deployment(
+            generation.clone(),
+            runtime.clone(),
+            endpoint_path(&server),
+        );
+        let load_table = ExecutionNodeCredentialsEndpointRefresher::for_deployment(
+            generation,
+            runtime,
+            load_table_path(&server, TABLE_UUID),
+        );
+
+        let first = endpoint.refresh_vended_s3_credentials(policy(1)).unwrap();
+        assert_eq!(first.entries().len(), 1);
+        let first_load = load_table.refresh_vended_s3_credentials(policy(1)).unwrap();
+        assert_eq!(first_load.entries().len(), 1);
+        assert_eq!(server.count("POST", "/idp/token"), 1);
+        std::thread::sleep(Duration::from_millis(1050));
+        let renewed = load_table.refresh_vended_s3_credentials(policy(1)).unwrap();
+        assert_eq!(renewed.entries().len(), 1);
+        let renewed_endpoint = endpoint.refresh_vended_s3_credentials(policy(1)).unwrap();
+        assert_eq!(renewed_endpoint.entries().len(), 1);
+        assert_eq!(server.count("POST", "/idp/token"), 2);
+        assert_eq!(server.count("GET", "/v1/config"), 0);
+
+        for path in ["/credentials", TABLE_PATH] {
+            let requests = server.requests_to("GET", path);
+            assert_eq!(requests.len(), 2);
+            assert_eq!(
+                requests[0].header("authorization"),
+                Some("Bearer first-be-token")
+            );
+            assert_eq!(
+                requests[1].header("authorization"),
+                Some("Bearer next-be-token")
+            );
+            assert!(
+                requests
+                    .iter()
+                    .all(|request| request.header("x-tenant") == Some("t1"))
+            );
+        }
+        let oauth = server.requests_to("POST", "/idp/token");
+        assert!(
+            oauth[0]
+                .form()
+                .contains(&("client_secret".to_string(), "be-local-secret".to_string()))
+        );
+        assert!(
+            oauth[1]
+                .form()
+                .contains(&("subject_token".to_string(), "first-be-token".to_string()))
+        );
+    }
+
+    #[test]
+    fn prepared_be_checks_each_frozen_origin_before_token_or_route_requests() {
+        let catalog = TestServer::start(Script::new().on(
+            "POST",
+            "/idp/token",
+            Reply::token("be-local-token"),
+        ));
+        let routed = TestServer::start(
+            Script::new()
+                .on(
+                    "GET",
+                    "/credentials",
+                    Reply::json(
+                        200,
+                        &serde_json::json!({
+                            "storage-credentials": credentials(),
+                        }),
+                    ),
+                )
+                .on("GET", TABLE_PATH, load_response(TABLE_UUID)),
+        );
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let runtime = IcebergCatalogRuntime::new(runtime.handle().clone());
+        for allow in [false, true] {
+            let prepared = deployment(ClusterRole::Be, &catalog, allow.then_some(&routed));
+            let generation =
+                IcebergExecutionRestAuthority::for_deployment(exact_handle(), &prepared)
+                    .unwrap()
+                    .unwrap();
+            for path in [endpoint_path(&routed), load_table_path(&routed, TABLE_UUID)] {
+                let refresher = ExecutionNodeCredentialsEndpointRefresher::for_deployment(
+                    generation.clone(),
+                    runtime.clone(),
+                    path,
+                );
+                let result = refresher.refresh_vended_s3_credentials(policy(3));
+                if allow {
+                    assert_eq!(result.unwrap().entries().len(), 1);
+                } else {
+                    let error = match result {
+                        Err(error) => error,
+                        Ok(_) => panic!("out-of-origin route was admitted"),
+                    };
+                    assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+                    assert!(!error.retryable_before_progress());
+                }
+            }
+            if !allow {
+                assert!(catalog.requests().is_empty());
+                assert!(routed.requests().is_empty());
+            }
+        }
+        assert_eq!(catalog.count("POST", "/idp/token"), 1);
+        assert_eq!(catalog.count("GET", "/v1/config"), 0);
+        for path in ["/credentials", TABLE_PATH] {
+            let requests = routed.requests_to("GET", path);
+            assert_eq!(requests.len(), 1);
+            assert_eq!(
+                requests[0].header("authorization"),
+                Some("Bearer be-local-token")
+            );
+        }
+    }
+
+    #[test]
+    fn prepared_be_refuses_protected_route_headers_before_authentication() {
+        let server = TestServer::start(Script::new());
+        let prepared = deployment(ClusterRole::Be, &server, None);
+        let generation = IcebergExecutionRestAuthority::for_deployment(exact_handle(), &prepared)
+            .unwrap()
+            .unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let runtime = IcebergCatalogRuntime::new(runtime.handle().clone());
+
+        for name in ["authorization", "cookie", "host", "content-length"] {
+            let routing = CredentialRoutingContext::try_new(
+                format!("{}/credentials", server.url()),
+                [(Arc::from(name), Arc::from("invalid"))],
+            )
+            .unwrap();
+            let path = ExecutionNodeAcquisitionPath::project(
+                &CredentialRenewalPath::CredentialsEndpoint {
+                    routing,
+                    table: credential_table(),
+                },
+            )
+            .unwrap();
+            let refresher = ExecutionNodeCredentialsEndpointRefresher::for_deployment(
+                generation.clone(),
+                runtime.clone(),
+                path,
+            );
+            let failure = match refresher.refresh_vended_s3_credentials(policy(3)) {
+                Err(error) => error,
+                Ok(_) => panic!("protected routing header was accepted"),
+            };
+            assert_eq!(failure.kind(), ConnectorErrorKind::InvalidRequest, "{name}");
+            assert!(!failure.retryable_before_progress(), "{name}");
+            assert!(server.requests().is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn prepared_be_revocation_keeps_actual_route_status_and_stops_retries() {
+        let server = TestServer::start(
+            Script::new()
+                .on("POST", "/idp/token", Reply::token("be-local-token"))
+                .on_sequence(
+                    "GET",
+                    "/credentials",
+                    vec![
+                        Reply::json(
+                            200,
+                            &serde_json::json!({"storage-credentials": credentials()}),
+                        ),
+                        Reply::status(419),
+                    ],
+                ),
+        );
+        let prepared = deployment(ClusterRole::Be, &server, None);
+        let generation = IcebergExecutionRestAuthority::for_deployment(exact_handle(), &prepared)
+            .unwrap()
+            .unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let refresher = ExecutionNodeCredentialsEndpointRefresher::for_deployment(
+            generation,
+            IcebergCatalogRuntime::new(runtime.handle().clone()),
+            endpoint_path(&server),
+        );
+        assert_eq!(
+            refresher
+                .refresh_vended_s3_credentials(policy(3))
+                .unwrap()
+                .entries()
+                .len(),
+            1
+        );
+        let failure = match refresher.refresh_vended_s3_credentials(policy(3)) {
+            Err(error) => error,
+            Ok(_) => panic!("revoked role received credentials"),
+        };
+        assert_eq!(failure.kind(), ConnectorErrorKind::PermissionDenied);
+        assert!(failure.to_string().contains("HTTP 419"));
+        assert!(!failure.retryable_before_progress());
+        assert_eq!(server.count("POST", "/idp/token"), 1);
+        assert_eq!(server.count("GET", "/credentials"), 2);
+    }
+
+    #[test]
+    fn a_be_rest_authority_rejects_fe_deployment_provenance() {
+        let server = TestServer::start(Script::new());
+        let fe = deployment(ClusterRole::Fe, &server, None);
+        assert!(matches!(
+            IcebergExecutionRestAuthority::for_deployment(exact_handle(), &fe),
+            Err(error) if error.kind() == ConnectorErrorKind::InvalidRequest
+        ));
+        assert!(server.requests().is_empty());
     }
 
     #[test]
