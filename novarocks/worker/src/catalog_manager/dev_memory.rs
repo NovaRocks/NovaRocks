@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use novarocks_connector_contract::CatalogManagementMode;
+use novarocks_execution_contract::CatalogManagementMode;
 use novarocks_spi::connector::{
     CatalogHandle, CatalogProperties, DevMemoryCatalogDefinition, DevMemoryCatalogDefinitionError,
 };
