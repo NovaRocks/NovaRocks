@@ -420,6 +420,66 @@ fn an_establish_encodes_the_query_options_owned_by_its_intent() {
     assert_eq!(establish.query_options, Some(expected));
 }
 
+#[test]
+fn source_backs_the_native_clones_of_both_managed_catalog_assignments() {
+    use catalog::participation_catalog_assignment::Mode;
+    use novarocks_task_codec::domain::MANAGED_CATALOG_DOMAIN_TAG;
+
+    let handles = catalog::CatalogHandles {
+        handles: vec![catalog::CatalogHandle {
+            catalog_name: "lake".into(),
+            version: vec![0x11; 32],
+        }],
+    };
+    let cases = [
+        (
+            Mode::StaticHandles(handles),
+            size_of::<catalog::CatalogHandle>() + "lake".len() + 32,
+        ),
+        (
+            Mode::DevMemory(catalog::DevelopmentCatalogAssignment {
+                required_handles: Some(Default::default()),
+                definitions: Vec::new(),
+            }),
+            0,
+        ),
+    ];
+    for (mode, catalog_bytes) in cases {
+        let binding = Arc::new(WireContent::new(
+            MANAGED_CATALOG_DOMAIN_TAG,
+            catalog::ParticipationCatalogAssignment { mode: Some(mode) },
+        ));
+        let request = EstablishParticipation::new(
+            TaskOperationId::new_v7(),
+            participation(BackendProcessId::new_v7()),
+            AdmissionTicketId::try_from_bytes([0x54; 16]).unwrap(),
+            binding,
+            Arc::new(WireContent::new(
+                ESTABLISH_FILTER_DOMAIN_TAG,
+                proto::RuntimeFilterContribution::default(),
+            )),
+            Arc::new(WireContent::new(
+                ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+                proto::QueryOptions::default(),
+            )),
+            CredentialUpdate::new(
+                CredentialDomainId::new(1),
+                CredentialEpoch::FIRST,
+                Arc::new(WireCredential::decode(&[], FieldPath::root("credential")).unwrap()),
+            ),
+            LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
+        )
+        .with_required_task_catalogs(true);
+        for operation in [
+            OperationIntent::EstablishParticipation(Arc::new(request.clone())),
+            OperationIntent::UpdateParticipation(Arc::new(UpdateParticipation::Establish(request))),
+        ] {
+            let cloned = joint_action::clone_input_backing(&[operation]).unwrap();
+            assert_eq!(cloned, 4 * 16 + 32 + catalog_bytes);
+        }
+    }
+}
+
 // -----------------------------------------------------------------------
 // The loopback peer
 // -----------------------------------------------------------------------
