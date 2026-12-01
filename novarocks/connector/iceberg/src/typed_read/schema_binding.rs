@@ -421,7 +421,7 @@ impl IcebergSchemaBinding {
         absolute_positions: Option<&UInt64Array>,
         facts: &IcebergSplitFacts<'_>,
     ) -> Result<Vec<ArrayRef>, ConnectorError> {
-        self.materialize_columns(batch, absolute_positions, facts, None)
+        self.materialize_columns(batch, absolute_positions, facts, None, &mut || Ok(()))
             .map(|columns| columns.into_iter().map(|column| column.array).collect())
     }
 
@@ -431,8 +431,15 @@ impl IcebergSchemaBinding {
         absolute_positions: Option<&UInt64Array>,
         facts: &IcebergSplitFacts<'_>,
         output_columns: usize,
+        check_active: &mut dyn FnMut() -> Result<(), ConnectorError>,
     ) -> Result<Vec<MaterializedScanColumn>, ConnectorError> {
-        self.materialize_columns(batch, absolute_positions, facts, Some(output_columns))
+        self.materialize_columns(
+            batch,
+            absolute_positions,
+            facts,
+            Some(output_columns),
+            check_active,
+        )
     }
 
     fn materialize_columns(
@@ -441,6 +448,7 @@ impl IcebergSchemaBinding {
         absolute_positions: Option<&UInt64Array>,
         facts: &IcebergSplitFacts<'_>,
         output_columns: Option<usize>,
+        check_active: &mut dyn FnMut() -> Result<(), ConnectorError>,
     ) -> Result<Vec<MaterializedScanColumn>, ConnectorError> {
         let source_rows = batch.num_rows();
         if let Some(positions) = absolute_positions
@@ -483,10 +491,11 @@ impl IcebergSchemaBinding {
                     let root = &self.physical[base_field_id];
                     let value = &mut materialized_roots[root.slot];
                     if value.is_none() {
-                        *value = Some(
-                            root.adaptation
-                                .materialize(batch.column(root.slot), facts.path)?,
-                        );
+                        *value = Some(root.adaptation.materialize(
+                            batch.column(root.slot),
+                            facts.path,
+                            check_active,
+                        )?);
                     }
                     let value = dereference_struct_path(
                         value.as_ref().expect("the bound root was materialized"),
@@ -1306,7 +1315,7 @@ fn adapt_array(
     logical_variant: bool,
 ) -> Result<ArrayRef, ConnectorError> {
     let adaptation = physical_adaptation(source.data_type(), target.data_type(), logical_variant)?;
-    apply_adaptation(source, target, path, adaptation)
+    apply_adaptation(source, target, path, adaptation, &mut || Ok(()))
 }
 
 fn apply_adaptation(
@@ -1314,6 +1323,7 @@ fn apply_adaptation(
     target: &Field,
     path: &str,
     adaptation: IcebergPhysicalAdaptation,
+    check_active: &mut dyn FnMut() -> Result<(), ConnectorError>,
 ) -> Result<ArrayRef, ConnectorError> {
     match adaptation {
         IcebergPhysicalAdaptation::Identity => Ok(Arc::clone(source)),
@@ -1326,12 +1336,16 @@ fn apply_adaptation(
             })
         }
         IcebergPhysicalAdaptation::CollapseVariant => {
-            collapse_variant_struct_to_largebinary(source, target.name()).map_err(|error| {
-                corrupt(format!(
-                    "iceberg variant field {} in {path}: {error}",
-                    target.name()
-                ))
-            })
+            collapse_variant_struct_to_largebinary(source, target.name(), check_active).map_err(
+                |error| {
+                    error.map_message(|message| {
+                        format!(
+                            "iceberg variant field {} in {path}: {message}",
+                            target.name()
+                        )
+                    })
+                },
+            )
         }
         IcebergPhysicalAdaptation::RepresentationCast => adapt_representation(source, target, path),
         IcebergPhysicalAdaptation::Promotion(_) => cast(source.as_ref(), target.data_type())

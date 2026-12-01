@@ -354,6 +354,7 @@ fn original_request_decode_keeps_sparse_definition_namespace_relational_order_an
     // Its missing local key is a request-format failure, independently of
     // the nested relation CallSite owner's typed failure above.
     let raw = vec![wire::UnitCallRequest {
+        json_path: None,
         definition_id: None,
         arguments: vec![],
         logical_argument_count: Some(0),

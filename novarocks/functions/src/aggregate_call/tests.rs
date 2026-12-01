@@ -525,8 +525,8 @@ fn merge_nested_semantic_domain_ignores_annotations_but_preserves_input_carrier_
             unreachable!();
         };
         let payload: ArrayRef = Arc::new(arrow_array::LargeBinaryArray::from(vec![
-            b"\x01\x44\x03one".as_slice(),
-            b"\x01\x44\x03two".as_slice(),
+            b"\x02\x44\x03one".as_slice(),
+            b"\x02\x44\x03two".as_slice(),
         ]));
         let nested: ArrayRef = Arc::new(arrow_array::StructArray::new(
             inner.clone(),

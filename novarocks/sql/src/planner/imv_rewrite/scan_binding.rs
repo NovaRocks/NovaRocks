@@ -319,7 +319,6 @@ mod tests {
             }],
             predicates: Vec::new(),
             required_columns: None,
-            variant_columns: Vec::new(),
             mv_rewritten_from: None,
         }
     }

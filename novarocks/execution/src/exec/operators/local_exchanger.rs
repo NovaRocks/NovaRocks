@@ -82,6 +82,7 @@ pub(crate) enum LocalExchangePartitionSpec {
     Single,
     InputSlotIds(Vec<SlotId>),
     CanonicalMapInputSlots(Vec<(SlotId, novarocks_type_contract::FunctionValueType)>),
+    VariantGroupingInputSlots(Vec<(SlotId, novarocks_type_contract::FunctionValueType)>),
     HierarchicalInputSlotIds(Vec<(SlotId, novarocks_type_contract::FunctionValueType)>),
     /// Equal typed file occurrences on distinct contribution receivers have
     /// the same ordinal but different fragment-local slot identities.
@@ -284,6 +285,7 @@ impl LocalExchanger {
         matches!(
             &self.partition_spec,
             LocalExchangePartitionSpec::CanonicalMapInputSlots(_)
+                | LocalExchangePartitionSpec::VariantGroupingInputSlots(_)
                 | LocalExchangePartitionSpec::HierarchicalInputSlotIds(_)
                 | LocalExchangePartitionSpec::HierarchicalFileInput(_)
                 | LocalExchangePartitionSpec::ConditionalKey { .. }
@@ -627,6 +629,7 @@ impl LocalExchanger {
                 )?
             }
             LocalExchangePartitionSpec::CanonicalMapInputSlots(slots)
+            | LocalExchangePartitionSpec::VariantGroupingInputSlots(slots)
             | LocalExchangePartitionSpec::HierarchicalInputSlotIds(slots) => {
                 return self.partition_typed_keys(
                     chunk,
@@ -685,7 +688,7 @@ impl LocalExchanger {
     ) -> ExecutionResult<Vec<(usize, Chunk)>> {
         use crate::exec::hash_table::partition_keys::{
             native_exchange_v2_hashes_observed, native_tuple_hashes_observed,
-            require_non_null_keys, source_key_owner,
+            require_non_null_keys, source_key_owner, variant_tuple_hashes_observed,
         };
         use crate::exec::pipeline::operator::ConstructionFailure;
         use crate::runtime::task::ExecutionFailure;
@@ -722,6 +725,10 @@ impl LocalExchanger {
         let canonical_map = matches!(
             &self.partition_spec,
             LocalExchangePartitionSpec::CanonicalMapInputSlots(_)
+        );
+        let variant_grouping = matches!(
+            &self.partition_spec,
+            LocalExchangePartitionSpec::VariantGroupingInputSlots(_)
         );
         let position_file = matches!(
             &self.partition_spec,
@@ -779,6 +786,8 @@ impl LocalExchanger {
             }
             let hash_row = if canonical_map {
                 native_exchange_v2_hashes_observed
+            } else if variant_grouping {
+                variant_tuple_hashes_observed
             } else {
                 native_tuple_hashes_observed
             };
@@ -800,7 +809,13 @@ impl LocalExchanger {
             if row.is_multiple_of(256) {
                 checkpoint()?;
             }
-            let hash = hashes.as_ref().and_then(|batch| batch.as_slice()[row]);
+            let hash = hashes.as_ref().and_then(|batch| {
+                if variant_grouping && !batch.is_matchable(row) {
+                    None
+                } else {
+                    batch.as_slice()[row]
+                }
+            });
             let partition = if let Some(hash) = hash {
                 let hash = if canonical_map {
                     hash
@@ -811,9 +826,10 @@ impl LocalExchanger {
             } else if canonical_map {
                 return Err(ExecutionFailure::from_domain(LocalPartitionContract));
             } else {
-                let partition = *bypass_cursor;
-                *bypass_cursor = (*bypass_cursor + 1) % self.partition_count;
-                partition
+                super::data_stream_sink::next_partition_destination(
+                    bypass_cursor,
+                    self.partition_count,
+                )
             };
             destinations.push(partition);
             counts[partition] += 1;
@@ -862,6 +878,7 @@ impl LocalExchanger {
             }
             LocalExchangePartitionSpec::Single
             | LocalExchangePartitionSpec::CanonicalMapInputSlots(_)
+            | LocalExchangePartitionSpec::VariantGroupingInputSlots(_)
             | LocalExchangePartitionSpec::HierarchicalInputSlotIds(_)
             | LocalExchangePartitionSpec::HierarchicalFileInput(_)
             | LocalExchangePartitionSpec::ConditionalKey { .. } => {
@@ -1261,6 +1278,52 @@ mod hierarchical_tests {
             groups.iter().map(|group| group.len()).sum::<usize>(),
             source.len()
         );
+    }
+
+    #[test]
+    fn variant_driver_shuffle_spreads_independent_occurrences_and_keeps_each_row_intact() {
+        let (keys, ty) = crate::exec::hash_table::partition_keys::variant_partition_fixture();
+        let source = crate::exec::chunk::typed_fixture::columns(
+            &["key", "payload"],
+            &[SlotId::new(1), SlotId::new(2)],
+            &[ty.clone(), FunctionValueType::new(DataType::Int32, false)],
+            vec![keys, Arc::new(Int32Array::from(vec![0, 1, 2, 3, 4, 5]))],
+            6,
+        );
+        let runtime = RuntimeState::default();
+        let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
+            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
+            MemTracker::new_root("Variant driver partition fixture"),
+            runtime.error_state(),
+        ).unwrap();
+        let exchanger = LocalExchanger::new_with_limits(
+            3,
+            1,
+            LocalExchangePartitionSpec::VariantGroupingInputSlots(vec![(SlotId::new(1), ty)]),
+            1 << 30,
+            -1,
+        );
+        let mut cursor = 0;
+        for expected_nans in [(0, 1), (2, 0)] {
+            // Reuse the identical Arrow input and logical row coordinates.
+            let parts = with_test_step(&runtime, |step| {
+                exchanger.partition_chunk_created(&source, factory.as_ref(), step, &mut cursor)
+            })
+            .unwrap();
+            let mut routes = [None; 6];
+            for (partition, chunk) in parts {
+                let payload = chunk.columns()[1]
+                    .as_any()
+                    .downcast_ref::<Int32Array>()
+                    .unwrap();
+                for &row in payload.values() {
+                    assert!(routes[row as usize].replace(partition).is_none());
+                }
+            }
+            assert!(routes.iter().all(Option::is_some));
+            assert_eq!(routes[0], routes[1]);
+            assert_eq!((routes[2].unwrap(), routes[3].unwrap()), expected_nans);
+        }
     }
 
     #[test]

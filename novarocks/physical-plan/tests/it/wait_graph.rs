@@ -16,10 +16,10 @@
 // under the License.
 
 use novarocks_physical_plan::{
-    DeliveryRequirement, Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning,
-    EdgeSource, FragmentBuilder, FragmentId, FragmentOutputPort, FragmentSink, NodeId, NodeKind,
-    OutputRole, PipelineDopDomain, RequiredInputs, RowMultiplicity, SetOperationKind,
-    StagePlacementPolicy,
+    CteDeliveryMode, DeliveryRequirement, Distribution, Edge, EdgeDestination, EdgeId, EdgeKind,
+    EdgePartitioning, EdgeSource, FragmentBuilder, FragmentId, FragmentOutputPort, FragmentSink,
+    NodeId, NodeKind, OutputRole, PipelineDopDomain, RequiredInputs, RowMultiplicity,
+    SetOperationKind, StagePlacementPolicy,
     wait_graph::{WaitGraph, WaitResolution},
 };
 use novarocks_type_contract::{
@@ -78,7 +78,7 @@ fn resolve(shared: [usize; 2], kind: SetOperationKind) -> WaitResolution {
                 id,
                 role: OutputRole::Relational,
                 delivery: DeliveryRequirement::DemandDriven,
-                kind: EdgeKind::CteMulticast,
+                kind: EdgeKind::CteMulticast(CteDeliveryMode::Coupled),
                 source: EdgeSource {
                     fragment: source,
                     port: FragmentOutputPort::Root,

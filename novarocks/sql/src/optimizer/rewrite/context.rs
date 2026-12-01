@@ -82,6 +82,7 @@ pub(crate) struct RewriteContext<'a> {
     /// Indexed by the rebuilt scalar with all constant children.
     fold_cache: RefCell<HashMap<ScalarId, Option<ScalarId>>>,
     fold_dependency_observer: Option<Arc<dyn crate::compiler::SqlFoldDependencyObserver>>,
+    json_path_fold_allocator: Option<Arc<crate::compiler::SqlJsonPathFoldAllocator>>,
     function_catalog: Option<Arc<dyn crate::compiler::SqlFunctionCatalog>>,
     sealed_functions: Option<Arc<novarocks_functions::PureEngineFunctionCatalog>>,
 }
@@ -109,6 +110,7 @@ impl<'a> RewriteContext<'a> {
             fold_cache: RefCell::new(HashMap::new()),
 
             fold_dependency_observer: None,
+            json_path_fold_allocator: None,
             function_catalog: None,
             sealed_functions: None,
         }
@@ -259,6 +261,19 @@ impl<'a> RewriteContext<'a> {
         &self,
     ) -> Option<&dyn crate::compiler::SqlFoldDependencyObserver> {
         self.fold_dependency_observer.as_deref()
+    }
+
+    pub(crate) fn set_json_path_fold_allocator(
+        &mut self,
+        allocator: Option<Arc<crate::compiler::SqlJsonPathFoldAllocator>>,
+    ) {
+        self.json_path_fold_allocator = allocator;
+    }
+
+    pub(crate) fn json_path_fold_allocator(
+        &self,
+    ) -> Option<&crate::compiler::SqlJsonPathFoldAllocator> {
+        self.json_path_fold_allocator.as_deref()
     }
     pub(crate) fn set_function_catalog(
         &mut self,

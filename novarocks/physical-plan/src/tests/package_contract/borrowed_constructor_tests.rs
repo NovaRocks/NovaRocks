@@ -351,8 +351,8 @@ fn borrowed_package_parameter_projection_has_independent_vec_tree_and_unique_box
         let count = repetitions as usize;
         // Original count walk, collection, then two real projection hooks per reference.
         let tail = &facts[facts.len() - (2 + 2 * count)..];
-        // One unit plus count scalar claims are the newly explicit observed
-        // prepass; the original definition/environment collection remains.
+        // The prepass observes the unit and its claims. The collection walk
+        // also checks the one request shared by all roots for a path recipe.
         let count_snapshot = tail[0].0;
         let collection = tail[1].0;
         let layout = Layout::array::<SemanticParameterRef>(count).unwrap();
@@ -368,7 +368,7 @@ fn borrowed_package_parameter_projection_has_independent_vec_tree_and_unique_box
         );
         assert_eq!(
             collection.cumulative_work_upper_bound - count_snapshot.cumulative_work_upper_bound,
-            3 * count + 5 + layout.size() + 32
+            3 * count + 6 + layout.size() + 32
         );
         // A canonical time-zone key is inline. The unique retained value
         // needs its BTree request, with no separate name backing.

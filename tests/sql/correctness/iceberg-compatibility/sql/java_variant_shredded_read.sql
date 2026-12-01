@@ -28,11 +28,11 @@ receipt_dir="$(mktemp -d "$receipt_parent/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-variant/run.sh" --mode shredded --namespace ${case_db} --table java_variant_shredded_${uuid0} --output "$receipt_dir"
 
 -- query 2
-SELECT id,variant_typeof(v) AS kind,try_variant_get(v,'$','int') AS number
+SELECT id,variant_is_null(v) AS embedded_null,TRY_CAST(v AS INTEGER) AS number
 FROM ice_rest_add_files.${case_db}.java_variant_shredded_${uuid0} ORDER BY id;
 
 -- query 3
-SELECT id FROM ice_rest_add_files.${case_db}.java_variant_shredded_${uuid0} WHERE try_variant_get(v,'$','int')=42 ORDER BY id;
+SELECT id FROM ice_rest_add_files.${case_db}.java_variant_shredded_${uuid0} WHERE TRY_CAST(v AS INTEGER)=42 ORDER BY id;
 
 -- query 4
 -- @skip_result_check=true

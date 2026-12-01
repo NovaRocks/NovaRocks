@@ -18,8 +18,11 @@
 //! Borrowed complete binding facts shared by bucketing and exact comparison.
 //! Traversal scratch and immutable handles are not a host allocation grant.
 
-use super::SqlFunctionBinding;
+use super::{JsonPathIdentity, SqlFunctionBinding};
 use crate::compiler::SqlCompileError;
+use novarocks_function_contract::json_path::{
+    JsonPathDispatch, JsonPathInputFormat, JsonPathOutput, JsonPathPolicy, JsonPathScalarRecipe,
+};
 use novarocks_functions::{ConstantError, FunctionArgumentType, FunctionResultType};
 use novarocks_type_contract::{
     CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl,
@@ -94,7 +97,133 @@ pub(crate) fn visit_fields<'a, E>(
         // exact original traversal and callback sequence.
         visit(Number(u128::MAX))?;
     }
+    if let Some(path) = &binding.0.facts.json_path_identity {
+        visit(Number(u128::MAX - 1))?;
+        visit_path(path, &mut visit)?;
+        use novarocks_type_contract::SemanticParameterValue;
+        for (reference, value) in binding.statement_time_parameters() {
+            visit(Number(reference.expected_key as u128))?;
+            visit(Number(reference.id.get().into()))?;
+            match value {
+                SemanticParameterValue::StatementStartUtc(start) => {
+                    visit(Number(start.seconds() as u128))?;
+                    visit(Number(start.nanos().into()))?;
+                }
+                SemanticParameterValue::TimeZone(zone) => visit(Number(zone.raw().into()))?,
+            }
+        }
+    }
     Ok(())
+}
+
+fn visit_path<'a, E>(
+    path: &'a JsonPathIdentity,
+    visit: &mut impl FnMut(BindingField<'a>) -> Result<(), E>,
+) -> Result<(), E> {
+    use BindingField::{Bytes, Number, ValueType};
+    visit(Bytes(path.path.as_bytes()))?;
+    match &path.policy {
+        JsonPathPolicy::Exists { on_error } => {
+            visit(Number(0))?;
+            visit(Number(*on_error as u128))?;
+        }
+        JsonPathPolicy::Value {
+            on_empty,
+            on_error,
+            conversion,
+        } => {
+            visit(Number(1))?;
+            visit(Number(*on_empty as u128))?;
+            visit(Number(*on_error as u128))?;
+            visit_dispatch(conversion, visit)?;
+        }
+        JsonPathPolicy::Query {
+            on_empty,
+            on_error,
+            wrapper,
+            output,
+        } => {
+            visit(Number(2))?;
+            visit(Number(*on_empty as u128))?;
+            visit(Number(*on_error as u128))?;
+            visit(Number(*wrapper as u128))?;
+            match output {
+                JsonPathOutput::Native => visit(Number(0))?,
+                JsonPathOutput::Text { omit_quotes } => {
+                    visit(Number(1))?;
+                    visit(Number(u128::from(*omit_quotes)))?;
+                }
+                JsonPathOutput::Binary {
+                    encoding,
+                    omit_quotes,
+                } => {
+                    visit(Number(2))?;
+                    visit(Number(*encoding as u128))?;
+                    visit(Number(u128::from(*omit_quotes)))?;
+                }
+            }
+        }
+    }
+    visit(Number(path.inputs.len() as u128))?;
+    for input in &path.inputs {
+        match input.format {
+            JsonPathInputFormat::Native => visit(Number(0))?,
+            JsonPathInputFormat::Text => visit(Number(1))?,
+            JsonPathInputFormat::Binary(encoding) => {
+                visit(Number(2))?;
+                visit(Number(encoding as u128))?;
+            }
+            JsonPathInputFormat::SqlValue => visit(Number(3))?,
+        }
+        visit(ValueType(&input.value_type))?;
+    }
+    Ok(())
+}
+
+fn visit_dispatch<'a, E>(
+    dispatch: &'a JsonPathDispatch,
+    visit: &mut impl FnMut(BindingField<'a>) -> Result<(), E>,
+) -> Result<(), E> {
+    use BindingField::Number;
+    match dispatch {
+        JsonPathDispatch::Static(recipe) => {
+            visit(Number(0))?;
+            visit_recipe(&recipe.operation, visit)?;
+            visit(Number(recipe.conversions.len() as u128))?;
+            for conversion in &recipe.conversions {
+                visit(Number(u128::from(conversion.is_some())))?;
+                if let Some(conversion) = conversion {
+                    visit_recipe(conversion, visit)?;
+                }
+            }
+        }
+        JsonPathDispatch::Dynamic(recipe) => {
+            visit(Number(1))?;
+            visit(Number(recipe.domain as u128))?;
+            visit(Number(recipe.rules as u128))?;
+            visit(Number(recipe.failure as u128))?;
+        }
+    }
+    visit(Number(dispatch.environment().len() as u128))?;
+    for parameter in dispatch.environment() {
+        visit(Number(parameter.id.get().into()))?;
+        visit(Number(parameter.expected_key as u128))?;
+    }
+    Ok(())
+}
+
+fn visit_recipe<'a, E>(
+    recipe: &'a JsonPathScalarRecipe,
+    visit: &mut impl FnMut(BindingField<'a>) -> Result<(), E>,
+) -> Result<(), E> {
+    use BindingField::{Bytes, Number, ValueType};
+    visit(Bytes(recipe.function.as_str().as_bytes()))?;
+    visit(Bytes(recipe.overload.as_str().as_bytes()))?;
+    visit(Number(recipe.arguments.len() as u128))?;
+    for argument in &recipe.arguments {
+        visit(ValueType(argument))?;
+    }
+    visit(ValueType(&recipe.result))
 }
 
 fn checked<T>(

@@ -340,6 +340,7 @@ fn validate_plan_with_limits_core<V: PlanWaitValidation>(
     }
     run_validation_stage!(validate_annotations(plan, &mut errors));
     run_validation_stage!(validate_cross_fragment_value_origins(plan, &mut errors));
+    run_validation_stage!(validate_json_join_key_lineage(plan, &mut errors));
     run_validation_stage!(validate_provider_read_occurrences(plan, &mut errors));
     run_validation_stage!(validate_partition_identities(plan, &mut errors));
     run_validation_stage!(validate_aggregate_sequences(plan, &mut errors));

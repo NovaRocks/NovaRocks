@@ -115,6 +115,7 @@ mod control_owner;
 pub(crate) mod in_list_owner;
 mod json_canonical_owner;
 mod json_canonical_selected;
+mod json_path_owner;
 pub mod json_sql;
 pub(crate) mod json_sql_selected;
 mod like_escape_owner;

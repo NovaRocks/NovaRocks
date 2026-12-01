@@ -183,10 +183,12 @@ impl PureKernelAbi {
                             | ArgumentControl::SearchedCase
                             | ArgumentControl::TemporalSource(_)
                             | ArgumentControl::OrderedRegexp
+                            | ArgumentControl::JsonPath
                             | ArgumentControl::CandidateGroup
                     )
                     && match base.argument_control {
                         ArgumentControl::OrderedRegexp
+                        | ArgumentControl::JsonPath
                         | ArgumentControl::NullIf
                         | ArgumentControl::CandidateGroup => {
                             base.own_row_error == FunctionIntrinsicRowError::MayRaise
@@ -200,9 +202,19 @@ impl PureKernelAbi {
                     }
                     && base.instance_state == FunctionInstanceState::None
                     && base.observable_effects == ObservableEffects::NONE
-                    && base.environment_dependencies.is_empty()
                     && base.null_behavior == FunctionNullBehavior::ControlDefined
-                    && base.value_stability == FunctionVolatility::Immutable
+                    && if base.argument_control == ArgumentControl::JsonPath {
+                        use novarocks_type_contract::SemanticParameterKey;
+                        base.value_stability == FunctionVolatility::Stable
+                            && *base.environment_dependencies
+                                == [
+                                    SemanticParameterKey::StatementStartUtc,
+                                    SemanticParameterKey::TimeZone,
+                                ]
+                    } else {
+                        base.environment_dependencies.is_empty()
+                            && base.value_stability == FunctionVolatility::Immutable
+                    }
             }
         }
     }

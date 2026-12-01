@@ -32,6 +32,28 @@ fn governed(authority: &MemoryAuthority, cap: u64) -> Account {
 }
 
 #[test]
+fn growing_external_backing_uses_shared_funding_and_the_same_work_limit() {
+    let authority = common::authority(16 * MIB);
+    let work = governed(&authority, 4 * MIB);
+    let domain = work.create_domain(0).unwrap();
+    let mut bound = domain.external_bound(0).unwrap();
+    let initial = work.work_committed_bytes().unwrap();
+    bound.grow_by(MIB).unwrap();
+    assert_eq!(domain.snapshot().external, MIB);
+    assert_eq!(work.work_committed_bytes(), Some(initial + MIB));
+    assert_eq!(domain.trim_idle_to(0), 0);
+    assert!(matches!(
+        bound.grow_by(4 * MIB),
+        Err(CapacityError::QueryLimit(_))
+    ));
+    assert_eq!(bound.remaining_bytes(), MIB);
+    assert_eq!(domain.snapshot().external, MIB);
+    bound.shrink_to(0);
+    assert_eq!(domain.trim_idle_to(0), MIB);
+    assert_eq!(work.work_committed_bytes(), Some(initial));
+}
+
+#[test]
 fn sibling_publications_use_the_same_checked_commitment_and_retain_first_stop() {
     let authority = common::authority(160 * MIB);
     let work = governed(&authority, 100 * MIB);

@@ -306,7 +306,14 @@ fn author_call(
         declaration.effects().argument_control
     };
     let temporal = unit.temporal_source(use_id);
+    let path = unit
+        .requests()
+        .get(&source.id)
+        .and_then(|request| request.json_path.as_ref());
     let shape = match selected_control {
+        novarocks_type_contract::ArgumentControl::JsonPath => {
+            path.map(|path| ControlShape::JsonPath(path.control()))
+        }
         novarocks_type_contract::ArgumentControl::TemporalSource(kind) => {
             let source_plan = temporal.ok_or(CallAuthorError::scalar_invalid(
                 "missing same-emission temporal source facts",
@@ -444,6 +451,10 @@ fn author_call(
                     ))?;
             CallArgumentUses::CandidateGroup { probe, candidates }
         }
+        None if let Some(path) = path => CallArgumentUses::JsonPath {
+            channels: &argument_uses,
+            path,
+        },
         None => CallArgumentUses::SelectedChannels(&argument_uses),
     };
     let preparation = if let Some(ordinal) = body_ordinal {
@@ -476,7 +487,31 @@ fn author_call(
     };
     let declared_dependencies = &declaration.effects().environment_dependencies;
     let mut environment = Vec::new();
-    if !declared_dependencies.is_empty() {
+    if let Some(path) = path {
+        for reference in path
+            .environment_observed(work)
+            .map_err(|cause| match cause {
+                novarocks_function_contract::json_path::JsonPathContractError::Control(error) => {
+                    CallAuthorError::Control(error)
+                }
+                _ => CallAuthorError::scalar_invalid("conflicting SQL/JSON path environments"),
+            })?
+            .into_iter()
+            .flatten()
+        {
+            let authored = function.require_legacy_metadata().map_err(|_| {
+                CallAuthorError::scalar_invalid("SQL/JSON path is missing its original environment")
+            })?;
+            if !authored.semantic_parameters.contains(&reference)
+                || inputs.environment.parameters.require(reference).is_err()
+            {
+                return Err(CallAuthorError::scalar_invalid(
+                    "SQL/JSON path is missing its authored semantic parameter",
+                ));
+            }
+            environment.push(reference);
+        }
+    } else if !declared_dependencies.is_empty() {
         let authored = function.require_legacy_metadata().map_err(|_| {
             CallAuthorError::scalar_invalid("selected call has no authored environment references")
         })?;

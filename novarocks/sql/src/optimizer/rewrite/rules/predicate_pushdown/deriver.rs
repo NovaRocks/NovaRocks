@@ -126,7 +126,7 @@ fn extract_column_pair_equality(
         .all(|operand| {
             is_column_ref(arena, operand)
                 && crate::common::binary_operator::permits_equality_substitution(
-                    arena.data_type(operand),
+                    arena.value_type(operand),
                 )
         })
         .then_some((left, right))
@@ -139,7 +139,7 @@ fn extract_column_literal_constraint(
     if let Some((operator, [left, right])) =
         crate::common::binary_operator::scalar_comparison(arena, expr)
         && [left, right].into_iter().all(|operand| {
-            crate::common::binary_operator::permits_equality_substitution(arena.data_type(operand))
+            crate::common::binary_operator::permits_equality_substitution(arena.value_type(operand))
         })
     {
         if is_constraint_operand(arena, left) && is_literal(arena, right) {
@@ -151,7 +151,7 @@ fn extract_column_literal_constraint(
     }
     if let Some((probe, candidates)) = crate::common::binary_operator::scalar_in_list(arena, expr)
         && is_constraint_operand(arena, probe)
-        && crate::common::binary_operator::permits_equality_substitution(arena.data_type(probe))
+        && crate::common::binary_operator::permits_equality_substitution(arena.value_type(probe))
         && candidates
             .iter()
             .all(|candidate| is_literal(arena, *candidate))
@@ -164,7 +164,7 @@ fn extract_column_literal_constraint(
     if let Some((probe, low, high)) =
         crate::common::binary_operator::scalar_inclusive_range(arena, expr)
         && is_constraint_operand(arena, probe)
-        && crate::common::binary_operator::permits_equality_substitution(arena.data_type(probe))
+        && crate::common::binary_operator::permits_equality_substitution(arena.value_type(probe))
         && is_literal(arena, low)
         && is_literal(arena, high)
     {

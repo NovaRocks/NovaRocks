@@ -72,6 +72,7 @@ sql.admit.update_unsupported_form	Admit	Active
 sql.analyze.ambiguous_function_call	Analyze	Active
 sql.analyze.ambiguous_name	Analyze	Active
 sql.analyze.duplicate_column_name	Analyze	Active
+sql.analyze.duplicate_parameter_name	Analyze	Active
 sql.analyze.expression_not_constant	Analyze	Active
 sql.analyze.expression_not_in_distinct	Analyze	Active
 sql.analyze.expression_not_scalar	Analyze	Active
@@ -80,11 +81,13 @@ sql.analyze.internal	Analyze	Active
 sql.analyze.invalid_analyze_property	Analyze	Active
 sql.analyze.invalid_argument	Analyze	Active
 sql.analyze.invalid_function_argument	Analyze	Active
+sql.analyze.invalid_json_path	Analyze	Active
 sql.analyze.invalid_literal	Analyze	Active
 sql.analyze.invalid_query_shape	Analyze	Active
 sql.analyze.invalid_type_argument	Analyze	Active
 sql.analyze.invalid_view	Analyze	Active
 sql.analyze.invalid_window_frame	Analyze	Active
+sql.analyze.json_path_syntax	Analyze	Active
 sql.analyze.mismatched_column_aliases	Analyze	Active
 sql.analyze.missing_argument	Analyze	Active
 sql.analyze.missing_column_name	Analyze	Active
@@ -102,6 +105,7 @@ sql.analyze.unknown_table	Analyze	Active
 sql.analyze.unknown_type	Analyze	Active
 sql.analyze.unsupported_expression	Analyze	Active
 sql.analyze.unsupported_query_shape	Analyze	Active
+sql.analyze.unsupported_subquery	Analyze	Active
 sql.analyze.view_is_recursive	Analyze	Active
 sql.analyze.view_is_stale	Analyze	Active
 sql.lex.unexpected_character	Lex	Active

@@ -84,9 +84,6 @@ fn reason(gate: &str) -> &str {
         "array_wildcard" => "array wildcard subscripts",
         "explicit_array_type" => "explicit ARRAY lengths",
         "function_processing_mode" => "function processing modes",
-        "json_exists" => "JSON_EXISTS is not supported",
-        "json_value" => "JSON_VALUE is not supported",
-        "json_query_profile" => "JSON_QUERY only supports its plain two-argument profile",
         "json_table" => "JSON_TABLE is not supported",
         "match" => "MATCH predicates",
         "overlaps" => "OVERLAPS predicates",
@@ -208,6 +205,34 @@ fn parsed_trino_queries_reach_their_declared_analyzer_capability_gate() {
                 )
                 .unwrap();
                 assert_single_analyzed_type(&source.replacen('?', input, 1), ty);
+            }
+            "json_exists" | "json_value" | "json_query_profile" => {
+                let typed = source
+                    .replacen('?', "'{}'", 1)
+                    .replace('?', "NULL")
+                    .replace("'x'", "'lax $'");
+                if typed.contains("'lax $' AS x") || typed.contains("AS x , NULL AS x") {
+                    let query = parse_query(&typed).unwrap();
+                    let (kind, code) = if typed.contains("'lax $' AS x") {
+                        (
+                            AnalyzeErrorKind::InvalidJsonPath,
+                            "sql.analyze.invalid_json_path",
+                        )
+                    } else {
+                        (
+                            AnalyzeErrorKind::DuplicateParameterName,
+                            "sql.analyze.duplicate_parameter_name",
+                        )
+                    };
+                    assert_analyzer_rejection(&query, &typed, &owner, kind, code);
+                } else {
+                    let ty = if *gate == "json_exists" {
+                        DataType::Boolean
+                    } else {
+                        DataType::Utf8View
+                    };
+                    assert_single_analyzed_type(&typed, FunctionValueType::new(ty, true));
+                }
             }
             "json_serialize" => assert_single_analyzed_type(
                 &source.replacen('?', "CAST(NULL AS VARCHAR)", 1),
@@ -432,22 +457,42 @@ fn adjacent_values_with_supported_type_and_plain_window_still_analyze() {
 }
 
 #[test]
-fn canonical_default_json_query_examples_retain_the_plain_profile() {
-    use novarocks_parser::ast::{Expr, SetExpr};
-
+fn json_query_default_wrapper_spellings_have_the_same_type() {
     for source in [
-        "VALUES JSON_QUERY ( ? , 'x' )",
-        "VALUES JSON_QUERY ( ? , 'x' WITHOUT ARRAY WRAPPER )",
-        "VALUES JSON_QUERY ( ? , 'x' WITHOUT WRAPPER )",
-        "VALUES JSON_QUERY ( ? , 'x' NULL ON EMPTY )",
+        "VALUES JSON_QUERY ('{}', 'lax $')",
+        "VALUES JSON_QUERY ('{}', 'lax $' WITHOUT ARRAY WRAPPER)",
+        "VALUES JSON_QUERY ('{}', 'lax $' WITHOUT WRAPPER)",
+        "VALUES JSON_QUERY ('{}', 'lax $' NULL ON EMPTY)",
     ] {
-        let query = parse_query(source).unwrap();
-        let SetExpr::Values(values) = query.body.as_ref() else {
-            panic!("expected VALUES: {source}");
-        };
-        let Expr::JsonQuery(expression) = &values.rows[0] else {
-            panic!("expected JSON_QUERY: {source}");
-        };
-        assert!(super::is_plain_json_query(expression), "{source}");
+        assert_single_analyzed_type(source, FunctionValueType::new(DataType::Utf8View, true));
     }
+}
+
+#[test]
+fn variant_subscript_and_null_test_keep_the_nominal_sql_domain() {
+    use novarocks_type_contract::ValueLogicalType;
+    let expected = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        true,
+        ValueLogicalType::Variant,
+    )
+    .unwrap();
+    for source in [
+        "SELECT (CAST(NULL AS VARIANT))['a']",
+        "SELECT (CAST(NULL AS VARIANT))[9223372036854775807]",
+    ] {
+        assert_single_analyzed_type(source, expected.clone());
+    }
+    assert_single_analyzed_type(
+        "SELECT variant_is_null(CAST(NULL AS VARIANT))",
+        FunctionValueType::new(DataType::Boolean, true),
+    );
+    let source = "SELECT (CAST(NULL AS VARIANT))[1.5]";
+    assert_analyzer_rejection(
+        &parse_query(source).unwrap(),
+        source,
+        "VARIANT subscript",
+        AnalyzeErrorKind::TypeMismatch,
+        "sql.analyze.type_mismatch",
+    );
 }

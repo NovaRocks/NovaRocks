@@ -532,11 +532,9 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
         width.expect("positive original root width was checked"),
         authors,
     )?;
-    for summary in sink.summaries {
-        graph
-            .append_summary_pipeline(summary.source, summary.sink)
-            .map_err(compiled_pipeline_launch_error)?;
-    }
+    graph
+        .append_output_pipelines(sink.independent)
+        .map_err(compiled_pipeline_launch_error)?;
     prepare_pipeline_execution_from_graph(
         graph,
         time_slice,

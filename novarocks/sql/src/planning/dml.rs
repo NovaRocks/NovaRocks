@@ -3020,7 +3020,6 @@ fn build_statistics_connector_physical(
             columns: scan_columns.clone(),
             predicates: Vec::new(),
             required_columns: None,
-            variant_columns: Vec::new(),
             mv_rewritten_from: None,
         }
         .into();

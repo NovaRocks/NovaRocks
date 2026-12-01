@@ -56,6 +56,256 @@ message UnitCallRequest {
   optional uint32 expected_result_value_type_id = 4;
   reserved 5;
   reserved "constant_policy";
+  JsonPathCall json_path = 6;
+}
+
+// An ordered program owned by one expression definition. References use the
+// enclosing package's exact value-type and constant pool namespaces. Nodes
+// are postorder occurrences, with the final node as the scalar root.
+message JsonPathCall {
+  enum Mode {
+    MODE_UNSPECIFIED = 0;
+    MODE_LAX = 1;
+    MODE_STRICT = 2;
+  }
+  Mode mode = 1;
+  repeated JsonPathInput inputs = 2;
+  repeated JsonPathNode nodes = 3;
+  optional uint32 result_value_type_id = 4;
+  oneof policy {
+    JsonPathExists exists = 5;
+    JsonPathValue value = 6;
+    JsonPathQuery query = 7;
+  }
+}
+
+enum JsonPathFormat {
+  JSON_PATH_FORMAT_UNSPECIFIED = 0;
+  JSON_PATH_FORMAT_NATIVE = 1;
+  JSON_PATH_FORMAT_TEXT = 2;
+  JSON_PATH_FORMAT_BINARY_UTF8 = 3;
+  JSON_PATH_FORMAT_BINARY_UTF16 = 4;
+  JSON_PATH_FORMAT_BINARY_UTF32 = 5;
+  JSON_PATH_FORMAT_SQL_VALUE = 6;
+}
+
+message JsonPathInput {
+  optional uint32 value_type_id = 1;
+  JsonPathFormat format = 2;
+}
+
+message JsonPathExists {
+  enum Behavior {
+    BEHAVIOR_UNSPECIFIED = 0;
+    BEHAVIOR_FALSE = 1;
+    BEHAVIOR_TRUE = 2;
+    BEHAVIOR_UNKNOWN = 3;
+    BEHAVIOR_ERROR = 4;
+  }
+  Behavior on_error = 1;
+}
+
+message JsonPathValue {
+  enum Behavior {
+    BEHAVIOR_UNSPECIFIED = 0;
+    BEHAVIOR_NULL = 1;
+    BEHAVIOR_ERROR = 2;
+    BEHAVIOR_DEFAULT = 3;
+  }
+  Behavior on_empty = 1;
+  Behavior on_error = 2;
+  JsonPathDispatch conversion = 3;
+}
+
+message JsonPathQuery {
+  enum Behavior {
+    BEHAVIOR_UNSPECIFIED = 0;
+    BEHAVIOR_NULL = 1;
+    BEHAVIOR_ERROR = 2;
+    BEHAVIOR_EMPTY_ARRAY = 3;
+    BEHAVIOR_EMPTY_OBJECT = 4;
+  }
+  enum Wrapper {
+    WRAPPER_UNSPECIFIED = 0;
+    WRAPPER_NONE = 1;
+    WRAPPER_CONDITIONAL = 2;
+    WRAPPER_UNCONDITIONAL = 3;
+  }
+  Behavior on_empty = 1;
+  Behavior on_error = 2;
+  Wrapper wrapper = 3;
+  JsonPathFormat format = 4;
+  bool omit_quotes = 5;
+}
+
+message JsonPathNode {
+  uint32 subtree_start = 1;
+  oneof kind {
+    JsonPathLeaf leaf = 2;
+    uint32 parameter = 3;
+    OriginalValueArgument literal = 4;
+    JsonPathMember member = 5;
+    JsonPathMember descendant = 6;
+    JsonPathArray array = 7;
+    JsonPathPair filter = 8;
+    JsonPathUnary unary = 9;
+    JsonPathArithmetic binary = 10;
+    JsonPathMethod method = 11;
+    JsonPathComparison comparison = 12;
+    JsonPathPair and = 13;
+    JsonPathPair or = 14;
+    uint32 not = 15;
+    uint32 exists = 16;
+    uint32 is_unknown = 17;
+    JsonPathPair starts_with = 18;
+    JsonPathRegex like_regex = 19;
+  }
+}
+
+enum JsonPathLeaf {
+  JSON_PATH_LEAF_UNSPECIFIED = 0;
+  JSON_PATH_LEAF_CONTEXT = 1;
+  JSON_PATH_LEAF_CURRENT = 2;
+  JSON_PATH_LEAF_LAST = 3;
+  JSON_PATH_LEAF_NULL = 4;
+}
+
+message JsonPathMember {
+  optional uint32 base = 1;
+  optional string key = 2;
+}
+
+message JsonPathArray {
+  optional uint32 base = 1;
+  repeated JsonPathSubscript subscripts = 2;
+}
+
+message JsonPathSubscript {
+  optional uint32 start = 1;
+  optional uint32 end = 2;
+}
+
+message JsonPathPair {
+  optional uint32 left = 1;
+  optional uint32 right = 2;
+}
+
+message JsonPathUnary {
+  enum Operation {
+    OPERATION_UNSPECIFIED = 0;
+    OPERATION_PLUS = 1;
+    OPERATION_MINUS = 2;
+  }
+  optional uint32 operand = 1;
+  Operation operation = 2;
+  JsonPathDispatch dispatch = 3;
+}
+
+message JsonPathArithmetic {
+  enum Operation {
+    OPERATION_UNSPECIFIED = 0;
+    OPERATION_ADD = 1;
+    OPERATION_SUBTRACT = 2;
+    OPERATION_MULTIPLY = 3;
+    OPERATION_DIVIDE = 4;
+    OPERATION_MODULUS = 5;
+  }
+  JsonPathPair operands = 1;
+  Operation operation = 2;
+  JsonPathDispatch dispatch = 3;
+}
+
+message JsonPathMethod {
+  enum Method {
+    METHOD_UNSPECIFIED = 0;
+    METHOD_TYPE = 1;
+    METHOD_SIZE = 2;
+    METHOD_DOUBLE = 3;
+    METHOD_CEILING = 4;
+    METHOD_FLOOR = 5;
+    METHOD_ABS = 6;
+    METHOD_DATETIME = 7;
+    METHOD_KEY_VALUE = 8;
+  }
+  optional uint32 base = 1;
+  Method method = 2;
+  JsonPathDispatch dispatch = 3;
+  optional string template = 4;
+}
+
+message JsonPathComparison {
+  enum Operation {
+    OPERATION_UNSPECIFIED = 0;
+    OPERATION_EQUAL = 1;
+    OPERATION_NOT_EQUAL = 2;
+    OPERATION_LESS = 3;
+    OPERATION_LESS_OR_EQUAL = 4;
+    OPERATION_GREATER = 5;
+    OPERATION_GREATER_OR_EQUAL = 6;
+  }
+  JsonPathPair operands = 1;
+  Operation operation = 2;
+  JsonPathDispatch dispatch = 3;
+}
+
+message JsonPathRegex {
+  optional uint32 value = 1;
+  optional string pattern = 2;
+  bool case_insensitive = 3;
+  bool multi_line = 4;
+  bool dot_all = 5;
+  bool extended = 6;
+}
+
+message JsonPathDispatch {
+  oneof kind {
+    JsonPathStaticRecipe static_recipe = 1;
+    JsonPathDynamicDispatch dynamic_dispatch = 2;
+  }
+}
+
+message JsonPathStaticRecipe {
+  JsonPathScalarRecipe operation = 1;
+  // Each position is present; the conversion itself can be absent.
+  repeated JsonPathConversion conversions = 2;
+  repeated novarocks.physical_semantics_v2.SemanticParameterRef environment = 3;
+}
+
+message JsonPathConversion { JsonPathScalarRecipe recipe = 1; }
+
+message JsonPathScalarRecipe {
+  string function_id = 1;
+  string overload_id = 2;
+  repeated uint32 argument_value_type_ids = 3;
+  optional uint32 result_value_type_id = 4;
+}
+
+message JsonPathDynamicDispatch {
+  enum Domain {
+    DOMAIN_UNSPECIFIED = 0;
+    DOMAIN_NUMERIC = 1;
+    DOMAIN_COMPARABLE = 2;
+    DOMAIN_TEXT_OR_NUMERIC = 3;
+    DOMAIN_TEXT = 4;
+    DOMAIN_SCALAR_RESULT = 5;
+  }
+  enum Rules {
+    RULES_UNSPECIFIED = 0;
+    RULES_ARITHMETIC = 1;
+    RULES_COMPARISON = 2;
+    RULES_ITEM_CONVERSION = 3;
+    RULES_VALUE_CONVERSION = 4;
+  }
+  enum Failure {
+    FAILURE_UNSPECIFIED = 0;
+    FAILURE_PATH = 1;
+    FAILURE_UNKNOWN_PREDICATE = 2;
+    FAILURE_SCALAR_RESULT = 3;
+  }
+  Domain domain = 1;
+  Rules rules = 2;
+  Failure failure = 3;
+  repeated novarocks.physical_semantics_v2.SemanticParameterRef environment = 4;
 }
 
 message OriginalFunctionArgument {

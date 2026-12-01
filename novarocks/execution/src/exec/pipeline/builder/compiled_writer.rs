@@ -102,11 +102,14 @@ pub(super) fn build_table_writer(
                 }
             }
             CompiledExchangeRouting::Hash {
-                algorithm: PartitionHashAlgorithm::NativeExchangeV2,
+                algorithm:
+                    PartitionHashAlgorithm::NativeExchangeV2
+                    | PartitionHashAlgorithm::NativeVariantV1
+                    | PartitionHashAlgorithm::NativeVariantGroupingV1,
             } => {
                 return Err(program_failure(
                     FragmentBindingErrorKind::LayoutMismatch,
-                    "canonical MAP exchange is not a writer route",
+                    "relational canonical exchange is not a writer route",
                 ));
             }
             CompiledExchangeRouting::Hash { .. }

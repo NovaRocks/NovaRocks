@@ -3712,18 +3712,18 @@ fn json_mark_probe_is_materialized_after_its_aggregate() {
         Some((BinOp::Eq, _))
     ));
     assert!(matches!(join.left().kind, LogicalPlanKind::Project(_)));
-    assert!(matches!(
-        join.left().unary_input().unary_input().kind,
-        LogicalPlanKind::Aggregate(_)
-    ));
     let LogicalPlanKind::Project(keys) = &join.left().kind else {
         unreachable!()
     };
+    let ExprKind::Case { when_then, .. } = &keys.items.last().unwrap().expr.kind else {
+        panic!("canonical key must be demanded by the original guard");
+    };
+    let (key_guard, key) = &when_then[0];
     let ExprKind::FunctionCall {
         name,
         args: key_args,
         ..
-    } = &keys.items.last().unwrap().expr.kind
+    } = &key.kind
     else {
         panic!("canonical key projection")
     };
@@ -3732,14 +3732,33 @@ fn json_mark_probe_is_materialized_after_its_aggregate() {
     let LogicalPlanKind::Project(probe) = &join.left().unary_input().kind else {
         unreachable!()
     };
-    let ExprKind::FunctionCall { args, .. } = &probe.items.last().unwrap().expr.kind else {
+    let ExprKind::Case { when_then, .. } = &probe.items.last().unwrap().expr.kind else {
+        panic!("probe must materialize only on demanded rows");
+    };
+    let (probe_guard, probe) = &when_then[0];
+    let column_id = |expr: &TypedExpr| match &expr.kind {
+        ExprKind::ColumnRef { column_id, .. } => *column_id,
+        _ => panic!("shared materialized guard"),
+    };
+    assert_eq!(column_id(key_guard), column_id(probe_guard));
+    let ExprKind::FunctionCall { args, .. } = &probe.kind else {
         panic!("json_parse probe");
     };
     let ExprKind::Cast { expr, .. } = &args[0].kind else {
         panic!("aggregate value conversion");
     };
     assert!(matches!(expr.kind, ExprKind::ColumnRef { .. }));
-    assert!(first_aggregate_calls(join.left().unary_input().unary_input()).len() >= 2);
+    let aggregate = join
+        .left()
+        .unary_input()
+        .unary_input()
+        .unary_input()
+        .unary_input();
+    let LogicalPlanKind::Aggregate(agg) = &aggregate.kind else {
+        panic!("prefix, guard, probe and key all belong above the aggregate");
+    };
+    assert!(agg.group_by.is_empty());
+    assert!(first_aggregate_calls(aggregate).len() >= 2);
     let outputs = super::output::plan_output_columns(join).unwrap();
     assert_eq!(
         outputs.len(),

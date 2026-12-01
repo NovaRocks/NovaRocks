@@ -143,7 +143,7 @@ pub(super) fn compare_prepared_pairs(
                     }
                     match left.spec.equalities()[column] {
                         KeyEquality::IeeeFloat => return Err(invariant(ValueViolation::Carrier)),
-                        KeyEquality::SqlGrouping(_) => complex!(false),
+                        KeyEquality::SqlGrouping(_) | KeyEquality::Variant(_) => complex!(false),
                         KeyEquality::ResultContent => complex!(true),
                     }
                 }
@@ -203,104 +203,128 @@ pub(super) fn compare_value_pairs(
     for column in components {
         checkpoint()?;
         let nulls = left.spec.nulls()[column];
-        match (left.bytes(column)?, right.bytes(column)?) {
-            (Some(a), Some(b)) => {
-                compare_pairs_into(
-                    &a,
-                    left_rows,
-                    &b,
-                    right_rows,
-                    if nulls == NullPolicy::Equal {
-                        NullEquality::Equal
-                    } else {
-                        NullEquality::Unknown
-                    },
-                    &mut values,
-                    &mut |_| checkpoint(),
-                )
-                .map_err(original)?;
-            }
-            (None, None) => {
-                let (a, am) = left.tuples().physical_component(column)?;
-                let (b, bm) = right.tuples().physical_component(column)?;
-                if super::prepared::is_fixed(left.spec.types()[column].data_type()) {
-                    for (i, (slot, previous)) in fixed.iter_mut().zip(output.iter()).enumerate() {
-                        checkpoint_at(i, checkpoint)?;
-                        *slot = u8::from(*previous != Some(false));
-                    }
-                    // Keep the same native canonical comparison, including
-                    // signed zero/NaN and exact FixedSizeBinary width.
-                    compare_fixed_pairs(
-                        a,
-                        am,
-                        left_rows,
-                        b,
-                        bm,
-                        right_rows,
-                        NullPolicy::Equal,
-                        left.spec.equalities()[column],
-                        &left.spec.types()[column],
-                        &mut fixed,
-                        checkpoint,
-                    )?;
-                    for (i, ((&ar, &br), result)) in left_rows
-                        .iter()
-                        .zip(right_rows)
-                        .zip(values.iter_mut())
-                        .enumerate()
-                    {
-                        checkpoint_at(i, checkpoint)?;
-                        let ap = physical_row(am, ar)?;
-                        let bp = physical_row(bm, br)?;
-                        *result = if nulls == NullPolicy::Unmatchable
-                            && (a.is_null(ap) || b.is_null(bp))
-                        {
-                            None
-                        } else {
-                            Some(fixed[i] != 0)
-                        };
-                    }
+        if left.spec.uses_variant(column) {
+            for (i, ((&ar, &br), value)) in left_rows
+                .iter()
+                .zip(right_rows)
+                .zip(&mut values)
+                .enumerate()
+            {
+                checkpoint_at(i, checkpoint)?;
+                *value = if output[i] == Some(false) {
+                    Some(false)
                 } else {
-                    macro_rules! complex {
-                        ($content:literal) => {{
-                            for (i, ((&ar, &br), result)) in left_rows
-                                .iter()
-                                .zip(right_rows)
-                                .zip(values.iter_mut())
-                                .enumerate()
+                    super::variant::compare_join_rows(
+                        left, ar, right, br, column, nulls, checkpoint,
+                    )?
+                };
+            }
+        } else {
+            match (left.bytes(column)?, right.bytes(column)?) {
+                (Some(a), Some(b)) => {
+                    compare_pairs_into(
+                        &a,
+                        left_rows,
+                        &b,
+                        right_rows,
+                        if nulls == NullPolicy::Equal {
+                            NullEquality::Equal
+                        } else {
+                            NullEquality::Unknown
+                        },
+                        &mut values,
+                        &mut |_| checkpoint(),
+                    )
+                    .map_err(original)?;
+                }
+                (None, None) => {
+                    let (a, am) = left.tuples().physical_component(column)?;
+                    let (b, bm) = right.tuples().physical_component(column)?;
+                    if super::prepared::is_fixed(left.spec.types()[column].data_type()) {
+                        for (i, (slot, previous)) in fixed.iter_mut().zip(output.iter()).enumerate()
+                        {
+                            checkpoint_at(i, checkpoint)?;
+                            *slot = u8::from(*previous != Some(false));
+                        }
+                        // Keep the same native canonical comparison, including
+                        // signed zero/NaN and exact FixedSizeBinary width.
+                        compare_fixed_pairs(
+                            a,
+                            am,
+                            left_rows,
+                            b,
+                            bm,
+                            right_rows,
+                            NullPolicy::Equal,
+                            left.spec.equalities()[column],
+                            &left.spec.types()[column],
+                            &mut fixed,
+                            checkpoint,
+                        )?;
+                        for (i, ((&ar, &br), result)) in left_rows
+                            .iter()
+                            .zip(right_rows)
+                            .zip(values.iter_mut())
+                            .enumerate()
+                        {
+                            checkpoint_at(i, checkpoint)?;
+                            let ap = physical_row(am, ar)?;
+                            let bp = physical_row(bm, br)?;
+                            *result = if nulls == NullPolicy::Unmatchable
+                                && (a.is_null(ap) || b.is_null(bp))
                             {
-                                checkpoint_at(i, checkpoint)?;
-                                if output[i] == Some(false) {
-                                    *result = Some(false);
-                                    continue;
-                                }
-                                let ap = physical_row(am, ar)?;
-                                let bp = physical_row(bm, br)?;
-                                *result = if a.is_null(ap) || b.is_null(bp) {
-                                    if nulls == NullPolicy::Equal {
-                                        Some(a.is_null(ap) && b.is_null(bp))
-                                    } else {
-                                        None
+                                None
+                            } else {
+                                Some(fixed[i] != 0)
+                            };
+                        }
+                    } else {
+                        macro_rules! complex {
+                            ($content:literal) => {{
+                                for (i, ((&ar, &br), result)) in left_rows
+                                    .iter()
+                                    .zip(right_rows)
+                                    .zip(values.iter_mut())
+                                    .enumerate()
+                                {
+                                    checkpoint_at(i, checkpoint)?;
+                                    if output[i] == Some(false) {
+                                        *result = Some(false);
+                                        continue;
                                     }
-                                } else {
-                                    let expected = left.encode_component_row::<$content, false>(
-                                        column, ar, checkpoint,
-                                    )?;
-                                    Some(right.component_equals::<$content>(
-                                        column, br, &expected, checkpoint,
-                                    )?)
-                                };
+                                    let ap = physical_row(am, ar)?;
+                                    let bp = physical_row(bm, br)?;
+                                    *result = if a.is_null(ap) || b.is_null(bp) {
+                                        if nulls == NullPolicy::Equal {
+                                            Some(a.is_null(ap) && b.is_null(bp))
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        let expected = left
+                                            .encode_component_row::<$content, false>(
+                                                column, ar, checkpoint,
+                                            )?;
+                                        Some(right.component_equals::<$content>(
+                                            column, br, &expected, checkpoint,
+                                        )?)
+                                    };
+                                }
+                            }};
+                        }
+                        match left.spec.equalities()[column] {
+                            KeyEquality::IeeeFloat => {
+                                return Err(invariant(ValueViolation::Carrier));
                             }
-                        }};
-                    }
-                    match left.spec.equalities()[column] {
-                        KeyEquality::IeeeFloat => return Err(invariant(ValueViolation::Carrier)),
-                        KeyEquality::SqlGrouping(_) => complex!(false),
-                        KeyEquality::ResultContent => complex!(true),
+                            KeyEquality::SqlGrouping(_) | KeyEquality::Variant(_) => {
+                                complex!(false)
+                            }
+                            KeyEquality::ResultContent => complex!(true),
+                        }
                     }
                 }
+                _ => return Err(invariant(ValueViolation::Carrier)),
             }
-            _ => return Err(invariant(ValueViolation::Carrier)),
         }
         for (i, (result, value)) in output.iter_mut().zip(&values).enumerate() {
             checkpoint_at(i, checkpoint)?;
@@ -428,12 +452,16 @@ pub(super) fn compare_fixed_pairs(
         DataType::UInt32 => primitive!(UInt32Array, |v: u32| v),
         DataType::UInt64 => primitive!(UInt64Array, |v: u64| v),
         DataType::Float32 => match equality {
-            KeyEquality::SqlGrouping(_) => primitive!(Float32Array, canonical_f32_bits),
+            KeyEquality::SqlGrouping(_) | KeyEquality::Variant(_) => {
+                primitive!(Float32Array, canonical_f32_bits)
+            }
             KeyEquality::IeeeFloat => primitive!(Float32Array, |a, b| a == b, compare),
             KeyEquality::ResultContent => primitive!(Float32Array, content_f32_bits),
         },
         DataType::Float64 => match equality {
-            KeyEquality::SqlGrouping(_) => primitive!(Float64Array, canonical_f64_bits),
+            KeyEquality::SqlGrouping(_) | KeyEquality::Variant(_) => {
+                primitive!(Float64Array, canonical_f64_bits)
+            }
             KeyEquality::IeeeFloat => primitive!(Float64Array, |a, b| a == b, compare),
             KeyEquality::ResultContent => primitive!(Float64Array, content_f64_bits),
         },

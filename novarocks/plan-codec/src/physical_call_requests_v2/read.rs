@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::json_path::DecodeFact;
 use super::{
     CallRequestAdmit, CallRequestCodecError as E, CallRequestProjectionFacts as Facts,
     CallRequestProjectionLimits as Limits, finish,
@@ -32,6 +33,7 @@ use novarocks_expression_contract::PhysicalCallRequest;
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, PhysicalCallSite, StaticFunctionArgument,
 };
+use novarocks_proto_models::call_request::JsonPathCall as WireJsonPathCall;
 use novarocks_proto_models::physical_package_v2 as wire;
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
@@ -702,6 +704,35 @@ fn preflight<F: ReadFailure, W: RequestWire>(
             observed(model.admit(limits, parent), w)?;
             model.value(types, id, limits, parent, w)?;
         }
+        if let Some(path) = entry.json_path() {
+            super::json_path::visit_decode_facts(path, w, |fact, w| {
+                model.parameters = add(model.parameters, 1)?;
+                match fact {
+                    DecodeFact::Source(layout) => model.known = add(model.known, layout.size())?,
+                    DecodeFact::Allocation { layout, copies } if layout.size() != 0 => {
+                        model.facts.allocation_requests_upper_bound =
+                            add(model.facts.allocation_requests_upper_bound, copies)?;
+                        model.facts.request_bytes_upper_bound = add(
+                            model.facts.request_bytes_upper_bound,
+                            mul(layout.size(), copies)?,
+                        )?;
+                    }
+                    DecodeFact::Type(id) => {
+                        model.facts.type_reference_count =
+                            add(model.facts.type_reference_count, 1)?;
+                        model.admit(limits, parent)?;
+                        model.value(types, id, limits, parent, w)?;
+                    }
+                    DecodeFact::Literal(literal) => {
+                        preflight_value_argument(
+                            literal, types, pools, &mut model, limits, parent, w,
+                        )?;
+                    }
+                    _ => {}
+                }
+                model.admit(limits, parent)
+            })?;
+        }
         w.step()?;
     }
     Ok(model.facts)
@@ -1037,9 +1068,26 @@ fn decode_core<W: RequestWire>(
         );
         work.step()?;
         let logical_argument_count = usize::try_from(logical?).map_err(|_| resource())?;
+        let json_path = if let Some(path) = entry.json_path() {
+            let storage = storage.ok_or_else(|| invalid("SQL/JSON path requires unit storage"))?;
+            Some(super::json_path::decode(
+                path,
+                |id, work| {
+                    Ok(clone_value_type_observed(
+                        value(token.types, id, work)?,
+                        work,
+                    )?)
+                },
+                storage,
+                work,
+            )?)
+        } else {
+            None
+        };
         output.push((
             key?,
             PhysicalCallRequest {
+                json_path,
                 arguments: boxed(arguments, work)?,
                 logical_argument_count,
                 expected_result_type,
@@ -1121,6 +1169,9 @@ pub trait RequestWire {
     fn arguments(&self) -> &Vec<wire::OriginalFunctionArgument>;
     fn logical_argument_count(&self) -> Option<u32>;
     fn expected_result_value_type_id(&self) -> Option<u32>;
+    fn json_path(&self) -> Option<&WireJsonPathCall> {
+        None
+    }
 }
 impl RequestWire for wire::OriginalCallRequest {
     type Key = PhysicalCallSite;
@@ -1157,6 +1208,9 @@ impl RequestWire for wire::UnitCallRequest {
     }
     fn expected_result_value_type_id(&self) -> Option<u32> {
         self.expected_result_value_type_id
+    }
+    fn json_path(&self) -> Option<&WireJsonPathCall> {
+        self.json_path.as_deref()
     }
 }
 type DecodedUnitRequests = (

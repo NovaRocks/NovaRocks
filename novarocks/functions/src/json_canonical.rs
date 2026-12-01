@@ -20,10 +20,24 @@ use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::json_value::{Entries, JsonValueError, Kind, Node, Number, Scalar};
 use crate::{AggregateStateAllocator, KernelEvaluationControl, KernelFailure};
 use allocator_api2::vec::Vec as HostVec;
+use hashbrown::{HashMap, hash_map::DefaultHashBuilder};
+use novarocks_value_arrays::hash_eq::{JsonKeyInput, JsonKeyStorage};
 use std::{cmp::Ordering, fmt, num::NonZeroU16, ops::Range, sync::Arc};
 
 pub const FUNCTION_NAME: &str = "__json_canonical_key";
 pub const FUNCTION_ID: &str = "builtin.scalar/__json_canonical_key/v1";
+pub const VIEW_FUNCTION_NAME: &str = "__json_canonical_key_view";
+pub const VIEW_FUNCTION_ID: &str = novarocks_type_contract::JSON_CANONICAL_VIEW_FUNCTION_ID;
+
+pub(crate) fn projection_carrier(function: &str) -> Option<arrow_schema::DataType> {
+    use arrow_schema::DataType;
+
+    match function {
+        FUNCTION_ID => Some(DataType::Binary),
+        VIEW_FUNCTION_ID => Some(DataType::BinaryView),
+        _ => None,
+    }
+}
 
 #[derive(Debug)]
 pub struct JsonCanonicalKey {
@@ -32,6 +46,10 @@ pub struct JsonCanonicalKey {
 impl JsonCanonicalKey {
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.bytes.capacity()
     }
 
     pub(crate) fn equals_observed(
@@ -43,6 +61,48 @@ impl JsonCanonicalKey {
             return Ok(false);
         }
         Ok(compare_bytes(&self.bytes, &other.bytes, control)?.is_eq())
+    }
+}
+
+/// One operation's selected inputs remain borrowed for the lifetime of this
+/// cache. Keys and the index use the same caller allocation authority.
+pub(crate) struct JsonPreparedKeys<'a> {
+    keys: HashMap<(usize, usize), JsonCanonicalKey, DefaultHashBuilder, HostAggregateAllocator>,
+    allocator: &'a HostAggregateAllocator,
+    control: &'a dyn KernelEvaluationControl,
+}
+
+impl<'a> JsonPreparedKeys<'a> {
+    pub(crate) fn new(
+        allocator: &'a HostAggregateAllocator,
+        control: &'a dyn KernelEvaluationControl,
+    ) -> Self {
+        Self {
+            keys: HashMap::with_hasher_in(DefaultHashBuilder::default(), allocator.clone()),
+            allocator,
+            control,
+        }
+    }
+}
+
+impl JsonKeyStorage<KernelFailure> for JsonPreparedKeys<'_> {
+    fn prepare(&mut self, input: JsonKeyInput<'_>) -> Result<(), KernelFailure> {
+        let location = input.location();
+        if self.keys.contains_key(&location) {
+            return Ok(());
+        }
+        let key = normalize_json_key_in(input.bytes(), self.allocator.clone(), self.control)?;
+        self.keys
+            .try_reserve(1)
+            .map_err(|_| self.allocator.take_failure())?;
+        self.keys.insert(location, key);
+        Ok(())
+    }
+
+    fn prepared(&self, input: JsonKeyInput<'_>) -> Option<&[u8]> {
+        self.keys
+            .get(&input.location())
+            .map(JsonCanonicalKey::as_bytes)
     }
 }
 

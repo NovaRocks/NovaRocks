@@ -166,7 +166,6 @@ pub fn frozen_reads_with_explicit_source_shape(
                 relation,
                 provider_outputs,
                 residuals,
-                derived_values,
             } = &node.kind
             {
                 if !admit_original_scan_residuals {
@@ -174,7 +173,6 @@ pub fn frozen_reads_with_explicit_source_shape(
                 }
                 // Residual definitions remain in the original physical Scan.
                 // This fixture supplies no provider predicate guarantees.
-                assert!(derived_values.is_empty());
                 assert!(relation.predicate_guarantees().is_empty());
                 assert_eq!(
                     relation.provided_properties().distribution,

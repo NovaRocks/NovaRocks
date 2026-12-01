@@ -618,7 +618,7 @@ fn ddl_property_port_contract_and_original_failures_are_not_scope_data_errors() 
     // An admitted JSON constant must preserve its own complete domain.
     let json = constant(
         Arc::new(arrow::array::LargeBinaryArray::from(vec![
-            b"\x01\x20"
+            b"\x02\x20"
                 .as_slice();
             2
         ])),
@@ -649,9 +649,9 @@ fn ddl_property_port_contract_and_original_failures_are_not_scope_data_errors() 
     .unwrap();
     let mut builder =
         ListBuilder::new(arrow::array::LargeBinaryBuilder::new()).with_field(json_child);
-    builder.values().append_value(b"\x01\x20");
+    builder.values().append_value(b"\x02\x20");
     builder.append(true);
-    builder.values().append_value(b"\x01\x80\x01\x00");
+    builder.values().append_value(b"\x02\x80\x01\x00");
     builder.append(true);
     let json_list = constant(Arc::new(builder.finish()), ValueLogicalType::Physical);
     let mut port = Port::new(vec![Call {

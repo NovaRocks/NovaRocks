@@ -296,7 +296,7 @@ fn forced_candidate_collision_verifies_the_actual_typed_key() {
         panic!("expected map")
     };
     let probe = probes.position(0).unwrap();
-    let same_hash = hash(probe, &mut work).unwrap();
+    let same_hash = hash(probe, None, &mut work).unwrap();
     let mut index = MatchIndex {
         slots: [None; 4].into_iter().collect::<AllocatedVec<_>>(),
         determinate: true,
@@ -316,6 +316,8 @@ fn forced_candidate_collision_verifies_the_actual_typed_key() {
         growth: &mut growth,
         work: &mut work,
         allocator: &Global,
+        json: None,
+        compare_variant: &mut unsupported_variant_comparison,
     };
     assert_eq!(
         compare.lookup(probe, &map, &index).unwrap(),
@@ -389,6 +391,106 @@ fn carrier_offsets_dictionary_nulls_and_hidden_children_use_only_reachable_value
             KeyRelation::Identical
         ),
         KeyComparison::True
+    );
+}
+
+#[test]
+fn json_leaf_comparison_and_hash_use_prepared_keys_in_the_actual_scope() {
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    struct Keys {
+        prepared: BTreeMap<(usize, usize), &'static [u8]>,
+        misses: usize,
+    }
+    impl JsonKeyStorage<Infallible> for Keys {
+        fn prepare(&mut self, value: JsonKeyInput<'_>) -> Result<(), Infallible> {
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                self.prepared.entry(value.location())
+            {
+                let key: &[u8] = match value.bytes() {
+                    b"1" | b"1.00" => b"number-one",
+                    b"2" => b"number-two",
+                    _ => panic!("JSON key preparation visited an undemanded coordinate"),
+                };
+                entry.insert(key);
+                self.misses += 1;
+            }
+            Ok(())
+        }
+
+        fn prepared(&self, value: JsonKeyInput<'_>) -> Option<&[u8]> {
+            self.prepared.get(&value.location()).copied()
+        }
+    }
+
+    let list = |items: &[Option<&[u8]>]| -> ArrayRef {
+        Arc::new(ListArray::new(
+            Arc::new(Field::new("item", DataType::LargeBinary, true)),
+            OffsetBuffer::from_lengths([1, 1, 2]),
+            Arc::new(LargeBinaryArray::from(items.to_vec())),
+            Some(NullBuffer::from(vec![false, true, true])),
+        ))
+    };
+    let left = list(&[Some(b"hidden"), Some(b"1"), Some(b"1.00"), Some(b"2")]);
+    let right = list(&[
+        Some(b"hidden"),
+        Some(b"1.00"),
+        Some(b"2"),
+        Some(b"short-circuited"),
+    ]);
+    let storage = ValueTypeStorageLifetime::pure();
+    let item = ValueTypeRef::try_new(
+        ValueKind::Nominal(ValueLogicalType::Json),
+        true,
+        storage.clone(),
+    )
+    .unwrap();
+    let ty = FunctionValueType::try_from_value(
+        ValueTypeRef::try_new(ValueKind::List(item), true, storage.clone()).unwrap(),
+        ValueLayout::try_new(left.data_type(), storage).unwrap(),
+    )
+    .unwrap();
+    let ops =
+        PreparedKeyOperations::prepare_with_json_observed(&ty, KeyRelation::Identical, &mut work)
+            .unwrap();
+    let left = ops.bind_observed(&left, KeyRows::All, &mut work).unwrap();
+    let right = ops.bind_observed(&right, KeyRows::All, &mut work).unwrap();
+    let mut keys = Keys::default();
+    assert!(
+        ops.hash_prepared_json_observed(&left, 1, &keys, &mut work)
+            .is_err()
+    );
+    for (row, expected) in [
+        (0, KeyComparison::True),
+        (1, KeyComparison::True),
+        (2, KeyComparison::False),
+    ] {
+        for _ in 0..2 {
+            assert_eq!(
+                ops.compare_with_json_in_observed(
+                    &left,
+                    &right,
+                    (row, row),
+                    &Global,
+                    &mut keys,
+                    &mut work
+                )
+                .unwrap(),
+                expected,
+            );
+        }
+    }
+    for array in [&left, &right] {
+        ops.prepare_json_leaves_observed(array, 0, &mut keys, &mut work)
+            .unwrap();
+    }
+    assert_eq!(keys.misses, 4);
+    assert_eq!(
+        ops.hash_prepared_json_observed(&left, 1, &keys, &mut work)
+            .unwrap(),
+        ops.hash_prepared_json_observed(&right, 1, &keys, &mut work)
+            .unwrap()
     );
 }
 
@@ -551,4 +653,101 @@ fn map_match_scratch_and_wide_leaf_checks_preserve_original_failures() {
         Err(ValueFailure::Caller("cancel wide comparison"))
     ));
     assert_eq!(blocks, 2);
+}
+
+#[test]
+fn explicit_variant_leaf_keeps_nested_nulls_and_matchability_distinct() {
+    use crate::variant::{Primitive, ValueKind as VariantKind};
+    use arrow_array::LargeBinaryArray;
+
+    let storage = ValueTypeStorageLifetime::pure();
+    let item = ValueTypeRef::try_new(
+        ValueKind::Nominal(ValueLogicalType::Variant),
+        true,
+        storage.clone(),
+    )
+    .unwrap();
+    let declaration = ValueTypeRef::try_new(ValueKind::List(item), false, storage.clone()).unwrap();
+    let first = [4, 0, 0, 0, 1, 0, 0, 0];
+    let second = [4, 0, 0, 0, 1, 0, 0, 4];
+    let children: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
+        Some(first.as_slice()),
+        None,
+        Some(second.as_slice()),
+        Some(second.as_slice()),
+    ]));
+    let field = Arc::new(Field::new("item", DataType::LargeBinary, true));
+    let input: ArrayRef = Arc::new(ListArray::new(
+        field,
+        OffsetBuffer::from_lengths([1, 1, 1, 1]),
+        children,
+        None,
+    ));
+    let declaration = FunctionValueType::try_from_value(
+        declaration,
+        ValueLayout::try_new(input.data_type(), storage).unwrap(),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        PreparedKeyOperations::prepare_observed(&declaration, KeyRelation::Identical, &mut work),
+        Err(KeyPreparationFailure::Unsupported(
+            UnsupportedKeyType::Variant
+        )),
+    ));
+    let operation = PreparedKeyOperations::prepare_with_variant_leaves_observed(
+        &declaration,
+        KeyRelation::Equal,
+        true,
+        &mut work,
+    )
+    .unwrap();
+    let input = operation
+        .bind_observed(&input, KeyRows::All, &mut work)
+        .unwrap();
+    let mut equal = |a: VariantRef<'_>, b: VariantRef<'_>, _: &mut Work<'_, Infallible>| {
+        Ok(
+            matches!(a.value().kind(), VariantKind::Primitive(Primitive::Null))
+                && matches!(b.value().kind(), VariantKind::Primitive(Primitive::Null)),
+        )
+    };
+    assert_eq!(
+        operation
+            .compare_in_with_variant(&input, &input, (0, 1), &Global, &mut work, &mut equal)
+            .unwrap(),
+        KeyComparison::Unknown,
+    );
+    assert_eq!(
+        operation
+            .compare_in_with_variant(&input, &input, (2, 3), &Global, &mut work, &mut equal)
+            .unwrap(),
+        KeyComparison::False,
+    );
+    let mut hash = |value: VariantRef<'_>, _: &mut Work<'_, Infallible>| {
+        Ok(KeyHash {
+            hash: 17,
+            matchable: matches!(
+                value.value().kind(),
+                VariantKind::Primitive(Primitive::Null)
+            ),
+        })
+    };
+    assert!(
+        operation
+            .hash_with_variant(&input, 0, &mut work, &mut hash)
+            .unwrap()
+            .matchable
+    );
+    assert!(
+        operation
+            .hash_with_variant(&input, 1, &mut work, &mut hash)
+            .unwrap()
+            .matchable
+    );
+    assert!(
+        !operation
+            .hash_with_variant(&input, 2, &mut work, &mut hash)
+            .unwrap()
+            .matchable
+    );
 }

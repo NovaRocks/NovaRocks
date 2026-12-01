@@ -53,19 +53,16 @@ pub(super) fn effects() -> FunctionEffectDeclaration {
 }
 
 pub(super) fn definition(
+    name: &str,
     declaration: FunctionBindingDeclaration,
     resolver: BuiltinScalarResolver,
 ) -> Result<FunctionDefinition, FunctionCatalogError> {
     let owner = Arc::new(JsonCanonicalOwner::new(declaration, resolver)?);
-    FunctionDefinition::try_new_pure_invocation_scalar(
-        "__json_canonical_key",
-        FunctionVisibility::Hidden,
-        owner,
-    )
-    .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
-        subject: "builtin __json_canonical_key pure owner",
-        value: error.to_string().into(),
-    })
+    FunctionDefinition::try_new_pure_invocation_scalar(name, FunctionVisibility::Hidden, owner)
+        .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+            subject: "builtin JSON canonical key pure owner",
+            value: error.to_string().into(),
+        })
 }
 
 struct JsonCanonicalOwner {
@@ -89,9 +86,9 @@ impl JsonCanonicalOwner {
                 subject: "builtin JSON canonical whole-call declaration",
                 value: error.to_string().into(),
             })?;
-        let function = crate::json_canonical::FUNCTION_ID;
+        let function = declaration.function_id().as_str();
         let expected = effects();
-        if declaration.function_id().as_str() != function
+        if crate::json_canonical::projection_carrier(function).is_none()
             || declaration.kind() != FunctionKind::Scalar
             || declaration.overloads().len() != 1
             || declaration.overloads().iter().any(|overload| {
@@ -99,12 +96,16 @@ impl JsonCanonicalOwner {
             })
         {
             return Err(FunctionCatalogError::InvalidStableIdentity {
-                subject: "builtin __json_canonical_key pure declaration",
+                subject: "builtin JSON canonical key pure declaration",
                 value: declaration.function_id().as_str().into(),
             });
         }
-        let implementation =
-            PureImplementationId::try_new("builtin.scalar/__json_canonical_key/selected-v2")?;
+        let implementation = if function == crate::json_canonical::FUNCTION_ID {
+            "builtin.scalar/__json_canonical_key/selected-v2"
+        } else {
+            "builtin.scalar/__json_canonical_key_view/selected-v1"
+        };
+        let implementation = PureImplementationId::try_new(implementation)?;
         let implementations = declaration
             .overloads()
             .iter()
@@ -187,7 +188,8 @@ impl PureFunctionMetadataOwner for JsonCanonicalOwner {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
         work.step()?;
         self.declaration.effect_declaration(&selected.overload)?;
-        let supported = super::json_canonical_selected::original_native_profile(
+        let supported = super::json_canonical_selected::supports_profile(
+            self.declaration.function_id(),
             selected,
             logical_argument_count,
         );

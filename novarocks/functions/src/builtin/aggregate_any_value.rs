@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact nullable-result ANY_VALUE with allocation-tracked shared storage.
+//! First actual value storage for ANY_VALUE and checked group representatives.
 use super::aggregate_any_value_core::AnyValueState;
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::aggregate_scalar::{self as scalar, ScalarWork};
@@ -51,6 +51,7 @@ impl AnyValueKernel {
     fn build<'s, I>(
         &self,
         states: I,
+        requires_representative: bool,
         control: &dyn KernelEvaluationControl,
     ) -> Result<ArrayRef, KernelFailure>
     where
@@ -74,7 +75,13 @@ impl AnyValueKernel {
                     return Err(KernelFailure::InstanceFailed);
                 }
                 work.step()?;
-                values.push(state.output(&mut work)?);
+                let value = state.output(&mut work)?;
+                if requires_representative && value.is_none() {
+                    return Err(internal(
+                        "Grouped aggregate has no actual representative row",
+                    ));
+                }
+                values.push(value);
             }
             if values.len() != expected {
                 return Err(internal("any_value state iterator shortened its extent"));
@@ -242,7 +249,7 @@ impl PreparedAggregateKernel for AnyValueKernel {
     where
         I: ExactSizeIterator<Item = &'s Self::State>,
     {
-        self.build(states, control)
+        self.build(states, false, control)
     }
     fn build_final<'s, I>(
         &self,
@@ -252,7 +259,12 @@ impl PreparedAggregateKernel for AnyValueKernel {
     where
         I: ExactSizeIterator<Item = &'s Self::State>,
     {
-        self.build(states, control)
+        self.build(
+            states,
+            self.contract.call().function_id().as_str()
+                == novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_ID,
+            control,
+        )
     }
 }
 pub(super) fn supported(
@@ -347,19 +359,28 @@ pub(super) fn validate_contract(
     let FunctionResultType::Scalar(output) = &contract.call().selected().result_type else {
         return Err(invalid("any_value requires a scalar result"));
     };
-    if !output.nullable() || !supported(source.data_type(), work)? {
+    let representative = contract.call().function_id().as_str()
+        == novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_ID;
+    if !supported(source.data_type(), work)? {
         return Err(invalid(&format!(
-            "{} has no installed nullable any_value input profile for {:?}",
+            "{} has no installed input profile for {:?}",
             contract.call().function_id().as_str(),
             source
         )));
     }
-    // The original result author changes only root NULL for empty groups.
-    // Borrow every semantic child and layout fact instead of publishing a
-    // nullable expected node that preparation immediately discards.
-    if !matches_nullable_source(source, output, work)?
-        || !matches_nullable_source(source, contract.intermediate_type(), work)?
-    {
+    let matches_output = if representative {
+        matches!(
+            source.value_type().kind(),
+            novarocks_type_contract::ValueKind::Struct(_)
+        ) && !source.nullable()
+            && !output.nullable()
+            && source.same_physical_binding_ignoring_root_nullability_observed(output, || {
+                work.step().map_err(compile_failure)
+            })?
+    } else {
+        matches_nullable_source(source, output, work)?
+    };
+    if !matches_output || !matches_nullable_source(source, contract.intermediate_type(), work)? {
         return Err(invalid(
             "any_value selected source, result and intermediate must be the same exact value type",
         ));

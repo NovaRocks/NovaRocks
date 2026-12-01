@@ -202,7 +202,7 @@ fn json_membership_prepares_only_demanded_probes_and_reuses_literal_backing() {
     use novarocks_constant_contract::{ConstantPolicy, ConstantValue};
     use novarocks_type_contract::{CompilePhase, FunctionValueType, ValueLogicalType};
 
-    let json_null = b"\x01\x20".as_slice();
+    let json_null = b"\x02\x20".as_slice();
     let invalid_unused = b"null".as_slice();
     let input: ArrayRef = Arc::new(LargeBinaryArray::from(vec![json_null, invalid_unused]));
     let control = Control {

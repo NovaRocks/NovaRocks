@@ -501,6 +501,67 @@ pub(crate) fn intern_scalar_operator(
     intern_typed(arena, &operator, control)
 }
 
+/// Build the exact F6 canonical projection over a typed JSON input already
+/// authorized by its relational use site.
+pub(crate) fn intern_json_canonical_key_projection(
+    catalog: &dyn crate::compiler::SqlFunctionCatalog,
+    arena: &mut ScalarArena,
+    input: ScalarId,
+    control: &dyn novarocks_type_contract::PureCompileControl,
+) -> Result<ScalarId, crate::compiler::SqlCompileError> {
+    use crate::binding::{PlanBindingAuthority, SqlFunctionBinding};
+    use arrow::datatypes::DataType;
+    use novarocks_functions::{FunctionArgument, FunctionResultType};
+    use novarocks_type_contract::{DecimalOverflowPolicy, ValueLogicalType};
+
+    let source = arena.value_type(input);
+    if source.logical_type() != ValueLogicalType::Json
+        || *source.data_type() != DataType::LargeBinary
+    {
+        return Err("Canonical JSON key projection requires exact nominal JSON"
+            .to_owned()
+            .into());
+    }
+    let selected = catalog.resolve_json_canonical_key_view_binding(
+        &FunctionArgument::Value {
+            value_type: source.clone(),
+            constant: None,
+        },
+        control,
+    )?;
+    let FunctionResultType::Scalar(result) = &selected.selected.result_type else {
+        return Err("JSON canonical key has a non-scalar result"
+            .to_owned()
+            .into());
+    };
+    if selected.function_id.as_str() != novarocks_type_contract::JSON_CANONICAL_VIEW_FUNCTION_ID
+        || *result.data_type() != DataType::BinaryView
+        || result.logical_type() != ValueLogicalType::Physical
+        || result.nullable() != source.nullable()
+    {
+        return Err("JSON canonical key has an incompatible installed result"
+            .to_owned()
+            .into());
+    }
+    let value_type = result.clone();
+    let binding = SqlFunctionBinding::from_plan(
+        PlanBindingAuthority::Optimizer(crate::optimizer::BindingAuthority(())),
+        selected,
+        DecimalOverflowPolicy::ReportError,
+    );
+    arena.intern_observed(
+        ScalarNode::FunctionCall {
+            name: novarocks_functions::json_canonical::VIEW_FUNCTION_NAME.to_owned(),
+            args: vec![input],
+            distinct: false,
+            volatility: binding.semantics.volatility,
+            binding,
+        },
+        value_type,
+        control,
+    )
+}
+
 pub(crate) fn function_argument(
     arena: &ScalarArena,
     arg: ScalarId,

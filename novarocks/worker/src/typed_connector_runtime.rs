@@ -124,11 +124,8 @@ struct TypedConnectorScanShared {
     slot_ids: Vec<SlotId>,
     output_schema: ChunkSchemaRef,
     dynamic_filter: Arc<ConnectorReadDynamicFilter>,
-    /// Builds the columns the connector does not read, and the output schema
-    /// the result must have.
-    ///
-    /// Absent when no derived column exists. The frozen output schema is
-    /// still bound by the page converter for ordinary columns.
+    /// Optional transformation from the connector read schema to the frozen
+    /// scan output schema. Ordinary scans bind the output in the page converter.
     output_materialization: Option<OutputMaterialization>,
     stream_host: ScanStreamHost,
 }
@@ -323,9 +320,8 @@ impl TypedConnectorScanSource {
 
     /// Build the node's output columns from what the connector read.
     ///
-    /// A scan whose output carries derived columns — VARIANT path columns are
-    /// the case that exists — reads only the physical ones and materializes
-    /// the rest here, so exactly one place produces the node's output schema.
+    /// The transform consumes the connector read schema and supplies the
+    /// frozen output schema.
     pub fn with_output_materialization(
         mut self,
         transform: Arc<dyn ConnectorBatchTransform>,

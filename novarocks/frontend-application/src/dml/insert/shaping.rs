@@ -34,100 +34,16 @@ pub(crate) fn shape_insert_source(
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],
 ) -> Result<Option<ast::Query>, String> {
-    shape_insert_source_in(
-        source,
-        insert_columns,
-        source_columns,
-        write_columns,
-        None,
-        false,
-    )
-    .map(|source| source.map(|(query, _)| query))
+    shape_insert_source_in(source, insert_columns, source_columns, write_columns, false)
 }
 
-/// Preserve constants from every leaf of the original eligible source.
-/// Other expressions and the SELECT/UNION structure retain their old body.
-#[cfg(test)]
-pub(crate) fn shape_insert_source_with_constants(
-    source: &ast::Query,
-    insert_columns: &[String],
-    source_columns: &[ColumnDef],
-    write_columns: &[ColumnDef],
-    policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
-) -> Result<
-    Option<(
-        ast::Query,
-        Option<novarocks_sql::compiler::SqlExpressionConstants>,
-    )>,
-    String,
-> {
-    shape_insert_source_in(
-        source,
-        insert_columns,
-        source_columns,
-        write_columns,
-        Some((policy, control)),
-        false,
-    )
-}
-
-struct ConstantSource<'a> {
-    typed_write: bool,
-    capture: Option<(
-        novarocks_functions::ConstantValidation,
-        &'a dyn novarocks_type_contract::PureCompileControl,
-    )>,
-    path: Vec<novarocks_sql::compiler::SqlConstantQueryStep>,
-    constants: Vec<novarocks_sql::compiler::SqlExpressionConstant>,
-}
-impl ConstantSource<'_> {
-    fn push(&mut self, step: novarocks_sql::compiler::SqlConstantQueryStep) {
-        if self.capture.is_some() {
-            self.path.push(step);
-        }
-    }
-    fn pop(&mut self) {
-        if self.capture.is_some() {
-            self.path.pop();
-        }
-    }
-    fn publish(
-        &mut self,
-        authored: Option<Vec<Option<novarocks_functions::ConstantValue>>>,
-        site: impl Fn(usize) -> novarocks_sql::compiler::SqlConstantExpressionSite,
-    ) {
-        if let Some(authored) = authored {
-            for (column, value) in authored.into_iter().enumerate() {
-                if let Some(value) = value {
-                    self.constants
-                        .push(novarocks_sql::compiler::SqlExpressionConstant::new(
-                            self.path.clone(),
-                            site(column),
-                            value,
-                        ));
-                }
-            }
-        }
-    }
-}
 fn shape_insert_source_in(
     source: &ast::Query,
     insert_columns: &[String],
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],
-    capture: Option<(
-        novarocks_functions::ConstantValidation,
-        &dyn novarocks_type_contract::PureCompileControl,
-    )>,
     typed_write: bool,
-) -> Result<
-    Option<(
-        ast::Query,
-        Option<novarocks_sql::compiler::SqlExpressionConstants>,
-    )>,
-    String,
-> {
+) -> Result<Option<ast::Query>, String> {
     let uncontrolled_values = matches!(source.body.as_ref(), ast::SetExpr::Values(_))
         && source.functions.is_empty()
         && source.with.is_none()
@@ -147,21 +63,8 @@ fn shape_insert_source_in(
         insert_columns.len()
     };
     let mut query = source.clone();
-    let mut constants = ConstantSource {
-        capture,
-        typed_write,
-        path: Vec::new(),
-        constants: Vec::new(),
-    };
-    shape_body(
-        &mut query.body,
-        &mapping,
-        width,
-        write_columns,
-        &mut constants,
-    )?;
-    let constants = (!constants.constants.is_empty()).then(|| constants.constants.into());
-    Ok(Some((query, constants)))
+    shape_body(&mut query.body, &mapping, width, write_columns, typed_write)?;
+    Ok(Some(query))
 }
 
 fn body_has_distinct_set(body: &ast::SetExpr) -> bool {
@@ -218,14 +121,14 @@ fn shape_body(
     mapping: &[Option<usize>],
     width: usize,
     columns: &[ColumnDef],
-    constants: &mut ConstantSource<'_>,
+    typed_write: bool,
 ) -> Result<(), String> {
     match body {
         ast::SetExpr::Table(_) => {
             return Err("INSERT literal source does not support TABLE query bodies".to_string());
         }
         ast::SetExpr::Values(values) => {
-            for (row_index, row) in values.rows.iter_mut().enumerate() {
+            for row in &mut values.rows {
                 let cells = ast::ValuesRowCells::new(row);
                 if cells.has_named_fields() {
                     return Err(
@@ -233,22 +136,15 @@ fn shape_body(
                     );
                 }
                 let row_span = row.span();
-                let (syntax, authored) = shape_row_in(
+                let syntax = shape_row(
                     cells.len(),
                     |index| cells.get(index),
                     mapping,
                     width,
                     columns,
-                    constants.capture,
-                    constants.typed_write,
+                    typed_write,
                 )?;
                 *row = values_row(syntax, row_span);
-                constants.publish(authored, |column| {
-                    novarocks_sql::compiler::SqlConstantExpressionSite::ValuesCell {
-                        row: row_index,
-                        column,
-                    }
-                });
             }
         }
         ast::SetExpr::Select(select) => {
@@ -259,7 +155,7 @@ fn shape_body(
             {
                 return Err("INSERT literal SELECT source only supports expressions".to_string());
             }
-            let (expressions, authored) = shape_row_in(
+            let expressions = shape_row(
                 select.projection.len(),
                 |index| match select.projection.get(index) {
                     Some(ast::SelectItem::SingleColumn(column)) => Some(&column.expression),
@@ -268,8 +164,7 @@ fn shape_body(
                 mapping,
                 width,
                 columns,
-                constants.capture,
-                constants.typed_write,
+                typed_write,
             )?;
             // The eligible source projections are self-contained constants. Keep
             // the original SELECT as the row-producing relation so HAVING aliases,
@@ -296,69 +191,10 @@ fn shape_body(
                 span: query.span,
                 query: ast::AstBox::new(query),
             }));
-            // Bind constants in the final target wrapper. Its original inner
-            // SELECT and the published path remain attached to the same tree.
-            constants.push(novarocks_sql::compiler::SqlConstantQueryStep::NestedQuery);
-            if let Some(authored) = authored.as_ref() {
-                let ast::SetExpr::Query(wrapper) = body else {
-                    unreachable!("published target wrapper")
-                };
-                let ast::SetExpr::Select(wrapper) = wrapper.query.body.as_ref() else {
-                    unreachable!("published target SELECT")
-                };
-                let (original, relation_path) = wrapper
-                    .from
-                    .as_ref()
-                    .and_then(derived_source)
-                    .map(|(query, _, path)| (query, path))
-                    .ok_or_else(|| {
-                        "INSERT literal source lost its actual derived wrapper".to_string()
-                    })?;
-                for (column, value) in authored.iter().enumerate() {
-                    let (Some(value), Some(source_column)) = (value, mapping[column]) else {
-                        continue;
-                    };
-                    let ast::SetExpr::Select(original) = original.body.as_ref() else {
-                        return Err("INSERT literal source lost its original SELECT".into());
-                    };
-                    let Some(ast::SelectItem::SingleColumn(column)) =
-                        original.projection.get(source_column)
-                    else {
-                        return Err("INSERT literal source lost its original projection".into());
-                    };
-                    if !is_explicit_variant_cast(&column.expression) {
-                        continue;
-                    };
-                    // This original source cast and the outer target are two
-                    // real expressions. Both borrow the same encoded value;
-                    // ordinary inner json_parse retains its Json declaration.
-                    let mut path = constants.path.clone();
-                    path.push(
-                        novarocks_sql::compiler::SqlConstantQueryStep::SelectFromDerived {
-                            relation_path: relation_path.clone(),
-                        },
-                    );
-                    constants
-                        .constants
-                        .push(novarocks_sql::compiler::SqlExpressionConstant::new(
-                            path,
-                            novarocks_sql::compiler::SqlConstantExpressionSite::SelectProjection {
-                                column: source_column,
-                            },
-                            value.clone(),
-                        ));
-                }
-            }
-            constants.publish(authored, |column| {
-                novarocks_sql::compiler::SqlConstantExpressionSite::SelectProjection { column }
-            });
-            constants.pop();
         }
         ast::SetExpr::Query(subquery) => {
             let query = &mut subquery.query;
-            constants.push(novarocks_sql::compiler::SqlConstantQueryStep::NestedQuery);
-            shape_body(&mut query.body, mapping, width, columns, constants)?;
-            constants.pop();
+            shape_body(&mut query.body, mapping, width, columns, typed_write)?;
         }
         ast::SetExpr::SetOperation(operation) => {
             if !matches!(operation.operator, ast::SetOperator::Union)
@@ -369,10 +205,8 @@ fn shape_body(
                     "INSERT literal source requires UNION ALL without CORRESPONDING".to_string(),
                 );
             }
-            for (index, input) in operation.inputs.iter_mut().enumerate() {
-                constants.push(novarocks_sql::compiler::SqlConstantQueryStep::SetOperand { index });
-                shape_body(input, mapping, width, columns, constants)?;
-                constants.pop();
+            for input in &mut operation.inputs {
+                shape_body(input, mapping, width, columns, typed_write)?;
             }
         }
     }
@@ -393,31 +227,21 @@ fn values_row(cells: Vec<ast::Expr>, span: Span) -> ast::Expr {
     })
 }
 
-type ShapedInsertRow = (
-    Vec<ast::Expr>,
-    Option<Vec<Option<novarocks_functions::ConstantValue>>>,
-);
-
-fn shape_row_in<'a>(
+fn shape_row<'a>(
     row_len: usize,
     cell: impl Fn(usize) -> Option<&'a ast::Expr>,
     mapping: &[Option<usize>],
     width: usize,
     columns: &[ColumnDef],
-    capture: Option<(
-        novarocks_functions::ConstantValidation,
-        &dyn novarocks_type_contract::PureCompileControl,
-    )>,
     typed_write: bool,
-) -> Result<ShapedInsertRow, String> {
+) -> Result<Vec<ast::Expr>, String> {
     if row_len != width {
         return Err(format!(
             "insert column count mismatch: expected {width} values for column list, got {}",
             row_len
         ));
     }
-    let mut constants = capture.map(|_| Vec::with_capacity(columns.len()));
-    let syntax = mapping
+    mapping
         .iter()
         .zip(columns)
         .map(|(index, column)| {
@@ -427,61 +251,15 @@ fn shape_row_in<'a>(
                     .clone(),
                 None => omitted_insert_expr(column)?,
             };
+            if typed_write {
+                return Ok(expr);
+            }
             let target = column
                 .declared_value_type()
                 .map_err(|error| error.to_string())?;
-            let capture_variant = capture.is_some()
-                && target.logical_type() == novarocks_type_contract::ValueLogicalType::Variant;
-            let mut encoded = None;
-            let syntax = if typed_write {
-                typed_write_literal_source(expr, &target, capture_variant.then_some(&mut encoded))?
-            } else if capture_variant {
-                constrain_literal_in(expr, &target, Some(&mut encoded))?
-            } else {
-                constrain_literal(expr, &target)?
-            };
-            let value = match (encoded, capture) {
-                (Some(bytes), Some((policy, control))) => {
-                    Some(variant_constant_value(&bytes, target, policy, control)?)
-                }
-                _ => None,
-            };
-            if let Some(constants) = constants.as_mut() {
-                constants.push(value);
-            }
-            Ok(syntax)
+            constrain_literal(expr, &target)
         })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok((syntax, constants))
-}
-
-fn variant_constant_value(
-    bytes: &[u8],
-    target: novarocks_type_contract::FunctionValueType,
-    policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
-) -> Result<novarocks_functions::ConstantValue, String> {
-    use novarocks_type_contract::CompilePhase;
-    // JSON null is an encoded non-NULL Variant value; SQL NULL stays on the
-    // original syntax path and is never inferred from payload contents.
-    let value_type = target
-        .with_nullable(false)
-        .map_err(|error| error.to_string())?;
-    let field = std::sync::Arc::new(arrow::datatypes::Field::new(
-        "",
-        value_type.data_type().clone(),
-        false,
-    ));
-    let value = novarocks_functions::ConstantValue::from_binary(
-        field,
-        value_type,
-        bytes,
-        policy,
-        CompilePhase::Validate,
-        control,
-    )
-    .map_err(|error| error.to_string())?;
-    Ok(value)
+        .collect()
 }
 
 /// Preserve a default's exact coefficient and bytes, including recursive values.
@@ -502,38 +280,14 @@ pub(crate) fn omitted_insert_expr(column: &ColumnDef) -> Result<ast::Expr, Strin
     }
 }
 
-fn is_variant_cast(cast: &ast::CastExpr) -> bool {
-    matches!(&cast.data_type.kind, ast::TypeKind::Generic(generic) if generic.name.value.eq_ignore_ascii_case("variant"))
-}
-fn is_explicit_variant_cast(expr: &ast::Expr) -> bool {
-    matches!(expr, ast::Expr::Cast(cast) if is_variant_cast(cast))
-}
-
-fn constrain_literal(expr: ast::Expr, target: &FunctionValueType) -> Result<ast::Expr, String> {
-    constrain_literal_in(expr, target, None)
-}
-fn constrain_literal_in(
-    mut expr: ast::Expr,
-    target: &FunctionValueType,
-    mut encoded: Option<&mut Option<Vec<u8>>>,
-) -> Result<ast::Expr, String> {
+fn constrain_literal(mut expr: ast::Expr, target: &FunctionValueType) -> Result<ast::Expr, String> {
     match &mut expr {
-        // Explicit CAST is a semantic boundary. Only its own VARIANT declaration
-        // authorizes the existing constant JSON representation conversion.
-        ast::Expr::Cast(cast) => {
-            if is_variant_cast(cast)
-                && let Some(syntax) = constant_variant_in(&cast.expression, encoded.as_deref_mut())?
-            {
-                cast.expression = syntax;
-            }
-        }
         ast::Expr::Literal(value) => {
             if matches!(
                 target.value_type().kind(),
                 novarocks_type_contract::ValueKind::Binary
                     | novarocks_type_contract::ValueKind::Nominal(
-                        novarocks_type_contract::ValueLogicalType::Variant
-                            | novarocks_type_contract::ValueLogicalType::Bitmap
+                        novarocks_type_contract::ValueLogicalType::Bitmap
                             | novarocks_type_contract::ValueLogicalType::Hll
                             | novarocks_type_contract::ValueLogicalType::Object
                             | novarocks_type_contract::ValueLogicalType::Percentile
@@ -609,14 +363,6 @@ fn constrain_literal_in(
                         )?;
                     }
                 }
-                ("json_parse", DataType::LargeBinary)
-                    if target.logical_type()
-                        == novarocks_type_contract::ValueLogicalType::Variant =>
-                {
-                    if let Some(syntax) = constant_variant_in(&expr, encoded)? {
-                        expr = syntax;
-                    }
-                }
                 _ => {}
             }
         }
@@ -639,66 +385,6 @@ fn map_input_array_type(item: &FunctionValueType) -> Result<FunctionValueType, S
         None,
     )
     .map_err(|cause| format!("Invalid MAP argument array declaration: {cause:?}"))
-}
-
-fn constant_variant_in(
-    expr: &ast::Expr,
-    encoded: Option<&mut Option<Vec<u8>>>,
-) -> Result<Option<ast::Expr>, String> {
-    let Some(bytes) = constant_variant_bytes(expr)? else {
-        return Ok(None);
-    };
-    let syntax = variant_bytes_expr(&bytes, expr.span());
-    if let Some(encoded) = encoded {
-        *encoded = Some(bytes);
-    }
-    Ok(Some(syntax))
-}
-fn variant_bytes_expr(bytes: &[u8], span: Span) -> ast::Expr {
-    ast::Expr::Literal(ast::Literal {
-        kind: ast::LiteralKind::Binary(bytes.to_vec()),
-        span,
-    })
-}
-fn constant_variant_bytes(expr: &ast::Expr) -> Result<Option<Vec<u8>>, String> {
-    let ast::Expr::FunctionCall(function) = expr else {
-        return Ok(None);
-    };
-    if !plain_function(function)
-        || !printer::print_object_name(&function.name).eq_ignore_ascii_case("json_parse")
-        || function.arguments.len() != 1
-    {
-        return Ok(None);
-    }
-    fn string_literal(expr: &ast::Expr) -> Option<&str> {
-        match expr {
-            ast::Expr::Literal(ast::Literal {
-                kind: ast::LiteralKind::String(text),
-                ..
-            }) => Some(text),
-            ast::Expr::Cast(cast)
-                if matches!(
-                    match &cast.data_type.kind {
-                        ast::TypeKind::Generic(value) => value.name.value.to_ascii_lowercase(),
-                        _ => String::new(),
-                    }
-                    .as_str(),
-                    "varchar" | "string" | "text"
-                ) =>
-            {
-                string_literal(&cast.expression)
-            }
-            _ => None,
-        }
-    }
-    let Some(text) = string_literal(&function.arguments[0].value) else {
-        return Ok(None);
-    };
-    // The Variant byte encoder retains its original duplicate-member and
-    // numeric policies until its native JSON conversion is installed.
-    let bytes = novarocks_types::value::variant_encode::encode_json_text_to_variant_bytes(text)
-        .map_err(|error| format!("json_parse failed: {error}"))?;
-    Ok(Some(bytes))
 }
 
 fn cast_expr(expr: ast::Expr, target: &FunctionValueType) -> Result<ast::Expr, String> {
@@ -1022,224 +708,8 @@ pub(crate) fn shape_typed_write_source(
     insert_columns: &[String],
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],
-    capture: Option<(
-        novarocks_functions::ConstantValidation,
-        &dyn novarocks_type_contract::PureCompileControl,
-    )>,
-) -> Result<
-    Option<(
-        ast::Query,
-        Option<novarocks_sql::compiler::SqlExpressionConstants>,
-    )>,
-    String,
-> {
-    shape_insert_source_in(
-        source,
-        insert_columns,
-        source_columns,
-        write_columns,
-        capture,
-        true,
-    )
-}
-fn typed_write_literal_source(
-    mut expression: ast::Expr,
-    target: &FunctionValueType,
-    encoded: Option<&mut Option<Vec<u8>>>,
-) -> Result<ast::Expr, String> {
-    match &mut expression {
-        ast::Expr::Cast(cast)
-            if is_variant_cast(cast)
-                && target.logical_type() == novarocks_type_contract::ValueLogicalType::Variant =>
-        {
-            if let Some(syntax) = constant_variant_in(&cast.expression, encoded)? {
-                cast.expression = syntax;
-            }
-        }
-        _ => {}
-    }
-    Ok(expression)
-}
-
-/// Observe only the original single derived-source profile and its actual wrapper path.
-fn derived_source(
-    relation: &ast::Relation,
-) -> Option<(
-    &ast::Query,
-    &ast::AliasedRelation,
-    Vec<novarocks_sql::compiler::SqlRelationStep>,
-)> {
-    let ast::Relation::Aliased(alias) = relation else {
-        return None;
-    };
-    let query = match alias.relation.as_ref() {
-        ast::Relation::TableSubquery(node) => &node.query,
-        ast::Relation::Lateral(node) => &node.query,
-        _ => return None,
-    };
-    Some((
-        query,
-        alias,
-        vec![novarocks_sql::compiler::SqlRelationStep::Aliased],
-    ))
-}
-
-/// Keep original explicit VARIANT constants in the existing holder even when
-/// column selection wraps a complete non-VALUES query. This is no implicit
-/// source-to-target conversion; only the source's own explicit CAST authorizes it.
-pub(crate) fn capture_typed_write_constants(
-    query: &mut ast::Query,
-    insert_columns: &[String],
-    source_columns: &[ColumnDef],
-    write_columns: &[ColumnDef],
-    policy: novarocks_functions::ConstantValidation,
-    control: &dyn novarocks_type_contract::PureCompileControl,
-) -> Result<Option<novarocks_sql::compiler::SqlExpressionConstants>, String> {
-    use novarocks_sql::compiler::SqlConstantQueryStep as Step;
-    let mapping = column_mapping(insert_columns, source_columns, write_columns)?;
-    let mut source = ConstantSource {
-        typed_write: true,
-        capture: Some((policy, control)),
-        path: Vec::new(),
-        constants: Vec::new(),
-    };
-    let mut captured_derived = false;
-    if let ast::SetExpr::Select(select) = query.body.as_mut()
-        && let Some(ast::Relation::Aliased(alias)) = select.from.as_mut()
-        && alias.alias.value == "__nr_insert_src"
-    {
-        let subquery = match alias.relation.as_mut() {
-            ast::Relation::TableSubquery(node) => Some(&mut node.query),
-            ast::Relation::Lateral(node) => Some(&mut node.query),
-            _ => None,
-        };
-        if let Some(subquery) = subquery {
-            source.path.push(Step::SelectFromDerived {
-                relation_path: vec![novarocks_sql::compiler::SqlRelationStep::Aliased],
-            });
-            capture_typed_write_body(&mut subquery.body, &mapping, write_columns, &mut source)?;
-            source.pop();
-            captured_derived = true;
-        }
-    }
-    if !captured_derived {
-        capture_typed_write_body(&mut query.body, &mapping, write_columns, &mut source)?;
-    }
-    Ok((!source.constants.is_empty()).then(|| source.constants.into()))
-}
-fn values_cell_mut(row: &mut ast::Expr, index: usize) -> Result<Option<&mut ast::Expr>, String> {
-    match row {
-        ast::Expr::Row(row) => {
-            if row.fields.iter().any(|field| field.name.is_some()) {
-                return Err("VALUES write constants do not support named row fields".into());
-            }
-            Ok(row.fields.get_mut(index).map(|field| &mut field.expression))
-        }
-        expression if index == 0 => Ok(Some(expression)),
-        _ => Ok(None),
-    }
-}
-
-fn capture_typed_write_body(
-    body: &mut ast::SetExpr,
-    mapping: &[Option<usize>],
-    columns: &[ColumnDef],
-    source: &mut ConstantSource<'_>,
-) -> Result<(), String> {
-    use novarocks_sql::compiler::{
-        SqlConstantExpressionSite as Site, SqlConstantQueryStep as Step, SqlExpressionConstant,
-    };
-    let Some((policy, control)) = source.capture else {
-        return Ok(());
-    };
-    control
-        .checkpoint(novarocks_type_contract::CompilePhase::Validate, 1)
-        .map_err(|error| error.to_string())?;
-    let mut capture =
-        |expression: &mut ast::Expr, site, target: &ColumnDef| -> Result<(), String> {
-            let target = target
-                .declared_value_type()
-                .map_err(|error| error.to_string())?;
-            if target.logical_type() != novarocks_type_contract::ValueLogicalType::Variant
-                || !is_explicit_variant_cast(expression)
-            {
-                return Ok(());
-            }
-            let mut encoded = None;
-            *expression =
-                typed_write_literal_source(expression.clone(), &target, Some(&mut encoded))?;
-            if let Some(encoded) = encoded {
-                source.constants.push(SqlExpressionConstant::new(
-                    source.path.clone(),
-                    site,
-                    variant_constant_value(&encoded, target, policy, control)?,
-                ));
-            }
-            Ok(())
-        };
-    match body {
-        ast::SetExpr::Table(_) => {}
-        ast::SetExpr::Values(values) => {
-            for (row_index, row) in values.rows.iter_mut().enumerate() {
-                for (target, source_index) in columns.iter().zip(mapping) {
-                    if let Some(index) = source_index
-                        && let Some(expression) = values_cell_mut(row, *index)?
-                    {
-                        capture(
-                            expression,
-                            Site::ValuesCell {
-                                row: row_index,
-                                column: *index,
-                            },
-                            target,
-                        )?;
-                    }
-                }
-            }
-        }
-        ast::SetExpr::Select(select) => {
-            if select
-                .projection
-                .iter()
-                .any(|item| !matches!(item, ast::SelectItem::SingleColumn(_)))
-            {
-                return Ok(());
-            }
-            for (target, source_index) in columns.iter().zip(mapping) {
-                if let Some(index) = source_index
-                    && let Some(ast::SelectItem::SingleColumn(column)) =
-                        select.projection.get_mut(*index)
-                {
-                    let expression = &mut column.expression;
-                    capture(
-                        expression,
-                        Site::SelectProjection { column: *index },
-                        target,
-                    )?;
-                }
-            }
-        }
-        ast::SetExpr::Query(subquery) => {
-            let query = &mut subquery.query;
-            source.push(Step::NestedQuery);
-            capture_typed_write_body(&mut query.body, mapping, columns, source)?;
-            source.pop();
-        }
-        ast::SetExpr::SetOperation(operation)
-            if matches!(operation.operator, ast::SetOperator::Union)
-                && !operation.distinct
-                && operation.corresponding.is_none() =>
-        {
-            for (index, input) in operation.inputs.iter_mut().enumerate() {
-                source.push(Step::SetOperand { index });
-                capture_typed_write_body(input, mapping, columns, source)?;
-                source.pop();
-            }
-        }
-        // The existing constant holder never admitted DISTINCT set paths.
-        ast::SetExpr::SetOperation(_) => {}
-    }
-    Ok(())
+) -> Result<Option<ast::Query>, String> {
+    shape_insert_source_in(source, insert_columns, source_columns, write_columns, true)
 }
 
 #[cfg(test)]
@@ -1259,16 +729,14 @@ mod typed_write_source_tests {
             column("amount", DataType::Int64),
         ];
         columns[1].write_default = Some(ColumnDefault::Int64(9007199254740993));
-        let (query, constants) = shape_typed_write_source(
+        let query = shape_typed_write_source(
             &query("VALUES ('abc')"),
             &["payload".into()],
             &columns,
             &columns,
-            None,
         )
         .unwrap()
         .unwrap();
-        assert!(constants.is_none());
         let ast::SetExpr::Values(values) = query.body.as_ref() else {
             panic!("VALUES");
         };
@@ -1343,7 +811,7 @@ mod typed_write_source_tests {
         ] {
             let source = query(sql);
             assert!(
-                shape_typed_write_source(&source, &[], &columns, &columns, None)
+                shape_typed_write_source(&source, &[], &columns, &columns)
                     .unwrap()
                     .is_none()
             );
@@ -1363,59 +831,29 @@ mod typed_write_source_tests {
         });
         assert!(body_has_distinct_set(&source.body));
         assert!(
-            shape_typed_write_source(&source, &[], &columns, &columns, None)
+            shape_typed_write_source(&source, &[], &columns, &columns)
                 .unwrap()
                 .is_none()
         );
     }
 
     #[test]
-    fn explicit_variant_capture_keeps_source_domain_and_constant_holder() {
-        use novarocks_sql::compiler::SqlCompileControl;
-        let target = FunctionValueType::try_with_logical_type(
-            DataType::LargeBinary,
-            true,
-            novarocks_type_contract::ValueLogicalType::Variant,
-        )
-        .unwrap();
-        let columns = vec![ColumnDef::from_value_type("p".into(), target, None).unwrap()];
-        let mut source = query("SELECT CAST(json_parse('{\"a\":1}') AS VARIANT) AS p");
-        let constants = capture_typed_write_constants(
-            &mut source,
-            &[],
-            &columns,
-            &columns,
-            crate::application::test_constant_policy(),
-            &SqlCompileControl::unbounded(),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(constants.len(), 1);
-        assert_eq!(
-            constants[0].value().value_type().logical_type(),
-            novarocks_type_contract::ValueLogicalType::Variant
-        );
-        assert!(!constants[0].value().value_type().nullable());
-        let ast::SetExpr::Select(select) = source.body.as_ref() else {
-            panic!("SELECT");
-        };
-        let ast::SelectItem::SingleColumn(single_column) = &select.projection[0] else {
-            panic!("original explicit CAST");
-        };
-        let Some(_) = &single_column.alias else {
-            panic!("original explicit CAST");
-        };
-        let ast::Expr::Cast(cast) = &single_column.expression else {
-            panic!("original explicit CAST");
-        };
+    fn write_values_keep_original_variant_casts_for_sql_analysis() {
+        use ast::SyntaxEq;
 
-        assert!(is_variant_cast(cast));
-        assert!(matches!(
-            &cast.expression,
-            ast::Expr::Literal(ast::Literal {
-                kind: ast::LiteralKind::Binary(_),
-                ..
-            })
-        ));
+        let columns = vec![column("p", DataType::Utf8View)];
+        let source = query(r#"VALUES (CAST(CAST(json_parse('{"a":1}') AS VARIANT) AS JSON))"#);
+        let shaped = shape_typed_write_source(&source, &[], &columns, &columns)
+            .unwrap()
+            .unwrap();
+        let ast::SetExpr::Values(source) = source.body.as_ref() else {
+            panic!("original VALUES");
+        };
+        let ast::SetExpr::Values(shaped) = shaped.body.as_ref() else {
+            panic!("shaped VALUES");
+        };
+        let original = ast::ValuesRowCells::new(&source.rows[0]).get(0).unwrap();
+        let shaped = ast::ValuesRowCells::new(&shaped.rows[0]).get(0).unwrap();
+        assert!(shaped.syntax_eq(original));
     }
 }

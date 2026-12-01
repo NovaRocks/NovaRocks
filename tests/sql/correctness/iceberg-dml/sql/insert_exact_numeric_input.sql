@@ -175,7 +175,7 @@ DROP TABLE ${case_db}.t_insert_exact_having;
 DROP TABLE ${case_db}.t_insert_exact_union_distinct;
 
 -- query 23
--- Construct nominal Variant with the selected accessor before its identity CAST.
-SELECT variant_typeof(json_parse('{"text":"values-direct"}')) AS variant_kind,
-       get_json_string(CAST(variant_get(json_parse('{"text":"values-cast"}'), '$') AS VARIANT),'$.text') AS cast_text,
+-- Construct nominal VARIANT from JSON and extract a typed member.
+SELECT typeof(CAST(JSON '{"text":"values-direct"}' AS VARIANT)) AS variant_kind,
+       CAST(CAST(JSON '{"text":"values-cast"}' AS VARIANT)['text'] AS VARCHAR) AS cast_text,
        get_json_string(json_parse(CAST('{"text":"varchar-cast"}' AS VARCHAR)),'$.text') AS varchar_text;

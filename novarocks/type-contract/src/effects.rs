@@ -64,6 +64,8 @@ pub enum ArgumentControl {
     /// Demand each argument only after all earlier arguments succeed and no
     /// earlier strict position produces NULL.
     OrderedNull,
+    /// Convert inputs and select the value continuations of an installed SQL/JSON path.
+    JsonPath,
     /// Demand a probe and its ordered candidate group under the installed
     /// membership owner. The candidate group is not a scalar array argument.
     CandidateGroup,
@@ -101,6 +103,7 @@ impl ArgumentControl {
             | (Self::Try, ControlShape::Try)
             | (Self::OrderedRegexp, ControlShape::OrderedRegexp)
             | (Self::OrderedNull, ControlShape::OrderedNull)
+            | (Self::JsonPath, ControlShape::JsonPath(_))
             | (Self::CandidateGroup, ControlShape::CandidateGroup)
             | (Self::SimpleCase, ControlShape::Case { simple: true, .. })
             | (Self::SearchedCase, ControlShape::Case { simple: false, .. }) => true,
@@ -326,6 +329,7 @@ fn validate_control(
                     | ArgumentControl::Try
                     | ArgumentControl::OrderedRegexp
                     | ArgumentControl::OrderedNull
+                    | ArgumentControl::JsonPath
                     | ArgumentControl::CandidateGroup
                     | ArgumentControl::TemporalSource(_)
                     | ArgumentControl::SimpleCase
@@ -359,6 +363,7 @@ fn validate_control(
             | ArgumentControl::NullIf
             | ArgumentControl::Try
             | ArgumentControl::OrderedRegexp
+            | ArgumentControl::JsonPath
             | ArgumentControl::CandidateGroup
             | ArgumentControl::TemporalSource(_)
             | ArgumentControl::SimpleCase

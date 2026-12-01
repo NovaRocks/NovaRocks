@@ -123,6 +123,7 @@ pub(super) fn plan_select_scoped_with_source(
     current = wrap_scalar_applies(
         current,
         &mut apply_specs,
+        &mut predicate_apply_specs,
         ApplyClause::Where,
         cte_registry,
         factory,
@@ -151,6 +152,7 @@ pub(super) fn plan_select_scoped_with_source(
     current = wrap_scalar_applies(
         current,
         &mut apply_specs,
+        &mut predicate_apply_specs,
         ApplyClause::AggregateInput,
         cte_registry,
         factory,
@@ -183,34 +185,32 @@ pub(super) fn plan_select_scoped_with_source(
     };
 
     if select.has_aggregation || !select.group_by.is_empty() || repeat.is_some() {
-        if let Some(ref having_expr) = select.having {
-            // Collect the output column ids of HAVING apply specs so they are
-            // not mistakenly promoted into the GROUP BY list. Those columns are
-            // produced by Apply nodes that sit ABOVE the Aggregate, so the
-            // Aggregate must not try to pass them through as group keys.
-            let mut having_apply_col_ids: std::collections::HashSet<ColumnId> = apply_specs
+        // Apply outputs and materialized mark demand belong to the original
+        // post-aggregate clause. Their presence in a rewritten expression does
+        // not make them available as aggregate inputs or grouping keys.
+        let mut post_aggregate_apply_columns: std::collections::HashSet<ColumnId> = apply_specs
+            .iter()
+            .filter(|spec| matches!(spec.clause, ApplyClause::Having | ApplyClause::Projection))
+            .flat_map(|spec| {
+                std::iter::once(spec.output_column.column_id).chain(
+                    spec.mark_demand_projections()
+                        .iter()
+                        .map(|project| project.output_column_id),
+                )
+            })
+            .collect();
+        post_aggregate_apply_columns.extend(
+            predicate_apply_specs
                 .iter()
-                .filter(|s| s.clause == ApplyClause::Having)
-                .map(|s| s.output_column.column_id)
-                .collect();
-            having_apply_col_ids.extend(
-                predicate_apply_specs
-                    .iter()
-                    .filter(|s| s.clause == ApplyClause::Having)
-                    .map(|s| s.output_column.column_id),
-            );
+                .filter(|spec| spec.clause == ApplyClause::Having)
+                .map(|spec| spec.output_column.column_id),
+        );
+        if let Some(ref having_expr) = select.having {
             let mut extra_gb = Vec::new();
             collect_non_agg_column_refs(having_expr, &select.group_by, &mut extra_gb, control)?;
-            for col in extra_gb {
-                // Skip output columns of HAVING apply specs — they are
-                // provided by the Apply node above the Aggregate, not below.
-                if let ExprKind::ColumnRef { column_id, .. } = &col.kind
-                    && having_apply_col_ids.contains(column_id)
-                {
-                    continue;
-                }
-                select.group_by.push(col);
-            }
+            select.group_by.extend(extra_gb.into_iter().filter(|expr| {
+                !matches!(&expr.kind, ExprKind::ColumnRef { column_id, .. } if post_aggregate_apply_columns.contains(column_id))
+            }));
         }
 
         // Mark probes belong to the post-aggregate row domain. Include their
@@ -226,14 +226,7 @@ pub(super) fn plan_select_scoped_with_source(
             let Some(probe) = &spec.mark_probe else {
                 continue;
             };
-            let demand = spec
-                .relation_mark
-                .as_ref()
-                .map_or(&[][..], |mark| mark.demand_projections.as_slice());
-            let demand_columns = demand
-                .iter()
-                .map(|project| project.output_column_id)
-                .collect::<std::collections::BTreeSet<_>>();
+            let demand = spec.mark_demand_projections();
             for (project, source) in demand
                 .iter()
                 .map(|project| (Some(project), &project.expr))
@@ -256,7 +249,7 @@ pub(super) fn plan_select_scoped_with_source(
                 let mut extra = Vec::new();
                 collect_non_agg_column_refs(source, &select.group_by, &mut extra, control)?;
                 select.group_by.extend(extra.into_iter().filter(|expr| {
-                    !matches!(&expr.kind, ExprKind::ColumnRef { column_id, .. } if demand_columns.contains(column_id))
+                    !matches!(&expr.kind, ExprKind::ColumnRef { column_id, .. } if post_aggregate_apply_columns.contains(column_id))
                 }));
             }
         }
@@ -277,10 +270,7 @@ pub(super) fn plan_select_scoped_with_source(
             let spec = &mut apply_specs[index];
             if let Some(demand) = demand {
                 let project = spec
-                    .relation_mark
-                    .as_mut()
-                    .expect("relation mark demand")
-                    .demand_projections
+                    .mark_demand_projections_mut()
                     .iter_mut()
                     .find(|project| project.output_column_id == demand)
                     .expect("original demand projection");
@@ -315,6 +305,7 @@ pub(super) fn plan_select_scoped_with_source(
         current = wrap_scalar_applies(
             current,
             &mut apply_specs,
+            &mut predicate_apply_specs,
             ApplyClause::Having,
             cte_registry,
             factory,
@@ -343,6 +334,7 @@ pub(super) fn plan_select_scoped_with_source(
         current = wrap_scalar_applies(
             current,
             &mut apply_specs,
+            &mut predicate_apply_specs,
             ApplyClause::Projection,
             cte_registry,
             factory,
@@ -356,6 +348,7 @@ pub(super) fn plan_select_scoped_with_source(
         current = wrap_scalar_applies(
             current,
             &mut apply_specs,
+            &mut predicate_apply_specs,
             ApplyClause::Projection,
             cte_registry,
             factory,

@@ -204,90 +204,6 @@ pub(super) struct ScalarEmission<'emission, 'control> {
     pub(super) call_sources: &'emission mut SqlLogicalSourceJournal,
 }
 impl ScalarEmission<'_, '_> {
-    pub(super) fn lower_derived_variant_expression(
-        &mut self,
-        source_value: ValueId,
-        source: &Arc<crate::common::variant_source::DerivedVariantSource>,
-        expected_result: &ValueType,
-    ) -> Result<ExprId, ContractLoweringError> {
-        let binding = source.captured().binding().resolved();
-        let source_type = self.value_declared_type(source_value)?;
-        let source_expression =
-            self.add_scoped_expression(source_type, ContractExprKind::input(source_value))?;
-        let path_expression = self.lower_constant_expression(
-            source.canonical_path(),
-            source.canonical_path().value_type().clone(),
-        )?;
-        let type_expression = self.lower_constant_expression(
-            source.type_literal(),
-            source.type_literal().value_type().clone(),
-        )?;
-        let mut channels = self.reserve_call_channels(3)?;
-        channels.push(LoweredOperationalChannel {
-            expression: source_expression,
-            role: SqlOperationalChannelRole::ValueWithoutConstant,
-        });
-        self.work.step()?;
-        channels.push(LoweredOperationalChannel {
-            expression: path_expression,
-            role: SqlOperationalChannelRole::DerivedVariantPath,
-        });
-        self.work.step()?;
-        channels.push(LoweredOperationalChannel {
-            expression: type_expression,
-            role: SqlOperationalChannelRole::DerivedVariantTypeLiteral,
-        });
-        self.work.step()?;
-        self.work.flush()?;
-        let channels = channels.into_boxed_slice();
-        self.work.step()?;
-        let arguments = [source_expression, path_expression, type_expression];
-        let canonical = self.author_canonical_call_selection(
-            source.captured(),
-            Some(SqlExpressionCallKind::DerivedVariant),
-            Some(source.as_ref()),
-            &arguments,
-            &channels,
-        )?;
-        let selected = canonical.selected();
-        let novarocks_functions::FunctionResultType::Scalar(result) = &selected.result_type else {
-            return Err(ContractLoweringError::InvalidFunctionBinding {
-                detail: "canonical derived VARIANT owner selected a relation result".into(),
-            });
-        };
-        if selected.aggregate.is_some() || result != expected_result {
-            return Err(ContractLoweringError::InvalidFunctionBinding {
-                detail: "canonical derived VARIANT result differs from its exact descriptor".into(),
-            });
-        }
-        self.work.flush()?;
-        let function = bound_function_from_selection(binding, selected, result);
-        self.work.step()?;
-        self.work.flush()?;
-        let result_type = result.clone();
-        self.work.step()?;
-        self.work.flush()?;
-        let expression = self.add_scoped_expression(
-            result_type.clone(),
-            ContractExprKind::FunctionCall {
-                function,
-                args: Box::from(arguments),
-            },
-        )?;
-        self.work.flush()?;
-        let source = Arc::clone(source);
-        self.work.step()?;
-        self.work.flush()?;
-        self.record_expression_source_with_data(
-            expression,
-            LoweredExpressionLogicalSource::DerivedVariant(source),
-            SqlExpressionCallKind::DerivedVariant,
-            channels,
-            Some(canonical),
-        )?;
-        Ok(expression)
-    }
-
     pub(super) fn lower_boolean_connective(
         &mut self,
         root: &TypedExpr,
@@ -312,80 +228,6 @@ impl ScalarEmission<'_, '_> {
             args.push(self.lower_expression(operand, visible)?);
         }
         Ok(args.into_boxed_slice())
-    }
-
-    pub(super) fn local_derived_value_expression(
-        &mut self,
-        value: ValueId,
-    ) -> Result<Option<ExprId>, ContractLoweringError> {
-        let ScalarStorage::Node(storage) = &self.storage else {
-            // Standalone inputs are caller-declared values and have no local definition.
-            return Ok(None);
-        };
-        let owner = storage.node;
-        let fragment = &*storage.fragment;
-        let definition = fragment
-            .value(value)
-            .ok_or(ContractLoweringError::IdentitySpaceExhausted("value"))?;
-        let ValueOrigin::Expr { node, root } = definition.origin else {
-            return Ok(None);
-        };
-        if node != owner {
-            return Ok(None);
-        }
-        let unit = super::super::unit_source::UnitDefinitions::from_draft(fragment, owner);
-        let expression = unit.root(root).map(|root| root.definition).ok_or(
-            ContractLoweringError::IdentitySpaceExhausted("scan derived root"),
-        )?;
-        let original =
-            unit.definition(expression)
-                .ok_or(ContractLoweringError::IdentitySpaceExhausted(
-                    "scan derived definition",
-                ))?;
-        let scope = self.lambda_scope.last().map(|scope| scope.lambda);
-        self.work.step()?;
-        if !original.ty.exactly_equals_observed(&definition.ty, || {
-            self.work.step().map_err(ContractLoweringError::from)
-        })? {
-            return Err(ContractLoweringError::InvalidFunctionBinding {
-                detail: "local derived definition differs from its actual output type".into(),
-            });
-        }
-        let entry = self
-            .call_sources
-            .expression_entries
-            .get(&ScalarDefinitionAddress::new(
-                ScalarSourceSite::Node {
-                    fragment: storage.fragment_id,
-                    node: owner,
-                },
-                expression,
-            ))
-            .ok_or(ContractLoweringError::InvalidFunctionBinding {
-                detail: "local derived value has no original source".into(),
-            })?;
-        let LoweredExpressionLogicalSource::DerivedVariant(source) = &entry.captured else {
-            return Err(ContractLoweringError::InvalidFunctionBinding {
-                detail: "local derived value has another producer".into(),
-            });
-        };
-        if original.lambda_scope == scope {
-            return Ok(Some(expression));
-        }
-        let raw = entry
-            .channels
-            .first()
-            .and_then(|channel| unit.definition(channel.expression))
-            .and_then(|definition| definition.kind.input_value())
-            .ok_or(ContractLoweringError::InvalidFunctionBinding {
-                detail: "derived source has no actual raw input value".into(),
-            })?;
-        self.work.flush()?;
-        let source = Arc::clone(source);
-        let expected = definition.ty.clone();
-        self.work.step()?;
-        self.lower_derived_variant_expression(raw, &source, &expected)
-            .map(Some)
     }
 
     pub(super) fn lower_expression(
@@ -541,9 +383,6 @@ impl ScalarEmission<'_, '_> {
                     .get(column_id)
                     .copied()
                     .ok_or(ContractLoweringError::UnknownColumnReference(*column_id))?;
-                if let Some(definition) = self.local_derived_value_expression(value)? {
-                    return Ok(definition);
-                }
                 ty = self.value_declared_type(value)?;
                 ContractExprKind::input(value)
             }
@@ -738,7 +577,6 @@ impl ScalarEmission<'_, '_> {
                 let canonical = self.author_canonical_call_selection(
                     &captured,
                     Some(SqlExpressionCallKind::Scalar),
-                    None,
                     &lowered_args,
                     &channels,
                 )?;
@@ -934,6 +772,19 @@ impl ScalarEmission<'_, '_> {
                 channels,
                 Some(canonical),
             )?;
+            if let ExprKind::FunctionCall { binding, .. } = &expression.kind
+                && let Some(path) = binding.json_path()
+            {
+                let key = ScalarDefinitionAddress::new(self.storage.source_site(), emitted);
+                let source = self
+                    .call_sources
+                    .expression_entries
+                    .get_mut(&key)
+                    .ok_or_else(|| ContractLoweringError::InvalidFunctionBinding {
+                        detail: "SQL/JSON path has no original scalar source".into(),
+                    })?;
+                source.json_path = Some(path.clone());
+            }
         }
         Ok(emitted)
     }
@@ -942,7 +793,6 @@ impl ScalarEmission<'_, '_> {
         &mut self,
         captured: &CapturedLogicalCallArguments,
         kind: Option<SqlExpressionCallKind>,
-        derived: Option<&crate::common::variant_source::DerivedVariantSource>,
         arguments: &[ExprId],
         channels: &[LoweredOperationalChannel],
     ) -> Result<Arc<CanonicalCallOperationalRequest>, ContractLoweringError> {
@@ -954,15 +804,12 @@ impl ScalarEmission<'_, '_> {
                 owner: self.storage.source_site().owner(),
                 lambda_scope: match kind {
                     Some(
-                        SqlExpressionCallKind::Scalar
-                        | SqlExpressionCallKind::ValueConversion
-                        | SqlExpressionCallKind::DerivedVariant,
+                        SqlExpressionCallKind::Scalar | SqlExpressionCallKind::ValueConversion,
                     ) => self.lambda_scope.last().map(|scope| scope.lambda),
                     _ => None,
                 },
                 kind,
                 captured: CapturedOperationalSource::call(captured),
-                derived,
                 arguments,
                 channels,
             },
@@ -1023,23 +870,6 @@ impl ScalarEmission<'_, '_> {
         channels: Box<[LoweredOperationalChannel]>,
         canonical_operational: Option<Arc<CanonicalCallOperationalRequest>>,
     ) -> Result<(), ContractLoweringError> {
-        self.record_expression_source_with_data(
-            emitted,
-            LoweredExpressionLogicalSource::Owned(captured),
-            kind,
-            channels,
-            canonical_operational,
-        )
-    }
-
-    pub(super) fn record_expression_source_with_data(
-        &mut self,
-        emitted: ExprId,
-        captured: LoweredExpressionLogicalSource,
-        kind: SqlExpressionCallKind,
-        channels: Box<[LoweredOperationalChannel]>,
-        canonical_operational: Option<Arc<CanonicalCallOperationalRequest>>,
-    ) -> Result<(), ContractLoweringError> {
         self.work.flush()?;
         let source_count =
             crate::binding::scalar_source_count(captured.request()).ok_or_else(|| {
@@ -1062,9 +892,7 @@ impl ScalarEmission<'_, '_> {
         let args = match (&source.kind, kind) {
             (
                 ContractExprKind::FunctionCall { args, .. },
-                SqlExpressionCallKind::Scalar
-                | SqlExpressionCallKind::ValueConversion
-                | SqlExpressionCallKind::DerivedVariant,
+                SqlExpressionCallKind::Scalar | SqlExpressionCallKind::ValueConversion,
             ) => args.as_ref(),
             _ => {
                 return Err(ContractLoweringError::InvalidFunctionBinding {
@@ -1107,6 +935,7 @@ impl ScalarEmission<'_, '_> {
         self.call_sources.expression_entries.insert(
             key,
             LoweredExpressionSourceEntry {
+                json_path: None,
                 kind,
                 canonical_operational,
                 captured,
@@ -1469,7 +1298,6 @@ impl ScalarEmission<'_, '_> {
             let canonical = self.author_canonical_call_selection(
                 &captured,
                 Some(SqlExpressionCallKind::ValueConversion),
-                None,
                 &[expression],
                 &channels,
             )?;

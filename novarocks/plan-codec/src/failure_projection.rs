@@ -376,7 +376,9 @@ impl FailureProjection for crate::physical_call_requests_v2::CallRequestCodecErr
             Self::Constant(source) => source.failure_fact(),
             Self::Requests(source) => source.failure_fact(),
             Self::Semantics(source) => source.failure_fact(),
-            Self::InvalidShape(_) => CodecReason::CallRequestsShape.fact(FailureClass::Data),
+            Self::InvalidShape(_) | Self::JsonPath(_) => {
+                CodecReason::CallRequestsShape.fact(FailureClass::Data)
+            }
         }
     }
 }

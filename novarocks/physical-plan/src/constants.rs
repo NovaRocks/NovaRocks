@@ -21,7 +21,7 @@ use novarocks_constant_contract::ConstantPool;
 use novarocks_constant_contract::{
     ConstantError, ConstantPoolId, ConstantPools, ConstantReference, ConstantTableError,
 };
-use novarocks_function_contract::FunctionArgument;
+use novarocks_function_contract::{FunctionArgument, json_path::JsonPathSourceFact};
 use novarocks_type_contract::{CompileCheckpoints, CompileControlError, FunctionValueType};
 #[cfg(test)]
 use std::collections::BTreeMap;
@@ -101,6 +101,15 @@ fn visit_typed_constant_references_observed(
                        work: &mut CompileCheckpoints<'_>|
      -> Result<(), ConstantReferenceError> {
         work.step()?;
+        if let Some(path) = &request.json_path {
+            path.visit_source_facts(|fact| {
+                if let JsonPathSourceFact::Constant { value, value_type } = fact {
+                    visit(*value, value_type, work)?;
+                }
+                work.step()?;
+                Ok::<_, ConstantReferenceError>(())
+            })?;
+        }
         for argument in &request.arguments {
             work.step()?;
             match argument {

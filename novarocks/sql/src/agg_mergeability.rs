@@ -59,6 +59,11 @@ fn has_two_phase_merge(binding: &crate::binding::SqlFunctionBinding) -> bool {
             "builtin.aggregate/avg/v1",
             "builtin.aggregate/avg/derived-v1"
         ) | (
+            // A local state keeps one complete original tuple. The final
+            // aggregate may select any of those tuples from the same group.
+            novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_ID,
+            "builtin.aggregate/__json_group_representative/derived-v1"
+        ) | (
             "builtin.aggregate/approx_distinct/v1",
             "builtin.aggregate/approx_distinct/default-hll-v1"
                 | "builtin.aggregate/approx_distinct/boolean-v1"

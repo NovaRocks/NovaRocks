@@ -211,7 +211,7 @@ fn values_constants_read_actual_signedness_float_width_scale_and_largeint_domain
         (raw_largeint.clone(), ValueLogicalType::Physical),
         (raw_largeint, ValueLogicalType::Uuid),
         (
-            Arc::new(LargeBinaryArray::from(vec![b"\x01\x46\x07".as_slice()])) as ArrayRef,
+            Arc::new(LargeBinaryArray::from(vec![b"\x02\x46\x07".as_slice()])) as ArrayRef,
             ValueLogicalType::Json,
         ),
     ] {

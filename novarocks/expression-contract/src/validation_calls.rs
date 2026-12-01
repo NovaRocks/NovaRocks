@@ -19,6 +19,7 @@
 use crate::unit_creation::{UnitMessage, UnitValidationCreation, ValidationFailure};
 use crate::{ConstantReference, ExprKind, ExprNode, RootOrdinal, UnitError, UnitParts, ValueType};
 use novarocks_function_contract::FunctionArgument;
+use novarocks_function_contract::json_path::JsonPathPolicy;
 use novarocks_type_contract::{
     CallProofScope, CompileCheckpoints, ControlShape, EffectContractError,
     ExpressionControlFlowError, FunctionKind, MAX_CONTROL_DEPTH, OperatorFunction,
@@ -139,6 +140,22 @@ pub(crate) fn validate_core<'a, H>(
                     Some(node.id),
                     None,
                     "candidate group control differs from the installed scalar identity",
+                ));
+            }
+            let path_shape = parts
+                .requests
+                .get(&node.id)
+                .and_then(|request| request.json_path.as_ref())
+                .map(|path| ControlShape::JsonPath(path.control()));
+            let invocation_path_shape = match invocation.control {
+                ControlShape::JsonPath(_) => Some(invocation.control),
+                _ => None,
+            };
+            if path_shape != invocation_path_shape {
+                return Err(ValidationFailure::invalid(
+                    Some(node.id),
+                    None,
+                    "JSON path request differs from its invocation control",
                 ));
             }
             let claim = parts.claims.get(&use_id).ok_or_else(|| {
@@ -348,6 +365,55 @@ pub(crate) fn validate_core<'a, H>(
                 ));
             }
             work.step()?;
+        }
+        let id = function.function_id.as_str();
+        if let Some(path) = &request.json_path {
+            let facts = path.parts();
+            if id != facts.policy.function_id_text()
+                || request.logical_argument_count != path.control().argument_count()
+                || !facts
+                    .result_type
+                    .exactly_equals_observed(&function.result_type, || {
+                        work.step().map_err(ValidationFailure::from)
+                    })?
+            {
+                return Err(ValidationFailure::invalid(
+                    Some(node.id),
+                    None,
+                    "JSON path request differs from its function definition",
+                ));
+            }
+            for (ordinal, argument) in request.arguments.iter().enumerate() {
+                let FunctionArgument::Value { value_type, .. } = argument else {
+                    return Err(ValidationFailure::invalid(
+                        Some(node.id),
+                        None,
+                        "JSON path request requires scalar value arguments",
+                    ));
+                };
+                let matches = if let Some(input) = facts.inputs.get(ordinal) {
+                    value_type.exactly_equals_observed(&input.value_type, || {
+                        work.step().map_err(ValidationFailure::from)
+                    })?
+                } else {
+                    value_type.fits_physical_binding_observed(&facts.result_type, || {
+                        work.step().map_err(ValidationFailure::from)
+                    })?
+                };
+                if !matches {
+                    return Err(ValidationFailure::invalid(
+                        Some(node.id),
+                        None,
+                        "JSON path argument differs from its input or default type",
+                    ));
+                }
+            }
+        } else if JsonPathPolicy::is_function_id(id) {
+            return Err(ValidationFailure::invalid(
+                Some(node.id),
+                None,
+                "JSON path function definition lacks its original request",
+            ));
         }
         if function.function_id.as_str() == OperatorFunction::InList.function_id_text() {
             let (

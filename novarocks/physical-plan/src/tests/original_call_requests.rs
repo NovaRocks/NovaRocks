@@ -82,6 +82,7 @@ pub(crate) fn with_original_relational_requests(
             entries.push((
                 site,
                 PhysicalCallRequest {
+                    json_path: None,
                     arguments,
                     logical_argument_count,
                     expected_result_type: None,

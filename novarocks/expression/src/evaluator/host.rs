@@ -81,6 +81,16 @@ pub trait ScalarCallHost {
         Ok(())
     }
 
+    /// The actual guarded frame lends the owner for allocations whose demand
+    /// becomes known while walking the SQL/JSON path.
+    fn json_path_allocator(
+        &self,
+        original: &Arc<dyn AggregateStateAllocator>,
+    ) -> Result<Arc<dyn AggregateStateAllocator>, KernelFailure> {
+        self.validate_frame_allocator(Some(original))?;
+        Ok(Arc::clone(original))
+    }
+
     /// Return requests for the original whole-invocation callback.
     fn callback_request_facts(
         &mut self,

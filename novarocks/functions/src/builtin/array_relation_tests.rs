@@ -75,6 +75,7 @@ fn with_evaluation<T>(
     let value = run(&mut Evaluation {
         prepared,
         allocator: &allocator,
+        json: None,
         work: &mut work,
     });
     drop(allocator);
@@ -295,6 +296,7 @@ fn array_relation_map_identity_ignores_entry_order_and_releases_comparison_scrat
     let mut cx = Evaluation {
         prepared: &prepared,
         allocator: &allocator,
+        json: None,
         work: &mut work,
     };
     let baseline = host.live_blocks();

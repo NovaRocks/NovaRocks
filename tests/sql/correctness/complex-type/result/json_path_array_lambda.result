@@ -1,0 +1,7 @@
+-- query 3
+-- types	bigint	array(varchar)	array(bigint)
+id	open_ids	numbers
+1	["aaa","bbb",null,null]	[1,2,null,null]
+2	[]	[]
+3	NULL	NULL
+4	[null]	[3]

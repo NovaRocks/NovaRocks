@@ -111,7 +111,6 @@ struct Spec {
     residuals: usize,
     guarantee: Guarantee,
     metadata: bool,
-    derived: bool,
     reordered: bool,
     filter: bool,
     /// The scan probes a broadcast hash join whose build is `VALUES (7)`.
@@ -128,7 +127,6 @@ impl Spec {
             residuals: 1,
             guarantee: Guarantee::PruningOnly,
             metadata: false,
-            derived: false,
             reordered: false,
             filter: false,
             join: false,
@@ -336,30 +334,6 @@ fn fixture(spec: Spec) -> Fixture {
     } else {
         provider.clone()
     };
-    let mut derived_values = Vec::new();
-    if spec.derived {
-        let expr = builder
-            .fixture_definition(
-                SCAN,
-                int64(),
-                crate::test_constants::i64(&mut constants, &int64(), 9, options(None).constants),
-            )
-            .unwrap();
-        let expr = builder
-            .fixture_occurrence(SCAN, expr, EvaluationDemand::Value, RootScope::Port(0))
-            .unwrap();
-        let value = builder
-            .add_value(
-                int64(),
-                ValueOrigin::Expr {
-                    node: SCAN,
-                    root: expr,
-                },
-            )
-            .unwrap();
-        derived_values.push(value);
-        output.push(value);
-    }
     let properties = PhysicalProperties {
         distribution: Distribution::Unconstrained,
         row_multiplicity: RowMultiplicity::SingleCopy,
@@ -410,12 +384,11 @@ fn fixture(spec: Spec) -> Fixture {
                     .zip(provider.iter().copied())
                     .collect(),
                 residuals: residuals.into_boxed_slice(),
-                derived_values: derived_values.into_boxed_slice(),
             },
             output.clone().into_boxed_slice(),
         )
         .unwrap();
-    if spec.residuals != 0 || spec.derived {
+    if spec.residuals != 0 {
         seal_fixture_node(&mut builder, SCAN, &constants, &FixtureControl);
     }
     let mut root = SCAN;
@@ -574,7 +547,7 @@ fn fixture(spec: Spec) -> Fixture {
     // reads of one relation, concatenated on whichever driver holds them.
     let mut second_scan = false;
     if spec.union {
-        assert!(!spec.join && !spec.filter && !spec.derived && !spec.reordered);
+        assert!(!spec.join && !spec.filter && !spec.reordered);
         let second = columns
             .iter()
             .map(|column| {
@@ -618,7 +591,6 @@ fn fixture(spec: Spec) -> Fixture {
                         .zip(second.iter().copied())
                         .collect(),
                     residuals: Box::default(),
-                    derived_values: Box::default(),
                 },
                 second.clone().into_boxed_slice(),
             )
@@ -791,7 +763,6 @@ fn fixture(spec: Spec) -> Fixture {
             .unwrap();
         }
         Sink::Result(labels) => {
-            assert!(!spec.derived, "the labeled fixture has two columns");
             plan.set_result_port(ResultPort {
                 scalar_schema: None,
                 fragment: PRODUCER,
@@ -1318,13 +1289,6 @@ fn metadata_relation_with_a_non_system_kind_is_invalid() {
 
 #[test]
 fn unsupported_scan_shapes_are_refused_explicitly() {
-    refused(
-        Spec {
-            derived: true,
-            ..Spec::slice()
-        },
-        "derived or VARIANT scan value",
-    );
     refused(
         Spec {
             reordered: true,

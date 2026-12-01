@@ -141,9 +141,7 @@ pub(crate) fn author_physical_scalar_request_from_journal_observed<'source>(
 ) -> Result<AuthoredPhysicalScalarRequest<'source>, PhysicalScalarRequestError> {
     let accepted = matches!(
         entry.kind(),
-        SqlExpressionCallKind::Scalar
-            | SqlExpressionCallKind::ValueConversion
-            | SqlExpressionCallKind::DerivedVariant
+        SqlExpressionCallKind::Scalar | SqlExpressionCallKind::ValueConversion
     );
     work.step()?;
     if !accepted {

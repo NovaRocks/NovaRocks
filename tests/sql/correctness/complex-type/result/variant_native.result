@@ -1,0 +1,25 @@
+-- query 1
+-- types	bigint	boolean	boolean	boolean	varchar
+item	missing	embedded_null	sql_null	child_type
+3	true	true	NULL	variant
+
+-- query 2
+-- types	varchar	bigint	varchar	double	varchar	varchar
+escaped_text	from_json	real_text	real_value	decimal_text	ordinary_decimal_text
+{"a":1}	1	0.1	0.1	1E-8	0.00000001
+
+-- query 3
+-- types	boolean	boolean	boolean	bigint
+caught	rejected_shape	rejected_width	guarded
+true	true	true	3
+
+-- query 7
+-- types	boolean	boolean	boolean	boolean	boolean
+exact_equal	approximate_equal	object_equal	nan_match	unknown_match
+true	false	true	false	NULL
+
+-- query 8
+-- types	integer	bigint
+id	guarded
+1	3
+2	4

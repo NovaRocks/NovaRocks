@@ -136,31 +136,6 @@ fn does_not_fold_distinct_function_call() {
 }
 
 #[test]
-fn does_not_fold_denylisted_function_even_when_marked_immutable() {
-    for name in ["get_variant_date", "GET_VARIANT_DATE", "get_variant_time"] {
-        let mut fixture = Fixture::new();
-        let one = fixture.int_literal(1);
-        let call = fixture.function_call(
-            name,
-            vec![one],
-            false,
-            // Deliberately Immutable: the denylist, not volatility, is
-            // what must stop this fold.
-            FunctionVolatility::Immutable,
-            DataType::Int64,
-            false,
-        );
-        let plan = project(call);
-
-        assert!(
-            matches!(fixture.apply(plan), RewriteResult::Unchanged),
-            "{name} must not be folded"
-        );
-        assert_eq!(fixture.calls(), 0, "{name} must not create a fold unit");
-    }
-}
-
-#[test]
 fn does_not_fold_node_whose_output_type_is_not_wire_encodable() {
     let mut fixture = Fixture::new();
     let one = fixture.int_literal(1);
@@ -330,7 +305,7 @@ fn collapsing_nested_constant_preserves_the_authored_json_domain() {
     let pool = novarocks_functions::ConstantPool::try_new(
         Arc::new(value_type.try_to_field("original_json").unwrap()),
         value_type.clone(),
-        LargeBinaryArray::from(vec![b"\x01\x44\x01x".as_slice()]).to_data(),
+        LargeBinaryArray::from(vec![b"\x02\x44\x01x".as_slice()]).to_data(),
         crate::constant::test_constant_policy(),
         CompilePhase::Validate,
         crate::optimizer::test_optimizer_control(),

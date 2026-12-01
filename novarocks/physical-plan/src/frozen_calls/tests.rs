@@ -166,6 +166,7 @@ fn install_node(
 // source record is authored before emission, independently of selected metadata.
 fn zero_argument_request() -> PhysicalCallRequest {
     PhysicalCallRequest {
+        json_path: None,
         arguments: Box::default(),
         logical_argument_count: 0,
         expected_result_type: None,

@@ -687,7 +687,7 @@ fn unsupported_domains_and_bad_selected_addresses_refuse_before_null_short_circu
         ),
         Err(KernelFailure::InvalidProgram(_))
     ));
-    let native: ArrayRef = Arc::new(LargeBinaryArray::from(vec![b"\x01\x20".as_slice()]));
+    let native: ArrayRef = Arc::new(LargeBinaryArray::from(vec![b"\x02\x20".as_slice()]));
     let json = constant(native.clone(), false, ValueLogicalType::Json, 0);
     let binary = ty(DataType::LargeBinary, true);
     let binary_comparison = PreparedComparisonRecipe::try_new(
@@ -1515,6 +1515,8 @@ fn composite_pair(
     right: &ArrayRef,
     allocator: Option<&ComparisonAllocator>,
 ) -> Result<CompositeComparisonResult, KernelFailure> {
+    let control = Control::default();
+    let mut keys = allocator.map(|host| recipe.key_scope(host, &control));
     recipe.compare_rows(
         EvaluatedArgument::Column(left),
         0,
@@ -1522,8 +1524,8 @@ fn composite_pair(
         EvaluatedArgument::Column(right),
         0,
         0,
-        allocator,
-        &Control::default(),
+        keys.as_mut(),
+        &control,
     )
 }
 

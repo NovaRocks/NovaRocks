@@ -125,6 +125,89 @@ pub(crate) fn validate_fragment_graph(plan: &PhysicalPlan, errors: &mut Validati
     }
 }
 
+/// Verify that every receiver-side signed key really imports the exact output
+/// of a canonical projection, independently of its physical byte carrier.
+pub(crate) fn validate_json_join_key_lineage(plan: &PhysicalPlan, errors: &mut ValidationContext) {
+    use novarocks_type_contract::JoinKeyMatch;
+    let mut trace_budget = SemanticTraceWorkBudget::new(errors.limits());
+    for fragment in plan.fragments().values() {
+        for node in fragment.nodes().values() {
+            let NodeKind::HashJoin { condition, .. } = &node.kind else {
+                continue;
+            };
+            for key in condition.keys() {
+                if key.match_relation == JoinKeyMatch::JsonCanonical
+                    && [key.left, key.right].into_iter().any(|root| {
+                        crate::expression_value(fragment, node.id, root).is_none_or(|value| {
+                            !exact_stream_value_origin(plan, fragment, value, &mut trace_budget)
+                                .is_some_and(|(source, value)| {
+                                    matches!(
+                                        crate::json_join_key_source(source, value),
+                                        Some(crate::JsonJoinKeySource::Project { .. })
+                                    )
+                                })
+                        })
+                    })
+                {
+                    errors.push(ValidationError::new(
+                        format!(
+                            "fragments[{}].nodes[{}]",
+                            fragment.id().get(),
+                            node.id.get()
+                        ),
+                        "JSON hash join key does not arrive from the exact canonical projection",
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// Follow an unchanged typed position through its exact stream routing cuts.
+/// The equivalence author examines the terminal value's defining expression.
+pub(crate) fn exact_stream_value_origin<'a>(
+    plan: &'a PhysicalPlan,
+    mut fragment: &'a Fragment,
+    mut value: ValueId,
+    budget: &mut SemanticTraceWorkBudget,
+) -> Option<(&'a Fragment, ValueId)> {
+    // The validated fragment graph is acyclic. The number of vertices also
+    // bounds this walk when validation has already found a bad edge.
+    for _ in 0..plan.fragments().len() {
+        if !budget.charge(1) {
+            return None;
+        }
+        let original = fragment.values().get(&value)?;
+        let ValueOrigin::ExchangeImport { edge, source_value } = original.origin else {
+            return Some((fragment, value));
+        };
+        let edge = plan.edges().get(&edge)?;
+        if edge.kind != crate::EdgeKind::Stream
+            || edge.destination.fragment != fragment.id()
+            || !budget.charge(
+                edge.destination
+                    .receive_mapping
+                    .len()
+                    .saturating_add(edge.source.projection.len()),
+            )
+            || !edge
+                .destination
+                .receive_mapping
+                .contains(&(source_value, value))
+            || !edge.source.projection.contains(&source_value)
+        {
+            return None;
+        }
+        let upstream = plan.fragments().get(&edge.source.fragment)?;
+        if upstream.values().get(&source_value)?.ty != original.ty {
+            return None;
+        }
+        fragment = upstream;
+        value = source_value;
+    }
+    None
+}
+
 pub(crate) fn validate_fragment_sink(fragment: &Fragment, errors: &mut ValidationContext) {
     let path = format!("fragments[{}].sink", fragment.id().get());
     if let FragmentSink::RootResult(contract) = fragment.sink()
@@ -299,7 +382,7 @@ pub(crate) fn import_origin_matches(
 ) -> bool {
     match (kind, origin) {
         (
-            crate::EdgeKind::CteMulticast,
+            crate::EdgeKind::CteMulticast(_),
             ValueOrigin::CteImport {
                 edge: value_edge,
                 producer_fragment,
@@ -699,6 +782,18 @@ pub(crate) fn validate_edge(
         ));
         return;
     };
+    if let Some(mode) = edge.kind.cte_delivery_mode()
+        && (edge.source.port != crate::FragmentOutputPort::Root
+            || edge.role != crate::OutputRole::Relational
+            || edge.delivery != crate::DeliveryRequirement::DemandDriven
+            || mode == crate::CteDeliveryMode::Retained
+                && !edge.partitioning.supports_cte_multicast())
+    {
+        errors.push(ValidationError::new(
+            &path,
+            "CTE delivery requires a demand-driven relational multicast root edge",
+        ));
+    }
     if edge.source.fragment == edge.destination.fragment {
         errors.push(ValidationError::new(
             &path,
@@ -1304,7 +1399,7 @@ pub(crate) fn validate_router_partitioning(
 pub(crate) fn edge_kind_matches_sink(sink: &FragmentSink, kind: crate::EdgeKind) -> bool {
     match sink {
         FragmentSink::Stream { .. } => kind == crate::EdgeKind::Stream,
-        FragmentSink::Multicast { .. } => kind == crate::EdgeKind::CteMulticast,
+        FragmentSink::Multicast { .. } => kind.cte_delivery_mode().is_some(),
         FragmentSink::Router { .. } => kind == crate::EdgeKind::ChangeStreamRouter,
         FragmentSink::Result | FragmentSink::RootResult(_) | FragmentSink::Noop => false,
     }
@@ -1762,7 +1857,7 @@ pub(crate) fn validate_cross_fragment_value_origins(
                     producer_value,
                 } => match plan.edges().get(&edge) {
                     Some(edge_contract)
-                        if edge_contract.kind == crate::EdgeKind::CteMulticast
+                        if edge_contract.kind.cte_delivery_mode().is_some()
                             && edge_contract.source.fragment == producer_fragment
                             && edge_contract.destination.fragment == fragment.id()
                             && receive_mappings.get(&edge).is_some_and(|mapping| {

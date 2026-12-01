@@ -54,6 +54,18 @@ pub trait SynchronousPreparationControl {
     fn checkpoint(&self) -> ExecutionResult<()>;
     fn wait(&self) -> ExecutionResult<()>;
 }
+
+/// A path's compiled regex and datetime backing live with the installed
+/// program. The allocator keeps the original Work alive through the last block.
+pub fn json_path_preparation_allocator(
+    tracker: std::sync::Arc<super::mem_tracker::MemTracker>,
+    binding: &QueryMemoryBinding,
+) -> Result<
+    std::sync::Arc<dyn novarocks_functions::AggregateStateAllocator>,
+    novarocks_functions::KernelFailure,
+> {
+    super::tracked_state_allocator::json_path_allocation_host(tracker, Some(binding))
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PreparationMemoryRefusal {
     Interrupted(ExecutionFailure),

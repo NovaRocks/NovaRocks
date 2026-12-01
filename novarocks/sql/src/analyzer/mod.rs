@@ -43,10 +43,10 @@ mod extract_binding_tests;
 mod full_value_type_tests;
 pub(crate) mod functions;
 mod helpers;
+mod json_path;
 mod json_syntax;
 #[cfg(test)]
 pub(crate) use helpers::sql_logical_projection;
-pub(crate) use json_syntax::is_plain_json_query;
 #[cfg(test)]
 mod collection_expression_tests;
 #[cfg(test)]
@@ -87,6 +87,7 @@ pub(crate) mod write_assignment;
 pub use resolve_from::TableNameView;
 mod scope;
 mod subquery_rewrite;
+pub(crate) use subquery_rewrite::case_for_mark_demand;
 
 pub mod iceberg_metadata;
 #[cfg(test)]
@@ -1475,13 +1476,32 @@ impl<'a> AnalyzerContext<'a> {
                 ));
             }
             let mut output_cols = Vec::with_capacity(left_cols.len());
-            for (lc, rc) in left_cols.iter().zip(right_cols) {
+            for (ordinal, (lc, rc)) in left_cols.iter().zip(right_cols).enumerate() {
                 self.check_control()?;
                 let value_type = helpers::assignment_common_value_type(
                     &lc.value_type,
                     &rc.value_type,
                     self.control,
                 )?;
+                if value_type.value_type().contains_json_leaf()
+                    && (operator != ast::SetOperator::Union
+                        || distinct
+                            && value_type.logical_type()
+                                != novarocks_type_contract::ValueLogicalType::Json)
+                {
+                    let operation = match operator {
+                        ast::SetOperator::Union => "UNION DISTINCT",
+                        ast::SetOperator::Intersect => "INTERSECT",
+                        ast::SetOperator::Except => "EXCEPT",
+                    };
+                    return Err(AnalyzeError::unsupported_query_shape(
+                        format!(
+                            "{operation} output column {} has an unsupported JSON key type",
+                            ordinal + 1
+                        ),
+                        span,
+                    ));
+                }
                 let column_id = self.alloc_column_id(None, lc.name.clone(), value_type.clone());
                 if let Some(description) = &mut self.factory.borrow_mut().prepared_description {
                     description.copy_origin(lc.column_id, column_id);
@@ -1818,7 +1838,15 @@ impl<'a> AnalyzerContext<'a> {
         // BITMAP / HLL columns cannot participate in GROUP BY because they
         // have no comparable scalar identity. Reject upfront so the user
         // sees a clear error before lowering / codegen.
-        for gb in &group_by {
+        for (ordinal, gb) in group_by.iter().enumerate() {
+            if gb.value_type.value_type().contains_json_leaf()
+                && gb.value_type.logical_type() != novarocks_type_contract::ValueLogicalType::Json
+            {
+                return Err(AnalyzeError::unsupported_query_shape(
+                    format!("GROUP BY key {} contains a nested JSON value", ordinal + 1),
+                    select.span,
+                ));
+            }
             if let Some(logical) = scope.logical_type_of_expr(gb).filter(is_bitmap_or_hll_type) {
                 return Err(AnalyzeError::invalid_argument(
                     format!(
@@ -1887,6 +1915,22 @@ impl<'a> AnalyzerContext<'a> {
         self.validate_grouping_calls(&group_by)?;
 
         let distinct = select.distinct;
+        if distinct {
+            for (ordinal, item) in projection.iter().enumerate() {
+                let ty = &item.expr.value_type;
+                if ty.value_type().contains_json_leaf()
+                    && ty.logical_type() != novarocks_type_contract::ValueLogicalType::Json
+                {
+                    return Err(AnalyzeError::unsupported_query_shape(
+                        format!(
+                            "SELECT DISTINCT output column {} contains a nested JSON value",
+                            ordinal + 1
+                        ),
+                        select.span,
+                    ));
+                }
+            }
+        }
 
         let mut resolved_select = ResolvedSelect {
             from,
@@ -3443,6 +3487,12 @@ impl<'a> AnalyzerContext<'a> {
                 Some(from_scope) => self.rebind_order_by_agg_args(typed, from_scope, false),
                 None => typed,
             };
+            if typed.value_type.value_type().contains_json_leaf() {
+                return Err(AnalyzeError::type_mismatch(
+                    "ORDER BY requires an orderable type; the sort key contains JSON",
+                    ob.sort_key.span(),
+                ));
+            }
             if contains_subquery_placeholder(&typed)
                 && (!matches!(body, QueryBody::Select(select) if !select.distinct)
                     || !self
@@ -5719,7 +5769,7 @@ mod tests {
     }
 
     #[test]
-    fn json_in_value_form_admission_preserves_clause_and_json_evidence() {
+    fn json_in_mark_admission_preserves_clause_and_json_evidence() {
         for (sql, clause) in [
             (
                 "select json_parse('{}') in (select json_parse('{}'))",
@@ -5745,6 +5795,30 @@ mod tests {
                 "select false or json_parse('{}') in (select json_parse('{}'))",
                 ApplyClause::Projection,
             ),
+            (
+                "select 1 where json_parse('{}') in (select json_parse('{}'))",
+                ApplyClause::Where,
+            ),
+            (
+                "select 1 where json_parse('{}') not in (select json_parse('{}'))",
+                ApplyClause::Where,
+            ),
+            (
+                "select 1 where not (json_parse('{}') in (select json_parse('{}')))",
+                ApplyClause::Where,
+            ),
+            (
+                "select json_parse(cast(max(o_orderkey) as varchar)) as j from orders having j in (select json_parse('1'))",
+                ApplyClause::Having,
+            ),
+            (
+                "select 1 where not (null in (select json_parse('1')))",
+                ApplyClause::Where,
+            ),
+            (
+                "select json_parse('1') in (select null)",
+                ApplyClause::Projection,
+            ),
         ] {
             let resolved = parse_and_analyze(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
             let spec = only_scalar_spec(select_body(&resolved));
@@ -5761,6 +5835,21 @@ mod tests {
                 .mark_key_bindings
                 .as_ref()
                 .expect("two original key bindings and key equality");
+            assert_eq!(
+                bindings.build_probe.value_type.logical_type(),
+                novarocks_type_contract::ValueLogicalType::Json
+            );
+            if spec.inner.output_columns[0].value_type.data_type() == &DataType::Null {
+                let ExprKind::FunctionCall { binding, args, .. } = &bindings.build_probe.kind
+                else {
+                    panic!("the materialized UNKNOWN build must retain its original input");
+                };
+                assert_eq!(
+                    binding.function_id.as_str(),
+                    novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_FUNCTION_ID,
+                );
+                assert!(matches!(&args[0].kind, ExprKind::ColumnRef { .. }));
+            }
             assert_eq!(
                 bindings.equality.function_id,
                 novarocks_type_contract::OperatorFunction::Equal.function_id(),
@@ -5785,10 +5874,54 @@ mod tests {
     }
 
     #[test]
+    fn json_mark_prefix_keeps_the_original_boolean_demand() {
+        let guard = "case when o_orderkey = 99 then cast(null as boolean) else true end";
+        let mark = "json_parse(cast(o_orderkey as varchar)) in (select JSON '1')";
+        for (sql, clause) in [
+            (
+                format!("select o_orderkey from orders where {guard} and {mark}"),
+                ApplyClause::Where,
+            ),
+            (
+                format!("select {guard} and {mark} from orders"),
+                ApplyClause::Projection,
+            ),
+        ] {
+            let resolved = parse_and_analyze(&sql).expect("guarded JSON mark");
+            let select = select_body(&resolved);
+            let spec = only_scalar_spec(select);
+            assert_eq!(spec.clause, clause);
+            let bindings = spec.mark_key_bindings.as_ref().unwrap();
+            let [prefix, demand] = &bindings.demand_projections[..] else {
+                panic!("one prefix value and one materialized guard")
+            };
+            let ExprKind::Case { when_then, .. } = &spec.mark_probe.as_ref().unwrap().kind else {
+                panic!("probe must be a guarded projection")
+            };
+            let ExprKind::ColumnRef { column_id, .. } = when_then[0].0.kind else {
+                panic!("guard must reuse its already evaluated column")
+            };
+            assert_eq!(column_id, demand.output_column_id);
+            match clause {
+                ApplyClause::Where => {
+                    assert!(!prefix.expr.value_type.nullable());
+                    assert!(matches!(
+                        crate::common::binary_operator::typed_operands(&demand.expr),
+                        Some((novarocks_type_contract::OperatorFunction::Identical, _))
+                    ));
+                }
+                ApplyClause::Projection => {
+                    assert!(prefix.expr.value_type.nullable());
+                    assert!(crate::common::negation::typed_boolean_operand(&demand.expr).is_some());
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[test]
     fn json_in_subquery_rejects_unsupported_positions_and_erased_identity() {
         for sql in [
-            "select 1 where json_parse('{}') in (select json_parse('{}'))",
-            "select 1 where not (json_parse('{}') in (select json_parse('{}')))",
             "select 1 where case when json_parse('{}') in (select json_parse('{}')) then true else false end",
             "select json_parse('{}') in (select '{}')",
             "select json_parse('1') in (select cast(1 as variant))",
@@ -5796,6 +5929,7 @@ mod tests {
             "select '{}' in (select json_parse('{}'))",
             "select json_parse('{}') in (select json_parse('{}'), json_parse('{}'))",
             "select json_parse('{}') in (select json_parse(cast(o_orderkey as varchar))) from orders",
+            "select 1 from orders where json_parse('{}') in (select json_parse(cast(o_orderkey as varchar)))",
             "select count(json_parse('{}') in (select json_parse('{}'))) from orders",
             "select * from orders join lineitem on json_parse('{}') in (select json_parse('{}'))",
         ] {
