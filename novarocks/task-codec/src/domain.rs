@@ -1032,7 +1032,7 @@ mod tests {
                 99,
                 true,
                 Some(CredentialRenewalPath::CredentialsEndpoint {
-                    routing: routing,
+                    routing,
                     table: novarocks_spi::connector::CredentialTableIdentity::try_new(
                         vec![std::sync::Arc::from("sales")],
                         std::sync::Arc::from("orders"),

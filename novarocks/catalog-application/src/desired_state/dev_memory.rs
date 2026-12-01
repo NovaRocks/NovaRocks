@@ -362,8 +362,8 @@ mod tests {
         assert_eq!(generations.retained_generation_count().unwrap(), 2);
         drop(old_query);
         assert_eq!(
-            generations.retained_handles().unwrap(),
-            [new_handle.clone()]
+            generations.retained_handles().unwrap().as_slice(),
+            std::slice::from_ref(new_handle)
         );
         source.remove_exact(new_handle).unwrap();
         generations.retire_exact(new_handle).unwrap();

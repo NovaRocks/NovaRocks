@@ -1063,7 +1063,7 @@ mod tests {
         .expect("syntactically valid");
         let error =
             ExecutionNodeAcquisitionPath::project(&CredentialRenewalPath::CredentialsEndpoint {
-                routing: routing,
+                routing,
                 table: credential_table(),
             })
             .expect_err("a query string is not a route");

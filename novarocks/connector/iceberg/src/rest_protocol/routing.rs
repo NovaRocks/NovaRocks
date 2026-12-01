@@ -456,7 +456,7 @@ mod tests {
             false,
             Some(IcebergRestDeploymentHeaders {
                 value,
-                private_ranges: &["x-tenant:".len()..value.len()],
+                private_ranges: std::slice::from_ref(&("x-tenant:".len()..value.len())),
             }),
             Default::default(),
         );

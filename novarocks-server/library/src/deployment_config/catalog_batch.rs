@@ -127,7 +127,7 @@ pub struct PreparedRoleIcebergCatalog {
 
 #[derive(Clone)]
 pub enum RoleIcebergCatalog {
-    Rest(PreparedIcebergRestDeployment),
+    Rest(Box<PreparedIcebergRestDeployment>),
     Hive(Option<IcebergCatalogConfiguration>),
     Hadoop(IcebergCatalogConfiguration),
 }
@@ -199,7 +199,10 @@ fn prepare_catalog_entry(
                     let catalog = inputs
                         .prepare_rest()?
                         .expect("REST profile produces REST settings");
-                    (RoleIcebergCatalog::Rest(catalog), inputs.prepare_storage()?)
+                    (
+                        RoleIcebergCatalog::Rest(Box::new(catalog)),
+                        inputs.prepare_storage()?,
+                    )
                 }
                 IcebergCatalogKind::Hive => (
                     RoleIcebergCatalog::Hive(inputs.prepare_hms_control()?),

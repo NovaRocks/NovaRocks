@@ -569,24 +569,24 @@ mod tests {
         for (header, ranges, expected) in [
             (
                 "X-Private-name:ordinary",
-                vec![2..10],
+                Some(2..10),
                 Error::PrivateHeaderName,
             ),
             (
                 "X-Private-name:ordinary",
-                vec![3..3],
+                Some(3..3),
                 Error::PrivateHeaderName,
             ),
-            ("X-Valid:ordinary", vec![100..100], Error::InvalidHeaders),
-            ("X-One:a, x-one:b", vec![], Error::InvalidHeaders),
-            ("X-One", vec![], Error::InvalidHeaders),
-            ("Authorization:bearer", vec![], Error::InvalidHeaders),
-            ("Accept:application/json", vec![], Error::InvalidHeaders),
+            ("X-Valid:ordinary", Some(100..100), Error::InvalidHeaders),
+            ("X-One:a, x-one:b", None, Error::InvalidHeaders),
+            ("X-One", None, Error::InvalidHeaders),
+            ("Authorization:bearer", None, Error::InvalidHeaders),
+            ("Accept:application/json", None, Error::InvalidHeaders),
         ] {
             let mut settings = input(ClusterRole::Fe);
             settings.http_headers = Some(IcebergRestDeploymentHeaders {
                 value: header,
-                private_ranges: &ranges,
+                private_ranges: ranges.as_slice(),
             });
             let error = prepare_role_rest_deployment_configuration(settings).unwrap_err();
             assert_eq!(error, expected);

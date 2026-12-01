@@ -113,7 +113,7 @@ mod tests {
     };
     use novarocks_execution_contract::task_execution::transition::ParticipationState;
     use novarocks_proto_codec::{FieldPath, ProtocolErrorKind};
-    use novarocks_proto_models::{catalog, common, filter, novarocks};
+    use novarocks_proto_models::{common, filter, novarocks};
     use novarocks_types::NativeCompatibilityId;
     use novarocks_types::identity::{
         AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,

@@ -271,7 +271,7 @@ enum Credential {
         client_id: String,
         client_secret: SecretValue,
     },
-    Deployment(RoleOAuth2),
+    Deployment(Box<RoleOAuth2>),
 }
 
 /// The auth owner of one role.
@@ -340,7 +340,7 @@ impl RestAuthOwner {
                     .scope()
                     .cloned()
                     .unwrap_or_else(|| SecretValue::new(DEFAULT_SCOPE));
-                Credential::Deployment(RoleOAuth2::new(role, deployment)?)
+                Credential::Deployment(Box::new(RoleOAuth2::new(role, deployment)?))
             }
         };
         Ok(Arc::new(Self {

@@ -105,7 +105,7 @@ struct RestGeneration {
 
 enum RestGenerationAccess {
     Legacy(Option<crate::access_binding::IcebergRestAuthMaterial>),
-    Deployed(IcebergRestDeploymentAccess),
+    Deployed(Box<IcebergRestDeploymentAccess>),
 }
 
 /// Build a REST catalog generation for the selected storage-authority mode.
@@ -156,7 +156,7 @@ async fn build_rest_catalog_with_access_delegation(
     let (access, vending_declared) = match deployment_access {
         Some(access) => {
             let vending = access.vended_credentials_enabled();
-            (RestGenerationAccess::Deployed(access), vending)
+            (RestGenerationAccess::Deployed(Box::new(access)), vending)
         }
         None => {
             let identity = binding
@@ -227,7 +227,7 @@ async fn assemble_rest_generation(
         vending_declared,
     );
     let endpoints = match deployment_access {
-        Some(access) => endpoints.with_deployment_access(access),
+        Some(access) => endpoints.with_deployment_access(*access),
         None => endpoints,
     };
     Ok(RestGeneration {

@@ -61,8 +61,6 @@ const HEARTBEAT_PATH: &str = "/novarocks.NovaRocksGrpc/Heartbeat";
 const APPLY_TASK_OPERATIONS_PATH: &str = "/novarocks.NovaRocksGrpc/ApplyTaskOperations";
 const VENDED_PARITY_BEARER_ENV: &str = "NOVAROCKS_NATIVE_TRUST_REST_BEARER";
 const VENDED_PARITY_CATALOG: &str = "vended_parity";
-/// Each execution node's own catalog identity: a vended read is admitted only
-/// when execution nodes can acquire storage credentials themselves (L25).
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
