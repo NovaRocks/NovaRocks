@@ -1,3 +1,4 @@
+use super::connector::{observed_reader_catalog_versions, wait_for_backend_logs};
 use super::mv_uea7::{assert_rows, mv_public_error};
 use crate::actors::sql::{self, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioHeavyReason, ScenarioLaunchConfig};
@@ -11,6 +12,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 const REQUIRED_BACKENDS: usize = 3;
+const RESTART_CATALOG: &str = "tst3_attachment";
 const W6_CATALOG: &str = "system_w6_guard";
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
@@ -80,6 +82,15 @@ impl Scenario for CatalogAttachmentRestart {
             before == vec![(1, 10), (2, 20), (3, 30)],
             "unexpected attachment rows: {before:?}"
         );
+        let logs =
+            wait_for_backend_logs(context, "observe the first attachment on a BE", |logs| {
+                !observed_reader_catalog_versions(logs, RESTART_CATALOG).is_empty()
+            })?;
+        let before_versions = observed_reader_catalog_versions(&logs, RESTART_CATALOG);
+        ensure!(
+            before_versions.len() == 1,
+            "one created catalog exposed multiple versions"
+        );
         context.action("created attachment and verified a distributed public-SQL read");
 
         drop(connection);
@@ -105,7 +116,32 @@ impl Scenario for CatalogAttachmentRestart {
             restored == before,
             "attachment rows changed after FE restart: {restored:?}"
         );
-        context.action("verified the recreated catalog reads the original lake rows");
+        let logs = wait_for_backend_logs(
+            context,
+            "observe the recreated attachment on a BE",
+            |logs| {
+                let observed = observed_reader_catalog_versions(logs, RESTART_CATALOG);
+                observed.difference(&before_versions).next().is_some()
+            },
+        )?;
+        let observed = observed_reader_catalog_versions(&logs, RESTART_CATALOG);
+        let new_versions = observed.difference(&before_versions).collect::<Vec<_>>();
+        ensure!(
+            new_versions.len() == 1,
+            "one recreated catalog exposed multiple new versions"
+        );
+        std::fs::write(
+            context
+                .scenario_root()
+                .join("recreated-development-catalog.json"),
+            serde_json::to_vec_pretty(&json!({
+                "catalog": RESTART_CATALOG,
+                "before_versions": before_versions,
+                "new_versions": new_versions,
+                "rows": restored,
+            }))?,
+        )?;
+        context.action("verified the recreated catalog uses a new reader version and reads the original lake rows");
         connection
             .execute("DROP CATALOG tst3_attachment")
             .context("drop the recreated development catalog")?;

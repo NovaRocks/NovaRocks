@@ -5299,7 +5299,7 @@ fn wait_for_retired_catalog_version_close(
     )
 }
 
-fn wait_for_backend_logs(
+pub(super) fn wait_for_backend_logs(
     context: &mut ScenarioContext,
     operation: &str,
     predicate: impl Fn(&[String]) -> bool,
@@ -5832,6 +5832,17 @@ fn reader_open_lines<'a>(log: &'a str, catalog: &str) -> impl Iterator<Item = &'
 fn reader_catalog_version(line: &str) -> Option<&str> {
     line.split_whitespace()
         .find_map(|field| field.strip_prefix("catalog_version="))
+}
+
+pub(super) fn observed_reader_catalog_versions(
+    logs: &[String],
+    catalog: &str,
+) -> std::collections::BTreeSet<String> {
+    logs.iter()
+        .flat_map(|log| reader_open_lines(log, catalog))
+        .filter_map(reader_catalog_version)
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 /// Whether every Backend opened a reader for `catalog` after its baseline.
