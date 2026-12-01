@@ -55,6 +55,7 @@ use std::{mem::ManuallyDrop, num::NonZeroU64, sync::atomic::AtomicU64, time::Dur
 
 #[derive(Debug, Default)]
 struct ScenarioClock(AtomicU64);
+const INITIAL_LEASE_DEADLINE: Tick = Tick(30_000_000_000);
 impl Clock for ScenarioClock {
     fn now(&self) -> Tick {
         Tick(self.0.load(Ordering::SeqCst))
@@ -156,6 +157,14 @@ pub(super) struct Scenario<T = ()> {
         Mutex<Option<(ParticipationRef, novarocks_execution_contract::TaskIdentity)>>,
 }
 impl<T: Send + 'static> Scenario<T> {
+    pub(super) fn advance_to_initial_lease_deadline(&self) {
+        assert_eq!(self.clock.now(), Tick(0));
+        self.clock
+            .0
+            .store(INITIAL_LEASE_DEADLINE.0, Ordering::SeqCst);
+        self.runtime.notify_pollers();
+    }
+
     pub(super) fn task_control(&self, participation: ParticipationRef) -> crate::WorkerTaskControl {
         crate::WorkerTaskControl::from_node(
             self.node.clone(),
@@ -243,6 +252,8 @@ pub(super) fn wait_delivery<B, H: Copy>(
 pub(super) enum NodeClose {
     Release,
     Abort,
+    AbortWithLeaseExpiredCause,
+    LeaseExpiry,
 }
 fn start_scenario<T: Send + 'static>(
     workers: usize,
@@ -456,6 +467,8 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     let close_kind = match &close {
         NodeClose::Release => "QuiesceRelease",
         NodeClose::Abort => "AbortQueryFailed",
+        NodeClose::AbortWithLeaseExpiredCause => "AbortLeaseExpired",
+        NodeClose::LeaseExpiry => "LocalLeaseExpiry",
     };
     eprintln!(
         "actual Node branch begin: workers={workers}, close={close_kind}, task_enabled={}",
@@ -471,7 +484,11 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     } = start_scenario(workers, 2, task_geometry, start_task_ports, |calls| {
         Arc::new(Factory(calls))
     });
-    let clock_origin = scene.clock.now();
+    let retirement_tick = if matches!(close, NodeClose::LeaseExpiry) {
+        INITIAL_LEASE_DEADLINE
+    } else {
+        scene.clock.now()
+    };
     let request_horizon = crate::RequestHorizon::DEFAULT;
     let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
     let acquisition = operation_number(12);
@@ -668,17 +685,20 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
                 retry_backoff = retry_backoff.saturating_mul(2).min(Duration::from_secs(1));
             }
         }
-        NodeClose::Abort => {
+        NodeClose::Abort | NodeClose::AbortWithLeaseExpiredCause => {
             // An unread Root cannot be released as if it were acknowledged.
             // The client explicitly cancels this Participation through its real RPC.
+            let cause = if matches!(close, NodeClose::AbortWithLeaseExpiredCause) {
+                novarocks_execution_contract::AbortCause::LeaseExpired
+            } else {
+                novarocks_execution_contract::AbortCause::QueryFailed
+            };
             let mut abort = match scene.node.submit_participation(
                 participation,
                 ActorId::new(3).unwrap(),
                 operation_number(15),
                 deadline,
-                ParticipationCommand::Abort {
-                    cause: novarocks_execution_contract::AbortCause::QueryFailed,
-                },
+                ParticipationCommand::Abort { cause },
             ) {
                 Ok(handle) => handle,
                 Err(original) => scene.fail("Abort submission", original),
@@ -700,9 +720,10 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
                 scene.fail("Abort original R retirement timeout", ());
             }
         }
+        NodeClose::LeaseExpiry => assert_eq!(scene.clock.now(), retirement_tick),
     }
-    // Root must really consume Retained at Tick0 before the clock advances;
-    // otherwise a later receipt would correctly start a later retention lease.
+    // Root must consume Retained before advancing beyond the closing tick,
+    // otherwise its later receipt would start a later retention horizon.
     if !wait_until(|| {
         scene
             .node
@@ -794,13 +815,12 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
             );
         }
     }
-    // This deterministic clock never advanced during execution retirement.
-    // Production captured retired_at from this same clock after actual Scope
-    // and parent-link removal, so its original horizon starts at clock_origin.
-    assert_eq!(scene.clock.now(), clock_origin);
+    // Production captured retired_at while the deterministic clock held the
+    // closing tick, after actual Scope and parent-link removal.
+    assert_eq!(scene.clock.now(), retirement_tick);
     let horizon_nanos = u64::try_from(request_horizon.total().as_nanos())
         .expect("the frozen original request horizon fits the clock");
-    let expiry = clock_origin
+    let expiry = retirement_tick
         .0
         .checked_add(horizon_nanos)
         .and_then(|deadline| deadline.checked_add(1))

@@ -154,6 +154,8 @@ impl NativeNodeFixture {
                 health,
                 #[cfg(novarocks_dev_controls)]
                 None,
+                #[cfg(novarocks_dev_controls)]
+                None,
             ),
             control: NodeControlConfig {
                 max_pending_requests: requests,

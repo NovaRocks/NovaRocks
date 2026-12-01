@@ -24,7 +24,8 @@
 use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
 use novarocks_execution_contract::task_execution::lease::LeaseSequence;
 use novarocks_execution_contract::task_execution::operation::{OperationOutcome, ReleaseOutcome};
-use novarocks_execution_contract::task_execution::status::{TaskState, TerminationDetail};
+use novarocks_execution_contract::task_execution::status::TaskState;
+use novarocks_worker_protocol::participation::ParticipationAbortOrigin;
 
 use crate::{CreateTaskOutcome, ParticipationOutcome, ReleaseParticipationOutcome};
 
@@ -34,6 +35,20 @@ pub enum RuntimeFilterReleaseObservation {
     Absent,
     Available,
     Unavailable,
+}
+
+/// One accepted Worker fact for the independent development observation port.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ParticipationLifecycleEvent {
+    pub participation: ParticipationRef,
+    pub close_epoch: u64,
+    pub fact: ParticipationLifecycleFact,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParticipationLifecycleFact {
+    LocalLeaseExpired,
+    AbortConverged(ParticipationAbortOrigin),
 }
 
 /// One Worker-owned task-protocol fact for a process-local telemetry adapter.
@@ -61,14 +76,6 @@ pub enum TaskProtocolEvent {
     ParticipationReleaseApplied {
         participation: ParticipationRef,
         runtime_filter: RuntimeFilterReleaseObservation,
-    },
-    ParticipationLeaseExpired {
-        participation: ParticipationRef,
-    },
-    ParticipationTerminationCompleted {
-        participation: ParticipationRef,
-        cause: &'static str,
-        retained_tasks: usize,
     },
     TaskTerminalRetained {
         identity: TaskIdentity,
@@ -136,28 +143,6 @@ impl TaskProtocolEvent {
             participation,
             runtime_filter,
         })
-    }
-
-    pub const fn participation_lease_expired(participation: ParticipationRef) -> Self {
-        Self::ParticipationLeaseExpired { participation }
-    }
-
-    pub fn participation_termination_completed(
-        participation: ParticipationRef,
-        cause: Option<&TerminationDetail>,
-        retained_tasks: usize,
-    ) -> Self {
-        let cause = match cause {
-            Some(TerminationDetail::Canceled(reason)) => reason.as_str(),
-            Some(TerminationDetail::Aborted(cause)) => cause.as_str(),
-            Some(TerminationDetail::Failed(_)) => "TASK_FAILED",
-            None => "NONE",
-        };
-        Self::ParticipationTerminationCompleted {
-            participation,
-            cause,
-            retained_tasks,
-        }
     }
 
     pub const fn task_terminal_retained(identity: TaskIdentity, state: TaskState) -> Self {

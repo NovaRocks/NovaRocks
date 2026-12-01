@@ -21,6 +21,7 @@
 mod activation_contract;
 mod completion_contracts;
 mod late_update_contract;
+mod participation_lifecycle;
 
 use super::node_flow::{
     HeldTaskDelivery, NodeClose, Scenario, operation_number, retain_failure,
@@ -1325,42 +1326,19 @@ type PreparingReadHeldHook = Box<
         novarocks_worker_protocol::creation::RequestReplyTag,
     ) -> Result<(), Failure>,
 >;
-fn exercise_root_with_preparing_read_hook(
-    scene: &Scenario<TaskResources>,
-    participation: ParticipationRef,
-    resources: &mut TaskResources,
-    read_root: bool,
-    on_preparing_read_held: Option<PreparingReadHeldHook>,
-) -> Result<Option<HeldTaskDelivery>, Failure> {
-    let mut preparing_read: Option<HeldTaskDelivery> = None;
-    let task = TaskIdentity::new(
+fn compiled_root_task(participation: ParticipationRef) -> TaskIdentity {
+    TaskIdentity::new(
         participation.query_execution_id(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
         participation.backend_process_id(),
-    );
-    let mut prepare_release_guard = resources
-        .host
-        .bundle
-        .as_ref()
-        .map(|bundle| ReleasePreparationGate(bundle.prepare.clone()));
-    let _adoption_release = resources
-        .host
-        .bundle
-        .as_ref()
-        .map(|bundle| ReleasePreparationGate(bundle.adoption.clone()));
-    let _activation_body_release = resources
-        .host
-        .bundle
-        .as_ref()
-        .and_then(|bundle| bundle.activation_window.lock().unwrap().clone())
-        .map(|window| ReleasePreparationGate(window.body_gate()));
-    if let Some(bundle) = &resources.host.bundle {
-        *bundle.original.lock().unwrap() = Some((Arc::downgrade(&scene.node), participation));
-        if bundle.abort_before_task_close.load(Ordering::Acquire) {
-            bundle.close.arm(task);
-        }
-    }
+    )
+}
+fn submit_compiled_root_create(
+    scene: &Scenario<TaskResources>,
+    participation: ParticipationRef,
+    task: TaskIdentity,
+) -> Result<(), Failure> {
     *scene.diagnostic_task.lock().unwrap() = Some((participation, task));
     let descriptor = TaskDescriptor::try_new(
         task,
@@ -1421,6 +1399,40 @@ fn exercise_root_with_preparing_read_hook(
     drop(delivery);
     drop(handle);
     drop(ingress);
+    Ok(())
+}
+fn exercise_root_with_preparing_read_hook(
+    scene: &Scenario<TaskResources>,
+    participation: ParticipationRef,
+    resources: &mut TaskResources,
+    read_root: bool,
+    on_preparing_read_held: Option<PreparingReadHeldHook>,
+) -> Result<Option<HeldTaskDelivery>, Failure> {
+    let mut preparing_read: Option<HeldTaskDelivery> = None;
+    let task = compiled_root_task(participation);
+    let mut prepare_release_guard = resources
+        .host
+        .bundle
+        .as_ref()
+        .map(|bundle| ReleasePreparationGate(bundle.prepare.clone()));
+    let _adoption_release = resources
+        .host
+        .bundle
+        .as_ref()
+        .map(|bundle| ReleasePreparationGate(bundle.adoption.clone()));
+    let _activation_body_release = resources
+        .host
+        .bundle
+        .as_ref()
+        .and_then(|bundle| bundle.activation_window.lock().unwrap().clone())
+        .map(|window| ReleasePreparationGate(window.body_gate()));
+    if let Some(bundle) = &resources.host.bundle {
+        *bundle.original.lock().unwrap() = Some((Arc::downgrade(&scene.node), participation));
+        if bundle.abort_before_task_close.load(Ordering::Acquire) {
+            bundle.close.arm(task);
+        }
+    }
+    submit_compiled_root_create(scene, participation, task)?;
     if let Some(bundle) = &resources.host.bundle {
         trace_original_preparation_stage(
             scene,

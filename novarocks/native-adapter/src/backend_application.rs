@@ -665,6 +665,8 @@ fn compose_backend_application_services(
             execution_runtime.execution_health(),
             #[cfg(novarocks_dev_controls)]
             test_session.and_then(|session| session.observation.clone()),
+            #[cfg(novarocks_dev_controls)]
+            test_session.and_then(|session| session.participation_observer()),
         ),
         control: resolved.control,
         participation: resolved.participation,
@@ -811,7 +813,7 @@ impl BackendApplicationHost {
         let controls_result = self
             .test_session
             .as_mut()
-            .map_or(Ok(()), |session| session.close_and_join());
+            .map_or(Ok(()), |session| session.close_role_and_join());
         self.announce_task.stop();
         observe_shutdown("announce_joined");
         self.worker_node.begin_drain().unwrap_or_else(|error| {
@@ -875,6 +877,13 @@ impl BackendApplicationHost {
                 std::process::abort();
             });
         observe_shutdown("worker_node_joined");
+        #[cfg(novarocks_dev_controls)]
+        let node_result = combine_shutdown_results(
+            node_result,
+            self.test_session
+                .as_mut()
+                .map_or(Ok(()), |session| session.join_participation_output()),
+        );
         let metrics_result = self.metrics_http_server.stop();
         combine_shutdown_results(
             combine_shutdown_results(

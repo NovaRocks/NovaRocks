@@ -23,9 +23,10 @@ use novarocks_control_runtime_core::identity::{
 };
 use novarocks_execution_contract::{
     AbortCause, AdmissionTicketId, CancelReason, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, FinalTaskInfo, LeaseValidFor, OperatorStatistics, ParticipationRef,
-    SafeDetail, TaskConclusion, TaskFailure, TaskIdentity, TaskOperationId, TaskOutputFacts,
-    TaskState, TerminationDetail,
+    CredentialEpoch, FinalTaskInfo, LeaseValidFor, OperatorStatistics,
+    ParticipationConvergenceReceipt, ParticipationConvergenceState,
+    ParticipationConvergenceVersion, ParticipationRef, SafeDetail, TaskConclusion, TaskFailure,
+    TaskIdentity, TaskOperationId, TaskOutputFacts, TaskState, TerminationDetail,
     failure::{FailureClass, FailureEvidence, FailureFact, FailureReason, domain},
 };
 use novarocks_types::identity::{
@@ -38,10 +39,10 @@ use novarocks_worker_protocol::{
     },
     lease::{LeaseBounds, MonotonicInstant},
     participation::{
-        CoreError, ParticipationCommand, ParticipationConfig, ParticipationCore,
-        ParticipationEffect, ParticipationEstablishment, ParticipationInput,
-        ParticipationMaterialized, ParticipationReplyBody, ParticipationStep, PhysicalFact,
-        TerminalIntent, TerminalObservation, TerminalStatistics,
+        CoreError, ParticipationAbortOrigin, ParticipationClose, ParticipationCommand,
+        ParticipationConfig, ParticipationCore, ParticipationEffect, ParticipationEstablishment,
+        ParticipationInput, ParticipationMaterialized, ParticipationReplyBody, ParticipationStep,
+        PhysicalFact, TerminalIntent, TerminalObservation, TerminalStatistics,
     },
     proposal_summary::{Proposal, SourceId},
 };
@@ -546,59 +547,135 @@ fn lease_expiry_and_two_failure_candidates_remain_inside_the_actual_step_budget(
 
 #[test]
 fn the_last_retirement_requests_host_release_without_inventing_exit_in_the_group() {
-    let mut model = Model::new();
-    let close = model.request(
-        operation(30),
-        ParticipationCommand::Abort {
+    for origin in [
+        ParticipationAbortOrigin::RequestOrPolicy {
             cause: AbortCause::PeerTaskFailed,
         },
-    );
-    assert!(
-        !close
+        ParticipationAbortOrigin::RequestOrPolicy {
+            cause: AbortCause::LeaseExpired,
+        },
+        ParticipationAbortOrigin::LocalLeaseExpiry,
+    ] {
+        let mut model = Model::new();
+        let close = if origin == ParticipationAbortOrigin::LocalLeaseExpiry {
+            model.now = at(30);
+            model.apply(ParticipationInput::OwnerFenced)
+        } else {
+            model.request(
+                operation(30),
+                ParticipationCommand::Abort {
+                    cause: origin.cause(),
+                },
+            )
+        };
+        let generation = model.core.generation();
+        assert!(
+            close
+                .effects
+                .contains(&ParticipationEffect::CloseExternalAdmission {
+                    participation: participation(),
+                    generation,
+                    close: ParticipationClose::Abort(origin),
+                })
+        );
+        assert!(close.effects.iter().all(|effect| !matches!(
+            effect,
+            ParticipationEffect::ReleaseHost { .. }
+                | ParticipationEffect::PublishParticipationConvergence { .. }
+        )));
+        model.now = at(30);
+        assert!(
+            model
+                .apply(ParticipationInput::Tick)
+                .effects
+                .iter()
+                .all(|effect| {
+                    !matches!(effect, ParticipationEffect::CloseExternalAdmission { .. })
+                })
+        );
+
+        model.apply(ParticipationInput::ApplyTaskClose {
+            task: task(),
+            generation,
+            intent: novarocks_worker_protocol::participation::TaskCloseIntent::Abort(
+                origin.cause(),
+            ),
+        });
+        model.other_physical_gates();
+        model.physical(PhysicalFact::ActualStopped);
+        let still_held = model.observe(finish(true));
+        assert!(!has_retire(&still_held));
+        assert!(still_held.effects.iter().all(|effect| !matches!(
+            effect,
+            ParticipationEffect::ReleaseHost { .. }
+                | ParticipationEffect::PublishParticipationConvergence { .. }
+        )));
+        assert_eq!(
+            model
+                .core
+                .handle(model.now, ParticipationInput::HostReleased, &mut model.port)
+                .unwrap_err(),
+            CoreError::IllegalFact,
+        );
+
+        let observed = model.physical(PhysicalFact::ResourcesConverged);
+        let retire = observed
             .effects
             .iter()
-            .any(|effect| matches!(effect, ParticipationEffect::ReleaseHost { .. }))
-    );
-    let scheduled = model.apply(ParticipationInput::ContinueClose);
-    let generation = scheduled
-        .effects
-        .iter()
-        .find_map(|effect| match effect {
-            ParticipationEffect::ApplyTaskClose { generation, .. } => Some(*generation),
-            _ => None,
-        })
-        .expect("the model schedules this original Task's close cut");
-    model.apply(ParticipationInput::ApplyTaskClose {
-        task: task(),
-        generation,
-        intent: novarocks_worker_protocol::participation::TaskCloseIntent::Abort(
-            novarocks_execution_contract::AbortCause::PeerTaskFailed,
-        ),
-    });
-    model.other_physical_gates();
-    model.physical(PhysicalFact::ActualStopped);
-    model.physical(PhysicalFact::ResourcesConverged);
-    let observed = model.observe(finish(true));
-    let retire = observed
-        .effects
-        .iter()
-        .position(|effect| matches!(effect, ParticipationEffect::RetireTask { .. }))
-        .unwrap();
-    let release = observed
-        .effects
-        .iter()
-        .position(|effect| matches!(effect, ParticipationEffect::ReleaseHost { .. }))
-        .unwrap();
-    assert!(retire < release);
-    assert!(
-        model
-            .core
-            .task(task())
-            .unwrap()
-            .convergence
-            .snapshot()
-            .retired()
-    );
+            .position(|effect| matches!(effect, ParticipationEffect::RetireTask { .. }))
+            .unwrap();
+        let release = observed
+            .effects
+            .iter()
+            .position(|effect| matches!(effect, ParticipationEffect::ReleaseHost { .. }))
+            .unwrap();
+        assert!(retire < release);
+        assert!(observed.effects.iter().all(|effect| !matches!(
+            effect,
+            ParticipationEffect::PublishParticipationConvergence { .. }
+        )));
+        assert!(
+            model
+                .core
+                .task(task())
+                .unwrap()
+                .convergence
+                .snapshot()
+                .retired()
+        );
+
+        let released = model.apply(ParticipationInput::HostReleased);
+        assert_eq!(
+            released
+                .effects
+                .iter()
+                .filter(|effect| matches!(
+                    effect,
+                    ParticipationEffect::PublishParticipationConvergence { .. }
+                ))
+                .collect::<Vec<_>>(),
+            vec![&ParticipationEffect::PublishParticipationConvergence {
+                close_epoch: generation,
+                receipt: ParticipationConvergenceReceipt::new(
+                    participation(),
+                    ParticipationConvergenceVersion::FIRST,
+                    ParticipationConvergenceState::WorkerStoppedAndParticipationFenced,
+                ),
+                abort_observation: Some(origin),
+            }],
+        );
+        let replay = model.request(
+            operation(31),
+            ParticipationCommand::Abort {
+                cause: AbortCause::LeaseExpired,
+            },
+        );
+        assert!(replay.effects.iter().all(|effect| !matches!(
+            effect,
+            ParticipationEffect::CloseExternalAdmission { .. }
+                | ParticipationEffect::PublishParticipationConvergence { .. }
+        )));
+    }
 }
 
 #[test]

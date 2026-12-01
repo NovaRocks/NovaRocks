@@ -16,6 +16,7 @@
 // under the License.
 
 //! Exact BE role-launch test composition and joined provider cleanup.
+use crate::test_observation_controls::ParticipationObservationOutput;
 use novarocks_failpoint::liveness::{PreparedRoleSession, RoleSessionOwner};
 use novarocks_failpoint::scope::{ProcessBinding, SessionScope};
 use novarocks_types::BackendProcessId;
@@ -73,6 +74,10 @@ impl BackendTestSessionConfig {
                 )?,
             ))
         };
+        let participation_output = match &observation {
+            Some(controls) => ParticipationObservationOutput::start(Arc::clone(controls))?,
+            None => None,
+        };
         let close = match &self.provider_bind {
             Some(bind) => bind(scope)?,
             None => {
@@ -113,6 +118,7 @@ impl BackendTestSessionConfig {
             role,
             native,
             observation,
+            participation_output,
             cleanup,
             failures: Vec::new(),
         })
@@ -123,11 +129,23 @@ pub(crate) struct BackendTestSession {
     pub(crate) native: Arc<crate::test_controls::NativeTestControls>,
     pub(crate) observation:
         Option<Arc<crate::test_observation_controls::NativeObservationControls>>,
+    participation_output: Option<ParticipationObservationOutput>,
     cleanup: Option<std::thread::JoinHandle<Result<(), String>>>,
     failures: Vec<String>,
 }
 impl BackendTestSession {
-    pub(crate) fn close_and_join(&mut self) -> Result<(), String> {
+    pub(crate) fn participation_observer(
+        &self,
+    ) -> Option<Arc<dyn novarocks_worker::ParticipationLifecycleObserver>> {
+        self.participation_output
+            .as_ref()
+            .map(ParticipationObservationOutput::observer)
+    }
+
+    pub(crate) fn close_role_and_join(&mut self) -> Result<(), String> {
+        if let Some(output) = &self.participation_output {
+            output.close_ingress();
+        }
         if let Err(error) = self.role.close_and_join() {
             self.failures.push(error.to_string());
         }
@@ -146,11 +164,20 @@ impl BackendTestSession {
             Err(self.failures.join("; "))
         }
     }
+
+    pub(crate) fn join_participation_output(&mut self) -> Result<(), String> {
+        self.participation_output
+            .take()
+            .map_or(Ok(()), |mut output| output.join())
+    }
 }
 impl Drop for BackendTestSession {
     fn drop(&mut self) {
-        if let Err(error) = self.close_and_join() {
+        if let Err(error) = self.close_role_and_join() {
             tracing::error!(%error, "backend test-session cleanup failed");
+        }
+        if let Err(error) = self.join_participation_output() {
+            tracing::error!(%error, "Participation observation output cleanup failed");
         }
     }
 }

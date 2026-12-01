@@ -85,6 +85,39 @@ pub enum TaskCloseIntent {
     Abort(AbortCause),
 }
 
+// Design: ADR-0291 (docs/adr/ADR-0291-participation-observations-follow-original-close-facts.md)
+/// The origin of the winning Participation Abort decision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParticipationAbortOrigin {
+    RequestOrPolicy { cause: AbortCause },
+    LocalLeaseExpiry,
+}
+
+impl ParticipationAbortOrigin {
+    pub const fn cause(self) -> AbortCause {
+        match self {
+            Self::RequestOrPolicy { cause } => cause,
+            Self::LocalLeaseExpiry => AbortCause::LeaseExpired,
+        }
+    }
+}
+
+/// The original close decision that requires fencing external admission.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParticipationClose {
+    NormalQuiesce,
+    Abort(ParticipationAbortOrigin),
+}
+
+impl ParticipationClose {
+    pub const fn abort_cause(self) -> Option<AbortCause> {
+        match self {
+            Self::NormalQuiesce => None,
+            Self::Abort(origin) => Some(origin.cause()),
+        }
+    }
+}
+
 /// Actual neutral facts supplied by the successful materialization owner.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ParticipationMaterialized {
@@ -591,6 +624,8 @@ pub enum ParticipationEffect {
         /// independent observation of actual execution custody retirement.
         close_epoch: Generation,
         receipt: novarocks_execution_contract::ParticipationConvergenceReceipt,
+        /// The frozen Abort observed after the original HostReleased fact.
+        abort_observation: Option<ParticipationAbortOrigin>,
     },
     PublishTaskConvergence {
         task: TaskIdentity,
@@ -718,8 +753,7 @@ pub enum ParticipationEffect {
     CloseExternalAdmission {
         participation: ParticipationRef,
         generation: Generation,
-        /// The original close winner; None is normal Quiesce, not Abort.
-        reason: Option<AbortCause>,
+        close: ParticipationClose,
     },
     /// The bounded scan emitted exactly this many original Task close cuts.
     /// Physical fencing waits for their actual host handoff, not this hint alone.
@@ -840,7 +874,7 @@ struct QuiesceDecision {
 #[derive(Clone, Copy, Debug)]
 struct Closing {
     cursor: Option<TaskIdentity>,
-    cause: AbortCause,
+    origin: ParticipationAbortOrigin,
     request: Option<InputId>,
     scan_finished: bool,
     scheduled: usize,
@@ -1280,7 +1314,7 @@ impl LiveParticipationCore {
             )
             && now.has_reached(self.lease.expires_at())
         {
-            self.begin_abort(None, AbortCause::LeaseExpired, &mut step)?;
+            self.begin_abort(None, ParticipationAbortOrigin::LocalLeaseExpiry, &mut step)?;
         }
         // Time and the lease fence are applied once. Selection never recurses
         // through handle and never repeats the public request admission path.
@@ -1346,7 +1380,13 @@ impl LiveParticipationCore {
                 self.begin_rejected_creation_retirement(task, payload, &mut step)?;
             }
             ParticipationInput::OwnerFenced => {
-                self.begin_abort(None, AbortCause::QueryFailed, &mut step)?;
+                self.begin_abort(
+                    None,
+                    ParticipationAbortOrigin::RequestOrPolicy {
+                        cause: AbortCause::QueryFailed,
+                    },
+                    &mut step,
+                )?;
             }
             ParticipationInput::ApplyTaskClose {
                 task,
@@ -1364,7 +1404,9 @@ impl LiveParticipationCore {
                     }
                     TaskCloseIntent::Abort(cause) => {
                         if generation != self.generation
-                            || self.closing.is_none_or(|closing| closing.cause != cause)
+                            || self
+                                .closing
+                                .is_none_or(|closing| closing.origin.cause() != cause)
                         {
                             return Err(CoreError::WrongIdentity);
                         }
@@ -1596,7 +1638,13 @@ impl LiveParticipationCore {
                         // call had no external prefix. Fence this Participation
                         // before returning the original refusal; never keep
                         // using a host whose state may have advanced.
-                        self.begin_abort(None, AbortCause::QueryFailed, &mut step)?;
+                        self.begin_abort(
+                            None,
+                            ParticipationAbortOrigin::RequestOrPolicy {
+                                cause: AbortCause::QueryFailed,
+                            },
+                            &mut step,
+                        )?;
                         step.reply(request, ParticipationReplyBody::Domain(failure));
                     }
                 }
@@ -1757,7 +1805,13 @@ impl LiveParticipationCore {
                             // Preserve an existing first-wins closing cause.
                             // The operation's domain facts remain independent.
                             if self.state != ParticipationState::Releasing {
-                                self.begin_abort(None, AbortCause::QueryFailed, &mut step)?;
+                                self.begin_abort(
+                                    None,
+                                    ParticipationAbortOrigin::RequestOrPolicy {
+                                        cause: AbortCause::QueryFailed,
+                                    },
+                                    &mut step,
+                                )?;
                             }
                             match refusal {
                                 AdmissionRefusal::Verdict(outcome) => Ok(outcome),
@@ -2008,6 +2062,7 @@ impl LiveParticipationCore {
                         novarocks_execution_contract::ParticipationConvergenceVersion::FIRST,
                         novarocks_execution_contract::ParticipationConvergenceState::WorkerStoppedAndParticipationFenced,
                     ),
+                    abort_observation: self.closing.map(|closing| closing.origin),
                 });
             }
             ParticipationInput::ContinueClose => self.advance_close(&mut step)?,
@@ -2327,7 +2382,7 @@ impl LiveParticipationCore {
                             .push(ParticipationEffect::CloseExternalAdmission {
                                 participation: self.identity,
                                 generation: self.generation,
-                                reason: None,
+                                close: ParticipationClose::NormalQuiesce,
                             });
                     }
                     self.pending_quiesce = Some(PendingQuiesce {
@@ -2340,9 +2395,11 @@ impl LiveParticipationCore {
                     step.effects.push(ParticipationEffect::ContinueQuiesce);
                 }
             }
-            ParticipationCommand::Abort { cause } => {
-                self.begin_abort(Some(request), cause, step)?
-            }
+            ParticipationCommand::Abort { cause } => self.begin_abort(
+                Some(request),
+                ParticipationAbortOrigin::RequestOrPolicy { cause },
+                step,
+            )?,
             ParticipationCommand::Release => {
                 if self.state != ParticipationState::Quiescing
                     || self.closing.is_some()
@@ -2925,7 +2982,7 @@ impl LiveParticipationCore {
     fn begin_abort(
         &mut self,
         request: Option<InputId>,
-        cause: AbortCause,
+        origin: ParticipationAbortOrigin,
         step: &mut ParticipationStep,
     ) -> Result<(), CoreError> {
         if matches!(
@@ -2968,7 +3025,7 @@ impl LiveParticipationCore {
         self.state = ParticipationState::Aborting;
         self.closing = Some(Closing {
             cursor: None,
-            cause,
+            origin,
             request,
             scan_finished: false,
             scheduled: 0,
@@ -2978,12 +3035,12 @@ impl LiveParticipationCore {
             .push(ParticipationEffect::CloseExternalAdmission {
                 participation: self.identity,
                 generation: self.generation,
-                reason: Some(cause),
+                close: ParticipationClose::Abort(origin),
             });
         step.effects.push(ParticipationEffect::SealRoot {
             participation: self.identity,
             generation: self.generation,
-            reason: if cause == AbortCause::LeaseExpired {
+            reason: if origin.cause() == AbortCause::LeaseExpired {
                 novarocks_execution_contract::root_lifetime::RootRetentionClose::LeaseExpired
             } else {
                 novarocks_execution_contract::root_lifetime::RootRetentionClose::ParticipationAborted
@@ -3131,7 +3188,7 @@ impl LiveParticipationCore {
                 step.effects.push(ParticipationEffect::ApplyTaskClose {
                     task: *task,
                     generation: self.generation,
-                    intent: TaskCloseIntent::Abort(closing.cause),
+                    intent: TaskCloseIntent::Abort(closing.origin.cause()),
                 });
             }
         }
@@ -3146,7 +3203,7 @@ impl LiveParticipationCore {
             step.effects.push(ParticipationEffect::CloseFanoutPrepared {
                 participation: self.identity,
                 generation: self.generation,
-                reason: Some(closing.cause),
+                reason: Some(closing.origin.cause()),
                 targets: closing.scheduled,
             });
         }

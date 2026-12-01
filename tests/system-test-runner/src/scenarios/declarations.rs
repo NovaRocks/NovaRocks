@@ -422,8 +422,27 @@ pub(super) fn for_module(
             .map(str::to_owned),
         );
     }
+    let fe_crash = matches!(
+        name,
+        "query-lifecycle/fe-crash" | "query-lifecycle/fe-terminal-retained-crash"
+    );
     if module == "query_lifecycle" {
         paths.push("tests/system-test-runner/src/scenarios/query_lifecycle/**".into());
+        if fe_crash {
+            paths.extend(
+                [
+                    "novarocks/worker-protocol/**",
+                    "novarocks/connector/iceberg/**",
+                    "novarocks-server/**",
+                    "tools/ci/fixtures/system-scenarios-base.toml",
+                    "tests/system-test-runner/src/actors/sql.rs",
+                    "tests/system-test-runner/src/scenarios/exchange_flow.rs",
+                    "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
+                    "tests/system-test-runner/src/scenarios/paimon/scan_statement_actor.rs",
+                ]
+                .map(str::to_owned),
+            );
+        }
         if matches!(
             name,
             "query-lifecycle/query-timeout"
@@ -787,6 +806,11 @@ pub(super) fn for_module(
         ),
         heavy: None,
     };
+    if fe_crash {
+        declaration.basis = Some(
+            "Fresh managed FE+3BE and a private preconfigured Hadoop Iceberg warehouse for each invocation. An exact statement and FE launch own the crash. The same three BE launches supply ordered Participation evidence and offline resource readings before the ordinary successor reads the original table.",
+        );
+    }
     if module == "exchange_flow" {
         declaration.basis = Some(
             "Fresh native FE+3BE and a private managed-runtime Hadoop Iceberg warehouse; original invocation budget, authenticated finite statement/role scopes, exact stream fault receipts, actual SlotPool/call guards and joined SQL/process owners. No shared fixture mutation or prepared benchmark input.",
