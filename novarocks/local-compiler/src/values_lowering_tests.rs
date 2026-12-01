@@ -266,17 +266,10 @@ fn build_with_tail(
     } else {
         values_node
     };
-    // The persistent hash appends an internal grouping lane and preserves the
-    // child layout. Exercise it without publishing the fixture's client aliases.
-    let sink = if matches!(tail, FixtureTail::PersistentGroupingHash(_)) {
-        FragmentSink::Noop
-    } else {
-        FragmentSink::Result
-    };
     let fragment = builder
         .finish_fixture(
             root,
-            sink,
+            FragmentSink::Result,
             PipelineDopDomain {
                 min: 1,
                 max: 1,
@@ -286,27 +279,42 @@ fn build_with_tail(
         )
         .unwrap();
     let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &Control::good()).unwrap();
-    let result = matches!(fragment.sink(), FragmentSink::Result).then(|| {
-        let output = fragment.nodes()[&root].output.clone();
-        let fields = output
-            .columns
-            .iter()
-            .enumerate()
-            .map(|(index, &value)| ResultField {
+    let output = fragment.nodes()[&root].output.clone();
+    let persistent_hash = matches!(tail, FixtureTail::PersistentGroupingHash(_));
+    // The hash root preserves its child's Values labels and appends the hash label.
+    let fields = output
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(index, &value)| {
+            let (name, alias) = if persistent_hash {
+                let name = if index < column_types.len() {
+                    format!("local_values_{}_{index}", values_node.get())
+                } else {
+                    "persistent_group_hash".to_owned()
+                };
+                (name, None)
+            } else {
+                (
+                    format!("result-{index}"),
+                    Some(format!("alias-{index}").into()),
+                )
+            };
+            ResultField {
                 domain: novarocks_physical_plan::ResultValueDomain::Plain,
-                name: format!("result-{index}").into(),
-                alias: Some(format!("alias-{index}").into()),
+                name: name.into(),
+                alias,
                 value,
                 ty: fragment.values()[&value].ty.clone(),
-            })
-            .collect();
-        ResultPort {
-            scalar_schema: None,
-            fragment: fragment.id(),
-            output,
-            fields,
-        }
-    });
+            }
+        })
+        .collect();
+    let result = ResultPort {
+        scalar_schema: None,
+        fragment: fragment.id(),
+        output,
+        fields,
+    };
     Arc::new(
         FragmentPackage::try_new(
             FragmentPackageInput {
@@ -316,7 +324,7 @@ fn build_with_tail(
                 constants,
 
                 cuts: FragmentCuts::default(),
-                result,
+                result: Some(result),
                 parameters: SemanticParameters::try_new([]).unwrap(),
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
