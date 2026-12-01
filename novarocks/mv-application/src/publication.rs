@@ -46,7 +46,7 @@ pub struct MvRefreshPublicationBase {
     table_fqn: String,
     table_object_id: ConnectorTableObjectId,
     from_snapshot: Option<i64>,
-    to_snapshot: i64,
+    to_snapshot: Option<i64>,
 }
 
 impl MvRefreshPublicationBase {
@@ -55,11 +55,11 @@ impl MvRefreshPublicationBase {
         table_fqn: String,
         table_object_id: ConnectorTableObjectId,
         from_snapshot: Option<i64>,
-        to_snapshot: i64,
+        to_snapshot: Option<i64>,
     ) -> Result<Self, String> {
         if table_fqn.is_empty()
             || from_snapshot.is_some_and(|snapshot| snapshot < 0)
-            || to_snapshot < 0
+            || to_snapshot.is_some_and(|snapshot| snapshot < 0)
         {
             return Err("invalid MV refresh publication base fact".to_string());
         }
@@ -88,7 +88,7 @@ impl MvRefreshPublicationBase {
         self.from_snapshot
     }
 
-    pub const fn to_snapshot(&self) -> i64 {
+    pub const fn to_snapshot(&self) -> Option<i64> {
         self.to_snapshot
     }
 }
@@ -356,7 +356,7 @@ mod tests {
             ConnectorTableObjectId::try_new(bytes::Bytes::from_static(b"base-object-1"))
                 .expect("valid test object ID"),
             None,
-            7,
+            Some(7),
         )
         .expect("base");
         let publication_id = LakePublicationId::new_v7();

@@ -136,19 +136,26 @@ pub(super) fn validate_content_apply(
         summary.kind() == SummaryKind::DeleteVerification
             && summary.author == SummaryAuthor::Node(node.id)
     });
-    if fragment.root() == node.id
-        || !matches!(fragment.sink(), FragmentSink::Router { .. })
-        || !fragment.summaries().iter().any(|summary| {
-            summary.kind() == SummaryKind::WriteCounts
-                && summary.author == SummaryAuthor::RouterSink
-        })
+    let has_write_counts = fragment.summaries().iter().any(|summary| {
+        summary.kind() == SummaryKind::WriteCounts && summary.author == SummaryAuthor::RouterSink
+    });
+    let mode_matches = if spec.verify_only {
+        fragment.root() == node.id
+            && matches!(fragment.sink(), FragmentSink::Noop)
+            && !has_write_counts
+    } else {
+        fragment.root() != node.id
+            && matches!(fragment.sink(), FragmentSink::Router { .. })
+            && has_write_counts
+    };
+    if !mode_matches
         || !summary.is_some_and(|summary| {
             node.output.columns.get(data.len()..) == Some(summary.columns.values())
         })
     {
         errors.push(ValidationError::new(
             path,
-            "content application requires independent ordered deletion verification and router write counts",
+            "content application mode requires its exact data sink and ordered deletion verification",
         ));
     }
 }

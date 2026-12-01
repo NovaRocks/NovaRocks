@@ -37,7 +37,9 @@ use crate::persistence::definition::{
 };
 use crate::persistence::dependency::MV_ACCELERATOR_DEPENDENCY_SUBJECT;
 
-use super::catalog::{FIRST_SLOTLESS_PROJECTION_SCHEMA, schema_catalog};
+use super::catalog::{
+    AGGREGATE_LAYOUT_PROJECTION_SCHEMA, FIRST_SLOTLESS_PROJECTION_SCHEMA, schema_catalog,
+};
 use super::key::{MvKeyKind, expected_record_kind};
 
 #[path = "codec_preflight.rs"]
@@ -129,6 +131,8 @@ struct StoredMvProjectionAvro {
     never_published: Option<bool>,
     #[serde(default)]
     data_eligibility: Option<String>,
+    #[serde(default)]
+    aggregate_layout: Option<serde_bytes::ByteBuf>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -336,7 +340,7 @@ where
 {
     decode_record_checked(key, value, |kind, schema_id, payload| {
         if kind == MvRecordKind::Projection {
-            if !matches!(schema_id, 4..=8) {
+            if !matches!(schema_id, 4..=AGGREGATE_LAYOUT_PROJECTION_SCHEMA) {
                 return Err("MV projection preflight requires a registered schema".into());
             }
             preflight::projection(payload, schema_id)?;
@@ -454,6 +458,10 @@ pub fn encode_keyed_projection(
     projection: &crate::persistence::keyed_documents::StoredKeyedMvProjection,
 ) -> Result<Value, String> {
     let facts = &projection.facts;
+    facts
+        .versions
+        .decode_aggregate_layout()
+        .map_err(|error| error.to_string())?;
     let to_long =
         |n: u64| i64::try_from(n).map_err(|_| "file total exceeds Accelerator long".to_string());
     let dto = StoredMvProjectionAvro {
@@ -498,6 +506,11 @@ pub fn encode_keyed_projection(
         data_eligibility: facts
             .data_eligibility()
             .map(|state| state.as_str().to_owned()),
+        aggregate_layout: facts
+            .versions
+            .aggregate_layout
+            .as_ref()
+            .map(|layout| serde_bytes::ByteBuf::from(layout.content().to_vec())),
     };
     encode_record(MvRecordKind::Projection, operation_id, &dto)
 }
@@ -530,14 +543,17 @@ pub(super) fn decode_projection_row(
     value: &Value,
 ) -> Result<DecodedMvRecord<ProjectionRow>, String> {
     use crate::persistence::{
-        codec::{decode_storage_mapping, keyed::*},
+        aggregate_state::build_aggregate_state_layout_version,
+        codec::{decode_aggregate_state_layout, decode_storage_mapping, keyed::*},
         keyed_documents::*,
     };
     use novarocks_spi::connector::{ConnectorSnapshotRecord, SnapshotFileTotals};
     let mut projection_schema = 0;
     let decoded: DecodedMvRecord<StoredMvProjectionAvro> =
         decode_record_checked(key, value, |kind, schema, payload| {
-            if kind != MvRecordKind::Projection || !matches!(schema, 4..=8) {
+            if kind != MvRecordKind::Projection
+                || !matches!(schema, 4..=AGGREGATE_LAYOUT_PROJECTION_SCHEMA)
+            {
                 return Err("unsupported MV projection schema".into());
             }
             preflight::projection(payload, schema)?;
@@ -573,8 +589,31 @@ pub(super) fn decode_projection_row(
     let binding = decode_binding(&binding).map_err(|e| e.to_string())?;
     let mapping = decode_storage_mapping(d.mapping.as_deref().ok_or("missing keyed mapping")?)
         .map_err(|e| e.to_string())?;
-    let versions = build_keyed_versions(&definition, &interpretation, binding, mapping)
-        .map_err(|e| e.to_string())?;
+    let versions = match (
+        binding.aggregate_state.is_some(),
+        d.aggregate_layout.as_deref(),
+    ) {
+        (false, None) => build_keyed_versions(&definition, &interpretation, binding, mapping),
+        (true, Some(content)) => {
+            let layout = decode_aggregate_state_layout(content).map_err(|e| e.to_string())?;
+            let version =
+                build_aggregate_state_layout_version(&layout).map_err(|e| e.to_string())?;
+            build_private_aggregate_keyed_versions(
+                &definition,
+                &interpretation,
+                binding,
+                mapping,
+                version,
+            )
+        }
+        (true, None) => {
+            return Err("keyed MV cache lacks its private aggregate state layout".into());
+        }
+        (false, Some(_)) => {
+            return Err("nonaggregate keyed MV cache carries an aggregate state layout".into());
+        }
+    }
+    .map_err(|e| e.to_string())?;
     let configuration = decode_configuration(&d.configuration).map_err(|e| e.to_string())?;
     let publication = d
         .publication

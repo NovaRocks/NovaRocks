@@ -1,17 +1,17 @@
 -- query 3
--- legacy
+-- types	varchar	bigint	bigint
 customer	c	s
 A	2	30
 B	1	30
 
 -- query 6
--- legacy
+-- types	varchar	bigint	bigint
 customer	c	s
 A	3	130
 B	1	30
 
 -- query 9
--- legacy
+-- types	varchar	bigint	bigint
 customer	c	s
 A	2	320
 B	1	130
@@ -23,7 +23,7 @@ id	customer	amount
 4	A	200
 
 -- query 13
--- legacy
+-- types	varchar	bigint	bigint
 customer	c	s
 A	1	200
 B	1	130

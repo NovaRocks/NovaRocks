@@ -866,6 +866,9 @@ fn parse_action(value: &serde_json::Value) -> Result<Action, String> {
                 phase,
                 "source-pinned"
                     | "source-prepared"
+                    | "aggregate-state-observed"
+                    | "aggregate-state-precommit"
+                    | "aggregate-state-committed"
                     | "data-prepared"
                     | "write-committed"
                     | "publication-committed"

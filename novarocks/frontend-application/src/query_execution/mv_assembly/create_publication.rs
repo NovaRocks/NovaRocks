@@ -24,6 +24,7 @@ use crate::mv::domain::{
 use crate::query_execution::write_session::{
     ConnectorWriteSession, WriteBeginReceiving, WritePublicationCall,
 };
+use novarocks_mv_application::persistence::aggregate_state::AggregateStateBinding;
 use novarocks_mv_application::persistence::create_documents::MvCreateDocuments;
 use novarocks_spi::connector::document_storage::{
     ConnectorDocumentManagementAdmission, KeyedCreateIntent,
@@ -61,8 +62,13 @@ pub(crate) enum CreatePublicationInput {
         staged: ConnectorStagedCreateSession,
         handle: ConnectorStagedTableHandle,
         admission: ConnectorDocumentManagementAdmission,
+        aggregate_state: Option<CreatedAggregateState>,
         context: ConnectorRequestContext,
     },
+}
+pub(crate) struct CreatedAggregateState {
+    pub(crate) binding: AggregateStateBinding,
+    pub(crate) layout: novarocks_spi::connector::ConnectorDocumentVersion,
 }
 pub(crate) struct CreateStorageDeclarations {
     pub(crate) visible_partition_sources: Vec<Arc<str>>,
@@ -100,20 +106,14 @@ impl CreatePublicationInput {
                 storage: CreateStorageDeclarations {
                     visible_partition_sources: plan.storage.visible_partition_sources.clone(),
                     properties: plan.storage.properties.clone(),
-                    stateless_output_declarations: plan.stateless_output_declarations().map(
-                        |outputs| {
-                            outputs
-                                .iter()
-                                .map(|output| output.value_type().clone())
-                                .collect()
-                        },
+                    stateless_output_declarations: Some(
+                        plan.stateless_output_declarations()
+                            .iter()
+                            .map(|output| output.value_type().clone())
+                            .collect(),
                     ),
                 },
-                application_properties: plan
-                    .application_properties
-                    .iter()
-                    .map(|(key, value)| (Arc::from(key.as_str()), Arc::from(value.as_str())))
-                    .collect(),
+                application_properties: BTreeMap::new(),
             }),
             Self::Publication {
                 plan,
@@ -122,11 +122,17 @@ impl CreatePublicationInput {
                 staged,
                 handle,
                 admission,
+                aggregate_state,
                 context,
             } => {
                 let target = handle.document_target().ok_or_else(|| {
                     invalid("staged MV CREATE target carries no prepared document binding")
                 })?;
+                if plan.aggregate_state_layout.is_some() != aggregate_state.is_some() {
+                    return Err(invalid(
+                        "MV CREATE has no matching aggregate state creation result",
+                    ));
+                }
                 plan.validate_staged_columns(target)?;
                 let documents = build_create_documents_for_prepared_target(plan, seed, target)
                     .map_err(invalid)?;
@@ -147,10 +153,32 @@ impl CreatePublicationInput {
                     observed_mapping,
                 )
                 .map_err(|error| invalid(error.to_string()))?;
-                let keyed = novarocks_mv_application::persistence::keyed_documents::keyed_create_document_set(
-                    &documents.definition, &documents.interpretation, &documents.configuration,
-                    plan.binding_document.clone(), mapping, target,
-                ).map_err(|error| invalid(error.to_string()))?;
+                use novarocks_mv_application::persistence::keyed_documents::{
+                    keyed_create_document_set, keyed_private_aggregate_create_document_set,
+                };
+                let mut binding_document = plan.binding_document.clone();
+                let keyed = if let Some(state) = aggregate_state {
+                    binding_document.aggregate_state = Some(state.binding.clone());
+                    keyed_private_aggregate_create_document_set(
+                        &documents.definition,
+                        &documents.interpretation,
+                        &documents.configuration,
+                        binding_document,
+                        mapping,
+                        target,
+                        state.layout.clone(),
+                    )
+                } else {
+                    keyed_create_document_set(
+                        &documents.definition,
+                        &documents.interpretation,
+                        &documents.configuration,
+                        binding_document,
+                        mapping,
+                        target,
+                    )
+                }
+                .map_err(|error| invalid(error.to_string()))?;
                 // This provider method is pure: it binds the already staged
                 // metadata/schema and serializes its original writer handle.
                 let binding = staged

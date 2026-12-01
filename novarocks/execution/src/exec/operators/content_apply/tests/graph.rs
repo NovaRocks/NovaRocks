@@ -310,6 +310,7 @@ fn program() -> Arc<LocalProgram> {
         node(
             2,
             ProgramNodeKind::ContentApply(ProgramContentApply {
+                verify_only: false,
                 demand_filters: Box::default(),
                 weighted_input: ProgramNodeId::new(0),
                 target_input: ProgramNodeId::new(1),

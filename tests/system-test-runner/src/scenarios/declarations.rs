@@ -552,6 +552,7 @@ pub(super) fn for_module(
         ],
         "memory_attribution" => &["tests/system-test-runner/src/scenarios/native_sql_controls.rs"],
         "mv_recovery" => &[
+            "tests/system-test-runner/src/scenarios/mv_recovery/**",
             "tests/system-test-runner/src/scenarios/native_sql_controls.rs",
             "tests/system-test-runner/src/scenarios/scan_statement_actor.rs",
             "tests/system-test-runner/src/scenarios/mv_uea7.rs",
@@ -929,10 +930,12 @@ pub(super) fn for_module(
             "Uses externally prepared or shared provider state; an invocation-wide reset or immutability contract has not been established.",
         );
     }
-    if matches!(
-        module,
-        "uea4_range_reads" | "iceberg_delete_applicability" | "iceberg_delete_warm"
-    ) {
+    if name.starts_with("mv/private-aggregate-conformance/")
+        || matches!(
+            module,
+            "uea4_range_reads" | "iceberg_delete_applicability" | "iceberg_delete_warm"
+        )
+    {
         declaration.initial_state = Some("isolated");
         declaration.basis = Some(
             "Creates and verifies deterministic fixture data inside the scenario's private REST, object-store and Spark lifecycle before using it on 1FE+3BE.",
@@ -970,17 +973,20 @@ pub(super) fn for_module(
                 "dataset",
                 "Requires an explicitly prepared provider dataset or independently generated oracle receipt.",
             )
-        } else if matches!(
-            module,
-            "uea4_range_reads" | "iceberg_delete_applicability" | "iceberg_delete_warm"
-        ) {
+        } else if name == "mv/external-refresh-and-cold-recovery"
+            || matches!(
+                module,
+                "uea4_range_reads" | "iceberg_delete_applicability" | "iceberg_delete_warm"
+            )
+        {
             (
                 "fixture",
                 "Requires private Docker REST, object store and Spark to generate and verify deterministic data within the invocation.",
             )
         } else if matches!(
             module,
-            "mv_uea7"
+            "mv_recovery"
+                | "mv_uea7"
                 | "mv_uea7_documents"
                 | "mv_uea7_handover"
                 | "mv_uea7_incarnation"

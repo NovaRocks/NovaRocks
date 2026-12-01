@@ -7,6 +7,7 @@ syntax = "proto3";
 package novarocks.mv.persistence.v1;
 
 import "persistence/definition.proto";
+import "persistence/interpretation.proto";
 
 // The reference envelope binds D, L and M. Ordered occurrences author the
 // compact publication payload, including repeated reads of the same object.
@@ -17,6 +18,93 @@ message BindingDocument {
   repeated BoundOutput outputs = 4;
   repeated BindingDependency dependencies = 5;
   optional BindingDigests digests = 6;
+  // Required for binding v3, which keeps state in its own Iceberg table.
+  optional AggregateStateBinding aggregate_state = 7;
+}
+
+message AggregateStateBinding {
+  optional string table_name = 1;
+  optional bytes table_uuid = 2;
+  optional bytes storage_uuid = 3;
+  optional AggregateStateLayoutReference layout = 4;
+}
+
+message AggregateStateLayoutReference {
+  optional bytes revision = 1;
+  optional bytes digest = 2;
+}
+
+// Partition specifications are provider metadata and do not enter this identity.
+message AggregateStateLayout {
+  optional uint32 format_version = 1;
+  optional AggregateStateHash hash = 2;
+  optional sint32 relation_id_field = 3;
+  optional sint32 group_hash_field = 4;
+  repeated AggregateStateRelation relations = 5;
+}
+
+message AggregateStateHash {
+  optional uint32 algorithm = 1;
+  optional bytes seed = 2;
+  optional uint32 bigint_mapping = 3;
+}
+
+message AggregateStateRelation {
+  optional uint32 relation_id = 1;
+  repeated AggregateStateGroupKey group_keys = 2;
+  repeated AggregateStateCall calls = 3;
+  optional sint32 row_count_field = 4;
+}
+
+message AggregateStateGroupKey {
+  optional bytes expression_identity = 1;
+  optional AggregateStateField field = 2;
+}
+
+message AggregateStateField {
+  optional sint32 field_id = 1;
+  optional bytes logical_type_identity = 2;
+  optional bytes storage_type = 3;
+  optional bool nullable = 4;
+}
+
+message AggregateStateCall {
+  optional bytes binding_signature = 1;
+  optional PersistentAggregateContract contract = 2;
+  repeated AggregateStateComponent components = 3;
+  optional string maintenance_format = 4;
+}
+
+message AggregateStateComponent {
+  optional AggregateStateField field = 1;
+  optional uint32 encoding = 2;
+  optional uint32 precision = 3;
+  optional sint32 scale = 4;
+  optional string sketch_hash_identity = 5;
+}
+
+// This body is copied unchanged into the latest-state property. Layout body
+// bytes and physical partition spec IDs are deliberately absent.
+message AggregateStateRecord {
+  optional uint32 format_version = 1;
+  optional bytes operation = 2;
+  // The provider binds the actual snapshot ID in the record's carrier.
+  reserved 3;
+  optional uint32 update = 4;
+  optional bytes binding = 5;
+  optional AggregateStateLayoutReference layout = 6;
+  optional AggregateStateEndpoints from = 7;
+  optional AggregateStateEndpoints to = 8;
+}
+
+message AggregateStateEndpoints {
+  repeated AggregateStateEndpoint occurrence = 1;
+}
+
+message AggregateStateEndpoint {
+  optional uint32 occurrence_id = 1;
+  optional bytes object_id = 2;
+  optional bytes native_data_version = 3;
 }
 
 message BindingOccurrence {

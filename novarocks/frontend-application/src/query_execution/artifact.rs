@@ -611,6 +611,26 @@ impl PreparedDistributedQuery {
             .map(|scan| (scan.fragment_id, scan.plan_node_id))
     }
 
+    pub(crate) fn required_aggregate_scope_scans(
+        &self,
+    ) -> impl Iterator<Item = (u32, crate::query_execution::split_assignment::ScanNodeKey)> + '_
+    {
+        self.plan_facts
+            .runtime_filters()
+            .deployment_bindings()
+            .iter()
+            .filter(|binding| binding.required_scope)
+            .map(|binding| {
+                (
+                    binding.channel_id,
+                    crate::query_execution::split_assignment::ScanNodeKey::new(
+                        binding.fragment_id,
+                        binding.node_id,
+                    ),
+                )
+            })
+    }
+
     /// Resolve one exact scan from the immutable logical execution.
     ///
     /// Attempt initialization uses this borrowed view only to clone the

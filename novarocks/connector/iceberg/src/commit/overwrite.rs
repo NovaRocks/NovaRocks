@@ -30,9 +30,77 @@ use crate::iceberg::spec::{
     SnapshotRetention, Summary,
 };
 use crate::iceberg::{TableRequirement, TableUpdate};
+use async_trait::async_trait;
 
 use super::action::merge_snapshot_summary_properties;
 use super::helpers::{finalize_snapshot_summary, now_ms};
+
+/// Replace the full contents of an aggregate state table in one snapshot.
+/// The original main remains the parent, including when superseding DVs.
+pub(crate) struct CompactFullStateOverwrite {
+    pub(crate) operation: super::operation::IcebergCommitOperation,
+    pub(crate) output: Option<super::model::WriterSchemaSpec>,
+}
+
+#[async_trait]
+impl super::staging::Preparer for CompactFullStateOverwrite {
+    async fn prepare(
+        &self,
+        view: &super::staging::StagedView<'_>,
+        intent: &super::model::OperationIntent,
+    ) -> crate::iceberg::Result<super::staging::PreparedChange> {
+        if let Some(output) = self.output {
+            for requirement in output.requirements() {
+                requirement.check(Some(view.metadata()))?;
+            }
+        }
+        let stage = intent.compact_stage().ok_or_else(|| {
+            crate::iceberg::Error::new(
+                crate::iceberg::ErrorKind::Unexpected,
+                "Aggregate state overwrite is missing its compact write stage",
+            )
+        })?;
+        let (sources, live) = view.observe_live_sources().await?;
+        let removed = live.values().collect::<Vec<_>>();
+        let snapshot_id = view.stage_snapshot_id()?;
+        let (added, counters) = super::new_manifests::prepare_added_manifests(
+            &self.operation,
+            view,
+            stage,
+            snapshot_id,
+            None,
+        )
+        .await?;
+        let operation = if removed.is_empty() {
+            Operation::Append
+        } else if added.is_empty() {
+            Operation::Delete
+        } else {
+            Operation::Overwrite
+        };
+        let mut summary = snapshot_file_summary_with_mode(&[], &removed, true)?;
+        summary.extend(compact_append_summary(counters));
+        let manifests = super::manifest_transform::ordinary_manifests(
+            view,
+            snapshot_id,
+            sources.as_ref(),
+            &removed,
+            added,
+        )
+        .await?
+        .into_snapshot_manifests(&mut summary);
+        prepare_snapshot_change_with_summary(
+            view,
+            intent,
+            snapshot_id,
+            operation,
+            manifests,
+            summary,
+            SnapshotSummaryMode::FullOverwrite(counters),
+        )
+        .await
+    }
+}
 
 pub(crate) fn validate_added_data(
     intent: &super::model::OperationIntent,
@@ -216,6 +284,7 @@ pub(super) enum SnapshotSummaryMode {
     FilteredDelete,
     FullRefreshDelete,
     FullRefreshAppend,
+    FullOverwrite(super::write_stack::receiving::compact::AddedCounters),
 }
 
 pub(super) async fn prepare_snapshot_change_with_summary(
@@ -248,6 +317,13 @@ pub(super) async fn prepare_snapshot_change_with_summary(
         }
         SnapshotSummaryMode::FullRefreshAppend => {
             finalize_snapshot_summary(properties, None, false)
+        }
+        SnapshotSummaryMode::FullOverwrite(counters) => {
+            let mut totals = finalize_snapshot_summary(properties, None, true);
+            totals.insert("total-data-files".into(), counters.data.files.to_string());
+            totals.insert("total-records".into(), counters.data.rows.to_string());
+            totals.insert("total-files-size".into(), counters.data.bytes.to_string());
+            totals
         }
     };
     if let Some(total) = exact_records {
@@ -1327,6 +1403,151 @@ pub(crate) mod preparer_tests {
             )
             .await
         }
+    }
+
+    #[tokio::test]
+    async fn aggregate_state_replacement_stages_one_snapshot_and_the_same_latest_record() {
+        use crate::document_storage::keyed::{keys, view, write};
+        use crate::iceberg::TableRequirement;
+        use bytes::Bytes;
+        use novarocks_spi::connector::{
+            AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_LATEST_SLOT,
+            AGGREGATE_STATE_RECORD_NAME, ConnectorDocumentFormat, ConnectorDocumentVersion,
+            ConnectorSlotName, ConnectorSnapshotRecord, KeyedPublication,
+        };
+        let fixture = Fixture::new();
+        let base = fixture.metadata(FormatVersion::V3);
+        let old_path = "s3://b/old-state.parquet";
+        let seed_intent = fixture.intent(
+            &base,
+            "main",
+            vec![AddedContent::new_logical_data(data(old_path, 3, Struct::empty()), 0).unwrap()],
+        );
+        let (base, _) = fixture
+            .stage(
+                base,
+                &seed_intent,
+                &crate::commit::fast_append::FastAppendPreparer,
+            )
+            .await;
+        let old = base.current_snapshot().cloned().unwrap();
+        let layout = ConnectorDocumentVersion::try_new(
+            AGGREGATE_STATE_DOCUMENT_OWNER,
+            "layout",
+            ConnectorDocumentFormat::try_new(AGGREGATE_STATE_DOCUMENT_OWNER, "layout", 1).unwrap(),
+            vec![],
+            Bytes::from_static(b"new-layout"),
+        )
+        .unwrap();
+        let state = ConnectorSnapshotRecord {
+            owner: AGGREGATE_STATE_DOCUMENT_OWNER.into(),
+            name: AGGREGATE_STATE_RECORD_NAME.into(),
+            binding: Some(layout.identity()),
+            payload: Bytes::from_static(b"new-state-record"),
+        };
+        let publication = KeyedPublication {
+            records: vec![state.clone()],
+            roots: BTreeMap::from([(AGGREGATE_STATE_DOCUMENT_OWNER.into(), layout.identity())]),
+            versions: vec![layout],
+            ..Default::default()
+        };
+        let intent = OperationIntent::new(OperationIntentParts {
+            target: seed_intent.target().clone(),
+            target_ref: "main".into(),
+            start: Some(crate::commit::model::StartSnapshot {
+                snapshot_id: old.snapshot_id(),
+                sequence_number: old.sequence_number(),
+            }),
+            changes: FileChanges::default(),
+            dependencies: Vec::new(),
+            protocol: crate::commit::model::CommitProtocol::MvRefresh {
+                mode: crate::commit::model::MvRefreshMode::AggregateState,
+                admitted: Default::default(),
+                writer: crate::commit::model::WriterSchemaSpec {
+                    schema_id: base.current_schema_id(),
+                    default_spec_id: base.default_partition_spec_id(),
+                },
+            },
+            shape: RequestShape::SnapshotProducing,
+            summary: BTreeMap::from([(
+                keys::record_key(&state.owner, &state.name),
+                crate::document_storage::keyed::record::encode_record(&state).unwrap(),
+            )]),
+            token: fixture.operation.token(),
+        })
+        .unwrap()
+        .with_compact_stage(0)
+        .unwrap();
+        crate::commit::new_manifests::tests::install_appends(&fixture, &base, 1);
+        let attempt = fixture.operation.begin_attempt().unwrap();
+        let uuid = base.uuid();
+        let mut engine = StagingEngine::begin(
+            StagingBase::Existing {
+                metadata: base,
+                metadata_location: "file://base-state.metadata.json".into(),
+            },
+            &intent,
+            &attempt,
+        )
+        .unwrap();
+        engine
+            .stage(&CompactFullStateOverwrite {
+                operation: fixture.operation.clone(),
+                output: None,
+            })
+            .await
+            .unwrap();
+        let new = engine.metadata().current_snapshot().cloned().unwrap();
+        assert_eq!(new.parent_snapshot_id(), Some(old.snapshot_id()));
+        assert_eq!(new.summary().operation, Operation::Overwrite);
+        let entries = raw_entries(engine.metadata(), "main", &attempt).await;
+        assert!(entries.iter().any(|entry| {
+            entry.status() == ManifestStatus::Deleted && entry.file_path() == old_path
+        }));
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry.status() == ManifestStatus::Added)
+                .count(),
+            1
+        );
+        let update =
+            write::aggregate_state_updates(engine.metadata(), Some(&old), &publication).unwrap();
+        engine
+            .stage_change(PreparedChange {
+                requirements: vec![],
+                updates: update.updates,
+            })
+            .unwrap();
+        let properties = view::parse_properties(engine.metadata().properties()).unwrap();
+        let name =
+            ConnectorSlotName::try_new(AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_LATEST_SLOT)
+                .unwrap();
+        let latest = properties.slots.get(&name).unwrap();
+        assert_eq!(latest.writer, Some(new.snapshot_id()));
+        assert_eq!(&latest.value.content[32..], state.payload.as_ref());
+        let request = engine.freeze().unwrap();
+        assert!(
+            request
+                .requirements()
+                .contains(&TableRequirement::UuidMatch { uuid })
+        );
+        assert!(
+            request
+                .requirements()
+                .contains(&TableRequirement::RefSnapshotIdMatch {
+                    r#ref: "main".to_owned(),
+                    snapshot_id: Some(old.snapshot_id()),
+                })
+        );
+        assert_eq!(
+            request
+                .updates()
+                .iter()
+                .filter(|update| { matches!(update, TableUpdate::AddSnapshot { .. }) })
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]

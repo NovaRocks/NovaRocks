@@ -36,7 +36,7 @@ fn original_feedback_close_releases_initial_wait_and_refuses_reconfiguration() {
     );
     assert!(!state.is_initial_wait_blocked(ScanNodeKey::new(2, 17), [7]));
     assert!(state.state.lock().unwrap().channels[&7].winner.is_none());
-    assert!(state.configure(declaration(process)).is_err());
+    assert!(state.configure(declaration(process), |_| None).is_err());
     assert!(state.state.lock().unwrap().closed);
 }
 

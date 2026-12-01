@@ -16,15 +16,16 @@
 -- under the License.
 
 -- @order_sensitive=true
--- One partition, about 469 MiB of input values, within the default 1 GB
--- target. More than one file proves that more than one writer received it.
+-- One partition, about 469 MiB of row-specific payload, within the default
+-- 1 GiB target. Distinct padded prefixes prevent a folded constant from sharing
+-- the same Arrow backing across rows. Multiple files exercise writer spread.
 
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.rwm13_hot_${uuid0};
 CREATE TABLE ice_rest.rwm13_hot_${uuid0}.t (p BIGINT, id BIGINT, payload VARCHAR) WITH (partitioning = ARRAY['p']);
 INSERT INTO ice_rest.rwm13_hot_${uuid0}.t
-SELECT CAST(11 AS BIGINT), generate_series, rpad('', 2048, 'x')
+SELECT CAST(11 AS BIGINT), generate_series, rpad(CAST(generate_series AS VARCHAR), 2048, 'x')
 FROM TABLE(sequence(1, 240000)) AS generate_series(generate_series);
 
 -- query 2

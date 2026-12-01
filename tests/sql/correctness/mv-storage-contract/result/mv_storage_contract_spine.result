@@ -15,7 +15,7 @@ west	online	33367	667
 west	store	66633	1333
 
 -- query 23
--- legacy
+-- types	varchar	varchar	bigint	bigint
 region	channel	total	rows_in
 east	online	33666	667
 east	store	65334	1334

@@ -41,6 +41,9 @@ pub fn encode_kind(value: RootOutputKind) -> wire::RootOutputKind {
             InternalResultDomain::PreparedWriteCommitV1 => {
                 wire::InternalResultDomain::PreparedWriteCommitV1
             }
+            InternalResultDomain::DeleteVerificationV1 => {
+                wire::InternalResultDomain::DeleteVerificationV1
+            }
         } as i32),
     };
     wire::RootOutputKind { kind: Some(kind) }
@@ -63,6 +66,9 @@ pub fn decode_kind(
                 }
                 Ok(wire::InternalResultDomain::PreparedWriteCommitV1) => {
                     InternalResultDomain::PreparedWriteCommitV1
+                }
+                Ok(wire::InternalResultDomain::DeleteVerificationV1) => {
+                    InternalResultDomain::DeleteVerificationV1
                 }
                 _ => {
                     return Err(invalid(
@@ -90,6 +96,7 @@ mod tests {
             RootOutputKind::InternalFacts(InternalResultDomain::ScalarValueV1),
             RootOutputKind::InternalFacts(InternalResultDomain::StatisticsArtifactV1),
             RootOutputKind::InternalFacts(InternalResultDomain::PreparedWriteCommitV1),
+            RootOutputKind::InternalFacts(InternalResultDomain::DeleteVerificationV1),
         ] {
             assert_eq!(
                 decode_kind(&encode_kind(kind), FieldPath::root("kind")).unwrap(),

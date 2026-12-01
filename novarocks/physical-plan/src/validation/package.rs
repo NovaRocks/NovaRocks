@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::resource::CutResourcePreflight;
-use crate::{FragmentPackageInput, FragmentSink, RuntimeFilterApplyPoint};
+use crate::{FragmentPackageInput, FragmentSink};
 
 // Extraction must bound the externally supplied call references before
 // materializing them. This is a necessary subset of the same package profile;
@@ -261,7 +261,7 @@ fn validate_package_scans(input: &FragmentPackageInput, errors: &mut ValidationC
     for filter in &input.cuts.runtime_filters {
         for consumer in &filter.consumers {
             if consumer.endpoint.fragment == fragment.id()
-                && consumer.apply_point == RuntimeFilterApplyPoint::ScanSource
+                && consumer.constrains_provider_scan_value()
             {
                 consumers_by_scan
                     .entry(consumer.endpoint.node)

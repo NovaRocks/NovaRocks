@@ -151,14 +151,20 @@ fn probe_page(
         .as_any()
         .downcast_ref::<Int64Array>()
         .ok_or_else(|| contract("content target position has an invalid carrier"))?;
-    let mut selected = funded_vec(work.owner, range.len())?;
+    let mut selected = if node.verify_only {
+        Vec::new()
+    } else {
+        funded_vec(work.owner, range.len())?
+    };
     for (row, matched) in range.zip(matches.matches()) {
         checkpoint()?;
         if let BulkMatch::Found(key) = matched {
             if position_arrays.iter().any(|array| array.is_null(row)) {
                 return Err(contract("content target position is incomplete"));
             }
-            if index.select_position(*key, files.value(row), positions.value(row))? {
+            if index.select_position(*key, files.value(row), positions.value(row))?
+                && !node.verify_only
+            {
                 selected.push(u64::try_from(row).map_err(|_| arithmetic())?);
             }
         }
@@ -410,6 +416,15 @@ pub(super) fn drive_tail(
     }
     let owner = host.owner()?;
     let work = host.work(owner.as_ref())?;
+    if host.stages.spec()?.verify_only {
+        tail.verify_next(&index, ctx.work(), conversions, &work)?;
+        let next = if tail.counts().is_some() {
+            NextStep::Runnable
+        } else {
+            NextStep::Yield
+        };
+        return Ok(StepResult::new(None, next, 0));
+    }
     let page = tail.next_page(
         &index,
         host.stages.output_rows,

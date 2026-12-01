@@ -507,6 +507,11 @@ mod typed_legacy {
                 .iter()
                 .map(|column| column.column_id)
                 .collect(),
+            LogicalPlanKind::PersistentGroupingHash(hash) => hash
+                .output_columns
+                .iter()
+                .map(|column| column.column_id)
+                .collect(),
             LogicalPlanKind::ImvDelta(_) | LogicalPlanKind::ImvVersion(_) => {
                 panic!("imv marker should not appear in non-IMV pruning")
             }

@@ -243,7 +243,7 @@ fn conditional_wire_reference(input: &wire::Distribution) -> usize {
     ))
 }
 
-fn encode_hash(value: PartitionHashAlgorithm) -> i32 {
+pub(super) fn encode_hash(value: PartitionHashAlgorithm) -> i32 {
     match value {
         PartitionHashAlgorithm::NativeExchangeV1 => {
             wire::PartitionHashAlgorithm::NativeExchangeV1 as i32
@@ -265,7 +265,7 @@ fn encode_hash(value: PartitionHashAlgorithm) -> i32 {
         }
     }
 }
-fn decode_hash(value: i32) -> Result<PartitionHashAlgorithm, Error> {
+pub(super) fn decode_hash(value: i32) -> Result<PartitionHashAlgorithm, Error> {
     match wire::PartitionHashAlgorithm::try_from(value) {
         Ok(wire::PartitionHashAlgorithm::NativeExchangeV1) => {
             Ok(PartitionHashAlgorithm::NativeExchangeV1)

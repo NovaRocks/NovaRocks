@@ -149,7 +149,16 @@ pub fn project_task_instance(
         .map(|inbound| {
             let senders = NonZeroUsize::new(inbound.sources().len())
                 .expect("a validated inbound exchange node has sources");
-            (inbound.node_id(), ExchangeInputAssignment::new(senders))
+            let assignment = ExchangeInputAssignment::new(senders);
+            let assignment = if sink_kind == FragmentSinkKind::Result
+                && inbound.delivery()
+                    == novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain
+            {
+                assignment.with_source_roster(std::sync::Arc::from(inbound.sources()))
+            } else {
+                assignment
+            };
+            (inbound.node_id(), assignment)
         })
         .collect::<BTreeMap<_, _>>();
 

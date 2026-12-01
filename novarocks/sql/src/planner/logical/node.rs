@@ -64,6 +64,7 @@ pub(crate) enum LogicalPlanKind {
     CTEConsume(PlanCTEConsumeNode),
     Apply(Box<LogicalApplyNode>),
     ContentApply(crate::optimizer::operator::ContentApplyOp),
+    PersistentGroupingHash(crate::optimizer::operator::PersistentGroupingHashOp),
     ImvDelta(LogicalImvDeltaNode),
     ImvVersion(LogicalImvVersionNode),
 }
@@ -101,6 +102,7 @@ impl LogicalPlanKind {
             LogicalPlanKind::CTEConsume(_) => "CTEConsume",
             LogicalPlanKind::Apply(_) => "Apply",
             LogicalPlanKind::ContentApply(_) => "ContentApply",
+            LogicalPlanKind::PersistentGroupingHash(_) => "PersistentGroupingHash",
             LogicalPlanKind::ImvDelta(_) => "ImvDelta",
             LogicalPlanKind::ImvVersion(_) => "ImvVersion",
         }
@@ -131,6 +133,7 @@ impl LogicalPlanKind {
             "CTEConsume",
             "Apply",
             "ContentApply",
+            "PersistentGroupingHash",
             "ImvDelta",
             "ImvVersion",
         ]

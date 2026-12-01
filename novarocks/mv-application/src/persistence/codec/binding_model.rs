@@ -9,6 +9,7 @@ use novarocks_type_contract::CanonicalFactWriter;
 
 use super::keyed::DataVersionFormat;
 use super::{QueryDialect, SourceFieldReference};
+use crate::persistence::aggregate_state::AggregateStateBinding;
 use crate::persistence::identity::{
     DocumentRevision, FieldIdentity, ObjectIdentity, OutputIdentity,
 };
@@ -20,6 +21,7 @@ pub struct BindingDocument {
     pub occurrences: Vec<BindingOccurrence>,
     pub outputs: Vec<BoundOutput>,
     pub dependencies: Vec<BindingDependency>,
+    pub aggregate_state: Option<AggregateStateBinding>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

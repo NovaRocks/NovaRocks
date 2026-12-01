@@ -89,6 +89,7 @@ pub struct MvDropManagementObservation {
     slots: Option<DropSlotFence>,
     retired: bool,
     metadata_version: ConnectorCommittedVersion,
+    aggregate_state: Option<crate::persistence::aggregate_state::AggregateStateBinding>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +109,12 @@ impl MvDropManagementObservation {
 
     pub fn metadata_version(&self) -> &ConnectorCommittedVersion {
         &self.metadata_version
+    }
+
+    pub fn aggregate_state(
+        &self,
+    ) -> Option<&crate::persistence::aggregate_state::AggregateStateBinding> {
+        self.aggregate_state.as_ref()
     }
 
     pub fn request(&self) -> ManagementRequest {
@@ -131,6 +138,7 @@ impl MvDropManagementObservation {
             && self.slots == other.slots
             && self.retired == other.retired
             && self.metadata_version == other.metadata_version
+            && self.aggregate_state == other.aggregate_state
     }
 }
 
@@ -718,6 +726,7 @@ impl ManagementEntrance {
             slots: None,
             retired: view.retired_mv_management_slot,
             metadata_version: view.metadata_version,
+            aggregate_state: observed.aggregate_state,
         })
     }
 
@@ -889,6 +898,7 @@ impl ManagementEntrance {
             slots: Some(slots),
             retired: true,
             metadata_version: documents.metadata_version,
+            aggregate_state: None,
         })
     }
 
@@ -995,6 +1005,7 @@ impl ManagementEntrance {
                 }),
                 retired: documents.retired,
                 metadata_version: documents.metadata_version,
+                aggregate_state: None,
             },
             convergence,
         ))
@@ -3150,7 +3161,7 @@ fn record_unknown_effect_with_evidence(
         else {
             unreachable!("CommitUnknown yields an unsettled effect");
         };
-        unknown.publication_recovery = publication_recovery;
+        unknown.publication_recovery = publication_recovery.map(Box::new);
         target
             .unsettled
             .entry(responsibility.identity())

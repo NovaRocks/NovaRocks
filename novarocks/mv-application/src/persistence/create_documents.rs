@@ -67,6 +67,15 @@ pub struct MvCreateDocuments {
     pub configuration: ConfigurationDocument,
 }
 
+pub struct MvPrivateAggregateCreateDocumentFacts<'a> {
+    pub created_at_ms: u64,
+    pub query_definition:
+        novarocks_query_application::persisted_query_definition::PersistedQueryDefinition,
+    pub sql_facts: &'a SqlMvCreatePersistenceFacts,
+    pub prepared_target: &'a ConnectorPreparedCreateDocumentTarget,
+    pub configuration: ConfigurationDocument,
+}
+
 pub struct MvInterpretationFacts<'a> {
     pub definition: &'a DefinitionDocument,
     pub sql_facts: &'a SqlMvCreatePersistenceFacts,
@@ -98,25 +107,7 @@ pub fn build_mv_create_documents(
             branch_column_name: input.branch_column_name,
         },
         &targets,
-        RuntimeTargetFacts {
-            object_id: ObjectIdentity::try_new(
-                input.prepared_target.object_id().as_bytes().to_vec(),
-            )
-            .map_err(|error| error.to_string())?,
-            schema_version: SchemaVersion::try_new(input.prepared_target.schema_version().to_vec())
-                .map_err(|error| error.to_string())?,
-            partition_spec_version: PartitionSpecVersion::try_new(
-                input.prepared_target.partition_spec_version().to_vec(),
-            )
-            .map_err(|error| error.to_string())?,
-            fields: Vec::new(),
-            partition_fields: input
-                .prepared_target
-                .partition_fields()
-                .iter()
-                .map(crate::persistence::codec::TargetPartitionFieldBinding::try_from)
-                .collect::<Result<_, _>>()?,
-        },
+        prepared_target_facts(input.prepared_target)?,
     )?;
     Ok(MvCreateDocuments {
         definition,
@@ -125,12 +116,79 @@ pub fn build_mv_create_documents(
     })
 }
 
+pub fn build_mv_create_private_aggregate_documents(
+    input: MvPrivateAggregateCreateDocumentFacts<'_>,
+) -> Result<MvCreateDocuments, String> {
+    let target_observations = target_observations(input.prepared_target)?;
+    let targets = target_field_map(&target_observations, input.prepared_target)?;
+    let definition = build_definition(
+        input.created_at_ms,
+        QuerySource::try_from(input.query_definition)?,
+    )
+    .map_err(|error| format!("build MV definition document: {error}"))?;
+    let interpretation = build_visible_aggregate_interpretation(
+        &definition,
+        input.sql_facts,
+        &targets,
+        prepared_target_facts(input.prepared_target)?,
+    )?;
+    Ok(MvCreateDocuments {
+        definition,
+        interpretation,
+        configuration: input.configuration,
+    })
+}
+
+fn prepared_target_facts(
+    target: &ConnectorPreparedCreateDocumentTarget,
+) -> Result<RuntimeTargetFacts, String> {
+    Ok(RuntimeTargetFacts {
+        object_id: ObjectIdentity::try_new(target.object_id().as_bytes().to_vec())
+            .map_err(|error| error.to_string())?,
+        schema_version: SchemaVersion::try_new(target.schema_version().to_vec())
+            .map_err(|error| error.to_string())?,
+        partition_spec_version: PartitionSpecVersion::try_new(
+            target.partition_spec_version().to_vec(),
+        )
+        .map_err(|error| error.to_string())?,
+        fields: Vec::new(),
+        partition_fields: target
+            .partition_fields()
+            .iter()
+            .map(crate::persistence::codec::TargetPartitionFieldBinding::try_from)
+            .collect::<Result<_, _>>()?,
+    })
+}
+
 /// Reconstruct L for newly analyzed work using the exact currently observed S.
 pub fn build_mv_refresh_interpretation(
     input: MvInterpretationFacts<'_>,
     target: &super::runtime_bindings::MvExactTargetSchemaFacts,
 ) -> Result<InterpretationDocument, String> {
-    let fields = target
+    let fields = observed_target_fields(target);
+    let targets = target_by_name(&fields)?;
+    build_interpretation(input, &targets, observed_target_facts(target)?)
+}
+
+pub fn build_mv_refresh_private_aggregate_interpretation(
+    definition: &DefinitionDocument,
+    sql_facts: &SqlMvCreatePersistenceFacts,
+    target: &super::runtime_bindings::MvExactTargetSchemaFacts,
+) -> Result<InterpretationDocument, String> {
+    let fields = observed_target_fields(target);
+    let targets = target_by_name(&fields)?;
+    build_visible_aggregate_interpretation(
+        definition,
+        sql_facts,
+        &targets,
+        observed_target_facts(target)?,
+    )
+}
+
+fn observed_target_fields(
+    target: &super::runtime_bindings::MvExactTargetSchemaFacts,
+) -> Vec<MvCreateTargetFieldObservation> {
+    target
         .fields
         .iter()
         .map(|field| MvCreateTargetFieldObservation {
@@ -140,20 +198,51 @@ pub fn build_mv_refresh_interpretation(
             source_type: field.source_type.clone(),
             nullable: field.nullable,
         })
-        .collect::<Vec<_>>();
-    let targets = target_by_name(&fields)?;
-    build_interpretation(
-        input,
-        &targets,
-        RuntimeTargetFacts {
-            object_id: ObjectIdentity::try_new(target.object_id.as_bytes().to_vec())
-                .map_err(|error| error.to_string())?,
-            schema_version: target.schema_version.clone(),
-            partition_spec_version: target.partition_spec_version.clone(),
-            fields: Vec::new(),
-            partition_fields: target.partition_fields.clone(),
-        },
-    )
+        .collect()
+}
+
+fn observed_target_facts(
+    target: &super::runtime_bindings::MvExactTargetSchemaFacts,
+) -> Result<RuntimeTargetFacts, String> {
+    Ok(RuntimeTargetFacts {
+        object_id: ObjectIdentity::try_new(target.object_id.as_bytes().to_vec())
+            .map_err(|error| error.to_string())?,
+        schema_version: target.schema_version.clone(),
+        partition_spec_version: target.partition_spec_version.clone(),
+        fields: Vec::new(),
+        partition_fields: target.partition_fields.clone(),
+    })
+}
+
+fn build_visible_aggregate_interpretation(
+    definition: &DefinitionDocument,
+    sql_facts: &SqlMvCreatePersistenceFacts,
+    targets: &BTreeMap<&str, &MvCreateTargetFieldObservation>,
+    mut target: RuntimeTargetFacts,
+) -> Result<InterpretationDocument, String> {
+    if targets.len() != sql_facts.outputs().len() {
+        return Err("aggregate MV result table must contain only query outputs".to_string());
+    }
+    let output_bindings = output_bindings(
+        sql_facts,
+        &super::aggregate_bindings::output_identities(sql_facts)?,
+        targets,
+    )?;
+    target.fields = output_bindings.iter().map(output_target_field).collect();
+    let interpretation = InterpretationDocument::try_from(RuntimeInterpretationFacts {
+        definition_revision: super::keyed_documents::definition_revision(definition)
+            .map_err(|error| format!("build MV definition semantic revision: {error}"))?,
+        output_bindings,
+        aggregate_layout: Default::default(),
+        apply_key: None,
+        definition_branch_identities: Vec::new(),
+        branches: Vec::new(),
+        target,
+    })
+    .map_err(|error| format!("build MV interpretation document: {error}"))?;
+    super::validation::validate_new_interpretation(&interpretation)
+        .map_err(|error| error.to_string())?;
+    Ok(interpretation)
 }
 
 fn build_interpretation(
@@ -195,16 +284,7 @@ fn build_interpretation(
             (None, Vec::new(), Vec::new(), Vec::new())
         };
     let mut target_fields = aggregate.target_fields;
-    target_fields.extend(
-        output_bindings
-            .iter()
-            .map(|output| RuntimePhysicalFieldFacts {
-                logical_identity: PhysicalFieldLogicalIdentity::Output(output.output_id.clone()),
-                target_field_id: output.target_field_id.clone(),
-                source_type: output.source_type.clone(),
-                nullable: output.nullable,
-            }),
-    );
+    target_fields.extend(output_bindings.iter().map(output_target_field));
     target_fields.extend(apply_fields);
     if !branches.is_empty() {
         let branch_name = input.branch_column_name.ok_or_else(|| {
@@ -238,6 +318,15 @@ fn build_interpretation(
             .map_err(|error| error.to_string())?;
     }
     Ok(interpretation)
+}
+
+fn output_target_field(output: &RuntimeOutputBindingFacts) -> RuntimePhysicalFieldFacts {
+    RuntimePhysicalFieldFacts {
+        logical_identity: PhysicalFieldLogicalIdentity::Output(output.output_id.clone()),
+        target_field_id: output.target_field_id.clone(),
+        source_type: output.source_type.clone(),
+        nullable: output.nullable,
+    }
 }
 
 fn target_observations(

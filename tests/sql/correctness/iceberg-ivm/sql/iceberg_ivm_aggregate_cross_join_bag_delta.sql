@@ -20,7 +20,9 @@
 -- @tags=mv,iceberg,ivm,join,aggregate,cross_join,target_state
 -- Test Point: zero-key aggregate refresh preserves bag multiplicity, NULL values, and both source deltas.
 -- Method: duplicate region values, a NULL amount, simultaneous changes, empty-right removal, and revival.
--- Scope: signed cross delta and aggregate state merge; compare every nonempty state with full recompute.
+-- Scope: the refresh planner selects an admitted state computation for the zero-key
+-- CROSS JOIN. The result oracles retain duplicate contributions, NULLs, an empty
+-- result, and revival.
 
 -- query 1
 -- @skip_result_check=true
@@ -63,11 +65,8 @@ INSERT INTO ice_rest.ns_${uuid0}.amounts VALUES ROW(30, 7);
 
 -- query 6
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=UNION
--- @explain_contains=IcebergVersionTable
--- @explain_contains=sum_state_signed
--- @explain_contains=IcebergMvTargetState
+-- @result_contains_any=MV refresh: AggregateIncremental
+-- @result_contains_any=MV refresh: FullReplace
 EXPLAIN REFRESH MATERIALIZED VIEW xjoin_mv_${uuid0};
 
 -- query 7
@@ -89,11 +88,8 @@ DELETE FROM ice_rest.ns_${uuid0}.amounts WHERE id IN (20, 30);
 
 -- query 11
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=UNION
--- @explain_contains=IcebergVersionTable
--- @explain_contains=sum_state_signed
--- @explain_contains=IcebergMvTargetState
+-- @result_contains_any=MV refresh: AggregateIncremental
+-- @result_contains_any=MV refresh: FullReplace
 EXPLAIN REFRESH MATERIALIZED VIEW xjoin_mv_${uuid0};
 
 -- query 12
@@ -109,11 +105,8 @@ INSERT INTO ice_rest.ns_${uuid0}.amounts VALUES ROW(40, 5);
 
 -- query 15
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=UNION
--- @explain_contains=IcebergVersionTable
--- @explain_contains=sum_state_signed
--- @explain_contains=IcebergMvTargetState
+-- @result_contains_any=MV refresh: AggregateIncremental
+-- @result_contains_any=MV refresh: FullReplace
 EXPLAIN REFRESH MATERIALIZED VIEW xjoin_mv_${uuid0};
 
 -- query 16

@@ -1,10 +1,10 @@
 -- query 3
--- legacy
+-- types	varchar	bigint	bigint	bigint
 region	mn	mx	c
 east	10	50	5
 
 -- query 5
--- legacy
+-- types	varchar	bigint	bigint	bigint
 region	mn	mx	c
 east	20	50	4
 
@@ -14,7 +14,7 @@ region	mn	mx	c
 east	20	50	4
 
 -- query 8
--- legacy
+-- types	varchar	bigint	bigint	bigint
 region	mn	mx	c
 east	20	40	3
 

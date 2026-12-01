@@ -38,7 +38,7 @@ use std::{alloc::Layout, cmp::Ordering, ops::Range, sync::Arc};
 /// additional retained heap. None and Some(empty) are distinct SQL values.
 #[derive(Debug)]
 pub(super) struct BytesExtremaState {
-    value: Option<Vec<u8>>,
+    pub(super) value: Option<Vec<u8>>,
 }
 impl BytesExtremaState {
     pub(super) fn retained_bytes(&self) -> usize {
@@ -50,7 +50,7 @@ pub(super) struct BytesExtremaKernel {
     pub(super) contract: Arc<AggregateCallContract>,
     pub(super) operation: ExtremaOperation,
 }
-fn maximum_retained() -> usize {
+pub(super) fn maximum_retained() -> usize {
     (i32::MAX as usize).min(isize::MAX as usize)
 }
 fn observed<T>(
@@ -79,10 +79,10 @@ fn reserve<T>(count: usize, work: &mut EvaluationCheckpoints<'_>) -> Result<Vec<
     work.flush()?;
     Ok(values)
 }
-struct SelectedBytes<'a> {
+pub(super) struct SelectedBytes<'a> {
     array: &'a dyn Array,
     row: usize,
-    value: &'a [u8],
+    pub(super) value: &'a [u8],
 }
 
 fn byte_source<'a>(
@@ -94,6 +94,17 @@ fn byte_source<'a>(
     ByteSource::parse(input, layout, None).map_err(KernelFailure::from_domain)
 }
 
+pub(crate) fn maintenance_bytes<'a>(
+    array: &'a ArrayRef,
+    declared: &DataType,
+    row: usize,
+) -> Result<&'a [u8], KernelFailure> {
+    byte_source(array, declared)?
+        .value(row)
+        .map_err(KernelFailure::from_domain)?
+        .ok_or_else(|| invalid("extremum candidate has no selected byte value"))
+}
+
 fn read_array<'a>(
     argument: EvaluatedArgument<'a>,
     declared: &DataType,
@@ -101,9 +112,22 @@ fn read_array<'a>(
     row: usize,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<Option<SelectedBytes<'a>>, KernelFailure> {
-    let source = byte_source(argument.array(), declared)?;
+    read_selected_bytes(
+        argument.array(),
+        argument.value_row(ordinal, row),
+        declared,
+        work,
+    )
+}
+
+pub(super) fn read_selected_bytes<'a>(
+    array: &'a ArrayRef,
+    selected: usize,
+    declared: &DataType,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<Option<SelectedBytes<'a>>, KernelFailure> {
+    let source = byte_source(array, declared)?;
     work.step()?;
-    let selected = argument.value_row(ordinal, row);
     let at = source
         .mapped_row(selected)
         .map_err(KernelFailure::from_domain)?;
@@ -116,7 +140,7 @@ fn read_array<'a>(
         value,
     }))
 }
-fn compare(
+pub(crate) fn compare(
     candidate: &[u8],
     current: &[u8],
     work: &mut EvaluationCheckpoints<'_>,
@@ -132,7 +156,7 @@ fn compare(
     work.step()?;
     Ok(order)
 }
-fn replacement(
+pub(super) fn replacement(
     state: &BytesExtremaState,
     source: Option<SelectedBytes<'_>>,
     operation: ExtremaOperation,
@@ -223,7 +247,7 @@ impl BytesExtremaKernel {
         Ok(Some(candidate))
     }
 
-    fn build<'a>(
+    pub(super) fn build<'a>(
         carrier: &DataType,
         states: impl ExactSizeIterator<Item = &'a BytesExtremaState>,
         host: Option<&Arc<dyn AggregateStateAllocator>>,

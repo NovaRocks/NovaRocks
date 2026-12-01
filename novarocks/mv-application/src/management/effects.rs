@@ -218,7 +218,7 @@ pub enum EffectTerminalFact {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnsettledEffect {
     responsibility: EffectResponsibility,
-    pub(super) publication_recovery: Option<PublicationRecoveryEvidence>,
+    pub(super) publication_recovery: Option<Box<PublicationRecoveryEvidence>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -236,8 +236,8 @@ impl UnsettledEffect {
         &self.responsibility
     }
 
-    pub const fn publication_recovery(&self) -> Option<&PublicationRecoveryEvidence> {
-        self.publication_recovery.as_ref()
+    pub fn publication_recovery(&self) -> Option<&PublicationRecoveryEvidence> {
+        self.publication_recovery.as_deref()
     }
 
     pub const fn original_disposition(&self) -> EffectDisposition {

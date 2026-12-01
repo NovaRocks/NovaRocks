@@ -1487,7 +1487,8 @@ fn add_node_usage_core<P: TypeValidationPolicy>(
                 }
             }
         }
-        NodeKind::WriteLayoutKey { key_inputs, .. } => {
+        NodeKind::WriteLayoutKey { key_inputs, .. }
+        | NodeKind::PersistentGroupingHash { key_inputs, .. } => {
             usage.add_items(key_inputs.len().saturating_add(1));
         }
         NodeKind::PositionShard(spec) => {
@@ -1820,7 +1821,8 @@ fn add_runtime_filter_usage_core<P: TypeValidationPolicy>(
             | crate::RuntimeFilterConsumerTarget::ContentDemandScanField { lineage, .. } => {
                 usage.add_items(lineage.len());
             }
-            crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. } => {}
+            crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. }
+            | crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => {}
         }
     }
     Ok(())

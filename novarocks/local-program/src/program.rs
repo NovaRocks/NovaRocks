@@ -571,6 +571,7 @@ pub struct ProgramContentApplyTarget {
 
 #[derive(Clone, Debug)]
 pub struct ProgramContentApply {
+    pub verify_only: bool,
     pub weighted_input: ProgramNodeId,
     pub target_input: ProgramNodeId,
     pub weighted_content: Box<[SlotId]>,
@@ -644,6 +645,11 @@ pub enum ProgramNodeKind {
         branch: usize,
         effects: Option<ProgramWriteLayoutEffects>,
     },
+    PersistentGroupingHash {
+        input: ProgramNodeId,
+        keys: Box<[SlotId]>,
+        algorithm: novarocks_type_contract::PartitionHashAlgorithm,
+    },
     PositionShard {
         group: ConnectorMutationContributionGroupId,
         inputs: Box<[ProgramPositionShardInput]>,
@@ -699,6 +705,7 @@ pub enum ProgramNodeKind {
         condition: ProgramJoinCondition,
         runtime_filters: Vec<FilterProducerAtExpr>,
         runtime_filter_consumers: Vec<FilterConsumerAtJoinKey>,
+        runtime_filter_build_presence: Option<StaticFilterProducer>,
     },
     NestedLoopJoin {
         left: ProgramNodeId,
@@ -794,6 +801,7 @@ impl ProgramNodeKind {
             | Self::Repeat { input, .. }
             | Self::ChangeEventExpand { input, .. }
             | Self::WriteLayoutKey { input, .. }
+            | Self::PersistentGroupingHash { input, .. }
             | Self::Limit { input, .. }
             | Self::Sort { input, .. }
             | Self::TableFunction { input, .. }
@@ -1041,7 +1049,10 @@ impl ProgramNodeKind {
                     }
                 }
             }
-            Self::PositionShard { .. } | Self::ContentApply(_) | Self::WriteLayoutKey { .. } => {}
+            Self::PositionShard { .. }
+            | Self::ContentApply(_)
+            | Self::WriteLayoutKey { .. }
+            | Self::PersistentGroupingHash { .. } => {}
             Self::Sort { order_by, mode, .. } => {
                 for sort in order_by.iter().chain(mode.partition_by()) {
                     visit(Some(sort.expr), Value)?;
@@ -1742,6 +1753,24 @@ impl LocalProgramGraph {
                 }
             }
         }
+        if matches!(&sink, Some(StaticSinkProgram::RootResult(contract))
+        if contract.kind() == novarocks_result_contract::RootOutputKind::InternalFacts(
+            novarocks_result_contract::InternalResultDomain::DeleteVerificationV1,
+        )) {
+            let kind = crate::SummaryKind::DeleteVerification;
+            if nodes.len() != 1 || summary_consumers.len() != 1 {
+                return Err(LocalProgramError::InvalidRequirement.into());
+            }
+            let used = summary_consumers
+                .get_mut(&(kind, root))
+                .ok_or(LocalProgramError::InvalidRequirement)?;
+            crate::sink::validate_summary_layout_core(
+                kind,
+                &nodes[root.index()].output_layout,
+                &mut || work.step(),
+            )?;
+            *used = true;
+        }
         for used in summary_consumers.values() {
             work.step()?;
             if !used {
@@ -1789,10 +1818,15 @@ impl LocalProgramGraph {
                     let ProgramNodeKind::ContentApply(spec) = &author.kind else {
                         return Err(LocalProgramError::InvalidSink.into());
                     };
+                    let mode_matches = if spec.verify_only {
+                        id == root && matches!(sink, Some(StaticSinkProgram::Noop))
+                    } else {
+                        id != root
+                            && matches!(sink, Some(StaticSinkProgram::ChangeStreamRouter { .. }))
+                    };
                     if author.kind.summary_authorship() != Some(summary.kind())
                         || spec.summary_slots.as_slice() != summary.layout().slots()
-                        || !matches!(sink, Some(StaticSinkProgram::ChangeStreamRouter { .. }))
-                        || id == root
+                        || !mode_matches
                     {
                         return Err(LocalProgramError::InvalidSink.into());
                     }
@@ -1815,7 +1849,8 @@ impl LocalProgramGraph {
         for (ordinal, node) in nodes.iter().enumerate() {
             work.step()?;
             if let Some(kind) = node.kind.summary_authorship()
-                && (seen_summaries.get(crate::SummaryKind::WriteCounts).is_none() || !summaries.iter().any(|summary| {
+                && (!matches!(&node.kind, ProgramNodeKind::ContentApply(spec) if spec.verify_only)
+                    && seen_summaries.get(crate::SummaryKind::WriteCounts).is_none() || !summaries.iter().any(|summary| {
                     summary.kind() == kind
                         && matches!(summary.author(), crate::StaticSummaryAuthor::Node(owner) if owner.index() == ordinal)
                 }))
@@ -2182,8 +2217,12 @@ fn node_filter_ids(
         ProgramNodeKind::Join {
             runtime_filters,
             runtime_filter_consumers,
+            runtime_filter_build_presence,
             ..
         } => {
+            if let Some(producer) = runtime_filter_build_presence {
+                add(producer.binding_id())?;
+            }
             for filter in runtime_filter_consumers {
                 add(filter.consumer.binding_id())?;
             }
@@ -2228,6 +2267,39 @@ fn validate_relationships(
     work: &mut ProgramWork<'_>,
 ) -> Result<(), ProgramCompileError> {
     match &node.kind {
+        ProgramNodeKind::PersistentGroupingHash {
+            input,
+            keys,
+            algorithm,
+        } => {
+            let input = nodes[input.index()].output_layout();
+            let output = &node.output_layout;
+            if output.slots().len() != input.slots().len() + 1
+                || !output.slots().starts_with(input.slots())
+                || output.schema().fields().last().is_none_or(|field| {
+                    field.data_type() != &arrow_schema::DataType::Int64 || field.is_nullable()
+                })
+            {
+                return Err(LocalProgramError::LayoutMismatch.into());
+            }
+            let mut key_types = Vec::with_capacity(keys.len());
+            for slot in keys {
+                work.step()?;
+                let key = input
+                    .value_binding(*slot)
+                    .ok_or(LocalProgramError::LayoutMismatch)?;
+                if !algorithm.supports_partition_binding(key.value_type(), key.layout().data_type())
+                {
+                    return Err(LocalProgramError::LayoutMismatch.into());
+                }
+                key_types.push(key.layout().data_type());
+            }
+            if *algorithm
+                != novarocks_type_contract::PartitionHashAlgorithm::for_grouping_keys(key_types)
+            {
+                return Err(LocalProgramError::LayoutMismatch.into());
+            }
+        }
         ProgramNodeKind::ContentApply(spec) => {
             let weighted = nodes[spec.weighted_input.index()].output_layout();
             let target = nodes[spec.target_input.index()].output_layout();
@@ -2603,6 +2675,7 @@ fn validate_shape(
             condition,
             runtime_filters,
             runtime_filter_consumers,
+            runtime_filter_build_presence,
             ..
         } => {
             if *join_type == JoinType::LeftMark {
@@ -2634,7 +2707,15 @@ fn validate_shape(
                 && !matches!(join_type, JoinType::Inner | JoinType::LeftSemi))
                 || matches!(join_type, JoinType::NullAwareLeftAnti | JoinType::LeftMark)
                     != condition.is_null_aware()
-                || (condition.is_null_aware() && keys.is_empty());
+                || (condition.is_null_aware() && keys.is_empty())
+                || runtime_filter_build_presence
+                    .as_ref()
+                    .is_some_and(|presence| {
+                        *join_type != JoinType::LeftSemi
+                            || condition.is_null_aware()
+                            || keys.is_empty()
+                            || !presence.is_exact_true_build_input()
+                    });
             work.step()?;
             if bad {
                 return Err(LocalProgramError::InvalidNodeShape.into());
@@ -2647,7 +2728,8 @@ fn validate_shape(
                 }
             }
             for filter in runtime_filters {
-                let bad = keys.get(filter.key_ordinal).map(|key| key.build) != Some(filter.expr_id);
+                let bad = filter.producer.is_exact_true_build_input()
+                    || keys.get(filter.key_ordinal).map(|key| key.build) != Some(filter.expr_id);
                 work.step()?;
                 if bad {
                     return Err(LocalProgramError::InvalidNodeShape.into());

@@ -2968,6 +2968,7 @@ async fn mv_fixed_main_diagnoses_only_a_definite_same_object_advance() {
     let raced = append_state(&competitor, base.clone(), 4).await;
     for mode in [
         MvRefreshMode::Incremental,
+        MvRefreshMode::AggregateState,
         MvRefreshMode::MetadataOnly,
         MvRefreshMode::PartitionReplace,
         MvRefreshMode::Repartition,

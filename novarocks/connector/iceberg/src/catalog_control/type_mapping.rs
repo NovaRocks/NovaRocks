@@ -41,6 +41,43 @@ pub(super) fn schema_fields_with_output_declarations(
     format_version: FormatVersion,
     output_declarations: Option<&[ValueTypeRef]>,
 ) -> Result<Vec<Arc<NestedField>>, ConnectorError> {
+    schema_fields_for_output(columns, format_version, output_declarations, false)
+}
+
+pub(super) fn aggregate_state_schema_fields(
+    columns: &[ConnectorColumnDefinition],
+    output_declarations: &[ValueTypeRef],
+) -> Result<Vec<Arc<NestedField>>, ConnectorError> {
+    schema_fields_for_output(columns, FormatVersion::V3, Some(output_declarations), true)
+}
+
+pub(crate) fn aggregate_state_component_field(
+    id: i32,
+    column: &ConnectorColumnDefinition,
+    declaration: &ValueTypeRef,
+    next_id: &mut i32,
+) -> Result<NestedField, ConnectorError> {
+    if column.nullable != declaration.nullable() || column.default.is_some() {
+        return Err(invalid(
+            "Iceberg state component requires exact nullability and no default",
+        ));
+    }
+    column_field_with_output(
+        id,
+        column,
+        FormatVersion::V3,
+        next_id,
+        Some(declaration),
+        true,
+    )
+}
+
+fn schema_fields_for_output(
+    columns: &[ConnectorColumnDefinition],
+    format_version: FormatVersion,
+    output_declarations: Option<&[ValueTypeRef]>,
+    preserve_fixed_binary: bool,
+) -> Result<Vec<Arc<NestedField>>, ConnectorError> {
     if output_declarations.is_some_and(|outputs| outputs.len() != columns.len()) {
         return Err(invalid(
             "MV output declarations differ from the staged columns",
@@ -61,8 +98,15 @@ pub(super) fn schema_fields_with_output_declarations(
                     "MV output nullability differs from the staged column",
                 ));
             }
-            column_field_with_output(id, column, format_version, &mut next_id, declaration)
-                .map(Arc::new)
+            column_field_with_output(
+                id,
+                column,
+                format_version,
+                &mut next_id,
+                declaration,
+                preserve_fixed_binary,
+            )
+            .map(Arc::new)
         })
         .collect()
 }
@@ -73,7 +117,7 @@ pub(crate) fn column_field(
     format_version: FormatVersion,
     next_id: &mut i32,
 ) -> Result<NestedField, ConnectorError> {
-    column_field_with_output(id, column, format_version, next_id, None)
+    column_field_with_output(id, column, format_version, next_id, None, false)
 }
 
 fn column_field_with_output(
@@ -82,9 +126,15 @@ fn column_field_with_output(
     format_version: FormatVersion,
     next_id: &mut i32,
     declaration: Option<&ValueTypeRef>,
+    preserve_fixed_binary: bool,
 ) -> Result<NestedField, ConnectorError> {
-    let field_type =
-        iceberg_type_with_output(&column.data_type, format_version, next_id, declaration)?;
+    let field_type = iceberg_type_with_output(
+        &column.data_type,
+        format_version,
+        next_id,
+        declaration,
+        preserve_fixed_binary,
+    )?;
     let mut field = NestedField::new(
         id,
         column.name.as_ref(),
@@ -119,7 +169,7 @@ pub(crate) fn iceberg_type(
     format_version: FormatVersion,
     next_id: &mut i32,
 ) -> Result<Type, ConnectorError> {
-    iceberg_type_with_output(data_type, format_version, next_id, None)
+    iceberg_type_with_output(data_type, format_version, next_id, None, false)
 }
 
 fn iceberg_type_with_output(
@@ -127,6 +177,7 @@ fn iceberg_type_with_output(
     format_version: FormatVersion,
     next_id: &mut i32,
     declaration: Option<&ValueTypeRef>,
+    preserve_fixed_binary: bool,
 ) -> Result<Type, ConnectorError> {
     let wrong_shape = || invalid("MV output shape differs from the staged column");
     if declaration.is_some_and(|value| {
@@ -179,9 +230,20 @@ fn iceberg_type_with_output(
             "Iceberg tables do not support JSON columns",
         )
         .with_public_failure_detail()),
-        ConnectorDataType::Binary | ConnectorDataType::Bitmap | ConnectorDataType::Hll => {
+        ConnectorDataType::Binary => {
+            if preserve_fixed_binary
+                && let Some(ValueKind::Scalar(arrow::datatypes::DataType::FixedSizeBinary(width))) =
+                    declaration.map(ValueTypeRef::kind)
+            {
+                let width = u64::try_from(*width)
+                    .ok()
+                    .filter(|width| *width > 0)
+                    .ok_or_else(|| invalid("aggregate state Fixed has no positive width"))?;
+                return primitive(PrimitiveType::Fixed(width));
+            }
             primitive(PrimitiveType::Binary)
         }
+        ConnectorDataType::Bitmap | ConnectorDataType::Hll => primitive(PrimitiveType::Binary),
         ConnectorDataType::Date => primitive(PrimitiveType::Date),
         ConnectorDataType::DateTime => primitive(PrimitiveType::Timestamp),
         ConnectorDataType::DateTimeNs => primitive(PrimitiveType::TimestampNs),
@@ -211,7 +273,13 @@ fn iceberg_type_with_output(
                 Some(_) => return Err(wrong_shape()),
             };
             let element_id = allocate_id(next_id)?;
-            let element_type = iceberg_type_with_output(element, format_version, next_id, item)?;
+            let element_type = iceberg_type_with_output(
+                element,
+                format_version,
+                next_id,
+                item,
+                preserve_fixed_binary,
+            )?;
             Ok(Type::List(ListType::new(Arc::new(
                 NestedField::list_element(
                     element_id,
@@ -227,10 +295,21 @@ fn iceberg_type_with_output(
                 Some(_) => return Err(wrong_shape()),
             };
             let key_id = allocate_id(next_id)?;
-            let key_type = iceberg_type_with_output(key, format_version, next_id, key_declaration)?;
+            let key_type = iceberg_type_with_output(
+                key,
+                format_version,
+                next_id,
+                key_declaration,
+                preserve_fixed_binary,
+            )?;
             let value_id = allocate_id(next_id)?;
-            let value_type =
-                iceberg_type_with_output(value, format_version, next_id, value_declaration)?;
+            let value_type = iceberg_type_with_output(
+                value,
+                format_version,
+                next_id,
+                value_declaration,
+                preserve_fixed_binary,
+            )?;
             Ok(Type::Map(MapType::new(
                 Arc::new(NestedField::map_key_element(key_id, key_type)),
                 Arc::new(NestedField::map_value_element(
@@ -283,6 +362,7 @@ fn iceberg_type_with_output(
                         format_version,
                         next_id,
                         output,
+                        preserve_fixed_binary,
                     )?;
                     Ok(Arc::new(NestedField::new(
                         id,

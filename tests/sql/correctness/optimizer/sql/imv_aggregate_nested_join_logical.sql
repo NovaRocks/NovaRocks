@@ -19,11 +19,9 @@
 -- @order_sensitive=true
 -- @tags=optimizer,iceberg,imv,aggregate,join,nested,logical_cutover
 -- Test Objective:
--- Validate optimizer-visible plan evidence for aggregate IMV incremental
--- refresh over a nested join after the refresh path has cut over to IMV
--- rewrite execution. The case mutates every base table after the initial
--- refresh so the nested join delta rewrite exposes multiple UNION and
--- IcebergVersionTable branches.
+-- Check the selected refresh technique after changing each input of a
+-- three-source aggregate join. The private state path selects complete
+-- replacement for this join shape.
 
 -- query 1
 -- @skip_result_check=true
@@ -59,7 +57,7 @@ JOIN dim2 AS d2 ON d.region_id = d2.id
 GROUP BY d2.region;
 
 -- query 2
--- Build the real previous snapshots required by incremental refresh planning.
+-- Publish the original aggregate and its state.
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW agg_nested_join_mv_${uuid0};
 
@@ -77,11 +75,7 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES
 
 -- query 4
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=UNION
--- @explain_contains=IcebergVersionTable
--- @explain_contains=sum_state_signed
--- @explain_contains=IcebergMvTargetState
+-- @result_contains=MV refresh: FullReplace
 EXPLAIN REFRESH MATERIALIZED VIEW agg_nested_join_mv_${uuid0};
 
 -- query 5

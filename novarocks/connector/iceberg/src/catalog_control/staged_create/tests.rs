@@ -492,6 +492,62 @@ fn stateless_mv_output_declaration_preserves_nested_required_fields() {
 }
 
 #[test]
+fn aggregate_state_exact_binary_width_is_private_to_its_staged_schema() {
+    use crate::iceberg::spec::{PrimitiveType, Type};
+    use arrow::datatypes::{DataType, Field};
+    use novarocks_spi::connector::ConnectorDataType;
+    use novarocks_type_contract::FunctionValueType;
+
+    let columns = [
+        ConnectorColumnDefinition {
+            name: "sum_state".into(),
+            data_type: ConnectorDataType::Binary,
+            nullable: false,
+            default: None,
+        },
+        ConnectorColumnDefinition {
+            name: "group_items".into(),
+            data_type: ConnectorDataType::Array(Box::new(ConnectorDataType::Binary)),
+            nullable: true,
+            default: None,
+        },
+    ];
+    let sum = FunctionValueType::new(DataType::FixedSizeBinary(32), false);
+    let items = FunctionValueType::new(
+        DataType::List(Arc::new(Field::new(
+            "item",
+            DataType::FixedSizeBinary(16),
+            false,
+        ))),
+        true,
+    );
+    let declarations = [sum.value_type().clone(), items.value_type().clone()];
+    let state =
+        build_staged_schema(&columns, FormatVersion::V3, Some(&declarations), true).unwrap();
+    let visible =
+        build_staged_schema(&columns, FormatVersion::V3, Some(&declarations), false).unwrap();
+    assert_eq!(
+        state.field_by_id(1).unwrap().field_type.as_ref(),
+        &Type::Primitive(PrimitiveType::Fixed(32))
+    );
+    assert_eq!(
+        state.field_by_id(3).unwrap().field_type.as_ref(),
+        &Type::Primitive(PrimitiveType::Fixed(16))
+    );
+    assert_eq!(
+        visible.field_by_id(1).unwrap().field_type.as_ref(),
+        &Type::Primitive(PrimitiveType::Binary)
+    );
+    assert_eq!(
+        visible.field_by_id(3).unwrap().field_type.as_ref(),
+        &Type::Primitive(PrimitiveType::Binary)
+    );
+    let order = bind_aggregate_state_sort(&state, &[Some("sum_state".into())], &context()).unwrap();
+    assert_eq!(order.fields[0].source_id, 1);
+    assert!(bind_aggregate_state_sort(&state, &[Some("group_items".into())], &context()).is_err());
+}
+
+#[test]
 fn schema_nesting_refuses_sync_and_async_ctas_before_any_request() {
     use crate::rest_protocol::test_server::{Script, TestServer};
     use novarocks_spi::connector::{ConnectorDataType, ConnectorStructField};

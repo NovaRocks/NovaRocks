@@ -27,6 +27,1046 @@ struct PreparedKeyed {
     expected_properties: HashMap<String, String>,
 }
 
+#[tokio::test]
+async fn aggregate_state_layout_transition_commits_one_snapshot_with_both_specs_and_schemas() {
+    let fixture = row_lineage_fixture().await;
+    verify_aggregate_layout_retention(fixture).await;
+}
+
+#[test]
+#[ignore = "starts a private Docker Iceberg REST and MinIO fixture"]
+fn aggregate_state_layout_retention_on_real_rest() {
+    use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
+
+    if let Some(manifest) = std::env::var_os("NOVA_UEA7B4_REST_FIXTURE_MANIFEST") {
+        let manifest =
+            serde_json::from_slice(&std::fs::read(manifest).expect("read REST fixture manifest"))
+                .expect("decode isolated fixture endpoints and credentials");
+        verify_rest_aggregate_fixture(manifest);
+        return;
+    }
+
+    let root = tempfile::tempdir().expect("create isolated REST fixture root");
+    let mut fixture = IsolatedIcebergRestFixture::start(root.path())
+        .expect("start isolated Iceberg REST and MinIO");
+    let endpoints = fixture.endpoints();
+    let identity = fixture.static_s3_identity();
+    verify_rest_aggregate_fixture(FixtureManifest {
+        minio: FixtureMinio {
+            endpoint: endpoints.minio_endpoint.clone(),
+            access_key_id: identity.access_key_id,
+            secret_access_key: identity.secret_access_key,
+        },
+        iceberg_rest: FixtureRest {
+            uri: endpoints.rest_uri.clone(),
+            warehouse: endpoints.rest_warehouse.clone(),
+        },
+    });
+    fixture
+        .shutdown()
+        .expect("close isolated Iceberg REST and MinIO");
+}
+
+#[derive(serde::Deserialize)]
+struct FixtureManifest {
+    minio: FixtureMinio,
+    iceberg_rest: FixtureRest,
+}
+
+#[derive(serde::Deserialize)]
+struct FixtureMinio {
+    endpoint: String,
+    access_key_id: String,
+    secret_access_key: String,
+}
+
+#[derive(serde::Deserialize)]
+struct FixtureRest {
+    uri: String,
+    warehouse: String,
+}
+
+fn verify_rest_aggregate_fixture(manifest: FixtureManifest) {
+    // Keep fixture management outside the async connector runtime.
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("start connector test runtime")
+        .block_on(async {
+            verify_aggregate_layout_retention(rest_aggregate_fixture(manifest).await).await;
+        });
+}
+
+async fn rest_aggregate_fixture(manifest: FixtureManifest) -> Fixture {
+    let store = novarocks_fs::ObjectStoreConfig {
+        endpoint: manifest.minio.endpoint,
+        access_key_id: novarocks_fs::SecretValue::new(manifest.minio.access_key_id),
+        access_key_secret: novarocks_fs::SecretValue::new(manifest.minio.secret_access_key),
+        session_token: None,
+        enable_path_style_access: Some(true),
+        region: Some("us-east-1".into()),
+        retry_max_times: None,
+        retry_min_delay_ms: None,
+        retry_max_delay_ms: None,
+        timeout_ms: None,
+        io_timeout_ms: None,
+    };
+    let runtime = tokio::runtime::Handle::current();
+    let binding = crate::access_binding::IcebergReadBinding::new(
+        Some(store.clone()),
+        novarocks_fs::FsAccessResolver::new(),
+        Arc::new(novarocks_fs::TokioFileIoRuntime::new(runtime.clone())),
+        novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
+        Arc::new(novarocks_fs::TokioFileIoSpawner::new(runtime.clone())),
+    );
+    let configuration =
+        crate::catalog_config::parse_catalog_configuration_with_object_store_binding(
+            "ice",
+            &[
+                ("iceberg.catalog.type".into(), "rest".into()),
+                ("uri".into(), manifest.iceberg_rest.uri),
+                ("warehouse".into(), manifest.iceberg_rest.warehouse),
+            ],
+            Some(&store),
+        )
+        .unwrap();
+    let runtime = Arc::new(
+        crate::metadata_context::IcebergMetadataContext::try_new(
+            crate::catalog_control::IcebergCatalogControlState::new(configuration),
+            crate::resources::IcebergMetadataResources::new(binding, runtime),
+        )
+        .unwrap(),
+    );
+    let descriptor = novarocks_spi::connector::ConnectorInstanceDescriptor {
+        provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg").unwrap(),
+        instance_id: novarocks_spi::connector::ConnectorInstanceId::parse("ice").unwrap(),
+    };
+    let incarnation = novarocks_spi::connector::ProviderBindingEpoch::from_bytes([6; 16]);
+    let catalog_handle = novarocks_spi::connector::CatalogHandle::new(
+        descriptor.instance_id.clone(),
+        novarocks_spi::connector::CatalogVersion::from_bytes([17; 32]),
+    );
+    let table = crate::catalog::admission_test_support::create_static_fixture_table(
+        &runtime,
+        incarnation,
+        crate::catalog::CatalogNamespaceName::new("db"),
+        TableCreation::builder()
+            .name("aggregate_state_visible_storage".into())
+            .schema(
+                Schema::builder()
+                    .with_fields([Arc::new(NestedField::required(
+                        1,
+                        "id",
+                        Type::Primitive(PrimitiveType::Long),
+                    ))])
+                    .build()
+                    .unwrap(),
+            )
+            .format_version(FormatVersion::V3)
+            .build(),
+    )
+    .await;
+    Fixture {
+        catalog: RecordingCatalog::for_transport(None),
+        table,
+        provider: crate::metadata::IcebergMetadata::new(descriptor, incarnation, runtime),
+        catalog_handle,
+        _warehouse: tempfile::tempdir().unwrap(),
+        load_modes: Arc::new(Mutex::new(Vec::new())),
+    }
+}
+
+async fn verify_aggregate_layout_retention(fixture: Fixture) {
+    use crate::document_storage::keyed::{keys, record};
+    use novarocks_spi::connector::{
+        AGGREGATE_STATE_DOCUMENT_OWNER as OWNER, AGGREGATE_STATE_LAYOUT_NAME,
+        AGGREGATE_STATE_RECORD_NAME, ConnectorAggregateStateFieldReplacement,
+        ConnectorAggregateStateHead, ConnectorAggregateStateHistory, ConnectorColumnDefinition,
+        ConnectorDataType, KeyedDocumentObservationRequest, aggregate_state_create_documents,
+        aggregate_state_table_name,
+    };
+    use novarocks_type_contract::FunctionValueType;
+
+    let storage =
+        crate::document_storage::observation::table_object_id(fixture.table.metadata()).unwrap();
+    let planning = document_control_planning_pin(&fixture);
+    let lease = planning.derive_document_storage_lease().unwrap();
+    let name = aggregate_state_table_name(ConnectorMutationOperationId::from_bytes(
+        LakePublicationId::new_v7().to_bytes(),
+    ));
+    let schema = Schema::builder()
+        .with_fields([
+            NestedField::required(1, "id", Type::Primitive(PrimitiveType::Long)).into(),
+            NestedField::required(
+                2,
+                "_mv_state_0_0",
+                Type::Primitive(PrimitiveType::Fixed(16)),
+            )
+            .into(),
+        ])
+        .build()
+        .unwrap();
+    let mut properties = crate::document_storage::keyed::write::create_properties(
+        &aggregate_state_create_documents(&storage).unwrap(),
+    )
+    .unwrap();
+    properties.insert(
+        crate::stats_assembler::COLLECT_ON_WRITE_PROPERTY.into(),
+        "false".into(),
+    );
+    properties.insert("write.row-lineage".into(), "true".into());
+    use crate::catalog::admission_test_support::{
+        load_static_fixture_table, publish_catalog_fixture_with_owner,
+    };
+    use crate::catalog::catalog_request::CatalogPublicationRequest;
+    let runtime = fixture.provider.runtime();
+    let created = publish_catalog_fixture_with_owner(
+        Arc::clone(runtime.novarocks_catalog()),
+        runtime.resources().planning_binding().clone(),
+        fixture.provider.incarnation(),
+        CatalogPublicationRequest::CreateTable {
+            namespace: crate::catalog::CatalogNamespaceName::new("db"),
+            creation: TableCreation::builder()
+                .name(name.clone())
+                .schema(schema)
+                .properties(properties)
+                .format_version(FormatVersion::V3)
+                .build(),
+            no_op_if_exists: false,
+        },
+    )
+    .await;
+    assert!(matches!(
+        created,
+        crate::catalog::error::CatalogOutcome::KnownCommitted { .. }
+    ));
+    let table = load_static_fixture_table(
+        runtime.as_ref(),
+        &TableIdent::from_strs(["db", &name]).unwrap(),
+    )
+    .await;
+    let object = crate::document_storage::observation::table_object_id(table.metadata()).unwrap();
+    let declaration = |parent, root| {
+        let publication_id = LakePublicationId::new_v7();
+        let admission = lease
+            .admit_management(
+                ConnectorDocumentManagementAdmissionRequest::try_new(
+                    lease.owner().clone(),
+                    lease.catalog_handle().clone(),
+                    ConnectorMutationOperationId::from_bytes(publication_id.to_bytes()),
+                    ConnectorTableIdentity {
+                        instance_id: fixture.provider.descriptor().instance_id.clone(),
+                        namespace: "db".into(),
+                        table: name.clone().into(),
+                    },
+                    Some(object.clone()),
+                    ConnectorDocumentManagementOperation::Publication,
+                    context(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let base = crate::commit::write_shared::mv_aggregate_state_base(
+            &table.metadata().uuid().to_string(),
+            "main",
+            parent,
+        )
+        .unwrap();
+        let declaration = ConnectorDocumentPublicationDeclaration::try_new(
+            publication_id,
+            admission,
+            object.clone(),
+            base,
+            ConnectorManagedPublicationTechnique::Full,
+            ConnectorManagedPublicationEmptyInputDisposition::CommitEmptyWrite,
+            None,
+            None,
+        )
+        .unwrap()
+        .for_aggregate_state(storage.clone(), parent)
+        .unwrap();
+        match root {
+            Some(root) => declaration.with_expected_root(OWNER.into(), root).unwrap(),
+            None => declaration,
+        }
+    };
+    let layout = |version, content: &'static [u8]| {
+        ConnectorDocumentVersion::try_new(
+            OWNER,
+            AGGREGATE_STATE_LAYOUT_NAME,
+            ConnectorDocumentFormat::try_new(OWNER, AGGREGATE_STATE_LAYOUT_NAME, version).unwrap(),
+            vec![],
+            Bytes::from_static(content),
+        )
+        .unwrap()
+    };
+    let publish = async |declaration: ConnectorDocumentPublicationDeclaration,
+                         layout: &ConnectorDocumentVersion,
+                         width,
+                         payload: &'static [u8]| {
+        let snapshot = ConnectorSnapshotRecord {
+            owner: OWNER.into(),
+            name: AGGREGATE_STATE_RECORD_NAME.into(),
+            binding: Some(layout.identity()),
+            payload: Bytes::from_static(payload),
+        };
+        let prepared = PreparedKeyed {
+            declaration: declaration.clone(),
+            base_snapshot_id: declaration.aggregate_state_head().flatten(),
+            intent: KeyedPublicationIntent {
+                declaration,
+                documents: KeyedPublication {
+                    versions: vec![layout.clone()],
+                    roots: BTreeMap::from([(OWNER.into(), layout.identity())]),
+                    records: vec![snapshot.clone()],
+                    ..Default::default()
+                },
+                full_refresh_markers: None,
+                partition_replace: None,
+            },
+            records: BTreeMap::from([(
+                keys::record_key(OWNER, AGGREGATE_STATE_RECORD_NAME),
+                record::encode_record(&snapshot).unwrap(),
+            )]),
+            expected_properties: HashMap::new(),
+        };
+        let mut request = keyed_begin(&prepared);
+        request.table = format!("db.{name}").into();
+        request.input = ConnectorWriteInputRequest::Data {
+            fields: vec![
+                ConnectorWriteFieldRequest::try_new_typed(
+                    Field::new("id", DataType::Int64, false),
+                    FunctionValueType::new(DataType::Int64, false),
+                )
+                .unwrap(),
+                // Canonical writes carry bytes and the exact separate Iceberg Fixed storage declaration.
+                ConnectorWriteFieldRequest::try_new_typed(
+                    Field::new("_mv_state_0_0", DataType::Binary, false),
+                    FunctionValueType::new(DataType::Binary, false),
+                )
+                .unwrap()
+                .with_storage_type(FunctionValueType::new(
+                    DataType::FixedSizeBinary(width),
+                    false,
+                ))
+                .unwrap(),
+            ],
+        };
+        let control = write_control(&fixture);
+        let plan = control.begin_write(request).unwrap();
+        iceberg_handle(&fixture, &plan)
+            .bind_document_records(prepared.records.clone())
+            .unwrap();
+        let fixed_bytes = vec![width as u8; width as usize];
+        let columns: Vec<arrow::array::ArrayRef> = vec![
+            Arc::new(arrow::array::Int64Array::from(vec![7])),
+            Arc::new(arrow::array::BinaryArray::from(vec![
+                fixed_bytes.as_slice(),
+            ])),
+        ];
+        receive_writer_row(&fixture, &plan, columns).await;
+        let result = control
+            .finish_write(ConnectorWriteFinishRequest {
+                commit: plan.commit_session(),
+                row_count: 1,
+                statistics: vec![],
+                publication: ConnectorWriteFinishPublication::KeyedDocuments(
+                    prepared.intent.clone(),
+                ),
+                context: context(),
+            })
+            .unwrap();
+        let ExternalMutationOutcome::KnownCommitted {
+            receipt,
+            finalization: ExternalMutationFinalization::Complete,
+            ..
+        } = result
+        else {
+            panic!("private state complete publication did not commit: {result:?}");
+        };
+        receipt
+            .committed_version()
+            .and_then(|version| version.snapshot_id())
+            .unwrap()
+    };
+
+    let old_layout = layout(1, b"fixed16");
+    let new_layout = layout(2, b"fixed32");
+    let parent = publish(declaration(None, None), &old_layout, 16, b"complete-v1").await;
+    let old = load_static_fixture_table(runtime.as_ref(), table.identifier()).await;
+    let old_schema = old.metadata().current_schema_id();
+    let old_spec = old.metadata().default_partition_spec_id();
+    let original = declaration(Some(parent), Some(old_layout.identity()));
+    let replacement = ConnectorAggregateStateFieldReplacement {
+        original_field_id: Bytes::copy_from_slice(&2_i32.to_be_bytes()),
+        column: ConnectorColumnDefinition {
+            name: "_mv_state_0_0".into(),
+            data_type: ConnectorDataType::Binary,
+            nullable: false,
+            default: None,
+        },
+        value_type: FunctionValueType::new(DataType::FixedSizeBinary(32), false)
+            .value_type()
+            .clone(),
+    };
+    let partition = ConnectorManagedPartitionSpecReplacement::try_new(
+        original.publication_id().into(),
+        ConnectorManagedPartitionSpecObservation::try_from_fields(old_spec, &[]).unwrap(),
+        vec![
+            ConnectorManagedPartitionField::try_new(
+                1,
+                0,
+                ConnectorManagedPartitionTransform::Bucket { buckets: 8 },
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
+    let preview = crate::commit::write_stack::aggregate_state_layout::prepare(
+        &original,
+        old.metadata(),
+        &[replacement],
+        Some(&partition),
+        &context(),
+    )
+    .unwrap();
+    let next_spec = preview.partitioning().spec_id();
+    assert_ne!(old_spec, next_spec);
+    assert_eq!(
+        preview.fields()[1].provider_field_id().as_ref(),
+        &3_i32.to_be_bytes()
+    );
+    let next_declaration = original
+        .with_aggregate_state_layout(preview, new_layout.identity())
+        .unwrap();
+    fixture.catalog.clear();
+    let head = publish(next_declaration, &new_layout, 32, b"complete-v2").await;
+    let after = load_static_fixture_table(runtime.as_ref(), table.identifier()).await;
+    let committed = after.metadata();
+    assert_eq!(committed.uuid(), old.metadata().uuid());
+    assert_eq!(committed.current_snapshot_id(), Some(head));
+    assert_eq!(
+        committed.current_snapshot().unwrap().parent_snapshot_id(),
+        Some(parent)
+    );
+    assert_eq!(
+        committed.current_snapshot().unwrap().schema_id(),
+        Some(committed.current_schema_id())
+    );
+    assert_eq!(
+        committed.snapshot_by_id(parent).unwrap().schema_id(),
+        Some(old_schema)
+    );
+    assert_eq!(
+        committed
+            .current_schema()
+            .field_by_id(3)
+            .unwrap()
+            .field_type
+            .as_ref(),
+        &Type::Primitive(PrimitiveType::Fixed(32))
+    );
+    assert_eq!(
+        committed
+            .schema_by_id(old_schema)
+            .unwrap()
+            .field_by_id(2)
+            .unwrap()
+            .field_type
+            .as_ref(),
+        &Type::Primitive(PrimitiveType::Fixed(16))
+    );
+    let previous_snapshot = committed.snapshot_by_id(parent).unwrap();
+    let previous_list =
+        crate::manifest::load_manifest_list(previous_snapshot, after.file_io(), committed)
+            .await
+            .unwrap();
+    let [previous_manifest] = previous_list.entries() else {
+        panic!("T5 must retain the original state manifest");
+    };
+    assert_eq!(previous_manifest.partition_spec_id, old_spec);
+    assert_eq!(committed.default_partition_spec_id(), next_spec);
+    assert!(
+        committed
+            .partition_spec_by_id(old_spec)
+            .unwrap()
+            .is_unpartitioned()
+    );
+    let observation_request = KeyedDocumentObservationRequest {
+        owner: lease.owner().clone(),
+        catalog_handle: lease.catalog_handle().clone(),
+        object_id: object,
+        context: context(),
+        target: ConnectorTableIdentity {
+            instance_id: fixture.provider.descriptor().instance_id.clone(),
+            namespace: "db".into(),
+            table: name.clone().into(),
+        },
+    };
+    let observed = lease
+        .observe_aggregate_state(observation_request.clone(), &storage, Some(parent))
+        .await
+        .unwrap();
+    assert_eq!(
+        observed.current.roots[OWNER].identity,
+        new_layout.identity()
+    );
+    let ConnectorAggregateStateHead::Proven(latest) = observed.head else {
+        panic!("private state layout transition has no proven latest snapshot");
+    };
+    assert_eq!(latest.snapshot_id, head);
+    assert_eq!(latest.record.payload, Bytes::from_static(b"complete-v2"));
+    assert_eq!(
+        observed.history,
+        ConnectorAggregateStateHistory::Changes(vec![latest])
+    );
+    if fixture.catalog.inner.is_some() {
+        let commits = fixture.catalog.commits();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].uuid_requirements, [committed.uuid()]);
+        assert_eq!(commits[0].ref_requirements, [("main".into(), Some(parent))]);
+        assert_eq!(commits[0].ref_updates, [("main".into(), head)]);
+        for requirement in [
+            "assert-current-schema-id",
+            "assert-last-field-id",
+            "assert-default-spec-id",
+            "assert-last-partition-id",
+            "assert-default-sort-order-id",
+        ] {
+            assert!(commits[0].requirement_kinds.contains(&requirement));
+        }
+        assert_eq!(actual_snapshot_updates(&fixture).len(), 1);
+    }
+    verify_compacted_layout_retention(
+        &fixture,
+        &planning,
+        &storage,
+        observation_request,
+        &after,
+        parent,
+        &old_layout,
+        &new_layout,
+    )
+    .await;
+}
+
+struct CompactFixtureState {
+    live_spec_id: i32,
+}
+
+#[async_trait::async_trait]
+impl crate::commit::staging::Preparer for CompactFixtureState {
+    async fn prepare(
+        &self,
+        view: &crate::commit::staging::StagedView<'_>,
+        intent: &crate::commit::model::OperationIntent,
+    ) -> crate::iceberg::Result<crate::commit::staging::PreparedChange> {
+        use crate::commit::overwrite::{SnapshotSummaryMode, prepare_snapshot_change_with_summary};
+        use crate::commit::snapshot_lifecycle_helpers::rewrite_manifests::merge_manifest_group;
+        use crate::iceberg::spec::Operation;
+
+        let source = view.metadata().current_snapshot().unwrap();
+        let snapshot_id = view.stage_snapshot_id()?;
+        let input = crate::manifest::load_manifest_list(
+            source,
+            view.artifacts().file_io(),
+            view.metadata(),
+        )
+        .await?;
+        // Model an external manifest-only rewrite without copying the keyed
+        // snapshot record. The old spec has only tombstones after the overwrite.
+        let live_manifests = input
+            .entries()
+            .iter()
+            .filter(|manifest| manifest.partition_spec_id == self.live_spec_id)
+            .cloned()
+            .collect::<Vec<_>>();
+        let descriptor = merge_manifest_group(
+            view.artifacts(),
+            view.metadata(),
+            source,
+            &live_manifests,
+            snapshot_id,
+        )
+        .await?;
+        prepare_snapshot_change_with_summary(
+            view,
+            intent,
+            snapshot_id,
+            Operation::Replace,
+            vec![descriptor],
+            HashMap::new(),
+            SnapshotSummaryMode::Inherit,
+        )
+        .await
+    }
+}
+
+async fn verify_compacted_layout_retention(
+    fixture: &Fixture,
+    planning: &ConnectorControlPlanningPin,
+    storage: &ConnectorTableObjectId,
+    request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+    before: &Table,
+    t5: i64,
+    l1: &ConnectorDocumentVersion,
+    l2: &ConnectorDocumentVersion,
+) {
+    use std::collections::BTreeSet;
+
+    use crate::catalog::admission::CatalogOperation;
+    use crate::catalog::admission_test_support::{load_static_fixture_table, publish_frozen};
+    use crate::catalog::error::CatalogOutcome;
+    use crate::commit::model::{
+        AttemptArtifacts, AttemptToken, BaseIdentity, CommitProtocol, Dependency, FileChanges,
+        FrozenRequest, FrozenRequestParts, OperationIntent, OperationIntentParts, OperationToken,
+        RequestShape, StartSnapshot, TableTarget,
+    };
+    use crate::commit::staging::{StagingBase, StagingEngine};
+    use crate::iceberg::spec::{ManifestContentType, ManifestStatus, Operation};
+    use novarocks_spi::connector::{
+        AGGREGATE_STATE_DOCUMENT_OWNER as OWNER, AGGREGATE_STATE_RECORD_NAME,
+        ConnectorAggregateStateHead, ConnectorAggregateStateHistory,
+        ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorErrorKind,
+        ConnectorTableObjectBindingFailure, KeyedDocumentReadError, KeyedExpiry, KeyedMutation,
+        KeyedMutationIntent,
+    };
+
+    let lease = planning.derive_document_storage_lease().unwrap();
+    let runtime = fixture.provider.runtime();
+    let source = before.metadata();
+    let source_snapshot = source.current_snapshot().unwrap();
+    let t6 = source_snapshot.snapshot_id();
+    let source_files = live_data_for_test(runtime.as_ref(), before).await.unwrap();
+    assert_eq!(source_files.len(), 1);
+    assert_eq!(source_files.values().copied().collect::<Vec<_>>(), [1]);
+    let source_list =
+        crate::manifest::load_manifest_list(source_snapshot, before.file_io(), source)
+            .await
+            .unwrap();
+    assert_eq!(source_list.entries().len(), 2);
+    let live_spec_id = source.default_partition_spec_id();
+    let live_manifest = source_list
+        .entries()
+        .iter()
+        .find(|manifest| manifest.partition_spec_id == live_spec_id)
+        .unwrap();
+    let tombstone_manifest = source_list
+        .entries()
+        .iter()
+        .find(|manifest| manifest.partition_spec_id != live_spec_id)
+        .unwrap();
+    assert_eq!(live_manifest.content, ManifestContentType::Data);
+    assert_eq!(tombstone_manifest.content, ManifestContentType::Data);
+    assert_eq!(live_manifest.added_snapshot_id, t6);
+    assert_eq!(tombstone_manifest.added_snapshot_id, t6);
+    assert!(
+        !source
+            .partition_spec_by_id(live_spec_id)
+            .unwrap()
+            .is_unpartitioned()
+    );
+    let live_entries = crate::manifest::load_manifest(live_manifest, before.file_io())
+        .await
+        .unwrap();
+    let [live_entry] = live_entries.entries() else {
+        panic!("T6 must have one new state file");
+    };
+    assert_eq!(live_entry.status(), ManifestStatus::Added);
+    assert!(source_files.contains_key(live_entry.file_path()));
+
+    let old_snapshot = source.snapshot_by_id(t5).unwrap();
+    let old_list = crate::manifest::load_manifest_list(old_snapshot, before.file_io(), source)
+        .await
+        .unwrap();
+    let [old_manifest] = old_list.entries() else {
+        panic!("T5 must have one data manifest");
+    };
+    assert_eq!(
+        tombstone_manifest.partition_spec_id,
+        old_manifest.partition_spec_id
+    );
+    let old_entries = crate::manifest::load_manifest(old_manifest, before.file_io())
+        .await
+        .unwrap();
+    let [old_entry] = old_entries.entries() else {
+        panic!("T5 must have one live file");
+    };
+    let tombstones = crate::manifest::load_manifest(tombstone_manifest, before.file_io())
+        .await
+        .unwrap();
+    let [tombstone] = tombstones.entries() else {
+        panic!("T6 must tombstone the old state file");
+    };
+    assert!(old_entry.is_alive());
+    assert_eq!(tombstone.status(), ManifestStatus::Deleted);
+    assert_eq!(tombstone.file_path(), old_entry.file_path());
+    assert_ne!(tombstone.file_path(), live_entry.file_path());
+
+    let mut wrong = request.clone();
+    wrong.object_id =
+        ConnectorTableObjectId::try_new(Bytes::from(Uuid::now_v7().to_string())).unwrap();
+    let KeyedDocumentReadError::Invalid(error) = lease
+        .observe_aggregate_state(wrong, storage, Some(t5))
+        .await
+        .unwrap_err()
+    else {
+        panic!("wrong UUID must fail with a typed binding error");
+    };
+    assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+    assert_eq!(
+        error.table_object_binding_failure(),
+        Some(ConnectorTableObjectBindingFailure::Replaced),
+    );
+
+    let operation = operation_for_test(runtime.as_ref(), before).unwrap();
+    let attempt = operation.begin_attempt().unwrap();
+    let intent = OperationIntent::new(OperationIntentParts {
+        target: TableTarget {
+            ident: before.identifier().clone(),
+            uuid: Some(source.uuid()),
+        },
+        target_ref: "main".into(),
+        start: Some(StartSnapshot {
+            snapshot_id: t6,
+            sequence_number: source_snapshot.sequence_number(),
+        }),
+        changes: FileChanges {
+            added: vec![],
+            removed: vec![],
+        },
+        dependencies: vec![Dependency::NoRead],
+        protocol: CommitProtocol::Legacy,
+        shape: RequestShape::SnapshotProducing,
+        summary: Default::default(),
+        token: operation.token(),
+    })
+    .unwrap();
+    let mut engine = StagingEngine::begin(
+        StagingBase::Existing {
+            metadata: source.clone(),
+            metadata_location: before.metadata_location().unwrap().into(),
+        },
+        &intent,
+        &attempt,
+    )
+    .unwrap();
+    engine
+        .stage(&CompactFixtureState { live_spec_id })
+        .await
+        .unwrap();
+    let t7 = engine.metadata().current_snapshot_id().unwrap();
+    let compact = engine.freeze().unwrap();
+    eprintln!(
+        "T7 frozen compact request {}",
+        compact.to_rest_json().unwrap()
+    );
+    let outcome = publish_frozen(
+        Arc::clone(runtime.novarocks_catalog()),
+        fixture.provider.descriptor().clone(),
+        fixture.provider.incarnation(),
+        compact,
+        CatalogOperation::RewriteManifests,
+        context(),
+        None,
+    )
+    .await;
+    assert!(
+        matches!(outcome, CatalogOutcome::KnownCommitted { .. }),
+        "{outcome:?}"
+    );
+    let rewritten = load_static_fixture_table(runtime.as_ref(), before.identifier()).await;
+    let metadata = rewritten.metadata();
+    let snapshot = metadata.current_snapshot().unwrap();
+    let record_key =
+        crate::document_storage::keyed::keys::record_key(OWNER, AGGREGATE_STATE_RECORD_NAME);
+    assert_eq!(snapshot.snapshot_id(), t7);
+    assert_eq!(snapshot.parent_snapshot_id(), Some(t6));
+    assert_eq!(snapshot.summary().operation, Operation::Replace);
+    assert!(
+        !snapshot
+            .summary()
+            .additional_properties
+            .contains_key(&record_key)
+    );
+    assert_ne!(snapshot.manifest_list(), source_snapshot.manifest_list());
+    let rewritten_list =
+        crate::manifest::load_manifest_list(snapshot, rewritten.file_io(), metadata)
+            .await
+            .unwrap();
+    let [new_manifest] = rewritten_list.entries() else {
+        panic!("expected one compacted manifest");
+    };
+    assert_ne!(new_manifest.manifest_path, live_manifest.manifest_path);
+    assert_eq!(new_manifest.partition_spec_id, live_spec_id);
+    assert_eq!(
+        live_data_for_test(runtime.as_ref(), &rewritten)
+            .await
+            .unwrap(),
+        source_files
+    );
+
+    let data_path = source_files.keys().next().unwrap();
+    let expected_data_bytes = before
+        .file_io()
+        .new_input(data_path)
+        .unwrap()
+        .read()
+        .await
+        .unwrap();
+    let rewritten_bytes = rewritten
+        .file_io()
+        .new_input(data_path)
+        .unwrap()
+        .read()
+        .await
+        .unwrap();
+    assert_eq!(rewritten_bytes, expected_data_bytes);
+    let reader =
+        parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(rewritten_bytes)
+            .unwrap()
+            .build()
+            .unwrap();
+    let batches = reader.collect::<Result<Vec<_>, _>>().unwrap();
+    let [batch] = batches.as_slice() else {
+        panic!("expected one compacted state batch");
+    };
+    assert_eq!(batch.num_rows(), 1);
+    assert_eq!(
+        batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow::array::Int64Array>()
+            .unwrap()
+            .value(0),
+        7
+    );
+    assert_eq!(
+        batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<arrow::array::FixedSizeBinaryArray>()
+            .unwrap()
+            .value(0),
+        &[32; 32]
+    );
+    eprintln!(
+        "T6={} T7={} T7 parent={} row position=({data_path}, 0) dropped tombstone manifest={} old live manifest={} new live manifest={}",
+        t6,
+        t7,
+        t6,
+        tombstone_manifest.manifest_path,
+        live_manifest.manifest_path,
+        new_manifest.manifest_path
+    );
+
+    let full = lease
+        .observe_full_keyed_documents_async(request.clone())
+        .await
+        .unwrap();
+    assert!(full.current.versions.contains_key(&l1.identity()));
+    assert!(full.current.versions.contains_key(&l2.identity()));
+
+    let expiry = FrozenRequest::new(FrozenRequestParts {
+        shape: RequestShape::RefRetention,
+        target: rewritten.identifier().clone(),
+        target_ref: "main".into(),
+        base: BaseIdentity::Existing {
+            uuid: metadata.uuid(),
+            parent: Some(t7),
+            metadata_location: rewritten.metadata_location().unwrap().into(),
+        },
+        requirements: vec![
+            TableRequirement::UuidMatch {
+                uuid: metadata.uuid(),
+            },
+            TableRequirement::RefSnapshotIdMatch {
+                r#ref: "main".into(),
+                snapshot_id: Some(t7),
+            },
+        ],
+        updates: vec![TableUpdate::RemoveSnapshots {
+            snapshot_ids: vec![t5, t6],
+        }],
+        artifacts: AttemptArtifacts::empty(AttemptToken::new(
+            OperationToken::from_mutation(ConnectorMutationOperationId::new()),
+            0,
+        )),
+    })
+    .unwrap();
+    eprintln!(
+        "T7 frozen snapshot-only expiry request {}",
+        expiry.to_rest_json().unwrap()
+    );
+    let outcome = publish_frozen(
+        Arc::clone(runtime.novarocks_catalog()),
+        fixture.provider.descriptor().clone(),
+        fixture.provider.incarnation(),
+        expiry,
+        CatalogOperation::ExpireSnapshots,
+        context(),
+        None,
+    )
+    .await;
+    assert!(
+        matches!(outcome, CatalogOutcome::KnownCommitted { .. }),
+        "{outcome:?}"
+    );
+
+    let expired = lease
+        .observe_full_keyed_documents_async(request.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        expired
+            .snapshots
+            .iter()
+            .map(|snapshot| snapshot.snapshot_id)
+            .collect::<Vec<_>>(),
+        [t7]
+    );
+    assert_eq!(expired.snapshots[0].parent, Some(t6));
+    assert!(expired.current.versions.contains_key(&l1.identity()));
+    let operation_id = ConnectorMutationOperationId::new();
+    let context = context();
+    let admission = lease
+        .admit_management(
+            ConnectorDocumentManagementAdmissionRequest::try_new(
+                lease.owner().clone(),
+                lease.catalog_handle().clone(),
+                operation_id,
+                request.target.clone(),
+                Some(request.object_id.clone()),
+                ConnectorDocumentManagementOperation::SingleTargetUpdate,
+                context.clone(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(expired.current.current_snapshot, Some(t7));
+    let mutation = planning.derive_mutation_lease().unwrap();
+    let receiving = ConnectorCatalogMutationReceiving::new();
+    mutation
+        .execute_operation_async_in(
+            operation_id,
+            ConnectorCatalogMutationOperation::KeyedDocuments {
+                intent: KeyedMutationIntent {
+                    admission,
+                    expected_metadata: expired.current.metadata_version,
+                    expected_snapshot: expired.current.current_snapshot,
+                    mutation: KeyedMutation::Expiry(KeyedExpiry {
+                        observation: expired.token,
+                        remove_snapshots: BTreeSet::new(),
+                    }),
+                },
+            },
+            context,
+            &receiving,
+        )
+        .await
+        .unwrap();
+    {
+        let observed = receiving.observation();
+        assert_eq!(observed.operation_id(), Some(operation_id));
+        assert!(observed.dispatched());
+        assert!(observed.provider_exited());
+        let reclamation = observed.validated_outcome();
+        let Some(Ok(ExternalMutationOutcome::KnownCommitted {
+            effect: ExternalMutationEffect::Applied,
+            receipt,
+            finalization: ExternalMutationFinalization::Complete,
+            ..
+        })) = reclamation
+        else {
+            panic!("{reclamation:?}");
+        };
+        assert_eq!(observed.applied_receipt(), Some(receipt));
+    }
+
+    let final_table = load_static_fixture_table(runtime.as_ref(), before.identifier()).await;
+    let final_metadata = final_table.metadata();
+    assert_eq!(final_metadata.uuid(), source.uuid());
+    assert_eq!(final_metadata.current_snapshot_id(), Some(t7));
+    assert!(final_metadata.snapshot_by_id(t5).is_none());
+    assert!(final_metadata.snapshot_by_id(t6).is_none());
+    assert_eq!(
+        final_metadata
+            .current_snapshot()
+            .unwrap()
+            .parent_snapshot_id(),
+        Some(t6)
+    );
+    assert_eq!(
+        live_data_for_test(runtime.as_ref(), &final_table)
+            .await
+            .unwrap(),
+        source_files
+    );
+    let observed = lease
+        .observe_aggregate_state(request, storage, Some(t5))
+        .await
+        .unwrap();
+    assert_eq!(observed.history, ConnectorAggregateStateHistory::Incomplete);
+    assert!(
+        observed
+            .current
+            .current_records
+            .iter()
+            .all(|record| record.owner != OWNER)
+    );
+    let ConnectorAggregateStateHead::Proven(latest) = observed.head else {
+        panic!("T7 must retain the last complete state record");
+    };
+    assert_eq!(latest.snapshot_id, t6);
+    assert_eq!(latest.record.binding, Some(l2.identity()));
+    assert_eq!(latest.record.payload.as_ref(), b"complete-v2");
+    let retained = &observed.current.versions[&observed.current.roots[OWNER].identity];
+    assert_eq!(retained.identity(), l2.identity());
+    assert_eq!(retained.format().version(), 2);
+    let width = std::str::from_utf8(retained.content())
+        .unwrap()
+        .strip_prefix("fixed")
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    let surviving_component = batch
+        .column(1)
+        .as_any()
+        .downcast_ref::<arrow::array::FixedSizeBinaryArray>()
+        .unwrap();
+    assert_eq!(width, surviving_component.value(0).len());
+    let properties = final_metadata.properties();
+    assert!(
+        properties.contains_key(&crate::document_storage::keyed::keys::version_key(
+            l2.identity()
+        ))
+    );
+    assert!(
+        !properties.contains_key(&crate::document_storage::keyed::keys::version_key(
+            l1.identity()
+        ))
+    );
+    assert!(!observed.current.versions.contains_key(&l1.identity()));
+    let final_visible =
+        load_static_fixture_table(runtime.as_ref(), fixture.table.identifier()).await;
+    assert_eq!(
+        final_visible.metadata().uuid(),
+        fixture.table.metadata().uuid()
+    );
+    assert_eq!(
+        final_visible.metadata_location(),
+        fixture.table.metadata_location()
+    );
+    eprintln!(
+        "T5={} expired T6={} expired T7={} retained L2={} reclaimed L1={}",
+        t5,
+        t6,
+        t7,
+        l2.identity().to_hex(),
+        l1.identity().to_hex(),
+    );
+}
+
 async fn keyed_fixture() -> Fixture {
     fixture().await
 }
@@ -568,6 +1608,19 @@ async fn receive_one_writer_row(
     fixture: &Fixture,
     plan: &novarocks_spi::connector::write_stack::session::ConnectorWriteSessionPlan,
 ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    receive_writer_row(
+        fixture,
+        plan,
+        vec![Arc::new(arrow::array::Int64Array::from(vec![7]))],
+    )
+    .await
+}
+
+async fn receive_writer_row(
+    fixture: &Fixture,
+    plan: &novarocks_spi::connector::write_stack::session::ConnectorWriteSessionPlan,
+    columns: Vec<arrow::array::ArrayRef>,
+) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
     use crate::commit::write_stack::execution::IcebergWriteStackExecution;
     use crate::commit::write_stack::test_support::{received_write_proof, write_query_identity};
     use novarocks_spi::connector::write_stack::{
@@ -584,11 +1637,7 @@ async fn receive_one_writer_row(
             .map(|binding| binding.field().clone())
             .collect::<Vec<_>>(),
     ));
-    let batch = arrow::record_batch::RecordBatch::try_new(
-        schema.clone(),
-        vec![Arc::new(arrow::array::Int64Array::from(vec![7]))],
-    )
-    .unwrap();
+    let batch = arrow::record_batch::RecordBatch::try_new(schema.clone(), columns).unwrap();
     let adapter = crate::commit::write_stack::runtime::build_write_adapter(
         fixture.provider.descriptor().clone(),
         fixture.catalog_handle.clone(),

@@ -1,17 +1,17 @@
 -- query 3
--- legacy
+-- types	varchar	bigint	bigint	bigint	double
 region	c	c_amount	s	a
-east	2	2	30	15
+east	2	2	30	15.0
 west	1	0	NULL	NULL
 
 -- query 6
--- legacy
+-- types	varchar	bigint	bigint	bigint	double
 region	c	c_amount	s	a
-east	3	3	60	20
+east	3	3	60	20.0
 west	1	0	NULL	NULL
 
 -- query 9
--- legacy
+-- types	varchar	bigint	bigint	bigint	double
 region	c	c_amount	s	a
-east	3	3	90	30
-north	1	1	5	5
+east	3	3	90	30.0
+north	1	1	5	5.0

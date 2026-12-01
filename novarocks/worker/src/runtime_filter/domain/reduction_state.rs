@@ -11,7 +11,8 @@ use novarocks_execution::runtime_filter::{
     LogicalVersion, ProducerSequence, RuntimeFilterContribution as EncodedContribution,
     RuntimeFilterExecutionContract, RuntimeFilterProducerKind, RuntimeFilterReduction,
     contribution::{
-        OrderedTuple, RuntimeFilterContribution as TypedContribution, TopKSummary, ValueDomainDelta,
+        MembershipValues, OrderedTuple, RuntimeFilterContribution as TypedContribution,
+        TopKSummary, ValueDomainDelta,
     },
     feedback_domain::RuntimeFilterFeedbackDomain,
 };
@@ -37,6 +38,7 @@ pub enum BackendReductionApply {
 pub enum BackendReductionStateError {
     Install(BackendInstallPolicyError),
     ReplayConflict,
+    InvalidRequiredScopePresence,
     #[allow(
         dead_code,
         reason = "Retained for staged backend runtime-filter domain and materialization integration."
@@ -183,7 +185,7 @@ impl BackendReductionState {
 
     pub(super) fn prepare_bounded_completion(
         &self,
-        empty_content_demand: bool,
+        exact_empty_membership: bool,
     ) -> Result<Option<BoundedMembershipCompletion>, BackendReductionStateError> {
         let reducer =
             self.bounded_membership
@@ -192,7 +194,7 @@ impl BackendReductionState {
                     ReducerError::TypeMismatch,
                 ))?;
         Ok(reducer
-            .prepare_completion(empty_content_demand)
+            .prepare_completion(exact_empty_membership)
             .map(|completion| BoundedMembershipCompletion {
                 artifact: completion.artifact.map(|artifact| {
                     BackendReducedLogicalSnapshot::membership(
@@ -276,7 +278,7 @@ impl BackendReductionState {
         (BackendReductionApply, Option<BackendReducedLogicalSnapshot>),
         BackendReductionStateError,
     > {
-        let prepared = self.prepare(stream, sequence, encoded)?;
+        let prepared = self.prepare(stream, sequence, encoded, false)?;
         Ok(self.publish(prepared))
     }
 
@@ -285,11 +287,21 @@ impl BackendReductionState {
         stream: BackendProducerStreamIdentity,
         sequence: ProducerSequence,
         encoded: EncodedContribution,
+        required_scope_presence: bool,
     ) -> Result<PreparedReduction, BackendReductionStateError> {
         let decoded = self
             .policy
             .decode_contribution(&encoded)
             .map_err(BackendReductionStateError::Install)?;
+        if required_scope_presence
+            && (sequence.get() != 0
+                || !matches!(&decoded, TypedContribution::Membership(delta)
+                    if !delta.contains_null()
+                        && matches!(delta.values(), MembershipValues::Boolean(values)
+                            if values.len() == 1 && values.contains(&true))))
+        {
+            return Err(BackendReductionStateError::InvalidRequiredScopePresence);
+        }
         let digest = contribution_digest(&decoded);
         let mut next_replay = self.streams.get(&stream).cloned().unwrap_or_default();
         if let Some(outcome) = next_replay.admit(sequence, digest)? {
@@ -392,6 +404,19 @@ impl BackendReductionState {
         }
         prepared.replay = Some((stream, next_replay));
         Ok(prepared)
+    }
+
+    pub(super) fn validates_required_presence_close(
+        &self,
+        stream: BackendProducerStreamIdentity,
+        terminal: ProducerSequence,
+    ) -> bool {
+        let accepted = self.streams.get(&stream).and_then(|replay| replay.highest);
+        match terminal.get() {
+            0 => accepted.is_none(),
+            1 => accepted == Some(ProducerSequence::new(0)),
+            _ => false,
+        }
     }
 
     pub(super) fn publish(
@@ -987,7 +1012,7 @@ mod tests {
                     .unwrap();
                 let delivery = RuntimeFilterWorkDelivery::new(work.clone());
                 let failure = delivery.prepare(|| {
-                    let candidate = state.prepare(stream, sequence, encoded)?;
+                    let candidate = state.prepare(stream, sequence, encoded, false)?;
                     assert_eq!(candidate.replay_growth.is_some(), first_stream);
                     let layout = Layout::from_size_align(allocation_bytes, 8).unwrap();
                     // SAFETY: layout is valid and the guard takes ownership of the allocation.

@@ -1805,6 +1805,7 @@ impl TaskParticipationFacts for NativeParticipationHost {
     fn bind_runtime_filter_feedback(
         &self,
         execution: QueryExecutionId,
+        task_key: UniqueId,
         carrier: TaskIdentity,
         producer: novarocks_worker::TaskDynamicFilterWriter,
     ) -> bool {
@@ -1840,6 +1841,9 @@ impl TaskParticipationFacts for NativeParticipationHost {
         let Some(participant) = facts.participant.clone() else {
             return false;
         };
+        if !participant.admits_frontend_feedback_carrier(task_key) {
+            return false;
+        }
         let sink = TaskRuntimeFilterFeedbackEgress::new(carrier, producer);
         #[cfg(novarocks_dev_controls)]
         let sink = {
@@ -2320,6 +2324,13 @@ mod tests {
             Self::with_catalog_config(novarocks_worker::CatalogManagerConfig::default())
         }
         fn with_catalog_config(config: novarocks_worker::CatalogManagerConfig) -> Self {
+            Self::with_policies(config, None)
+        }
+
+        fn with_policies(
+            config: novarocks_worker::CatalogManagerConfig,
+            work_limit: Option<std::num::NonZeroU64>,
+        ) -> Self {
             let catalog_factory = ScriptedFactory::new();
             let filter_factory = RecordingFilterFactory::new();
             let catalog_manager = Arc::new(
@@ -2336,7 +2347,8 @@ mod tests {
             let host = Arc::new(NativeParticipationHost::new(
                 crate::native_query_context::NativeQueryContextRuntime::new(
                     crate::backend_test_support::test_memory_authority(),
-                ),
+                )
+                .with_query_work_limit(work_limit),
                 Arc::clone(&catalog_manager),
                 factories,
                 Arc::new(move |execution_id, contribution, work| {
@@ -2978,6 +2990,46 @@ mod tests {
                 .is_ok(),
             "the installed credential must serve its own scope"
         );
+    }
+
+    #[test]
+    fn runtime_filter_contribution_uses_the_original_smaller_query_work_limit() {
+        let node_limit = std::num::NonZeroU64::new(8 << 20).unwrap();
+        let query_limit = 1 << 20;
+        let fixture = Fixture::with_policies(
+            novarocks_worker::CatalogManagerConfig::default(),
+            Some(node_limit),
+        );
+        let participation = participation(1);
+        fixture
+            .establish_with_options(
+                participation,
+                Vec::new(),
+                participant_contribution(1),
+                proto::QueryOptions {
+                    query_mem_limit: query_limit,
+                    ..Default::default()
+                },
+                &empty_credential(),
+            )
+            .expect("filter type construction uses the already-established query resources");
+        let context = fixture
+            .host
+            .query_context(participation.query_execution_id())
+            .expect("the original query context is installed");
+        assert_eq!(
+            context.memory_binding().account().work_limit_bytes(),
+            Some(query_limit as u64),
+        );
+        assert_eq!(
+            fixture
+                .filter_factory
+                .ledger
+                .installs
+                .load(Ordering::SeqCst),
+            1,
+        );
+        fixture.release(participation);
     }
 
     #[test]
@@ -3982,6 +4034,7 @@ mod tests {
                     assert!(
                         fixture.host.bind_runtime_filter_feedback(
                             execution,
+                            novarocks_types::UniqueId::new(0, 1),
                             first,
                             original.dynamic_filter_writer()
                         ),
@@ -3992,6 +4045,7 @@ mod tests {
                     assert!(
                         !fixture.host.bind_runtime_filter_feedback(
                             execution,
+                            novarocks_types::UniqueId::new(0, 2),
                             second,
                             original.dynamic_filter_writer()
                         ),
@@ -4033,6 +4087,7 @@ mod tests {
         assert!(
             !fixture.host.bind_runtime_filter_feedback(
                 execution,
+                novarocks_types::UniqueId::new(0, 1),
                 task,
                 original[0].dynamic_filter_writer()
             ),

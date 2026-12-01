@@ -906,16 +906,13 @@ impl AdmittedMvPublication {
         publication_id: LakePublicationId,
         inputs: &MvPublicationInputs,
         logical_result_rows: Option<u64>,
+        aggregate_state: Option<AggregatePublicationSnapshot>,
     ) -> Result<novarocks_spi::connector::KeyedPublication, String> {
         let base_versions = self.replacement.as_ref().unwrap_or(&self.versions);
         let versions = if self.repartitioned {
-            novarocks_mv_application::persistence::keyed_documents::build_keyed_versions(
-                &self.definition,
-                &self.interpretation,
-                base_versions.binding_document.clone(),
-                base_versions.mapping_document.clone(),
-            )
-            .map_err(|e| e.to_string())?
+            base_versions
+                .with_interpretation(&self.definition, &self.interpretation)
+                .map_err(|error| error.to_string())?
         } else {
             base_versions.clone()
         };
@@ -929,7 +926,10 @@ impl AdmittedMvPublication {
         }
         let publication =
             novarocks_mv_application::persistence::codec::keyed::KeyedPublicationDocument {
-                publication_prepared_at_ms: now_unix_millis()?,
+                publication_prepared_at_ms: match aggregate_state {
+                    Some(state) => state.prepared_at_ms,
+                    None => now_unix_millis()?,
+                },
                 publication_id:
                     novarocks_mv_application::persistence::identity::PublicationIdentity::try_new(
                         publication_id.to_bytes().to_vec(),
@@ -939,6 +939,7 @@ impl AdmittedMvPublication {
                 interpretation_revision: versions.interpretation_revision(),
                 inputs: inputs.inputs().to_vec(),
                 logical_result_rows,
+                state_snapshot: aggregate_state.map(|state| state.snapshot_id),
             };
         use novarocks_mv_application::persistence::keyed_documents::{
             keyed_publication_document_set, keyed_recovery_publication_document_set,
@@ -990,6 +991,13 @@ impl AdmittedMvPublication {
 pub(crate) struct AdmittedMvDataPublication {
     publication: AdmittedMvPublication,
     inputs: MvPublicationInputs,
+    aggregate_state: Option<AggregatePublicationSnapshot>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AggregatePublicationSnapshot {
+    pub(crate) snapshot_id: i64,
+    pub(crate) prepared_at_ms: u64,
 }
 
 impl AdmittedMvDataPublication {
@@ -1056,7 +1064,26 @@ impl AdmittedMvDataPublication {
         Ok(Self {
             publication,
             inputs,
+            aggregate_state: None,
         })
+    }
+
+    pub(crate) fn bind_aggregate_snapshot(
+        &mut self,
+        state: AggregatePublicationSnapshot,
+    ) -> Result<(), String> {
+        if self
+            .publication
+            .publication_binding()
+            .aggregate_state
+            .is_none()
+            || self.aggregate_state.is_some()
+            || state.snapshot_id < 0
+        {
+            return Err("MV publication cannot bind this aggregate state snapshot".into());
+        }
+        self.aggregate_state = Some(state);
+        Ok(())
     }
 
     /// Take responsibility for this publication's commit, immediately before
@@ -1086,8 +1113,12 @@ impl AdmittedMvDataPublication {
         publication_id: LakePublicationId,
         logical_result_rows: Option<u64>,
     ) -> Result<novarocks_spi::connector::KeyedPublication, String> {
-        self.publication
-            .publication_document_set(publication_id, &self.inputs, logical_result_rows)
+        self.publication.publication_document_set(
+            publication_id,
+            &self.inputs,
+            logical_result_rows,
+            self.aggregate_state,
+        )
     }
 
     pub(crate) fn record_unknown_publication(

@@ -276,6 +276,12 @@ impl JoinInputSink {
             )
         })
     }
+    fn requires_build_presence(&self) -> bool {
+        self.producers
+            .as_ref()
+            .is_some_and(|producers| producers.requires_build_presence())
+    }
+
     fn end_owned(&mut self) -> ExecutionResult<()> {
         if self.exited {
             return Ok(());
@@ -288,7 +294,9 @@ impl JoinInputSink {
                     reason = RuntimeFilterProducerFailure::ExecutionFailed;
                 }
                 if !self.normal && frame.completion.check().is_ok() {
-                    if frame.completion.remaining_demand()? != RemainingDemand::Released {
+                    if self.requires_build_presence()
+                        || frame.completion.remaining_demand()? != RemainingDemand::Released
+                    {
                         let cause = self.fail(build_contract(
                             "join input exited before its normal sealed EOS",
                         ));
@@ -481,7 +489,9 @@ impl SinkKernel for JoinInputSink {
     fn poll_control(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<ControlStep> {
         let frame = self.frame()?;
         frame.completion.check()?;
-        if frame.completion.remaining_demand()? == RemainingDemand::Released {
+        if !self.requires_build_presence()
+            && frame.completion.remaining_demand()? == RemainingDemand::Released
+        {
             Ok(ControlStep::Withdrawn)
         } else {
             Ok(ControlStep::Active)
@@ -616,7 +626,7 @@ impl SinkKernel for JoinInputSink {
                 self.observed_retained_rows = rows;
             }
             if let Some(producers) = &mut self.producers {
-                producers.submit(&values)?;
+                producers.submit_build_input(&values, chunk.len())?;
             }
             Ok(())
         })();
@@ -673,7 +683,8 @@ impl SinkKernel for JoinInputSink {
             #[cfg(novarocks_dev_controls)]
             let _ = self.observe_retained_payload(true);
             let receipt = self.writer.as_mut().expect("actual E writer").seal(&work)?;
-            if let Some(producers) = &mut self.producers {
+            let presence_required = self.requires_build_presence();
+            if !presence_required && let Some(producers) = &mut self.producers {
                 ctx.check_publication()?;
                 producers.finish()?;
             }
@@ -683,6 +694,10 @@ impl SinkKernel for JoinInputSink {
                 receipt,
                 ctx.delivery_account(),
             )?;
+            if presence_required && let Some(producers) = &mut self.producers {
+                ctx.check_publication()?;
+                producers.finish()?;
+            }
             self.writer = None;
             self.normal = true;
             Ok(())

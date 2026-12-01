@@ -474,6 +474,13 @@ fn to_optimizer_expr_unchecked(
             OptExpr::new(op, vec![outer, inner])
         }
 
+        LogicalPlanKind::PersistentGroupingHash(node) => {
+            let child = to_optimizer_expr_unchecked(plan.unary_input(), scalars, work)?;
+            OptExpr::new(
+                Operator::LogicalPersistentGroupingHash(node.clone()),
+                vec![child],
+            )
+        }
         LogicalPlanKind::ContentApply(node) => {
             let weighted = to_optimizer_expr_unchecked(plan.left(), scalars, work)?;
             let target = to_optimizer_expr_unchecked(plan.right(), scalars, work)?;
@@ -672,6 +679,7 @@ pub(crate) fn to_logical_plan(expr: OptExpr, arena: &ScalarArena) -> LogicalPlan
             columns: op.columns,
         }),
         Operator::LogicalContentApply(op) => LogicalPlanKind::ContentApply(op),
+        Operator::LogicalPersistentGroupingHash(op) => LogicalPlanKind::PersistentGroupingHash(op),
         Operator::LogicalImvDelta(op) => LogicalPlanKind::ImvDelta(LogicalImvDeltaNode {
             is_root: op.is_root,
             action_column: op.action_column,

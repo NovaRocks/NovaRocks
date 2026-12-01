@@ -308,6 +308,180 @@ pub(in crate::scenarios) fn record(frame: &str) -> Result<Record> {
         frame: frame.into(),
     })
 }
+
+pub(in crate::scenarios) const AGGREGATE_STATE_RECORD: &str =
+    "novarocks.doc.v2.record.novarocks.mv.aggregate-state~aggregate-state";
+
+pub(in crate::scenarios) struct AggregateStateEvidence {
+    pub update: u8,
+    pub from: Option<Vec<i64>>,
+    pub to: Vec<i64>,
+}
+
+pub(in crate::scenarios) fn aggregate_state_evidence(
+    frame: &str,
+    occurrences: &[(u32, &[u8])],
+) -> Result<AggregateStateEvidence> {
+    let fields = aggregate_state_fields(frame)?;
+    let update = document_field(&fields, 4)?[0];
+    let from = fields
+        .iter()
+        .find(|(tag, _)| *tag == 7)
+        .map(|(_, vector)| aggregate_endpoints(vector, occurrences))
+        .transpose()?;
+    ensure!(
+        update != 1 || from.is_some(),
+        "incremental T record has no original From vector"
+    );
+    let to = aggregate_endpoints(document_field(&fields, 8)?, occurrences)?;
+    Ok(AggregateStateEvidence { update, from, to })
+}
+
+pub(in crate::scenarios) fn aggregate_state_update(frame: &str) -> Result<Vec<u8>> {
+    Ok(document_field(&aggregate_state_fields(frame)?, 4)?.to_vec())
+}
+
+fn aggregate_state_fields(frame: &str) -> Result<Vec<(u64, Vec<u8>)>> {
+    let record = record(frame)?;
+    idl_shape(
+        &record.payload,
+        &[
+            (1, 0, false),
+            (2, 2, false),
+            (4, 0, false),
+            (5, 2, false),
+            (6, 2, false),
+            (7, 2, false),
+            (8, 2, false),
+        ],
+        &[1, 2, 4, 5, 6, 8],
+    )?;
+    let fields = proto_fields(&record.payload)?;
+    ensure!(
+        document_field(&fields, 1)? == [1],
+        "unknown T record format"
+    );
+    ensure!(
+        matches!(document_field(&fields, 4)?, [1] | [2]),
+        "invalid T update"
+    );
+    ensure!(
+        exact_record_identity(document_field(&fields, 2)?, 16)
+            && exact_record_identity(document_field(&fields, 5)?, 32),
+        "T record lacks its original operation or interpretation binding"
+    );
+    let layout = document_field(&fields, 6)?;
+    idl_shape(layout, &[(1, 2, false), (2, 2, false)], &[1, 2])?;
+    let layout = proto_fields(layout)?;
+    let revision = document_field(&layout, 1)?;
+    let envelope = record
+        .binding
+        .as_deref()
+        .context("T record lacks its layout reference")?;
+    ensure!(
+        exact_record_identity(revision, 32)
+            && exact_record_identity(document_field(&layout, 2)?, 32)
+            && unhex(envelope)? == revision,
+        "T layout identity differs between record envelope and payload"
+    );
+    Ok(fields)
+}
+
+fn exact_record_identity(bytes: &[u8], width: usize) -> bool {
+    bytes.len() == width && bytes.iter().any(|byte| *byte != 0)
+}
+
+fn document_field(fields: &[(u64, Vec<u8>)], tag: u64) -> Result<&[u8]> {
+    fields
+        .iter()
+        .find_map(|(found, value)| (*found == tag).then_some(value.as_slice()))
+        .with_context(|| format!("missing aggregate state record field {tag}"))
+}
+
+fn aggregate_endpoints(vector: &[u8], occurrences: &[(u32, &[u8])]) -> Result<Vec<i64>> {
+    idl_shape(vector, &[(1, 2, true)], &[1])?;
+    let vector = proto_fields(vector)?;
+    ensure!(
+        vector.len() == occurrences.len(),
+        "T state record has a different occurrence count"
+    );
+    let mut seen = std::collections::BTreeSet::new();
+    vector
+        .iter()
+        .zip(occurrences)
+        .map(|((_, endpoint), (ordinal, object))| {
+            idl_shape(
+                endpoint,
+                &[(1, 0, false), (2, 2, false), (3, 2, false)],
+                &[1, 2, 3],
+            )?;
+            let endpoint = proto_fields(endpoint)?;
+            ensure!(
+                canonical_occurrence_id(document_field(&endpoint, 1)?)? == *ordinal
+                    && seen.insert(*ordinal)
+                    && iceberg_object_fact_value(document_field(&endpoint, 2)?)? == *object,
+                "T state record changed an ordered original source occurrence"
+            );
+            let value = iceberg_fact_value(document_field(&endpoint, 3)?, "connector-snapshot-id")?;
+            let [1, snapshot @ ..] = value else {
+                bail!("T source does not have a present Iceberg snapshot");
+            };
+            let snapshot = i64::from_be_bytes(
+                snapshot
+                    .try_into()
+                    .context("T snapshot has the wrong width")?,
+            );
+            ensure!(snapshot >= 0, "negative T source snapshot");
+            Ok(snapshot)
+        })
+        .collect()
+}
+
+pub(in crate::scenarios) fn canonical_occurrence_id(bytes: &[u8]) -> Result<u32> {
+    ensure!(
+        (1..=5).contains(&bytes.len()),
+        "invalid original occurrence ID width"
+    );
+    let value = u32::try_from(scalar(bytes)).context("out-of-range original occurrence ID")?;
+    let mut canonical = Vec::new();
+    encode_varint(u64::from(value), &mut canonical);
+    ensure!(canonical == bytes, "noncanonical original occurrence ID");
+    Ok(value)
+}
+
+pub(in crate::scenarios) fn iceberg_object_fact_value(bytes: &[u8]) -> Result<&[u8]> {
+    let value = iceberg_fact_value(bytes, "connector-table-object-id")?;
+    ensure!(
+        value.len() == 36
+            && value.iter().enumerate().all(|(i, byte)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    *byte == b'-'
+                } else {
+                    byte.is_ascii_digit() || (b'a'..=b'f').contains(byte)
+                }
+            }),
+        "invalid canonical Iceberg object UUID"
+    );
+    Ok(value)
+}
+
+fn iceberg_fact_value<'a>(bytes: &'a [u8], format: &str) -> Result<&'a [u8]> {
+    let format_length = u16::try_from(format.len())?.to_be_bytes();
+    let payload = bytes
+        .strip_prefix(b"NRMVFCT1\x00\x07iceberg".as_slice())
+        .and_then(|bytes| bytes.strip_prefix(format_length.as_slice()))
+        .and_then(|bytes| bytes.strip_prefix(format.as_bytes()))
+        .and_then(|bytes| bytes.strip_prefix(b"\x00\x01".as_slice()))
+        .context("T source has a different provider fact format or version")?;
+    let (length, value) = payload
+        .split_at_checked(2)
+        .context("truncated T provider fact")?;
+    ensure!(
+        usize::from(u16::from_be_bytes(length.try_into()?)) == value.len(),
+        "T source provider fact length differs from its payload"
+    );
+    Ok(value)
+}
 struct Retirement {
     retired: [u8; 16],
     operation: [u8; 16],
@@ -1156,6 +1330,69 @@ fn publication_payload_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aggregate_state_wire_proves_enveloped_snapshots_and_ordered_original_objects() {
+        const LEFT: &[u8] = b"12798205-27c0-4ddd-aa9b-ebf014c64000";
+        const RIGHT: &[u8] = b"12798205-27c0-4ddd-aa9b-ebf014c64001";
+        fn field(tag: u8, value: &[u8], out: &mut Vec<u8>) {
+            out.push(tag << 3 | 2);
+            encode_varint(value.len() as u64, out);
+            out.extend_from_slice(value);
+        }
+        fn fact(format: &[u8], value: &[u8]) -> Vec<u8> {
+            let mut fact = b"NRMVFCT1\x00\x07iceberg".to_vec();
+            fact.extend_from_slice(&(format.len() as u16).to_be_bytes());
+            fact.extend_from_slice(format);
+            fact.extend_from_slice(&[0, 1]);
+            fact.extend_from_slice(&(value.len() as u16).to_be_bytes());
+            fact.extend_from_slice(value);
+            fact
+        }
+        fn vector(snapshot: i64, bare: bool, wrong_kind: bool) -> Vec<u8> {
+            let mut vector = Vec::new();
+            for (ordinal, uuid) in [(0, LEFT), (1, RIGHT)] {
+                let mut endpoint = if wrong_kind {
+                    vec![10, 1, ordinal]
+                } else {
+                    vec![8, ordinal]
+                };
+                field(2, &fact(b"connector-table-object-id", uuid), &mut endpoint);
+                let mut value = vec![1];
+                value.extend_from_slice(&(snapshot + i64::from(ordinal)).to_be_bytes());
+                let enveloped = fact(b"connector-snapshot-id", &value);
+                field(3, if bare { &value } else { &enveloped }, &mut endpoint);
+                field(1, &endpoint, &mut vector);
+            }
+            vector
+        }
+        fn frame(bare: bool, wrong_kind: bool) -> String {
+            let revision = [3; 32];
+            let mut payload = vec![8, 1];
+            field(2, &[1; 16], &mut payload);
+            payload.extend_from_slice(&[32, 1]);
+            field(5, &[2; 32], &mut payload);
+            let mut layout = Vec::new();
+            field(1, &revision, &mut layout);
+            field(2, &[4; 32], &mut layout);
+            field(6, &layout, &mut payload);
+            field(7, &vector(41, false, false), &mut payload);
+            field(8, &vector(51, bare, wrong_kind), &mut payload);
+            format!("2.{}.{}", hex(revision), URL_SAFE_NO_PAD.encode(payload))
+        }
+        let expected = [(0, LEFT), (1, RIGHT)];
+        let original = frame(false, false);
+        let result = aggregate_state_evidence(&original, &expected).unwrap();
+        assert_eq!(result.update, 1);
+        assert_eq!(result.from.as_deref(), Some([41, 42].as_slice()));
+        assert_eq!(result.to, [51, 52]);
+        assert!(aggregate_state_evidence(&frame(true, false), &expected).is_err());
+        assert!(aggregate_state_evidence(&frame(false, true), &expected).is_err());
+        assert!(aggregate_state_evidence(&original, &[(1, RIGHT), (0, LEFT)]).is_err());
+        assert!(aggregate_state_evidence(&original, &[(0, RIGHT), (1, LEFT)]).is_err());
+        let wrong_layout = original.replacen(&hex([3; 32]), &hex([5; 32]), 1);
+        assert!(aggregate_state_evidence(&wrong_layout, &expected).is_err());
+    }
 
     #[test]
     fn large_retained_version_crosses_former_inline_quotas_without_losing_identity() {

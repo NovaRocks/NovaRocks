@@ -883,6 +883,7 @@ pub struct IcebergDataBranchRecipe {
     partition_source_column_names: Vec<String>,
     partition_column_names: Vec<String>,
     transform_exprs: Vec<String>,
+    aggregate_state_sort_fields: Vec<i32>,
     /// Descriptive only. Input lineage columns select the reserved definitions.
     row_lineage: bool,
     _source_retention: Option<novarocks_spi::connector::ConnectorPayloadRetentionGuard>,
@@ -951,6 +952,7 @@ impl IcebergDataBranchRecipe {
             partition_source_column_names,
             partition_column_names,
             transform_exprs,
+            aggregate_state_sort_fields: Vec::new(),
             row_lineage,
             _source_retention: original,
         })
@@ -975,6 +977,22 @@ impl IcebergDataBranchRecipe {
     }
     pub fn transform_exprs(&self) -> &[String] {
         &self.transform_exprs
+    }
+    pub(crate) fn with_aggregate_state_sort_fields(
+        mut self,
+        fields: Vec<i32>,
+    ) -> Result<Self, ConnectorError> {
+        let unique = fields.iter().collect::<BTreeSet<_>>();
+        if unique.len() != fields.len() || fields.iter().any(|field| *field <= 0) {
+            return Err(invalid(
+                "Iceberg aggregate state sort field ids are invalid",
+            ));
+        }
+        self.aggregate_state_sort_fields = fields;
+        Ok(self)
+    }
+    pub(crate) fn aggregate_state_sort_fields(&self) -> &[i32] {
+        &self.aggregate_state_sort_fields
     }
     pub const fn row_lineage(&self) -> bool {
         self.row_lineage
@@ -2566,7 +2584,13 @@ impl IcebergWriteCommitSession {
             commit_protocol: match (flavor, &document_publication) {
                 (_, Some(publication)) => {
                     use crate::commit::model::{MvRefreshMode, WriteSessionCommitProtocol};
-                    let mode = if repartition.is_some() {
+                    let mode = if publication
+                        .declaration()
+                        .aggregate_state_storage()
+                        .is_some()
+                    {
+                        MvRefreshMode::AggregateState
+                    } else if repartition.is_some() {
                         MvRefreshMode::Repartition
                     } else {
                         match publication.technique() {
@@ -2623,13 +2647,27 @@ impl IcebergWriteCommitSession {
         mut self,
         metadata: Arc<crate::iceberg::spec::TableMetadata>,
     ) -> Result<Self, ConnectorError> {
-        let source = metadata.snapshot_for_ref(self.table.target_ref());
+        let fixed_state_head = self.document_publication().and_then(|publication| {
+            let declaration = publication.declaration();
+            declaration.aggregate_state_storage()?;
+            declaration.aggregate_state_head()
+        });
+        let base = self.table.base_snapshot_id();
+        let target_ref = self.table.target_ref();
+        // A private aggregate write may finish without changing state when its
+        // original computation produces no rows. Check its retained snapshot
+        // here. A dispatched write still asserts the original main parent.
+        let source = match fixed_state_head.flatten() {
+            Some(snapshot_id) => metadata.snapshot_by_id(snapshot_id),
+            None => metadata.snapshot_for_ref(target_ref),
+        };
         let mut uuid_buffer = [0u8; 36];
         let uuid = metadata.uuid().hyphenated().encode_lower(&mut uuid_buffer);
         if self.flavor == IcebergWriteFlavor::StagedCreate
             || self.source_metadata.is_some()
+            || fixed_state_head.is_some_and(|head| target_ref != "main" || head != base)
             || uuid != self.table.table_uuid()
-            || source.map(|snapshot| snapshot.snapshot_id()) != self.table.base_snapshot_id()
+            || source.map(|snapshot| snapshot.snapshot_id()) != base
             || source.map_or(0, |snapshot| snapshot.sequence_number())
                 != self.table.base_sequence_number()
         {
@@ -3601,6 +3639,210 @@ mod tests {
             .is_err(),
             "ordinals must be dense from zero"
         );
+    }
+
+    #[test]
+    fn aggregate_session_keeps_its_exact_retained_snapshot_when_main_advances() {
+        use crate::commit::write_shared::mv_aggregate_state_base;
+        use crate::commit::write_stack::test_support::{
+            admitted_document_publication_declaration, staged_table_metadata,
+        };
+        use crate::iceberg::spec::{FormatVersion, Operation, Snapshot, Summary};
+        use novarocks_spi::connector::{
+            CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorMutationOperationId,
+            ConnectorTableIdentity, ConnectorTableObjectId, ProviderBindingEpoch,
+            aggregate_state_table_name,
+        };
+
+        let (_executor, runtime) = super::super::tests::unreachable_rest_runtime();
+        let empty = Arc::unwrap_or_clone(staged_table_metadata())
+            .into_builder(None)
+            .upgrade_format_version(FormatVersion::V3)
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata;
+        let timestamp = empty.last_updated_ms();
+        let snapshot = |id, parent, sequence| {
+            Snapshot::builder()
+                .with_snapshot_id(id)
+                .with_parent_snapshot_id(parent)
+                .with_sequence_number(sequence)
+                .with_timestamp_ms(timestamp + sequence)
+                .with_manifest_list(format!("s3://b/metadata/snap-{id}.avro"))
+                .with_schema_id(empty.current_schema_id())
+                .with_row_range(0, 0)
+                .with_summary(Summary {
+                    operation: Operation::Append,
+                    additional_properties: Default::default(),
+                })
+                .build()
+        };
+        let original = Arc::new(
+            empty
+                .clone()
+                .into_builder(None)
+                .set_branch_snapshot(snapshot(10, None, 1), "main")
+                .unwrap()
+                .build()
+                .unwrap()
+                .metadata,
+        );
+        let advanced = Arc::new(
+            original
+                .as_ref()
+                .clone()
+                .into_builder(None)
+                .set_branch_snapshot(snapshot(20, Some(10), 2), "main")
+                .unwrap()
+                .build()
+                .unwrap()
+                .metadata,
+        );
+        let instance = ConnectorInstanceId::parse("unit").unwrap();
+        let table_name = aggregate_state_table_name(ConnectorMutationOperationId::from_bytes(
+            *uuid::Uuid::now_v7().as_bytes(),
+        ));
+        let table_facts = |base, sequence| {
+            IcebergWriteTableFacts::try_new(
+                original.uuid().to_string(),
+                "db".into(),
+                table_name.clone(),
+                original.location().into(),
+                format!("{}/data", original.location()),
+                "main".into(),
+                base,
+                sequence,
+                original.current_schema_id(),
+                original.default_partition_spec_id(),
+                3,
+            )
+            .unwrap()
+        };
+        let state_storage =
+            ConnectorTableObjectId::try_new(bytes::Bytes::from_static(b"owner-storage-object"))
+                .unwrap();
+        let data_target = || {
+            IcebergSealedWriteTarget::new(
+                WriteTargetOrdinal::try_new(0).unwrap(),
+                IcebergWriteBranch::Data,
+            )
+        };
+        let session = |declared: Option<i64>, admitted, sequence| {
+            let (technique, shape, empty_input) = if declared.is_some() {
+                (
+                    ConnectorManagedPublicationTechnique::Incremental,
+                    ConnectorManagedPublicationShape::RowMutation,
+                    ConnectorManagedPublicationEmptyInputDisposition::AbortWithoutExternalCommit,
+                )
+            } else {
+                (
+                    ConnectorManagedPublicationTechnique::Full,
+                    ConnectorManagedPublicationShape::Data,
+                    ConnectorManagedPublicationEmptyInputDisposition::CommitEmptyWrite,
+                )
+            };
+            let declaration = admitted_document_publication_declaration(
+                &runtime,
+                ProviderBindingEpoch::from_bytes([7; 16]),
+                CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([1; 32])),
+                ConnectorTableIdentity {
+                    instance_id: instance.clone(),
+                    namespace: "db".into(),
+                    table: table_name.clone().into(),
+                },
+                crate::document_storage::observation::table_object_id(&original).unwrap(),
+                mv_aggregate_state_base(&original.uuid().to_string(), "main", declared).unwrap(),
+                technique,
+                empty_input,
+            )
+            .for_aggregate_state(state_storage.clone(), declared)
+            .unwrap();
+            let mut targets = vec![data_target()];
+            if shape == ConnectorManagedPublicationShape::RowMutation {
+                targets.push(IcebergSealedWriteTarget::new(
+                    WriteTargetOrdinal::try_new(1).unwrap(),
+                    IcebergWriteBranch::DeletionVector,
+                ));
+            }
+            IcebergWriteCommitSession::try_new_sealed(
+                IcebergWriteSessionId::new(),
+                table_facts(admitted, sequence),
+                IcebergWriteFlavor::ManagedPublication,
+                IcebergSessionFacts {
+                    document_publication: Some(IcebergDocumentPublicationFacts::new(
+                        declaration,
+                        shape,
+                    )),
+                    ..IcebergSessionFacts::ordinary(
+                        ConnectorWriteAdmissionPurpose::MaterializedViewRefresh,
+                        None,
+                    )
+                },
+                targets,
+            )
+            .unwrap()
+        };
+
+        for metadata in [&original, &advanced] {
+            let handle = session(Some(10), Some(10), 1)
+                .with_source_metadata(Arc::clone(metadata))
+                .unwrap();
+            assert_eq!(handle.table().base_snapshot_id(), Some(10));
+            assert_eq!(
+                handle.empty_write_decision(),
+                IcebergEmptyWriteDecision::SkipExternalCommit,
+            );
+            assert!(Arc::ptr_eq(handle.source_metadata_ref().unwrap(), metadata));
+        }
+        assert!(
+            session(None, None, 0)
+                .with_source_metadata(Arc::new(empty))
+                .is_ok()
+        );
+        assert!(
+            session(Some(30), Some(30), 3)
+                .with_source_metadata(Arc::clone(&advanced))
+                .is_err()
+        );
+        assert!(
+            session(Some(10), Some(10), 2)
+                .with_source_metadata(Arc::clone(&advanced))
+                .is_err()
+        );
+        assert!(
+            session(Some(10), Some(20), 2)
+                .with_source_metadata(Arc::clone(&advanced))
+                .is_err()
+        );
+        assert!(
+            session(None, None, 0)
+                .with_source_metadata(Arc::clone(&advanced))
+                .is_err()
+        );
+        let wrong_uuid = advanced
+            .as_ref()
+            .clone()
+            .into_builder(None)
+            .assign_uuid(uuid::Uuid::now_v7())
+            .build()
+            .unwrap()
+            .metadata;
+        assert!(
+            session(Some(10), Some(10), 1)
+                .with_source_metadata(Arc::new(wrong_uuid))
+                .is_err()
+        );
+        let ordinary = IcebergWriteCommitSession::try_new(
+            IcebergWriteSessionId::new(),
+            table_facts(Some(10), 1),
+            IcebergWriteFlavor::Append,
+            ConnectorWriteAdmissionPurpose::OrdinaryDml,
+            None,
+            vec![data_target()],
+        )
+        .unwrap();
+        assert!(ordinary.with_source_metadata(advanced).is_err());
     }
 
     #[test]

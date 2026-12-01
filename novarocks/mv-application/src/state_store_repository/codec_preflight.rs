@@ -19,6 +19,8 @@
 //! The envelope's registered schema and fingerprint are checked by the caller.
 //! No Avro Value, ByteBuf or document model exists until this check succeeds.
 
+use super::{AGGREGATE_LAYOUT_PROJECTION_SCHEMA, FIRST_SLOTLESS_PROJECTION_SCHEMA};
+
 pub(super) fn projection(payload: &[u8], schema: i32) -> Result<(), String> {
     let mut input = Datum { remaining: payload };
     input.long()?; // mv_id
@@ -40,7 +42,7 @@ pub(super) fn projection(payload: &[u8], schema: i32) -> Result<(), String> {
     input.optional(Datum::string)?;
     input.optional(Datum::version_revision)?;
     input.string()?;
-    if schema < 8 {
+    if schema < FIRST_SLOTLESS_PROJECTION_SCHEMA {
         input.string()?;
         input.string()?;
     }
@@ -63,11 +65,20 @@ pub(super) fn projection(payload: &[u8], schema: i32) -> Result<(), String> {
     if schema >= 7 {
         input.optional(Datum::string)?;
     }
+    let aggregate_layout = if schema >= AGGREGATE_LAYOUT_PROJECTION_SCHEMA {
+        input.optional(Datum::bytes)?
+    } else {
+        None
+    };
     if !input.remaining.is_empty() {
         return Err("MV Accelerator Avro payload has trailing bytes".into());
     }
-    if schema < 8 {
+    if schema < FIRST_SLOTLESS_PROJECTION_SCHEMA {
         return Ok(());
+    }
+    if let Some(content) = aggregate_layout {
+        crate::persistence::codec::preflight_aggregate_state_layout(content)
+            .map_err(|error| error.to_string())?;
     }
     if let (Some(binding), Some(mapping)) = (binding, mapping) {
         crate::persistence::codec::keyed::preflight_keyed_document_set(

@@ -35,6 +35,7 @@ fn producer_partition(detail: String) -> ExecutionFailure {
 }
 use crate::runtime_filter as execution;
 use arrow::array::ArrayRef;
+use arrow::datatypes::DataType;
 
 use crate::runtime_filter::RuntimeFilterExecutionContract;
 
@@ -43,9 +44,15 @@ struct NativeProducerInstanceCoordinator {
     failed: AtomicBool,
 }
 
+#[derive(Clone, Copy)]
+enum NativeMembershipInput {
+    Key(usize),
+    BuildPresence,
+}
+
 #[derive(Clone)]
 struct NativeMembershipProducerBinding {
-    join_key_ordinal: usize,
+    input: NativeMembershipInput,
     contract: execution::RuntimeFilterProducerContract,
     session: execution::RuntimeFilterSessionRef,
     coordinator: Arc<NativeProducerInstanceCoordinator>,
@@ -65,7 +72,7 @@ impl NativeMembershipProducerBinding {
         )
         .expect("test membership schema");
         Self {
-            join_key_ordinal,
+            input: NativeMembershipInput::Key(join_key_ordinal),
             contract: execution::RuntimeFilterProducerContract::membership(
                 execution::RuntimeFilterBindingId::new(binding_id),
                 execution::RuntimeFilterChannelId::new(binding_id),
@@ -100,7 +107,7 @@ impl NativeMembershipProducerBinding {
         };
         Self::checked_membership(
             contract,
-            join_key_ordinal,
+            NativeMembershipInput::Key(join_key_ordinal),
             expected_null_semantics,
             key_type()?,
             session,
@@ -109,7 +116,7 @@ impl NativeMembershipProducerBinding {
 
     fn checked_membership(
         contract: &execution::RuntimeFilterProducerContract,
-        join_key_ordinal: usize,
+        input: NativeMembershipInput,
         expected_null_semantics: execution::RuntimeFilterNullSemantics,
         data_type: arrow::datatypes::DataType,
         session: execution::RuntimeFilterSessionRef,
@@ -129,12 +136,16 @@ impl NativeMembershipProducerBinding {
         if membership_schema.key_data_type() != &data_type
             || membership_schema.null_semantics() != expected_null_semantics
         {
+            let build_input = match input {
+                NativeMembershipInput::Key(ordinal) => format!("build key ordinal {ordinal}"),
+                NativeMembershipInput::BuildPresence => "the required build presence".into(),
+            };
             return Err(producer_contract(format!(
-                "native runtime-filter binding_id={binding_id} membership schema does not match build key ordinal {join_key_ordinal}"
+                "native runtime-filter binding_id={binding_id} membership schema does not match {build_input}"
             )));
         }
         Ok(Self {
-            join_key_ordinal,
+            input,
             contract: contract.clone(),
             session,
             coordinator: Arc::new(NativeProducerInstanceCoordinator::default()),
@@ -162,7 +173,7 @@ impl NativeRuntimeFilterProducerFactory {
             .map(|(ordinal, contract)| {
                 NativeMembershipProducerBinding::checked_membership(
                     contract,
-                    *ordinal,
+                    NativeMembershipInput::Key(*ordinal),
                     execution::RuntimeFilterNullSemantics::NullSafeEqual,
                     key_type(*ordinal)?,
                     Arc::clone(&session),
@@ -203,6 +214,30 @@ impl NativeRuntimeFilterProducerFactory {
             bindings,
             local_partition_count,
         })
+    }
+
+    pub(crate) fn with_exact_true_build_input(
+        mut self,
+        producer: execution::RuntimeFilterProducerContract,
+        session: execution::RuntimeFilterSessionRef,
+    ) -> ExecutionResult<Self> {
+        if self.bindings.iter().any(|binding| {
+            binding.contract.binding_id() == producer.binding_id()
+                || matches!(binding.input, NativeMembershipInput::BuildPresence)
+        }) {
+            return Err(producer_contract(
+                "repeated join build presence binding".into(),
+            ));
+        }
+        self.bindings
+            .push(NativeMembershipProducerBinding::checked_membership(
+                &producer,
+                NativeMembershipInput::BuildPresence,
+                execution::RuntimeFilterNullSemantics::NullSafeEqual,
+                DataType::Boolean,
+                session,
+            )?);
+        Ok(self)
     }
 
     #[cfg(test)]
@@ -307,11 +342,25 @@ impl NativeRuntimeFilterProducerSet {
     }
 
     pub(crate) fn submit(&mut self, key_arrays: &[ArrayRef]) -> ExecutionResult<()> {
+        self.submit_build_input(key_arrays, 0)
+    }
+
+    pub(crate) fn requires_build_presence(&self) -> bool {
+        self.streams
+            .iter()
+            .any(NativeMembershipProducerStream::requires_build_presence)
+    }
+
+    pub(crate) fn submit_build_input(
+        &mut self,
+        key_arrays: &[ArrayRef],
+        rows: usize,
+    ) -> ExecutionResult<()> {
         if self.completed {
             return Ok(());
         }
         for index in 0..self.streams.len() {
-            match self.streams[index].submit(key_arrays) {
+            match self.streams[index].submit(key_arrays, rows) {
                 Ok(NativeMembershipSubmitOutcome::Applied) => {}
                 Ok(NativeMembershipSubmitOutcome::Unavailable) => {
                     self.streams[index]
@@ -385,6 +434,7 @@ struct NativeMembershipProducerStream {
     partition_id: execution::PartitionId,
     next_sequence: u64,
     terminal: bool,
+    saw_build_rows: bool,
     producer: Option<execution::SharedRuntimeFilterProducer>,
 }
 
@@ -400,8 +450,13 @@ impl NativeMembershipProducerStream {
             partition_id: execution::PartitionId::new(local_index),
             next_sequence: 0,
             terminal: false,
+            saw_build_rows: false,
             producer: None,
         }
+    }
+
+    fn requires_build_presence(&self) -> bool {
+        matches!(self.binding.input, NativeMembershipInput::BuildPresence)
     }
 
     fn bind(&mut self, local_partition_count: u32) -> ExecutionResult<()> {
@@ -417,12 +472,29 @@ impl NativeMembershipProducerStream {
                 self.producer = Some(producer);
                 Ok(())
             }
+            Ok(execution::RuntimeFilterBindOutcome::Unavailable(reason))
+                if self.requires_build_presence() =>
+            {
+                let kind = match reason {
+                    execution::UnavailableReason::ResourceLimit => {
+                        execution::RuntimeFilterContractViolationKind::ResourceLimit
+                    }
+                    _ => execution::RuntimeFilterContractViolationKind::ContractMismatch,
+                };
+                Err(execution::RuntimeFilterContractViolation::new(
+                    kind,
+                    format!("required join build presence producer is unavailable: {reason:?}"),
+                )
+                .into())
+            }
             Ok(execution::RuntimeFilterBindOutcome::Unavailable(_)) => {
                 self.mark_service_unavailable();
                 Ok(())
             }
             Err(error)
-                if error.kind() == execution::RuntimeFilterContractViolationKind::SessionClosed =>
+                if !self.requires_build_presence()
+                    && error.kind()
+                        == execution::RuntimeFilterContractViolationKind::SessionClosed =>
             {
                 self.mark_service_unavailable();
                 Ok(())
@@ -434,19 +506,24 @@ impl NativeMembershipProducerStream {
     fn submit(
         &mut self,
         key_arrays: &[ArrayRef],
+        rows: usize,
     ) -> ExecutionResult<NativeMembershipSubmitOutcome> {
         if self.terminal || self.binding.coordinator.failed.load(Ordering::Acquire) {
             return Ok(NativeMembershipSubmitOutcome::Applied);
         }
+        let NativeMembershipInput::Key(ordinal) = self.binding.input else {
+            self.saw_build_rows |= rows != 0;
+            return Ok(NativeMembershipSubmitOutcome::Applied);
+        };
         let producer = self.producer.as_ref().ok_or_else(|| {
             producer_contract(format!(
                 "native runtime-filter binding_id={} producer was not bound before build input",
                 self.binding.binding_id()
             ))
         })?;
-        let array = key_arrays.get(self.binding.join_key_ordinal).ok_or_else(|| producer_contract(format!(
-            "native runtime-filter binding_id={} build key ordinal {} is missing from evaluated arrays",
-            self.binding.binding_id(), self.binding.join_key_ordinal
+        let array = key_arrays.get(ordinal).ok_or_else(|| producer_contract(format!(
+            "native runtime-filter binding_id={} build key ordinal {ordinal} is missing from evaluated arrays",
+            self.binding.binding_id()
         )))?;
         let contributions = match execution::contribution::encode_membership_contributions(
             &self.binding.contract,
@@ -495,9 +572,69 @@ impl NativeMembershipProducerStream {
         Ok(NativeMembershipSubmitOutcome::Applied)
     }
 
+    fn publish_build_presence(
+        &self,
+        producer: &dyn execution::RuntimeFilterProducer,
+    ) -> ExecutionResult<()> {
+        use execution::contribution::{
+            ContributionCodecError, ContributionCodecExpectation, MembershipValues,
+            RuntimeFilterContribution, ValueDomainDelta, encode_contribution,
+        };
+        let RuntimeFilterExecutionContract::Membership(schema) = self.binding.contract.contract()
+        else {
+            return Err(producer_contract(
+                "join build presence lacks a membership schema".into(),
+            ));
+        };
+        let decoded = RuntimeFilterContribution::membership(ValueDomainDelta::new(
+            MembershipValues::boolean([true]),
+            false,
+        ));
+        let (digest, payload) = encode_contribution(
+            &decoded,
+            ContributionCodecExpectation::membership(schema.data_type(), schema.digest()),
+            producer.max_contribution_bytes(),
+        )
+        .map_err(|error| {
+            let kind = match error {
+                ContributionCodecError::EncodedSizeExceeded
+                | ContributionCodecError::ResourceLimit => {
+                    execution::RuntimeFilterContractViolationKind::ResourceLimit
+                }
+                _ => execution::RuntimeFilterContractViolationKind::ContractMismatch,
+            };
+            execution::RuntimeFilterContractViolation::new(kind, error.to_string())
+        })?
+        .into_parts();
+        let outcome = producer.submit(
+            self.partition_id,
+            execution::ProducerSequence::new(0),
+            execution::RuntimeFilterContribution::new(
+                execution::RuntimeFilterContributionKind::Membership,
+                digest,
+                payload,
+            ),
+        )?;
+        match outcome {
+            execution::RuntimeFilterSubmitOutcome::Applied
+            | execution::RuntimeFilterSubmitOutcome::Published
+            | execution::RuntimeFilterSubmitOutcome::SequenceAdvancedEqual
+            | execution::RuntimeFilterSubmitOutcome::StreamAcceptedNoGlobalChange => Ok(()),
+            _ => Err(producer_contract(format!(
+                "required join build presence contribution was refused: {outcome:?}"
+            ))),
+        }
+    }
+
     fn finish(&mut self) -> ExecutionResult<()> {
+        let required = self.requires_build_presence();
         if self.terminal || self.binding.coordinator.failed.load(Ordering::Acquire) {
             self.terminal = true;
+            if required {
+                return Err(producer_contract(
+                    "required join build presence ended before normal EOF".into(),
+                ));
+            }
             return Ok(());
         }
         let producer = self.producer.as_ref().ok_or_else(|| {
@@ -506,10 +643,27 @@ impl NativeMembershipProducerStream {
                 self.binding.binding_id()
             ))
         })?;
+        if required && self.saw_build_rows {
+            self.publish_build_presence(producer.as_ref())?;
+            self.next_sequence = 1;
+        }
         match producer.close_partition(
             self.partition_id,
             execution::ProducerSequence::new(self.next_sequence),
         ) {
+            Ok(outcome)
+                if required
+                    && !matches!(
+                        outcome,
+                        execution::RuntimeFilterSubmitOutcome::CoverageStillPossible
+                            | execution::RuntimeFilterSubmitOutcome::PendingFinalSnapshot
+                            | execution::RuntimeFilterSubmitOutcome::Completed
+                    ) =>
+            {
+                return Err(producer_contract(format!(
+                    "required join build presence completion was refused: {outcome:?}"
+                )));
+            }
             Ok(execution::RuntimeFilterSubmitOutcome::TerminalNoop) => {
                 self.binding
                     .coordinator
@@ -518,7 +672,9 @@ impl NativeMembershipProducerStream {
             }
             Ok(_) => {}
             Err(error)
-                if error.kind() == execution::RuntimeFilterContractViolationKind::SessionClosed =>
+                if !required
+                    && error.kind()
+                        == execution::RuntimeFilterContractViolationKind::SessionClosed =>
             {
                 self.mark_service_unavailable();
                 return Ok(());
@@ -589,6 +745,7 @@ mod tests {
     #[derive(Default)]
     struct RecordingProducer {
         events: Mutex<Vec<Event>>,
+        max_bytes: Option<usize>,
     }
 
     impl RecordingProducer {
@@ -599,7 +756,7 @@ mod tests {
 
     impl execution::RuntimeFilterProducer for RecordingProducer {
         fn max_contribution_bytes(&self) -> usize {
-            1024
+            self.max_bytes.unwrap_or(1024)
         }
 
         fn submit(
@@ -708,6 +865,121 @@ mod tests {
         )
         .expect("test membership producer contract");
         (0, contract)
+    }
+
+    fn exact_presence_factory(
+        recording: Arc<RecordingProducer>,
+    ) -> NativeRuntimeFilterProducerFactory {
+        let session: execution::RuntimeFilterSessionRef = Arc::new(Session {
+            producer: recording,
+            producer_open_count: AtomicUsize::new(0),
+        });
+        let schema = execution::RuntimeFilterMembershipSchema::new(
+            &DataType::Boolean,
+            execution::RuntimeFilterNullSemantics::NullSafeEqual,
+        )
+        .unwrap();
+        let contract = execution::RuntimeFilterProducerContract::membership(
+            execution::RuntimeFilterBindingId::new(17),
+            execution::RuntimeFilterChannelId::new(23),
+            RuntimeFilterExecutionContract::Membership(schema),
+        )
+        .unwrap();
+        NativeRuntimeFilterProducerFactory::from_compiled(
+            &[],
+            &[],
+            |_| unreachable!("presence has no key"),
+            session.clone(),
+            2,
+        )
+        .unwrap()
+        .with_exact_true_build_input(contract, session)
+        .unwrap()
+    }
+
+    #[test]
+    fn exact_build_presence_uses_actual_driver_eof_and_at_most_one_true() {
+        use execution::contribution::{
+            ContributionCodecExpectation, MembershipValues, RuntimeFilterContribution,
+            ValueDomainDelta, decode_contribution,
+        };
+
+        let recording = Arc::new(RecordingProducer::default());
+        let factory = exact_presence_factory(recording.clone());
+        assert!(factory.create_for_driver(1, 0).is_err());
+        assert!(factory.create_for_driver(2, 2).is_err());
+        let mut present = factory.create_for_driver(2, 0).unwrap();
+        let mut empty = factory.create_for_driver(2, 1).unwrap();
+        present.bind(2).unwrap();
+        empty.bind(2).unwrap();
+
+        empty.submit_build_input(&[], 0).unwrap();
+        present.submit_build_input(&[], 1).unwrap();
+        present.submit_build_input(&[], 1_000_000).unwrap();
+        assert!(recording.events().is_empty());
+        empty.finish().unwrap();
+        assert_eq!(
+            recording.events(),
+            vec![Event::Close {
+                partition: 1,
+                sequence: 0
+            }]
+        );
+        present.finish().unwrap();
+        let events = recording.events();
+        let [
+            Event::Submit {
+                partition: 0,
+                sequence: 0,
+                contribution,
+            },
+            Event::Close {
+                partition: 0,
+                sequence: 1,
+            },
+        ] = events.as_slice()
+        else {
+            panic!("expected the single true domain and the exact terminal sequence: {events:?}");
+        };
+        assert_eq!(
+            decode_contribution(
+                contribution.canonical_bytes(),
+                &contribution.contract_digest(),
+                ContributionCodecExpectation::membership(
+                    &DataType::Boolean,
+                    contribution.contract_digest(),
+                ),
+                1024,
+            )
+            .unwrap(),
+            RuntimeFilterContribution::membership(ValueDomainDelta::new(
+                MembershipValues::boolean([true]),
+                false,
+            )),
+        );
+    }
+
+    #[test]
+    fn exact_build_presence_drop_or_size_failure_cannot_report_empty() {
+        let recording = Arc::new(RecordingProducer {
+            max_bytes: Some(1),
+            ..RecordingProducer::default()
+        });
+        let factory = exact_presence_factory(recording.clone());
+        let mut lost = factory.create_for_driver(2, 0).unwrap();
+        lost.bind(2).unwrap();
+        lost.submit_build_input(&[], 1).unwrap();
+        drop(lost);
+        assert!(recording.events().is_empty());
+
+        // Rebuild an independent producer after the previous binding failed.
+        let factory = exact_presence_factory(recording.clone());
+        let mut too_small = factory.create_for_driver(2, 1).unwrap();
+        too_small.bind(2).unwrap();
+        too_small.submit_build_input(&[], 1).unwrap();
+        let error = too_small.finish().unwrap_err();
+        assert!(error.to_string().contains("ResourceLimit"));
+        assert!(recording.events().is_empty());
     }
 
     #[test]

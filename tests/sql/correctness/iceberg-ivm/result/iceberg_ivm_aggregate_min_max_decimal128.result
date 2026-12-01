@@ -1,5 +1,5 @@
 -- query 3
--- legacy
+-- types	varchar	decimal(18, 2)	decimal(18, 2)	bigint
 region	mn	mx	c
 east	10.50	50.99	5
 
@@ -9,7 +9,7 @@ region	mn	mx	c
 east	10.50	50.99	5
 
 -- query 6
--- legacy
+-- types	varchar	decimal(18, 2)	decimal(18, 2)	bigint
 region	mn	mx	c
 east	20.75	50.99	4
 
@@ -19,7 +19,7 @@ region	mn	mx	c
 east	20.75	50.99	4
 
 -- query 9
--- legacy
+-- types	varchar	decimal(18, 2)	decimal(18, 2)	bigint
 region	mn	mx	c
 east	20.75	40.25	3
 

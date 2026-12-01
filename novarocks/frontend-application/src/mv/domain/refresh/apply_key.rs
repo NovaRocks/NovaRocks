@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#[cfg(test)]
 use novarocks_sql::planning::mv::{
     MV_GROUP_ROW_ID_APPLY_KEY_COLUMN_NAME, MV_HIDDEN_APPLY_KEY_COLUMN_NAME,
     MV_JOIN_APPLY_KEY_COLUMN_NAME,
@@ -28,6 +29,7 @@ pub(crate) enum ApplyKeyValueType {
     BranchUtf8,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RewriteEvidence {
     None,
@@ -35,6 +37,7 @@ pub(crate) enum RewriteEvidence {
     JoinAggregate,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ApplyKeyContract {
     pub(crate) column_name: &'static str,
@@ -44,6 +47,7 @@ pub(crate) struct ApplyKeyContract {
     pub(crate) preload_locator_for_change_stream_deletes: bool,
 }
 
+#[cfg(test)]
 impl ApplyKeyContract {
     pub(crate) fn projection_filter() -> Self {
         Self {

@@ -32,6 +32,7 @@ use super::model::{
 };
 use super::semantic_encoder;
 use crate::query_execution::attempt_runtime_filter_facts::feedback_value_type_supported;
+use crate::query_execution::split_assignment::ScanNodeKey;
 
 /// Owner-local query configuration captured before the schedule is sealed.
 /// The lifecycle is still validated for RF-off queries so enabling channels
@@ -128,6 +129,7 @@ struct BindingSpec {
     role: BindingRole,
     feedback_wait: Option<FrontendRuntimeFilterFeedbackWaitEligibility>,
     content_demand: bool,
+    required_scope: bool,
 }
 
 #[derive(Clone)]
@@ -236,8 +238,13 @@ fn compile_nonempty_deployment(
         &input.instances,
         input.topology.len(),
     )?;
-    let feedback =
-        compile_feedback_declaration(&input.channels, &input.bindings, &roles, &input.topology)?;
+    let feedback = compile_feedback_declaration(
+        &input.channels,
+        &input.bindings,
+        &input.instances,
+        &roles,
+        &input.topology,
+    )?;
 
     let lifecycle_input = config.lifecycle.to_wire();
     let deployment_policy = FrontendRuntimeFilterDeploymentPolicy::derive(
@@ -512,6 +519,7 @@ fn materialize_bindings(
             role,
             feedback_wait: fact.feedback_wait(),
             content_demand: fact.content_demand(),
+            required_scope: fact.required_scope(),
         };
         if bindings.insert(binding_id, spec).is_some() {
             return Err(compilation_error(format!(
@@ -588,6 +596,9 @@ fn build_roles(
     let mut next_edge = 1u32;
     for (&channel_id, channel) in channels {
         let mut role = RoleChannel::default();
+        let requires_scope = bindings
+            .values()
+            .any(|binding| binding.channel_id == channel_id && binding.required_scope);
         for binding in bindings
             .values()
             .filter(|binding| binding.channel_id == channel_id)
@@ -606,7 +617,7 @@ fn build_roles(
                             .insert(binding.binding_id);
                     }
                 }
-                BindingRole::Consumer { .. } => {
+                BindingRole::Consumer { .. } if !requires_scope => {
                     for participant in participants {
                         role.consumers
                             .entry(participant)
@@ -614,9 +625,15 @@ fn build_roles(
                             .insert(binding.binding_id);
                     }
                 }
+                BindingRole::Consumer { .. } => {}
             }
         }
         let producer_participants = role.producers.keys().copied().collect::<BTreeSet<_>>();
+        if requires_scope {
+            required_scope_producer(channel_id, bindings, instances)?;
+            all.insert(channel_id, role);
+            continue;
+        }
         let consumer_participants = role.consumers.keys().copied().collect::<BTreeSet<_>>();
         if producer_participants == consumer_participants && producer_participants.len() == 1 {
             let participant = *producer_participants
@@ -740,25 +757,62 @@ fn build_roles(
 fn compile_feedback_declaration(
     channels: &BTreeMap<u32, ChannelSpec>,
     bindings: &BTreeMap<u32, BindingSpec>,
+    instances: &Instances,
     roles: &BTreeMap<u32, RoleChannel>,
     topology: &BTreeMap<usize, ParticipantTopology>,
 ) -> Result<FeedbackCompilation, DistributedQueryError> {
     let mut declarations = Vec::new();
     let mut publications = BTreeMap::new();
     for (&channel_id, channel) in channels {
+        let required_scope_scans = bindings
+            .values()
+            .filter(|binding| binding.channel_id == channel_id && binding.required_scope)
+            .map(|binding| ScanNodeKey::new(binding.fragment_id, binding.node_id))
+            .collect::<BTreeSet<_>>();
+        let required_scope = !required_scope_scans.is_empty();
+        let required_error = || {
+            compilation_error(format!(
+                "required aggregate group scope channel {channel_id} lacks a complete local publisher"
+            ))
+        };
         let Some(contract_digest) = membership_feedback_contract_digest(channel)? else {
+            if required_scope {
+                return Err(required_error());
+            }
             continue;
         };
         if channel.lifecycle != filter::RuntimeFilterLifecycle::CompleteOnce as i32 {
+            if required_scope {
+                return Err(required_error());
+            }
             continue;
         }
         let content_demand = bindings
             .values()
             .any(|binding| binding.channel_id == channel_id && binding.content_demand);
-        let Some((owner, participants)) =
-            feedback_publishers(channel, roles.get(&channel_id), content_demand)?
-        else {
-            continue;
+        let required_scope_producer = if required_scope {
+            Some(required_scope_producer(channel_id, bindings, instances)?)
+        } else {
+            None
+        };
+        let (owner, participants) = if let Some((participant, _)) = required_scope_producer {
+            if !matches!(
+                channel.terminal_coverage.kind,
+                Some(filter::runtime_filter_coverage::Kind::AllOf(_))
+            ) {
+                return Err(required_error());
+            }
+            (
+                FrontendRuntimeFilterFeedbackPublisherOwner::DirectSource,
+                vec![participant],
+            )
+        } else {
+            let Some(publishers) =
+                feedback_publishers(channel, roles.get(&channel_id), content_demand)?
+            else {
+                continue;
+            };
+            publishers
         };
         let scan_bindings = bindings
             .values()
@@ -780,10 +834,11 @@ fn compile_feedback_declaration(
                 BindingRole::Consumer { .. } | BindingRole::Producer { .. } => None,
             })
             .collect::<Vec<_>>();
-        if scan_bindings.is_empty()
-            || scan_bindings
-                .iter()
-                .any(|binding| !feedback_value_type_supported(&binding.data_type))
+        if !required_scope
+            && (scan_bindings.is_empty()
+                || scan_bindings
+                    .iter()
+                    .any(|binding| !feedback_value_type_supported(&binding.data_type)))
         {
             continue;
         }
@@ -826,6 +881,7 @@ fn compile_feedback_declaration(
                         contract_digest: contract_digest.to_vec(),
                         max_encoded_domain_bytes,
                         publish_empty_content_demand: content_demand,
+                        required_scope_presence: required_scope,
                     },
                 )
                 .is_some()
@@ -837,11 +893,17 @@ fn compile_feedback_declaration(
         }
 
         let mut eligibility = None;
-        for scan in &scan_bindings {
-            let sealed = bindings[&scan.binding_id].feedback_wait.as_ref().ok_or_else(|| {
+        for binding in bindings.values().filter(|binding| {
+            binding.channel_id == channel_id
+                && (binding.required_scope
+                    || scan_bindings
+                        .iter()
+                        .any(|scan| scan.binding_id == binding.binding_id))
+        }) {
+            let sealed = binding.feedback_wait.as_ref().ok_or_else(|| {
                 compilation_error(format!(
                     "runtime filter channel {channel_id} scan binding {} lacks sealed feedback wait eligibility",
-                    scan.binding_id
+                    binding.binding_id
                 ))
             })?;
             if eligibility.is_some_and(|original| original != sealed) {
@@ -862,12 +924,74 @@ fn compile_feedback_declaration(
             scan_bindings,
             wait_eligibility,
             content_demand,
+            required_scope_scans,
+            required_scope_task_key: required_scope_producer.map(|(_, key)| key),
         });
     }
+    reserve_required_feedback_carriers(&mut declarations, &mut publications)?;
     Ok(FeedbackCompilation {
         declaration: FrontendRuntimeFilterFeedbackDeclaration::new(declarations)?,
         publications,
     })
+}
+
+/// The required physical stage guarantees one task for the complete R stream.
+fn required_scope_producer(
+    channel_id: u32,
+    bindings: &BTreeMap<u32, BindingSpec>,
+    instances: &Instances,
+) -> Result<(u32, UniqueId), DistributedQueryError> {
+    let mut producers = instances
+        .iter()
+        .filter(|((channel, binding, _), _)| {
+            *channel == channel_id && matches!(bindings[binding].role, BindingRole::Producer { .. })
+        })
+        .flat_map(|((_, _, participant), keys)| keys.iter().map(move |key| (*participant, *key)));
+    match (producers.next(), producers.next()) {
+        (Some(producer), None) => Ok(producer),
+        _ => Err(compilation_error(format!(
+            "required aggregate group scope channel {channel_id} has no unique local producer task"
+        ))),
+    }
+}
+
+/// Task status retains one latest feedback value per publisher. Keep
+/// required feedback as the sole publication there; other BE artifact routes
+/// keep their original admission and ordinary FE pruning remains fail-open.
+fn reserve_required_feedback_carriers(
+    declarations: &mut Vec<FrontendRuntimeFilterFeedbackChannel>,
+    publications: &mut BTreeMap<(u32, u32), filter::RuntimeFilterFrontendFeedbackPublication>,
+) -> Result<(), DistributedQueryError> {
+    let mut reserved = BTreeSet::new();
+    for channel in declarations
+        .iter()
+        .filter(|channel| !channel.required_scope_scans.is_empty())
+    {
+        let [publisher] = channel.publishers.as_slice() else {
+            return Err(compilation_error(
+                "required aggregate group scope has no unique publisher",
+            ));
+        };
+        if !reserved.insert(publisher.participant_id) {
+            return Err(compilation_error(
+                "required aggregate group scope shares a task feedback carrier",
+            ));
+        }
+    }
+    for channel in declarations
+        .iter_mut()
+        .filter(|channel| channel.required_scope_scans.is_empty())
+    {
+        channel.publishers.retain(|publisher| {
+            if !reserved.contains(&publisher.participant_id) {
+                return true;
+            }
+            publications.remove(&(publisher.participant_id, channel.channel_id));
+            false
+        });
+    }
+    declarations.retain(|channel| !channel.publishers.is_empty());
+    Ok(())
 }
 
 fn membership_feedback_contract_digest(

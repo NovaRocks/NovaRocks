@@ -1,0 +1,395 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::distinct_fixture::{
+    Publication, manifest_paths, require_parent, run_manifest_oracle, uuid,
+};
+use super::*;
+use novarocks_failpoint::observation_marker::MV_AGGREGATE_REFRESH_PLANNED;
+use serde_json::json;
+use std::collections::BTreeSet;
+
+const SOURCE: &str = "aggregate_bigint_avg_source";
+const RESULT: &str = "aggregate_bigint_avg_mv";
+const FULL_SOURCE: &str = "system_mv_external.ns.aggregate_bigint_avg_source";
+const FULL_RESULT: &str = "system_mv_external.ns.aggregate_bigint_avg_mv";
+const COLD_ROWS: i64 = 196_608;
+const ROUNDING_INPUT: i64 = 9_007_199_254_740_993;
+const CANCELLATION_INPUT: i64 = -9_007_199_254_740_992;
+
+pub(super) fn verify(
+    context: &mut ScenarioContext,
+    mut sql: SqlSession,
+    fixture: &ManagedMvRestFixture,
+    proxy: &FixtureControl,
+    objects: &S3WriteFault,
+) -> Result<()> {
+    let rest = fixture.rest_uri();
+    let artifact = context.scenario_root().join("bigint-avg-native");
+    fs::create_dir(&artifact)?;
+    for command in [
+        "SET SESSION enable_global_runtime_filter = false".to_owned(),
+        "SET SESSION enable_materialized_view_rewrite = false".to_owned(),
+        format!(
+            "CREATE TABLE {FULL_SOURCE} (k VARCHAR, v BIGINT, ballast VARBINARY) WITH (format_version=3, partitioning=ARRAY['k'])"
+        ),
+    ] {
+        execute(
+            context,
+            &mut sql,
+            "declare the isolated ordinary AVG source",
+            &command,
+        )?;
+    }
+
+    let cold_start = objects.events().len();
+    execute(
+        context,
+        &mut sql,
+        "write the large unchanged identity partition",
+        &format!(
+            "INSERT INTO {FULL_SOURCE} SELECT 'cold', BIGINT '1', sha512(to_utf8(CAST(n AS VARCHAR))) FROM TABLE(sequence(1, {COLD_ROWS})) AS cold(n)"
+        ),
+    )?;
+    let cold_events = objects.events();
+    let original = load_metadata(context, rest, "ns", SOURCE)?;
+    let cold = written_files(&cold_events[cold_start..], &original)?;
+    ensure!(!cold.is_empty());
+    execute(
+        context,
+        &mut sql,
+        "write one ordinary BIGINT AVG contribution",
+        &format!(
+            "INSERT INTO {FULL_SOURCE} VALUES ('hot', BIGINT '{ROUNDING_INPUT}', sha512(to_utf8('hot-old')))"
+        ),
+    )?;
+    let hot_events = objects.events();
+    let hot = written_files(&hot_events[cold_events.len()..], &original)?;
+    ensure!(!hot.is_empty() && hot.is_disjoint(&cold));
+    execute(
+        context,
+        &mut sql,
+        "seed a distinct live group with only NULL contributions",
+        &format!(
+            "INSERT INTO {FULL_SOURCE} VALUES ('all_null', CAST(NULL AS BIGINT), sha512(to_utf8('null-group')))"
+        ),
+    )?;
+    let seeded = objects.events();
+    let null_group = written_files(&seeded[hot_events.len()..], &original)?;
+    ensure!(
+        !null_group.is_empty() && null_group.is_disjoint(&cold) && null_group.is_disjoint(&hot)
+    );
+    let source_from = load_metadata(context, rest, "ns", SOURCE)?;
+    let from = window_snapshot(&source_from)?;
+    let calibrated = query(
+        context,
+        &mut sql,
+        &format!(
+            "SELECT SUM(length(ballast)) FROM {FULL_SOURCE} FOR VERSION AS OF {from} WHERE k = 'cold'"
+        ),
+        "calibrate historical cold data GETs at the original snapshot",
+    )?;
+    ensure!(calibrated.rows == [vec![TrinoValue::Integer(64 * COLD_ROWS)]]);
+    let calibration = objects.events();
+    let historical = data_requests(&calibration[seeded.len()..], &source_from, S3Operation::Get)?;
+    ensure!(cold.iter().all(|file| historical.contains(file.as_str())));
+
+    let refresh = format!("REFRESH MATERIALIZED VIEW {FULL_RESULT}");
+    execute(
+        context,
+        &mut sql,
+        "declare the ordinary BIGINT AVG without a rewrite",
+        &format!(
+            "CREATE MATERIALIZED VIEW {FULL_RESULT} AS SELECT k, AVG(v) AS mean FROM {FULL_SOURCE} GROUP BY k"
+        ),
+    )?;
+    execute(
+        context,
+        &mut sql,
+        "publish the first exact AVG state and result",
+        &refresh,
+    )?;
+    let s_before = load_metadata(context, rest, "ns", RESULT)?;
+    let s0 = window_snapshot(&s_before)?;
+    let (state, state_uuid) = state_binding(&s_before)?;
+    let t_before = load_metadata(context, rest, "ns", &state)?;
+    let h = window_snapshot(&t_before)?;
+    ensure!(
+        uuid(&t_before)? == state_uuid
+            && state_window(&t_before, h, uuid(&source_from)?)? == (None, from)
+            && publication_points(summary(&s_before, s0)?)? == (h, from)
+    );
+    let first = visible_bits(context, &mut sql)?;
+    let old_bits = 9_007_199_254_740_992_f64.to_bits();
+    ensure!(first == expected_bits(old_bits));
+
+    let append_start = objects.events().len();
+    execute(
+        context,
+        &mut sql,
+        "append the cancelland and a NULL hot contribution",
+        &format!(
+            "INSERT INTO {FULL_SOURCE} VALUES ('hot', BIGINT '{CANCELLATION_INPUT}', sha512(to_utf8('hot-new'))), ('hot', CAST(NULL AS BIGINT), sha512(to_utf8('hot-null')))"
+        ),
+    )?;
+    let source_to = load_metadata(context, rest, "ns", SOURCE)?;
+    let to = window_snapshot(&source_to)?;
+    require_parent(&source_to, to, from)?;
+    let appended = written_files(&objects.events()[append_start..], &source_to)?;
+    ensure!(!appended.is_empty() && appended.is_disjoint(&hot) && appended.is_disjoint(&cold));
+    let explained = mv_text_lines(&query(
+        context,
+        &mut sql,
+        &format!("EXPLAIN {refresh}"),
+        "compare the ordinary exact AVG partition candidate",
+    )?)?;
+    ensure!(
+        explained
+            .iter()
+            .any(|(line,)| line == "MV refresh: PartitionReplace"),
+        "normal costing did not select the exact AVG group partition: {explained:?}"
+    );
+
+    let log_start = context.handle().fe_server_info_log()?;
+    let refresh_start = objects.events().len();
+    let tc = proxy.mutation_counts("ns", &state);
+    let sc = proxy.mutation_counts("ns", RESULT);
+    let outcome = query(
+        context,
+        &mut sql,
+        &refresh,
+        "recompute the changed AVG group through ordinary REFRESH",
+    )?;
+    let events = objects.events();
+    let reads = data_requests(&events[refresh_start..], &source_to, S3Operation::Get)?;
+    let expected_files: BTreeSet<_> = hot.union(&appended).map(String::as_str).collect();
+    ensure!(
+        reads == expected_files,
+        "the AVG branch read different source data: {reads:?}"
+    );
+    let excluded = |path: &str| cold.contains(path) || null_group.contains(path);
+    ensure!(
+        events[refresh_start..]
+            .iter()
+            .all(|event| event.operation != S3Operation::Get || !excluded(&event.object_path))
+    );
+    let plan = observed_plan(context, &log_start, s0, h)?;
+    require_content_commit_count(tc, proxy.mutation_counts("ns", &state), 1)?;
+    require_content_commit_count(sc, proxy.mutation_counts("ns", RESULT), 1)?;
+    let t_after = load_metadata(context, rest, "ns", &state)?;
+    let s_after = load_metadata(context, rest, "ns", RESULT)?;
+    let t = window_snapshot(&t_after)?;
+    let s = window_snapshot(&s_after)?;
+    require_parent(&t_after, t, h)?;
+    require_parent(&s_after, s, s0)?;
+    ensure!(
+        uuid(&t_after)? == state_uuid
+            && state_update(&t_after, t)? == [1]
+            && state_window(&t_after, t, uuid(&source_from)?)? == (Some(from), to)
+            && uuid(&s_before)? == uuid(&s_after)?
+            && state_binding(&s_after)? == (state.clone(), state_uuid.clone())
+            && publication_points(summary(&s_after, s)?)? == (t, to)
+    );
+    let visible = visible_bits(context, &mut sql)?;
+    let ordinary = bag_bits(&query(
+        context,
+        &mut sql,
+        &format!(
+            "SELECT k, AVG(v) FROM {FULL_SOURCE} FOR VERSION AS OF {to} GROUP BY k ORDER BY k"
+        ),
+        "compute the rewrite-disabled ordinary AVG bag at exact To",
+    )?)?;
+    ensure!(visible == ordinary && visible == expected_bits(0.0_f64.to_bits()));
+    let publication = Publication {
+        source_uuid: uuid(&source_to)?,
+        state: &state,
+        state_uuid: &state_uuid,
+        result_uuid: uuid(&s_after)?,
+        source_from: from,
+        source_to: to,
+        state_from: h,
+        state_to: t,
+        result_from: s0,
+        result_to: s,
+    };
+    let scala = publication
+        .render(include_str!("avg_conformance.scala"))?
+        .replace("__COLD_ROWS__", &COLD_ROWS.to_string());
+    run_manifest_oracle(context, fixture, "bigint-avg-spark", &scala, |stdout| {
+        let manifest_hot = manifest_paths(stdout, "MV_AVG_HOT_FILE ")?;
+        let manifest_appended = manifest_paths(stdout, "MV_AVG_APPENDED_FILE ")?;
+        let manifest_cold = manifest_paths(stdout, "MV_AVG_COLD_FILE ")?;
+        let manifest_null = manifest_paths(stdout, "MV_AVG_NULL_FILE ")?;
+        let verified = stdout
+            .lines()
+            .filter(|line| line.trim().starts_with("MV_AVG_ORDINARY_BITS_PROVED "))
+            .collect::<Vec<_>>();
+        // The relay records URL paths for the direct ASCII k partition.
+        // Spark prints the original Iceberg object locations.
+        let object_paths = |paths: &BTreeSet<String>| {
+            paths
+                .iter()
+                .map(|path| path.replace("/k%3D", "/k=").replace("/k%3d", "/k="))
+                .collect::<BTreeSet<_>>()
+        };
+        ensure!(
+            manifest_hot == object_paths(&hot)
+                && manifest_cold == object_paths(&cold)
+                && manifest_null == object_paths(&null_group)
+                && manifest_appended == object_paths(&appended)
+                && verified.len() == 1,
+            "independent AVG proof differs: hot {manifest_hot:?}/{hot:?}, cold {manifest_cold:?}/{cold:?}, all NULL {manifest_null:?}/{null_group:?}, appended {manifest_appended:?}/{appended:?}, markers {verified:?}"
+        );
+        Ok((
+            (),
+            json!({"hot":manifest_hot,"cold":manifest_cold,"all_null":manifest_null,"appended":manifest_appended,"proof":verified}),
+        ))
+    })?;
+    fs::write(
+        artifact.join("publication.json"),
+        serde_json::to_vec_pretty(&json!({
+            "physical_endpoints": publication, "actual_plan": plan, "explain": explained,
+            "source_reads": reads, "s3_trace": &events[refresh_start..], "cold_calibration": historical,
+            "original_s_bag_bits": first, "published_s_bag_bits": visible,
+            "ordinary_source_bag_bits": ordinary, "query_id": outcome.query_id, "pages": outcome.pages,
+        }))?,
+    )?;
+
+    // A third non-NULL value can be added before or after exact cancellation.
+    // Its legal binary64 merge orders no longer have a common visible result.
+    execute(
+        context,
+        &mut sql,
+        "create an AVG group without a reproducible ordinary order",
+        &format!(
+            "INSERT INTO {FULL_SOURCE} VALUES ('hot', BIGINT '1', sha512(to_utf8('ambiguous-hot')))"
+        ),
+    )?;
+    let refused_source = load_metadata(context, rest, "ns", SOURCE)?;
+    let refused_to = window_snapshot(&refused_source)?;
+    require_parent(&refused_source, refused_to, to)?;
+    let before_refusal = context.handle().fe_server_info_log()?;
+    let tc = proxy.mutation_counts("ns", &state);
+    let sc = proxy.mutation_counts("ns", RESULT);
+    let failure = match query(
+        context,
+        &mut sql,
+        &refresh,
+        "reject a non-reproducible ordinary AVG before either publication",
+    ) {
+        Err(failure) => failure,
+        Ok(result) => bail!("the unreproducible ordinary AVG was published: {result:?}"),
+    };
+    let original = failure
+        .chain()
+        .find_map(|error| error.downcast_ref::<StatementFailure>())
+        .context("AVG refusal did not retain the original SQL result")?;
+    let public = mv_public_error(original)?;
+    ensure!(
+        public.message.contains("(reason 1:611)"),
+        "unexpected BIGINT AVG proof refusal: {public:?}"
+    );
+    let refused_plan = observed_plan(context, &before_refusal, s, t)?;
+    let t_unchanged = load_metadata(context, rest, "ns", &state)?;
+    let s_unchanged = load_metadata(context, rest, "ns", RESULT)?;
+    ensure!(
+        window_snapshot(&t_unchanged)? == t
+            && window_snapshot(&s_unchanged)? == s
+            && publication_points(summary(&s_unchanged, s)?)? == (t, to)
+            && visible_bits(context, &mut sql)? == visible
+    );
+    require_content_commit_count(tc, proxy.mutation_counts("ns", &state), 0)?;
+    require_content_commit_count(sc, proxy.mutation_counts("ns", RESULT), 0)?;
+    fs::write(
+        artifact.join("refusal.json"),
+        serde_json::to_vec_pretty(&json!({
+            "source_to":refused_to,"visible_source_to":to,"state_snapshot":t,"result_snapshot":s,
+            "error_code":public.error_code,"error_name":public.error_name,"error_type":public.error_type,
+            "error_message":public.message,"actual_plan":refused_plan,
+        }))?,
+    )?;
+    execute(
+        context,
+        &mut sql,
+        "drop the isolated AVG MV",
+        &format!("DROP MATERIALIZED VIEW {FULL_RESULT}"),
+    )?;
+    ensure!(load_metadata(context, rest, "ns", &state).is_err());
+    execute(
+        context,
+        &mut sql,
+        "drop the isolated AVG source",
+        &format!("DROP TABLE {FULL_SOURCE}"),
+    )
+}
+
+fn visible_bits(
+    context: &mut ScenarioContext,
+    sql: &mut SqlSession,
+) -> Result<Vec<(String, Option<u64>)>> {
+    bag_bits(&query(
+        context,
+        sql,
+        &format!("SELECT k, mean FROM {FULL_RESULT} ORDER BY k"),
+        "read the complete published AVG bag",
+    )?)
+}
+
+fn bag_bits(rows: &StatementResult) -> Result<Vec<(String, Option<u64>)>> {
+    ensure!(rows.columns.len() == 2 && rows.columns[1].type_signature.raw_type == "double");
+    rows.rows
+        .iter()
+        .map(|row| match row.as_slice() {
+            [TrinoValue::Text(key), TrinoValue::Double(value)] => {
+                Ok((key.clone(), Some(value.to_bits())))
+            }
+            [TrinoValue::Text(key), TrinoValue::Null] => Ok((key.clone(), None)),
+            _ => bail!("the AVG oracle returned a different row carrier: {row:?}"),
+        })
+        .collect()
+}
+
+fn expected_bits(hot: u64) -> [(String, Option<u64>); 3] {
+    [
+        ("all_null".into(), None),
+        ("cold".into(), Some(1.0_f64.to_bits())),
+        ("hot".into(), Some(hot)),
+    ]
+}
+
+fn observed_plan(context: &mut ScenarioContext, before: &str, s: i64, t: i64) -> Result<String> {
+    let after = context.handle().fe_server_info_log()?;
+    let log = after
+        .strip_prefix(before)
+        .context("the original FE log was replaced during AVG refresh")?;
+    let (s, t) = (format!("Some({s})"), format!("Some({t})"));
+    let plans: Vec<_> = log
+        .lines()
+        .filter(|line| {
+            line.contains(MV_AGGREGATE_REFRESH_PLANNED)
+                && strict_replay_marker_field(line, "table") == Some(RESULT)
+                && strict_replay_marker_field(line, "result_snapshot") == Some(s.as_str())
+                && strict_replay_marker_field(line, "state_snapshot") == Some(t.as_str())
+        })
+        .collect();
+    ensure!(
+        plans.len() == 1
+            && strict_replay_marker_field(plans[0], "strategy") == Some("PartitionReplace"),
+        "ordinary AVG did not execute the exact affected-partition plan: {plans:?}"
+    );
+    Ok(plans[0].to_owned())
+}

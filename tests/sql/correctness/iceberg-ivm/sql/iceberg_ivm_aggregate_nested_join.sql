@@ -18,11 +18,10 @@
 -- @sequential=true
 -- @order_sensitive=true
 -- @tags=mv,iceberg,ivm,join,aggregate,nested_join,target_state
--- Test Point: aggregate over a three-table nested inner join refreshes incrementally.
+-- Test Point: aggregate over a three-table nested inner join refreshes from complete state.
 -- Method: fact JOIN dim JOIN dim2, GROUP BY dim2.region. Initial REFRESH,
 -- then INSERT into all three bases, DELETE from fact, and DELETE from dim; cross-check MV == full recompute.
--- Scope: nested join delta decomposition, aggregate state merge, version-table scans,
--- and Iceberg target-state apply for an aggregate over Join(Join(fact, dim), dim2).
+-- Scope: the complete state producer preserves results across changes in all three sources.
 
 -- query 1
 -- @skip_result_check=true
@@ -90,11 +89,7 @@ INSERT INTO ice_rest.ns_${uuid0}.fact VALUES
 
 -- query 6
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=UNION
--- @explain_contains=IcebergVersionTable
--- @explain_contains=sum_state_signed
--- @explain_contains=IcebergMvTargetState
+-- @explain_contains=MV refresh: NoChange
 REFRESH MATERIALIZED VIEW njoin_mv_${uuid0};
 
 -- query 7
@@ -116,11 +111,7 @@ DELETE FROM ice_rest.ns_${uuid0}.fact WHERE id = 1;
 
 -- query 10
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=UNION
--- @explain_contains=IcebergVersionTable
--- @explain_contains=sum_state_signed
--- @explain_contains=IcebergMvTargetState
+-- @explain_contains=MV refresh: NoChange
 REFRESH MATERIALIZED VIEW njoin_mv_${uuid0};
 
 -- query 11
@@ -142,11 +133,7 @@ DELETE FROM ice_rest.ns_${uuid0}.dim WHERE id = 20;
 
 -- query 14
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=UNION
--- @explain_contains=IcebergVersionTable
--- @explain_contains=sum_state_signed
--- @explain_contains=IcebergMvTargetState
+-- @explain_contains=MV refresh: NoChange
 REFRESH MATERIALIZED VIEW njoin_mv_${uuid0};
 
 -- query 15

@@ -34,6 +34,7 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
 }
 
 pub mod activity;
+pub mod aggregate_refresh;
 pub mod candidate;
 pub mod dependency;
 mod dependency_validation;

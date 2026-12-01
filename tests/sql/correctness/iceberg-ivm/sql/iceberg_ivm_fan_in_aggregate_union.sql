@@ -70,30 +70,36 @@ INSERT INTO ice_rest.ns_${uuid0}.fact_west VALUES
 
 -- query 5
 -- @skip_result_check=true
--- @explain_contains=LEFT OUTER JOIN
--- @explain_contains=IcebergMvTargetState
-REFRESH MATERIALIZED VIEW fanin_mv_${uuid0};
+-- @result_contains=Aggregate incremental scan bytes: Some(
+-- @result_contains=Aggregate complete scan bytes: Some(
+-- @result_contains_any=MV refresh: AggregateIncremental
+-- @result_contains_any=MV refresh: FullReplace
+EXPLAIN REFRESH MATERIALIZED VIEW fanin_mv_${uuid0};
 
 -- query 6
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW fanin_mv_${uuid0};
+
+-- query 7
 SELECT region, c, s
 FROM fanin_mv_${uuid0}
 ORDER BY region;
 
--- query 7
+-- query 8
 -- @skip_result_check=true
 DELETE FROM ice_rest.ns_${uuid0}.fact_east WHERE id = 1;
 
--- query 8
+-- query 9
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW fanin_mv_${uuid0};
 
--- query 9
+-- query 10
 -- @imv_equivalence_check=fanin_mv_${uuid0}
 SELECT region, c, s
 FROM fanin_mv_${uuid0}
 ORDER BY region;
 
--- query 10
+-- query 11
 SELECT region, COUNT(*) AS c, SUM(amount) AS s
 FROM (
   SELECT region, amount
@@ -105,7 +111,7 @@ FROM (
 GROUP BY region
 ORDER BY region;
 
--- query 11
+-- query 12
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW fanin_mv_${uuid0};

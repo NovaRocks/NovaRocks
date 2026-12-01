@@ -488,6 +488,65 @@ fn grouped_negative_proof_excludes_both_stages_and_requires_complete_ancestry() 
 }
 
 #[test]
+fn aggregate_state_dispatch_concludes_only_from_its_exact_snapshot_or_complete_negative_chain() {
+    let original = ConnectorSnapshotRecord {
+        owner: AGGREGATE_STATE_DOCUMENT_OWNER.into(),
+        name: AGGREGATE_STATE_RECORD_NAME.into(),
+        binding: None,
+        payload: Bytes::from_static(b"state update from the original writer"),
+    };
+    let first = full(
+        Some(10),
+        vec![Snapshot::new(10, None)],
+        HashMap::new(),
+        vec![],
+    );
+    let exact = grouped(&first.current.object_id, &original, None);
+    assert_eq!(
+        conclusion(resolve(&first.current, Some(&first), &exact).unwrap()),
+        CommitConclusion::StillUnknown,
+    );
+    let committed = full(
+        Some(20),
+        vec![
+            Snapshot::new(10, None),
+            Snapshot::new(20, Some(10)).record(original.clone()),
+        ],
+        HashMap::new(),
+        vec![],
+    );
+    assert_eq!(
+        conclusion(resolve(&first.current, Some(&committed), &exact).unwrap()),
+        CommitConclusion::Committed(CommitProof::Snapshot),
+    );
+    let competitor = ConnectorSnapshotRecord {
+        payload: Bytes::from_static(b"other state update"),
+        ..original
+    };
+    let mut advanced = full(
+        Some(40),
+        vec![
+            Snapshot::new(10, None),
+            Snapshot::new(30, Some(10)).record(competitor.clone()),
+            Snapshot::new(40, Some(30)).record(competitor),
+        ],
+        HashMap::new(),
+        vec![],
+    );
+    assert_eq!(
+        conclusion(resolve(&first.current, Some(&advanced), &exact).unwrap()),
+        CommitConclusion::NotCommitted(CommitProof::NegativeProof),
+    );
+    advanced
+        .snapshots
+        .retain(|snapshot| snapshot.snapshot_id != 30);
+    assert_eq!(
+        conclusion(resolve(&first.current, Some(&advanced), &exact).unwrap()),
+        CommitConclusion::InvalidatedUndetermined,
+    );
+}
+
+#[test]
 fn a_same_parent_retirement_with_another_operation_does_not_prove_the_request() {
     let mut original = record(b"retirement operation 1", None);
     original.name = "retirement".into();

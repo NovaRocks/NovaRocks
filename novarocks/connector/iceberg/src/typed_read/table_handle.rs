@@ -260,6 +260,7 @@ pub struct IcebergTableHandle {
     snapshot_id: Option<i64>,
     read_domain: Option<Arc<crate::delete_semantics::ReadDomain>>,
     table_schema_json: Arc<str>,
+    aggregate_state_owner: Option<uuid::Uuid>,
     scalar_integer_domains: crate::scalar_integer_domain::ScalarIntegerDomains,
     nominal_declarations: crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
     spec_id: Option<i32>,
@@ -408,6 +409,7 @@ impl IcebergTableHandle {
             snapshot_id,
             read_domain,
             table_schema_json: Arc::from(table_schema_json.as_str()),
+            aggregate_state_owner: None,
             scalar_integer_domains: BTreeMap::new(),
             nominal_declarations: BTreeMap::new(),
             spec_id,
@@ -429,6 +431,29 @@ impl IcebergTableHandle {
             prepared_manifest_list: None,
             delete_filter_proof: DeleteFilterProof::NotRequested,
         })
+    }
+
+    pub(crate) const fn aggregate_state_owner(&self) -> Option<uuid::Uuid> {
+        self.aggregate_state_owner
+    }
+
+    pub(crate) fn with_aggregate_state_owner(
+        mut self,
+        owner: Option<uuid::Uuid>,
+    ) -> Result<Self, ConnectorError> {
+        if let Some(owner) = owner
+            && (self.format_version != 3
+                || self
+                    .read_domain
+                    .as_ref()
+                    .is_some_and(|domain| domain.endpoint().table_uuid() == owner))
+        {
+            return Err(invalid(
+                "Iceberg aggregate state table read has invalid ownership",
+            ));
+        }
+        self.aggregate_state_owner = owner;
+        Ok(self)
     }
 
     pub(crate) fn with_mv_content_target(mut self) -> Self {
@@ -1027,6 +1052,7 @@ impl IcebergTableHandle {
 
     pub fn to_proto(&self) -> dto::IcebergTableHandle {
         dto::IcebergTableHandle {
+            aggregate_state_owner_uuid: self.aggregate_state_owner.map(|owner| owner.to_string()),
             schema_table_name: Some(dto::SchemaTableName {
                 schema_name: self.schema_table_name.schema_name().to_string(),
                 table_name: self.schema_table_name.table_name().to_string(),
@@ -1123,6 +1149,12 @@ impl IcebergTableHandle {
                 .map(IcebergPinnedDataFileSet::from_proto)
                 .transpose()?,
         })?
+        .with_aggregate_state_owner(
+            raw.aggregate_state_owner_uuid
+                .as_deref()
+                .map(crate::document_storage::keyed::aggregate_state::parse_read_storage_owner)
+                .transpose()?,
+        )?
         .with_mutation_partition_type(raw.mutation_partition_type_json.clone())?
         .with_scalar_integer_domains(
             raw.scalar_integer_domains

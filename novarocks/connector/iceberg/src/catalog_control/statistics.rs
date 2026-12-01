@@ -468,7 +468,14 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
         .filter(|metric| !matches!(metric, StatisticsMetric::ThetaNdv { .. }))
         .cloned()
         .map(|metric| {
-            let state = manifest_metric(&metric, files, &data_types, has_deletes, expected);
+            let state = manifest_metric(
+                &metric,
+                files,
+                &data_types,
+                &field_ids,
+                has_deletes,
+                expected,
+            );
             (metric, state)
         })
         .collect();
@@ -1301,6 +1308,7 @@ fn manifest_metric<F: StatisticsFileFacts>(
     metric: &StatisticsMetric,
     files: &[F],
     data_types: &HashMap<String, DataType>,
+    field_ids: &HashMap<String, i32>,
     has_deletes: bool,
     basis_version: &StatisticsDataVersion,
 ) -> StatisticsMetricState {
@@ -1332,18 +1340,32 @@ fn manifest_metric<F: StatisticsFileFacts>(
             })
             .map(|value| available(StatisticsMetricValue::U64(value)))
             .unwrap_or_else(|| incomplete("Iceberg manifest does not report every row count")),
-        StatisticsMetric::NullCount { column } => files
-            .iter()
-            .try_fold(0_u64, |total, file| {
-                let count = column_stats(file, column)?.null_count?;
-                total.checked_add(u64::try_from(count).ok()?)
-            })
-            .map(|value| available(StatisticsMetricValue::U64(value)))
-            .unwrap_or_else(|| {
-                incomplete(format!(
-                    "Iceberg manifest does not report a null count for `{column}`"
-                ))
-            }),
+        StatisticsMetric::NullCount { column } => {
+            let Some(&field_id) = field_ids.get(&column.to_ascii_lowercase()) else {
+                return missing_column(column);
+            };
+            files
+                .iter()
+                .try_fold(0_u64, |total, file| {
+                    let stats = column_stats(file, column)?;
+                    let nulls = u64::try_from(stats.null_count?).ok()?;
+                    let rows = u64::try_from(file.record_count()?).ok()?;
+                    if stats.field_id != Some(field_id)
+                        || nulls > rows
+                        || (nulls == rows
+                            && (stats.lower_bound.is_some() || stats.upper_bound.is_some()))
+                    {
+                        return None;
+                    }
+                    total.checked_add(nulls)
+                })
+                .map(|value| available(StatisticsMetricValue::U64(value)))
+                .unwrap_or_else(|| {
+                    incomplete(format!(
+                        "Iceberg manifest does not prove a null count for every file of `{column}`"
+                    ))
+                })
+        }
         StatisticsMetric::AverageSize { column } => {
             let total_rows = files.iter().try_fold(0_u64, |total, file| {
                 total.checked_add(u64::try_from(file.record_count()?).ok()?)
@@ -2162,7 +2184,8 @@ mod tests {
         let data_types = HashMap::from([("k".to_string(), DataType::Int32)]);
         let basis =
             StatisticsDataVersion::try_new(Bytes::from_static(b"table-v1")).expect("data version");
-        match manifest_metric(metric, &files, &data_types, has_deletes, &basis) {
+        let field_ids = HashMap::from([("k".to_string(), 1)]);
+        match manifest_metric(metric, &files, &data_types, &field_ids, has_deletes, &basis) {
             StatisticsMetricState::Available(observation) => Some(observation.numeric_nature()),
             _ => None,
         }
@@ -2175,8 +2198,14 @@ mod tests {
             manifest_file(Some(3), "k", false),
         ];
         let basis = StatisticsDataVersion::try_new(Bytes::from_static(b"table-v1")).unwrap();
-        let metric = |metric| match manifest_metric(&metric, &files, &HashMap::new(), true, &basis)
-        {
+        let metric = |metric| match manifest_metric(
+            &metric,
+            &files,
+            &HashMap::new(),
+            &HashMap::new(),
+            true,
+            &basis,
+        ) {
             StatisticsMetricState::Available(observation) => observation,
             other => panic!("expected mandatory manifest field: {other:?}"),
         };
@@ -2198,11 +2227,45 @@ mod tests {
                 &StatisticsMetric::RowCount,
                 &files,
                 &HashMap::new(),
+                &HashMap::new(),
                 false,
                 &basis,
             ),
             StatisticsMetricState::Missing(_)
         ));
+    }
+
+    #[test]
+    fn complete_null_count_rejects_another_field_and_impossible_file_counts() {
+        let basis = StatisticsDataVersion::try_new(Bytes::from_static(b"table-v1")).unwrap();
+        let metric = StatisticsMetric::NullCount {
+            column: Arc::from("k"),
+        };
+        let fields = HashMap::from([("k".to_string(), 1)]);
+        let observe = |files: &[DataFileWithStats]| {
+            manifest_metric(&metric, files, &HashMap::new(), &fields, false, &basis)
+        };
+        let mut file = manifest_file(Some(4), "k", false);
+        let stats = file.column_stats.as_mut().unwrap().get_mut("k").unwrap();
+        stats.null_count = Some(4);
+        stats.lower_bound = None;
+        stats.upper_bound = None;
+        let StatisticsMetricState::Available(valid) = observe(std::slice::from_ref(&file)) else {
+            panic!("complete null-only column did not produce its original metric");
+        };
+        assert_eq!(valid.value(), &StatisticsMetricValue::U64(4));
+        assert_eq!(valid.numeric_nature(), StatisticsNumericNature::Exact);
+        for (field_id, count, bound) in [(2, 4, None), (1, 5, None), (1, 4, Some(vec![1]))] {
+            let mut invalid = file.clone();
+            let stats = invalid.column_stats.as_mut().unwrap().get_mut("k").unwrap();
+            stats.field_id = Some(field_id);
+            stats.null_count = Some(count);
+            stats.upper_bound = bound;
+            assert!(matches!(
+                observe(&[file.clone(), invalid]),
+                StatisticsMetricState::Missing(_)
+            ));
+        }
     }
 
     /// A sketch can legitimately estimate above the table's own size, and a

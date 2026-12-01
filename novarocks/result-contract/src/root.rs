@@ -25,6 +25,7 @@ pub enum InternalResultDomain {
     ScalarValueV1,
     StatisticsArtifactV1,
     PreparedWriteCommitV1,
+    DeleteVerificationV1,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

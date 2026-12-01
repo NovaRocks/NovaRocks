@@ -54,9 +54,9 @@ pub use outcome::{
     RemainingArtifact,
 };
 pub(crate) use protocol::{
-    CommitOperation, CommitProtocol, CommitStyle, MV_MAIN_ADVANCED, MvRefreshDependencies,
-    MvRefreshMode, WindowValidation, WriteSessionCommitProtocol, WriterSchemaSpec,
-    validate_target_branch,
+    AGGREGATE_STATE_MAIN_ADVANCED, CommitOperation, CommitProtocol, CommitStyle, MV_MAIN_ADVANCED,
+    MvRefreshDependencies, MvRefreshMode, WindowValidation, WriteSessionCommitProtocol,
+    WriterSchemaSpec, validate_target_branch,
 };
 pub use request::{
     BaseIdentity, FrozenBaseFacts, FrozenRequest, FrozenRequestParts, RequestShape,

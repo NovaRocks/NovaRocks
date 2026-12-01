@@ -1493,6 +1493,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
     errors: &mut ValidationContext,
 ) {
     let mut parent_proof_work = SemanticTraceWorkBudget::new(errors.limits());
+    let mut scope_scans = BTreeSet::new();
     let inbound = cuts
         .inbound
         .iter()
@@ -1535,6 +1536,16 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
         if !validate_runtime_filter_shape(filter, path, errors) {
             continue;
         }
+        required_scope::validate_local(
+            fragment,
+            filter,
+            &inbound,
+            &outbound,
+            &mut lineage_indexes,
+            &mut parent_proof_work,
+            path,
+            errors,
+        );
         let witnesses = runtime_filter_witness_index(&filter.equality_witnesses);
         for witness in &filter.equality_witnesses {
             if witness.fragment == fragment.id() {
@@ -1551,13 +1562,15 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
         for producer in &filter.producers {
             if producer.endpoint.fragment == fragment.id() {
                 local_endpoint_count += 1;
-                validate_runtime_filter_endpoint_in_fragment(
-                    fragment,
-                    &producer.endpoint,
-                    &filter.domain,
-                    path,
-                    errors,
-                );
+                if producer.target != crate::RuntimeFilterProducerTarget::JoinBuildPresence {
+                    validate_runtime_filter_endpoint_in_fragment(
+                        fragment,
+                        &producer.endpoint,
+                        &filter.domain,
+                        path,
+                        errors,
+                    );
+                }
                 validate_apply_point_in_fragment(
                     fragment,
                     &mut lineage_indexes,
@@ -1601,13 +1614,25 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
             );
             if consumer.endpoint.fragment == fragment.id() {
                 local_endpoint_count += 1;
-                validate_runtime_filter_endpoint_in_fragment(
-                    fragment,
-                    &consumer.endpoint,
-                    &filter.domain,
-                    path,
-                    errors,
-                );
+                if matches!(
+                    consumer.target,
+                    crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
+                ) {
+                    if !scope_scans.insert(consumer.endpoint.node) {
+                        errors.push(ValidationError::new(
+                            path,
+                            "required scope scan belongs to more than one gate",
+                        ));
+                    }
+                } else {
+                    validate_runtime_filter_endpoint_in_fragment(
+                        fragment,
+                        &consumer.endpoint,
+                        &filter.domain,
+                        path,
+                        errors,
+                    );
+                }
                 validate_apply_point_in_fragment(
                     fragment,
                     &mut lineage_indexes,

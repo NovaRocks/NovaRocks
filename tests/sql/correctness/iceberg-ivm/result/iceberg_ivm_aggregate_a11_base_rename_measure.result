@@ -1,11 +1,11 @@
 -- query 3
--- legacy
+-- types	varchar	bigint	bigint
 region	c_amount	s
 east	2	30
 west	1	5
 
 -- query 7
--- legacy
+-- types	varchar	bigint	bigint
 region	c_amount	s
 east	2	30
 west	1	5

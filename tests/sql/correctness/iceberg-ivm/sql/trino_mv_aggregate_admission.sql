@@ -18,7 +18,7 @@
 -- @sequential=true
 -- @order_sensitive=false
 -- @tags=column-naming,mv,iceberg,aggregate-admission
--- Test Objective: Validate aggregate arity and unnamed MV output admission independently of refresh capability.
+-- Test Objective: Validate aggregate MV admission and publication of the ordinary approx_distinct overloads.
 
 -- query 1
 -- @skip_result_check=true
@@ -65,15 +65,19 @@ CREATE MATERIALIZED VIEW ${case_db}.trc_l7_unnamed_avg AS
 SELECT k, AVG(v) FROM ${case_db}.trc_l7_measurements GROUP BY k;
 
 -- query 9
--- @expect_error=Iceberg IMV requires an installed persistent state author for overload builtin.aggregate/approx_distinct/default-hll-v1
 CREATE MATERIALIZED VIEW ${case_db}.trc_l7_approx_distinct AS
 SELECT k, approx_distinct(v) AS n FROM ${case_db}.trc_l7_measurements GROUP BY k;
 
+REFRESH MATERIALIZED VIEW ${case_db}.trc_l7_approx_distinct;
+SELECT k, n FROM ${case_db}.trc_l7_approx_distinct;
+
 -- query 10
--- @expect_error=Iceberg IMV requires an installed persistent state author for overload builtin.aggregate/approx_distinct/explicit-error-hll-v1
 CREATE MATERIALIZED VIEW ${case_db}.trc_l7_approx_distinct_explicit AS
 SELECT k, approx_distinct(v, DOUBLE '0.023') AS n
 FROM ${case_db}.trc_l7_measurements GROUP BY k;
+
+REFRESH MATERIALIZED VIEW ${case_db}.trc_l7_approx_distinct_explicit;
+SELECT k, n FROM ${case_db}.trc_l7_approx_distinct_explicit;
 
 -- query 11
 SELECT table_name
@@ -82,7 +86,8 @@ WHERE table_schema = '${case_db}'
   AND table_name IN ('trc_l7_count_control', 'trc_l7_count_filtered', 'trc_l7_approx_distinct', 'trc_l7_approx_distinct_explicit');
 
 -- query 12
-SELECT name
+-- The two HLL views have a publication. The COUNT control has only its definition.
+SELECT name, last_refresh_rows
 FROM system.runtime.materialized_view_states
 WHERE catalog_name = 'ice_rest'
   AND schema_name = '${case_db}'

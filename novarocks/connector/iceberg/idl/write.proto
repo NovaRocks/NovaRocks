@@ -120,6 +120,9 @@ message IcebergDataBranchRecipe {
   repeated string transform_exprs = 4;
   bool row_lineage = 5;
   bytes write_input_identity = 6;
+  // An aggregate-state writer sorts by these original top-level field ids.
+  // Order is ascending, with nulls last, for every identity term.
+  repeated int32 aggregate_state_sort_fields = 7;
 }
 
 message IcebergEqualityDeleteColumn {

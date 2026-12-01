@@ -11,8 +11,8 @@ use prost::Message;
 
 use super::binding_model::*;
 use super::{
-    EncodedDocument, PersistenceCodecError, QueryDialect, SourceFieldReference, encode_message,
-    enum_value, proto, required, wire,
+    EncodedDocument, PersistenceCodecError, QueryDialect, SourceFieldReference, aggregate_state,
+    encode_message, enum_value, proto, required, wire,
 };
 use crate::persistence::{
     exact_revision::decode_fact,
@@ -20,12 +20,23 @@ use crate::persistence::{
 };
 
 pub const BINDING_FORMAT_VERSION: u32 = 2;
+pub const AGGREGATE_BINDING_FORMAT_VERSION: u32 = 3;
+
+impl BindingDocument {
+    pub const fn format_version(&self) -> u32 {
+        if self.aggregate_state.is_some() {
+            AGGREGATE_BINDING_FORMAT_VERSION
+        } else {
+            BINDING_FORMAT_VERSION
+        }
+    }
+}
 
 pub fn encode_binding(value: &BindingDocument) -> Result<EncodedDocument, PersistenceCodecError> {
     validate_binding(value)?;
     let digests = value.digests();
     encode_message(proto::BindingDocument {
-        format_version: Some(BINDING_FORMAT_VERSION),
+        format_version: Some(value.format_version()),
         occurrences: value.occurrences.iter().map(encode_occurrence).collect(),
         outputs: value.outputs.iter().map(encode_output).collect(),
         dependencies: value.dependencies.iter().map(encode_dependency).collect(),
@@ -34,6 +45,10 @@ pub fn encode_binding(value: &BindingDocument) -> Result<EncodedDocument, Persis
             dependencies: Some(digests.dependencies.as_bytes().to_vec()),
             outputs: Some(digests.outputs.as_bytes().to_vec()),
         }),
+        aggregate_state: value
+            .aggregate_state
+            .as_ref()
+            .map(aggregate_state::encode_binding),
     })
 }
 
@@ -42,12 +57,22 @@ pub fn decode_binding(bytes: &[u8]) -> Result<BindingDocument, PersistenceCodecE
     let dto =
         proto::BindingDocument::decode(bytes).map_err(PersistenceCodecError::ProtobufDecode)?;
     let version = required(dto.format_version, "binding.format_version")?;
-    if version != BINDING_FORMAT_VERSION {
-        return Err(PersistenceCodecError::UnknownFormatVersion {
-            document: "binding",
-            version,
-        });
-    }
+    let aggregate_state = match version {
+        BINDING_FORMAT_VERSION if dto.aggregate_state.is_none() => None,
+        BINDING_FORMAT_VERSION => {
+            return Err(malformed("binding v2 cannot name a private state table"));
+        }
+        AGGREGATE_BINDING_FORMAT_VERSION => Some(aggregate_state::decode_binding(required(
+            dto.aggregate_state,
+            "binding.aggregate_state",
+        )?)?),
+        _ => {
+            return Err(PersistenceCodecError::UnknownFormatVersion {
+                document: "binding",
+                version,
+            });
+        }
+    };
     let field = required(dto.digests, "binding.digests")?;
     let digests = BindingDigests {
         resolution: revision(field.resolution, "binding.digests.resolution")?,
@@ -70,6 +95,7 @@ pub fn decode_binding(bytes: &[u8]) -> Result<BindingDocument, PersistenceCodecE
             .into_iter()
             .map(decode_dependency)
             .collect::<Result<_, _>>()?,
+        aggregate_state,
     };
     if digests != value.digests() || encode_binding(&value)?.as_bytes() != bytes {
         return Err(malformed(
@@ -80,6 +106,9 @@ pub fn decode_binding(bytes: &[u8]) -> Result<BindingDocument, PersistenceCodecE
 }
 
 fn validate_binding(value: &BindingDocument) -> Result<(), PersistenceCodecError> {
+    if let Some(state) = &value.aggregate_state {
+        aggregate_state::validate_binding(state)?;
+    }
     if value.occurrences.is_empty()
         || value.outputs.is_empty()
         || value.occurrences.len() > u16::MAX as usize
