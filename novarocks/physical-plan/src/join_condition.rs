@@ -123,21 +123,42 @@ pub enum JsonJoinKeySource {
 }
 
 pub fn json_join_key_source(fragment: &Fragment, value: ValueId) -> Option<JsonJoinKeySource> {
-    let value = fragment.values().get(&value)?;
+    json_join_key_source_observed(fragment, value, &mut || {
+        Ok::<_, std::convert::Infallible>(())
+    })
+    .expect("plain JSON key proof cannot refuse control")
+}
+
+pub(crate) fn json_join_key_source_observed<E>(
+    fragment: &Fragment,
+    value: ValueId,
+    observe: &mut impl FnMut() -> Result<(), E>,
+) -> Result<Option<JsonJoinKeySource>, E> {
+    observe()?;
+    let Some(value) = fragment.values().get(&value) else {
+        return Ok(None);
+    };
     if !JoinKeyMatch::JsonCanonical.supports_typed(&value.ty, false) {
-        return None;
+        return Ok(None);
     }
-    match value.origin {
+    let source = match value.origin {
         ValueOrigin::Expr { .. } => {
-            let (unit, function, args) = projected_call(fragment, value.id)?;
-            let [argument] = args else {
-                return None;
+            let Some((unit, function, [argument])) =
+                projected_call_observed(fragment, value.id, observe)?
+            else {
+                return Ok(None);
             };
-            let input = unit.definition(*argument)?;
-            let input_value = input.kind.input_value()?;
-            let data = fragment.values().get(&input_value)?;
+            let Some((input, input_value, data)) = (|| {
+                let input = unit.definition(*argument)?;
+                let input_value = input.kind.input_value()?;
+                Some((input, input_value, fragment.values().get(&input_value)?))
+            })() else {
+                return Ok(None);
+            };
             (function.function_id.as_str() == JSON_CANONICAL_VIEW_FUNCTION_ID
-                && input.ty == data.ty
+                && input
+                    .ty
+                    .exactly_equals_checked_observed(&data.ty, &mut *observe)?
                 && data.ty.logical_type() == ValueLogicalType::Json
                 && *data.ty.data_type() == DataType::LargeBinary
                 && data.ty.nullable() == value.ty.nullable())
@@ -148,36 +169,56 @@ pub fn json_join_key_source(fragment: &Fragment, value: ValueId) -> Option<JsonJ
             source: source_value,
         }),
         _ => None,
-    }
+    };
+    Ok(source)
 }
 
-pub(crate) fn projected_call(
-    fragment: &Fragment,
+pub(crate) fn projected_call_observed<'a, E>(
+    fragment: &'a Fragment,
     value: ValueId,
-) -> Option<(
-    &crate::BoundExprSet,
-    &crate::BoundFunction,
-    &[crate::ExprId],
-)> {
-    let value = fragment.values().get(&value)?;
-    let ValueOrigin::Expr { node, root } = value.origin else {
-        return None;
+    observe: &mut impl FnMut() -> Result<(), E>,
+) -> Result<
+    Option<(
+        &'a crate::BoundExprSet,
+        &'a crate::BoundFunction,
+        &'a [crate::ExprId],
+    )>,
+    E,
+> {
+    observe()?;
+    let Some((value, node, root, expressions)) = (|| {
+        let value = fragment.values().get(&value)?;
+        let ValueOrigin::Expr { node, root } = value.origin else {
+            return None;
+        };
+        let owner = fragment.nodes().get(&node)?;
+        let NodeKind::Project { expressions } = &owner.kind else {
+            return None;
+        };
+        Some((value, node, root, expressions))
+    })() else {
+        return Ok(None);
     };
-    let owner = fragment.nodes().get(&node)?;
-    let NodeKind::Project { expressions } = &owner.kind else {
-        return None;
-    };
-    if !expressions.contains(&(root, value.id)) {
-        return None;
+    for expression in expressions {
+        observe()?;
+        if *expression != (root, value.id) {
+            continue;
+        }
+        let Some((unit, definition)) = (|| {
+            let unit = fragment.unit(node)?;
+            Some((unit, unit.definition(unit.root(root)?.definition)?))
+        })() else {
+            return Ok(None);
+        };
+        let ExprKind::FunctionCall { function, args } = &definition.kind else {
+            return Ok(None);
+        };
+        return Ok(definition
+            .ty
+            .exactly_equals_checked_observed(&value.ty, &mut *observe)?
+            .then_some((unit, function, args)));
     }
-    let definition = fragment.root_expression(node, root)?;
-    let ExprKind::FunctionCall { function, args } = &definition.kind else {
-        return None;
-    };
-    if definition.ty != value.ty {
-        return None;
-    }
-    Some((fragment.unit(node)?, function, args))
+    Ok(None)
 }
 
 /// Canonical join keys are private to the match. After that occurrence their

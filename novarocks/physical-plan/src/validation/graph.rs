@@ -27,6 +27,10 @@ use crate::{
 };
 
 #[cfg(test)]
+#[path = "json_lineage_tests.rs"]
+mod json_lineage_tests;
+
+#[cfg(test)]
 #[path = "node_graph_tests.rs"]
 mod node_graph_tests;
 
@@ -158,28 +162,54 @@ fn push_ready_fragment(
 
 /// Verify that every receiver-side signed key really imports the exact output
 /// of a canonical projection, independently of its physical byte carrier.
-pub(crate) fn validate_json_join_key_lineage(plan: &PhysicalPlan, errors: &mut ValidationContext) {
+pub(crate) fn validate_json_join_key_lineage_in(
+    plan: &PhysicalPlan,
+    errors: &mut ValidationContext,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
     use novarocks_type_contract::JoinKeyMatch;
-    let mut trace_budget = SemanticTraceWorkBudget::new(errors.limits());
     for fragment in plan.fragments().values() {
+        work.step()?;
         for node in fragment.nodes().values() {
+            work.step()?;
             let NodeKind::HashJoin { condition, .. } = &node.kind else {
                 continue;
             };
             for key in condition.keys() {
-                if key.match_relation == JoinKeyMatch::JsonCanonical
-                    && [key.left, key.right].into_iter().any(|root| {
-                        crate::expression_value(fragment, node.id, root).is_none_or(|value| {
-                            !exact_stream_value_origin(plan, fragment, value, &mut trace_budget)
-                                .is_some_and(|(source, value)| {
-                                    matches!(
-                                        crate::json_join_key_source(source, value),
-                                        Some(crate::JsonJoinKeySource::Project { .. })
-                                    )
-                                })
-                        })
-                    })
-                {
+                work.step()?;
+                if key.match_relation != JoinKeyMatch::JsonCanonical {
+                    continue;
+                }
+                let mut matches = true;
+                for root in [key.left, key.right] {
+                    work.step()?;
+                    let origin = match crate::expression_value(fragment, node.id, root) {
+                        Some(value) => {
+                            exact_stream_value_origin_in(plan, fragment, value, &mut || {
+                                work.step()
+                            })?
+                        }
+                        None => None,
+                    };
+                    let source = match origin {
+                        Some((source, value)) => {
+                            crate::join_condition::json_join_key_source_observed(
+                                source,
+                                value,
+                                &mut || work.step(),
+                            )?
+                        }
+                        None => None,
+                    };
+                    if !matches!(source, Some(crate::JsonJoinKeySource::Project { .. })) {
+                        matches = false;
+                        break;
+                    }
+                }
+                // Account for the last short tail before publishing each proof's
+                // semantic outcome. An observed refusal always travels as control.
+                work.flush()?;
+                if !matches {
                     errors.push(ValidationError::new(
                         format!(
                             "fragments[{}].nodes[{}]",
@@ -192,51 +222,71 @@ pub(crate) fn validate_json_join_key_lineage(plan: &PhysicalPlan, errors: &mut V
             }
         }
     }
+    work.flush()
 }
 
 /// Follow an unchanged typed position through its exact stream routing cuts.
 /// The equivalence author examines the terminal value's defining expression.
-pub(crate) fn exact_stream_value_origin<'a>(
+pub(crate) fn exact_stream_value_origin_in<'a>(
     plan: &'a PhysicalPlan,
     mut fragment: &'a Fragment,
     mut value: ValueId,
-    budget: &mut SemanticTraceWorkBudget,
-) -> Option<(&'a Fragment, ValueId)> {
+    observe: &mut impl FnMut() -> Result<(), CompileControlError>,
+) -> Result<Option<(&'a Fragment, ValueId)>, CompileControlError> {
     // The validated fragment graph is acyclic. The number of vertices also
     // bounds this walk when validation has already found a bad edge.
     for _ in 0..plan.fragments().len() {
-        if !budget.charge(1) {
-            return None;
-        }
-        let original = fragment.values().get(&value)?;
-        let ValueOrigin::ExchangeImport { edge, source_value } = original.origin else {
-            return Some((fragment, value));
+        observe()?;
+        let Some(original) = fragment.values().get(&value) else {
+            return Ok(None);
         };
-        let edge = plan.edges().get(&edge)?;
+        let ValueOrigin::ExchangeImport { edge, source_value } = original.origin else {
+            return Ok(Some((fragment, value)));
+        };
+        let Some(edge) = plan.edges().get(&edge) else {
+            return Ok(None);
+        };
         if edge.kind != crate::EdgeKind::Stream
             || edge.destination.fragment != fragment.id()
-            || !budget.charge(
-                edge.destination
-                    .receive_mapping
-                    .len()
-                    .saturating_add(edge.source.projection.len()),
-            )
-            || !edge
-                .destination
-                .receive_mapping
-                .contains(&(source_value, value))
-            || !edge.source.projection.contains(&source_value)
+            || !contains_observed(
+                &edge.destination.receive_mapping,
+                &(source_value, value),
+                observe,
+            )?
+            || !contains_observed(&edge.source.projection, &source_value, observe)?
         {
-            return None;
+            return Ok(None);
         }
-        let upstream = plan.fragments().get(&edge.source.fragment)?;
-        if upstream.values().get(&source_value)?.ty != original.ty {
-            return None;
+        let Some((upstream, source)) = (|| {
+            let upstream = plan.fragments().get(&edge.source.fragment)?;
+            Some((upstream, upstream.values().get(&source_value)?))
+        })() else {
+            return Ok(None);
+        };
+        if !source
+            .ty
+            .exactly_equals_checked_observed(&original.ty, &mut *observe)?
+        {
+            return Ok(None);
         }
         fragment = upstream;
         value = source_value;
     }
-    None
+    Ok(None)
+}
+
+fn contains_observed<T: Eq>(
+    items: &[T],
+    expected: &T,
+    observe: &mut impl FnMut() -> Result<(), CompileControlError>,
+) -> Result<bool, CompileControlError> {
+    for item in items {
+        observe()?;
+        if item == expected {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn validate_fragment_sink(fragment: &Fragment, errors: &mut ValidationContext) {

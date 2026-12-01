@@ -33,38 +33,59 @@ fn json_group_representative_update_matches(
     node: NodeId,
     group_by: &[(RootOrdinal, ValueId)],
     call: &crate::AggregateCall,
-    budget: &mut SemanticTraceWorkBudget,
-) -> Option<()> {
+    observe: &mut impl FnMut() -> Result<(), CompileControlError>,
+) -> Result<bool, CompileControlError> {
     let [tuple_root] = call.arguments.as_ref() else {
-        return None;
+        return Ok(false);
     };
-    let tuple_input = crate::expression_value(fragment, node, *tuple_root)?;
-    let (tuple_fragment, tuple_value) =
-        exact_stream_value_origin(plan, fragment, tuple_input, budget)?;
-    let (unit, function, fields) =
-        crate::join_condition::projected_call(tuple_fragment, tuple_value)?;
-    let tuple = tuple_fragment.values().get(&tuple_value)?;
+    let Some(tuple_input) = crate::expression_value(fragment, node, *tuple_root) else {
+        return Ok(false);
+    };
+    let Some((tuple_fragment, tuple_value)) =
+        exact_stream_value_origin_in(plan, fragment, tuple_input, observe)?
+    else {
+        return Ok(false);
+    };
+    let Some((unit, function, fields)) =
+        crate::join_condition::projected_call_observed(tuple_fragment, tuple_value, observe)?
+    else {
+        return Ok(false);
+    };
+    let Some(tuple) = tuple_fragment.values().get(&tuple_value) else {
+        return Ok(false);
+    };
     let ValueKind::Struct(tuple_fields) = tuple.ty.value_type().kind() else {
-        return None;
+        return Ok(false);
     };
     if tuple.ty.nullable()
         || function.function_id.as_str() != "builtin.scalar/row/v1"
         || fields.len() != group_by.len()
         || fields.len() != tuple_fields.len()
     {
-        return None;
+        return Ok(false);
     }
     let mut has_json = false;
     for ((&field, field_type), &(group_root, _)) in fields.iter().zip(tuple_fields).zip(group_by) {
-        if !budget.charge(1) {
-            return None;
-        }
-        let field_value = unit.definition(field)?.kind.input_value()?;
-        let (original_fragment, original_value) =
-            exact_stream_value_origin(plan, tuple_fragment, field_value, budget)?;
-        let group_input = crate::expression_value(fragment, node, group_root)?;
-        let (mut key_fragment, mut key_value) =
-            exact_stream_value_origin(plan, fragment, group_input, budget)?;
+        observe()?;
+        let Some(field_value) = unit
+            .definition(field)
+            .and_then(|expr| expr.kind.input_value())
+        else {
+            return Ok(false);
+        };
+        let Some((original_fragment, original_value)) =
+            exact_stream_value_origin_in(plan, tuple_fragment, field_value, observe)?
+        else {
+            return Ok(false);
+        };
+        let Some(group_input) = crate::expression_value(fragment, node, group_root) else {
+            return Ok(false);
+        };
+        let Some((mut key_fragment, mut key_value)) =
+            exact_stream_value_origin_in(plan, fragment, group_input, observe)?
+        else {
+            return Ok(false);
+        };
         let field_type = field_type.value_type();
         if matches!(
             field_type.kind(),
@@ -72,20 +93,45 @@ fn json_group_representative_update_matches(
         ) {
             has_json = true;
             let Some(crate::JsonJoinKeySource::Project { input }) =
-                crate::json_join_key_source(key_fragment, key_value)
+                crate::join_condition::json_join_key_source_observed(
+                    key_fragment,
+                    key_value,
+                    observe,
+                )?
             else {
-                return None;
+                return Ok(false);
             };
-            (key_fragment, key_value) =
-                exact_stream_value_origin(plan, key_fragment, input, budget)?;
-        } else if field_type.contains_json_leaf() {
-            return None;
+            let Some(origin) = exact_stream_value_origin_in(plan, key_fragment, input, observe)?
+            else {
+                return Ok(false);
+            };
+            (key_fragment, key_value) = origin;
+        } else if contains_json_leaf_observed(field_type, observe)? {
+            return Ok(false);
         }
         if (key_fragment.id(), key_value) != (original_fragment.id(), original_value) {
-            return None;
+            return Ok(false);
         }
     }
-    has_json.then_some(())
+    Ok(has_json)
+}
+
+fn contains_json_leaf_observed(
+    value: &novarocks_type_contract::ValueTypeRef,
+    observe: &mut impl FnMut() -> Result<(), CompileControlError>,
+) -> Result<bool, CompileControlError> {
+    observe()?;
+    if matches!(value.kind(), ValueKind::Nominal(ValueLogicalType::Json)) {
+        return Ok(true);
+    }
+    for ordinal in 0..value.child_count() {
+        if let Some(child) = value.child_type_at(ordinal)
+            && contains_json_leaf_observed(child, observe)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Visit each final's proof only after the containing graph is checked. Each
@@ -108,7 +154,6 @@ pub(crate) fn validate_aggregate_sequences_in(
 
     let mut sequences: BTreeMap<crate::AggregateSequenceId, SequenceMembers> = BTreeMap::new();
     let mut calls_by_ref = BTreeMap::new();
-    let mut json_budget = SemanticTraceWorkBudget::new(errors.limits());
     let mut trace_budget = SemanticTraceWorkBudget::unbounded(work);
     for fragment in plan.fragments().values() {
         trace_budget.visit()?;
@@ -121,20 +166,22 @@ pub(crate) fn validate_aggregate_sequences_in(
                 trace_budget.visit()?;
                 if call.binding.function.function_id.as_str() == JSON_GROUP_REPRESENTATIVE_ID
                     && call.binding.phase.consumes_logical_arguments()
-                    && json_group_representative_update_matches(
+                {
+                    let matches = json_group_representative_update_matches(
                         plan,
                         fragment,
                         node.id,
                         group_by,
                         call,
-                        &mut json_budget,
-                    )
-                    .is_none()
-                {
-                    errors.push(ValidationError::new(
-                        format!("fragments[{}].nodes[{}]", fragment.id().get(), node.id.get()),
-                        "JSON group representative must use the exact original fields of its ordered grouping keys",
-                    ));
+                        &mut || trace_budget.visit(),
+                    )?;
+                    trace_budget.flush()?;
+                    if !matches {
+                        errors.push(ValidationError::new(
+                            format!("fragments[{}].nodes[{}]", fragment.id().get(), node.id.get()),
+                            "JSON group representative must use the exact original fields of its ordered grouping keys",
+                        ));
+                    }
                 }
                 let call_ref = (fragment.id(), node.id, call.id);
                 calls_by_ref.insert(call_ref, (fragment, node, call));
