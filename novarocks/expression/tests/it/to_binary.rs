@@ -27,7 +27,13 @@ use novarocks_functions::{
 };
 use std::sync::Arc;
 
-const BYTE_FUNCTIONS: [&str; 3] = ["from_hex", "from_base64", "to_utf8"];
+const BYTE_FUNCTIONS: [&str; 5] = [
+    "from_hex",
+    "from_base32",
+    "from_base64",
+    "from_base64url",
+    "to_utf8",
+];
 
 #[test]
 fn byte_functions_compile_ordered_strict_calls_and_preserve_selected_values_and_data() {
@@ -70,6 +76,46 @@ fn byte_functions_compile_ordered_strict_calls_and_preserve_selected_values_and_
                 Some(&b"\xff\0"[..]),
                 None,
                 Some(&b"\0"[..]),
+                None,
+            ],
+            Some(5),
+        ),
+        (
+            "from_base32",
+            [
+                Some("ME"),
+                Some("===="),
+                Some("MZXW6"),
+                None,
+                Some("ME======"),
+                Some("me"),
+            ],
+            [
+                Some(&b"a"[..]),
+                Some(&b""[..]),
+                Some(&b"foo"[..]),
+                None,
+                Some(&b"a"[..]),
+                None,
+            ],
+            Some(5),
+        ),
+        (
+            "from_base64url",
+            [
+                Some("-_8="),
+                Some(""),
+                Some("_x"),
+                None,
+                Some("_w=="),
+                Some("_w="),
+            ],
+            [
+                Some(&b"\xfb\xff"[..]),
+                Some(&b""[..]),
+                Some(&b"\xff"[..]),
+                None,
+                Some(&b"\xff"[..]),
                 None,
             ],
             Some(5),

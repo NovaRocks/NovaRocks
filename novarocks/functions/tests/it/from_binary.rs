@@ -18,7 +18,8 @@
 use std::{sync::Arc, time::Duration};
 
 use arrow_array::{
-    Array, ArrayRef, BinaryArray, BinaryViewArray, Int64Array, StringArray, StringViewArray,
+    Array, ArrayRef, BinaryArray, BinaryViewArray, Float32Array, Float64Array, Int32Array,
+    Int64Array, StringArray, StringViewArray,
 };
 use novarocks_functions::{
     CallArgumentUses, CallEffectInput, DataFailureReason, EvaluatedArgument, FunctionArgument,
@@ -490,4 +491,161 @@ fn base32_decode_observes_stop_while_scanning_trailing_padding() {
         ),
         Err(KernelFailure::Cancelled),
     ));
+}
+
+#[test]
+fn big_endian_words_use_signed_integers_of_the_declared_width() {
+    let words32 = [[0xff, 0xff, 0xff, 0xfe], [0x80, 0, 0, 0], [0, 0, 0, 9]];
+    let input = BinaryArray::from_iter_values(words32.iter());
+    let (decoded, errors) = evaluate_call("from_big_endian_32", vec![Arc::new(input)]);
+    assert!(errors.is_empty());
+    let result = decoded.as_any().downcast_ref::<Int32Array>().unwrap();
+    assert_eq!(result.values().as_ref(), &[-2, i32::MIN, 9]);
+
+    let values = Arc::new(Int32Array::from(vec![-2, i32::MIN, 9]));
+    let (encoded, errors) = evaluate_call("to_big_endian_32", vec![values]);
+    assert!(errors.is_empty());
+    let result = encoded.as_any().downcast_ref::<BinaryViewArray>().unwrap();
+    assert_eq!(
+        result.iter().collect::<Vec<_>>(),
+        words32
+            .iter()
+            .map(|v| Some(v.as_slice()))
+            .collect::<Vec<_>>()
+    );
+
+    let words64 = [
+        [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe],
+        [0x80, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 9],
+    ];
+    let input = BinaryViewArray::from_iter_values(words64.iter());
+    let (decoded, errors) = evaluate_call("from_big_endian_64", vec![Arc::new(input)]);
+    assert!(errors.is_empty());
+    let result = decoded.as_any().downcast_ref::<Int64Array>().unwrap();
+    assert_eq!(result.values().as_ref(), &[-2, i64::MIN, 9]);
+}
+
+#[test]
+fn ieee_words_preserve_decoded_bits_and_canonicalize_only_double_encoding_nan() {
+    let bits32 = [
+        0x0,
+        0x8000_0000,
+        0x1,
+        0x7f80_0000,
+        0xff80_0000,
+        0x7fa0_0001,
+        0xffc0_1234_u32,
+    ];
+    let input32 = BinaryArray::from_iter_values(bits32.iter().map(|v| v.to_be_bytes()));
+    let (values, errors) = evaluate_call("from_ieee754_32", vec![Arc::new(input32)]);
+    assert!(errors.is_empty());
+    let result = values.as_any().downcast_ref::<Float32Array>().unwrap();
+    assert_eq!(
+        result
+            .values()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        bits32
+    );
+
+    let floats = Arc::new(Float32Array::from_iter_values(
+        bits32.into_iter().map(f32::from_bits),
+    ));
+    let (encoded, errors) = evaluate_call("to_ieee754_32", vec![floats]);
+    assert!(errors.is_empty());
+    let result = encoded.as_any().downcast_ref::<BinaryViewArray>().unwrap();
+    for (row, bits) in bits32.into_iter().enumerate() {
+        assert_eq!(result.value(row), bits.to_be_bytes());
+    }
+
+    let bits64 = [
+        0x0,
+        0x8000_0000_0000_0000,
+        0x1,
+        0x7ff0_0000_0000_0000,
+        0xfff0_0000_0000_0000,
+        0x7ff0_0000_0000_0001,
+        0xfff8_0000_0000_1234_u64,
+    ];
+    let input64 = BinaryArray::from_iter_values(bits64.iter().map(|v| v.to_be_bytes()));
+    let (values, errors) = evaluate_call("from_ieee754_64", vec![Arc::new(input64)]);
+    assert!(errors.is_empty());
+    let result = values.as_any().downcast_ref::<Float64Array>().unwrap();
+    assert_eq!(
+        result
+            .values()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        bits64
+    );
+
+    let floats = Arc::new(Float64Array::from_iter_values(
+        bits64.into_iter().map(f64::from_bits),
+    ));
+    let (encoded, errors) = evaluate_call("to_ieee754_64", vec![floats]);
+    assert!(errors.is_empty());
+    let result = encoded.as_any().downcast_ref::<BinaryViewArray>().unwrap();
+    let encoded_bits = [
+        0x0,
+        0x8000_0000_0000_0000,
+        0x1,
+        0x7ff0_0000_0000_0000,
+        0xfff0_0000_0000_0000,
+        0x7ff8_0000_0000_0000,
+        0x7ff8_0000_0000_0000_u64,
+    ];
+    for (row, bits) in encoded_bits.into_iter().enumerate() {
+        assert_eq!(result.value(row), bits.to_be_bytes());
+    }
+}
+
+#[test]
+fn fixed_word_decoders_report_wrong_width_at_the_selected_ordinal() {
+    for (name, width, data_type) in [
+        ("from_big_endian_32", 4, arrow_schema::DataType::Int32),
+        ("from_big_endian_64", 8, arrow_schema::DataType::Int64),
+        ("from_ieee754_32", 4, arrow_schema::DataType::Float32),
+        ("from_ieee754_64", 8, arrow_schema::DataType::Float64),
+    ] {
+        let bytes = [0_u8; 9];
+        let source = BinaryViewArray::from(vec![
+            Some(&bytes[..1]),
+            Some(&bytes[..width - 1]),
+            Some(&bytes[..width]),
+            None,
+            Some(&bytes[..width + 1]),
+            Some(&bytes[..1]),
+        ]);
+        let selection = Selection::try_sparse(source.len(), &[1, 2, 3, 4]).unwrap();
+        let (decoded, errors) =
+            evaluate_selected(name, vec![Arc::new(source)], selection, &Control).unwrap();
+        assert_eq!(decoded.data_type(), &data_type, "{name}");
+        assert_eq!(
+            (0..decoded.len())
+                .map(|row| decoded.is_null(row))
+                .collect::<Vec<_>>(),
+            [true, false, true, true],
+            "{name}"
+        );
+        assert_eq!(
+            errors
+                .iter()
+                .map(|error| error.selected_ordinal())
+                .collect::<Vec<_>>(),
+            [0, 3],
+            "{name}"
+        );
+        assert!(
+            errors.iter().all(|error| {
+                error.reason()
+                    == DataFailureReason::Domain(
+                        novarocks_function_contract::kernel_failure::INVALID_FUNCTION_ARGUMENT,
+                    )
+            }),
+            "{name}"
+        );
+    }
 }

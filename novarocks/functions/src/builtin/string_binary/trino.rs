@@ -19,7 +19,12 @@
 
 use std::sync::Arc;
 
-use arrow_array::{Array, ArrayRef, BinaryArray, Int64Array, StringArray, builder::Int64Builder};
+use arrow_array::{
+    Array, ArrayRef, ArrowPrimitiveType, BinaryArray, Float32Array, Float64Array, Int32Array,
+    Int64Array, StringArray,
+    builder::{Int64Builder, PrimitiveBuilder},
+    types::{Float32Type, Float64Type, Int32Type, Int64Type},
+};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
 use md5::Md5;
@@ -38,7 +43,7 @@ use super::{
 };
 use crate::{
     EvaluatedArgument, KernelEvaluationControl, KernelFailure, RowDataError, ScalarCallInput,
-    SelectedValues,
+    SelectedValues, Selection,
     aggregate_host_allocator::HostAggregateAllocator,
     arrow_result_custody::retain_result_backing_direct,
     kernel_control::{internal, invalid},
@@ -50,7 +55,14 @@ use crate::{
 pub(in crate::builtin) enum TrinoByteOp {
     ToUtf8,
     FromUtf8,
+    ToBigEndian32,
     ToBigEndian64,
+    FromBigEndian32,
+    FromBigEndian64,
+    ToIeee75432,
+    ToIeee75464,
+    FromIeee75432,
+    FromIeee75464,
     ToHex,
     FromHex,
     ToBase32,
@@ -70,7 +82,14 @@ impl TrinoByteOp {
         Some(match name {
             "to_utf8" => Self::ToUtf8,
             "from_utf8" => Self::FromUtf8,
+            "to_big_endian_32" => Self::ToBigEndian32,
             "to_big_endian_64" => Self::ToBigEndian64,
+            "from_big_endian_32" => Self::FromBigEndian32,
+            "from_big_endian_64" => Self::FromBigEndian64,
+            "to_ieee754_32" => Self::ToIeee75432,
+            "to_ieee754_64" => Self::ToIeee75464,
+            "from_ieee754_32" => Self::FromIeee75432,
+            "from_ieee754_64" => Self::FromIeee75464,
             "to_hex" => Self::ToHex,
             "from_hex" => Self::FromHex,
             "to_base32" => Self::ToBase32,
@@ -90,7 +109,11 @@ impl TrinoByteOp {
     pub(super) fn may_raise(self) -> bool {
         matches!(
             self,
-            Self::FromUtf8
+            Self::FromBigEndian32
+                | Self::FromBigEndian64
+                | Self::FromIeee75432
+                | Self::FromIeee75464
+                | Self::FromUtf8
                 | Self::FromHex
                 | Self::FromBase32
                 | Self::FromBase64
@@ -99,48 +122,61 @@ impl TrinoByteOp {
     }
 
     pub(super) fn accepts(self, arguments: &[&DataType]) -> bool {
-        match (self, arguments) {
+        matches!(
+            (self, arguments),
             (Self::ToUtf8, [DataType::Utf8 | DataType::Utf8View])
-            | (Self::ToBigEndian64, [DataType::Int64]) => true,
-            (
-                Self::FromUtf8,
-                [
-                    DataType::Binary | DataType::BinaryView,
-                    DataType::Utf8 | DataType::Utf8View | DataType::Int64,
-                ],
-            ) => true,
-            (
-                Self::FromHex | Self::FromBase32 | Self::FromBase64 | Self::FromBase64Url,
-                [DataType::Utf8 | DataType::Utf8View],
-            ) => true,
-            (
-                Self::FromUtf8
-                | Self::ToHex
-                | Self::FromHex
-                | Self::ToBase32
-                | Self::FromBase32
-                | Self::ToBase64
-                | Self::FromBase64
-                | Self::ToBase64Url
-                | Self::FromBase64Url
-                | Self::Md5
-                | Self::Sha256
-                | Self::Sha512
-                | Self::Crc32,
-                [DataType::Binary | DataType::BinaryView],
-            ) => true,
-            _ => false,
-        }
+                | (Self::ToBigEndian32, [DataType::Int32])
+                | (Self::ToBigEndian64, [DataType::Int64])
+                | (Self::ToIeee75432, [DataType::Float32])
+                | (Self::ToIeee75464, [DataType::Float64])
+                | (
+                    Self::FromUtf8,
+                    [
+                        DataType::Binary | DataType::BinaryView,
+                        DataType::Utf8 | DataType::Utf8View | DataType::Int64,
+                    ],
+                )
+                | (
+                    Self::FromHex | Self::FromBase64 | Self::FromBase64Url | Self::FromBase32,
+                    [DataType::Utf8 | DataType::Utf8View],
+                )
+                | (
+                    Self::FromUtf8
+                        | Self::ToHex
+                        | Self::FromHex
+                        | Self::ToBase64
+                        | Self::FromBase64
+                        | Self::ToBase64Url
+                        | Self::FromBase64Url
+                        | Self::ToBase32
+                        | Self::FromBase32
+                        | Self::FromBigEndian32
+                        | Self::FromBigEndian64
+                        | Self::FromIeee75432
+                        | Self::FromIeee75464
+                        | Self::Md5
+                        | Self::Sha256
+                        | Self::Sha512
+                        | Self::Crc32,
+                    [DataType::Binary | DataType::BinaryView],
+                )
+        )
     }
 
     pub(super) fn accepts_result(self, result: &DataType) -> bool {
         match self {
-            Self::Crc32 => result == &DataType::Int64,
+            Self::FromBigEndian32 => result == &DataType::Int32,
+            Self::Crc32 | Self::FromBigEndian64 => result == &DataType::Int64,
+            Self::FromIeee75432 => result == &DataType::Float32,
+            Self::FromIeee75464 => result == &DataType::Float64,
             Self::FromUtf8 | Self::ToHex | Self::ToBase32 | Self::ToBase64 | Self::ToBase64Url => {
                 matches!(result, DataType::Utf8 | DataType::Utf8View)
             }
             Self::ToUtf8
+            | Self::ToBigEndian32
             | Self::ToBigEndian64
+            | Self::ToIeee75432
+            | Self::ToIeee75464
             | Self::FromHex
             | Self::FromBase32
             | Self::FromBase64
@@ -184,6 +220,50 @@ pub(super) fn evaluate<'a>(
                 ))
             })
             .transpose()?;
+        let selection = input.selection();
+        match operation {
+            TrinoByteOp::FromBigEndian32 => {
+                return decode_fixed::<Int32Type, 4>(
+                    selection,
+                    &source,
+                    host,
+                    &mut work,
+                    i32::from_be_bytes,
+                    "Expected exactly 4 bytes for INTEGER",
+                );
+            }
+            TrinoByteOp::FromBigEndian64 => {
+                return decode_fixed::<Int64Type, 8>(
+                    selection,
+                    &source,
+                    host,
+                    &mut work,
+                    i64::from_be_bytes,
+                    "Expected exactly 8 bytes for BIGINT",
+                );
+            }
+            TrinoByteOp::FromIeee75432 => {
+                return decode_fixed::<Float32Type, 4>(
+                    selection,
+                    &source,
+                    host,
+                    &mut work,
+                    |word| f32::from_bits(u32::from_be_bytes(word)),
+                    "Input floating-point value must be exactly 4 bytes long",
+                );
+            }
+            TrinoByteOp::FromIeee75464 => {
+                return decode_fixed::<Float64Type, 8>(
+                    selection,
+                    &source,
+                    host,
+                    &mut work,
+                    |word| f64::from_bits(u64::from_be_bytes(word)),
+                    "Input floating-point value must be exactly 8 bytes long",
+                );
+            }
+            _ => {}
+        }
         if operation == TrinoByteOp::Crc32 {
             let rows = input.selection().len();
             let bytes = rows
@@ -200,8 +280,8 @@ pub(super) fn evaluate<'a>(
                             values.append_value(i64::from(crc32_zlib_observed(bytes, work)?));
                         }
                         None => values.append_null(),
-                        Some(ByteRow::Integer(_)) => {
-                            return Err(internal("CRC32 received an integer carrier"));
+                        Some(_) => {
+                            return Err(internal("CRC32 requires a binary carrier"));
                         }
                     }
                 }
@@ -216,7 +296,6 @@ pub(super) fn evaluate<'a>(
             );
         }
 
-        let selection = input.selection();
         let mut bytes = 0usize;
         let mut error_count = 0;
         for (ordinal, row) in selection.iter().enumerate() {
@@ -323,6 +402,74 @@ pub(super) fn evaluate<'a>(
         )
     })();
     work.finish_result(result)
+}
+
+fn decode_fixed<'a, T: ArrowPrimitiveType, const WIDTH: usize>(
+    selection: Selection<'a>,
+    source: &Reader<'_>,
+    host: Option<Host>,
+    work: &mut EvaluationCheckpoints<'_>,
+    decode: impl Fn([u8; WIDTH]) -> T::Native,
+    length_error: &'static str,
+) -> Result<SelectedValues<'a>, KernelFailure> {
+    let mut error_count = 0;
+    for (ordinal, row) in selection.iter().enumerate() {
+        work.step()?;
+        if let Some(bytes) = source.bytes(ordinal, row)? {
+            error_count += usize::from(bytes.len() != WIDTH);
+        }
+    }
+
+    let value_bytes = selection
+        .len()
+        .checked_mul(size_of::<T::Native>())
+        .ok_or(KernelFailure::ResourceExhausted)?;
+    // PrimitiveBuilder uses a cache-line-rounded MutableBuffer.
+    let value_bytes = add(value_bytes, 63)? / 64 * 64;
+    let error_bytes = error_count
+        .checked_mul(size_of::<RowDataError>())
+        .ok_or(KernelFailure::ResourceExhausted)?;
+    work.flush()?;
+    let _error_reservation = host
+        .as_ref()
+        .filter(|_| error_count != 0)
+        .map(|(charge, _)| charge.reserve_operation(error_bytes))
+        .transpose()?;
+    let mut errors = Vec::new();
+    errors
+        .try_reserve_exact(error_count)
+        .map_err(|_| KernelFailure::ResourceExhausted)?;
+    let output = build_with_custody(value_bytes, selection.len(), host, work, |work| {
+        let mut values = PrimitiveBuilder::<T>::with_capacity(selection.len());
+        for (ordinal, row) in selection.iter().enumerate() {
+            work.step()?;
+            let Some(bytes) = source.bytes(ordinal, row)? else {
+                values.append_null();
+                continue;
+            };
+            match <[u8; WIDTH]>::try_from(bytes) {
+                Ok(word) => values.append_value(decode(word)),
+                Err(_) => {
+                    values.append_null();
+                    errors.push(RowDataError::with_static_reason(
+                        ordinal,
+                        crate::DataFailureReason::Domain(
+                            novarocks_function_contract::kernel_failure::INVALID_FUNCTION_ARGUMENT,
+                        ),
+                        length_error,
+                    ));
+                }
+            }
+        }
+        Ok(Arc::new(values.finish()))
+    })?;
+    SelectedValues::try_new_observed(
+        selection,
+        &T::DATA_TYPE,
+        output,
+        errors.into_boxed_slice(),
+        || work.step(),
+    )
 }
 
 fn build_views<'a>(
@@ -450,12 +597,18 @@ enum Replacement<'a> {
 #[derive(Clone, Copy)]
 enum ByteRow<'a> {
     Bytes(&'a [u8], Replacement<'a>),
-    Integer(i64),
+    Int32(i32),
+    Int64(i64),
+    Float32(f32),
+    Float64(f64),
 }
 
 enum Values<'a> {
     Bytes(ByteSource<'a>),
-    Integer(&'a Int64Array),
+    Int32(&'a Int32Array),
+    Int64(&'a Int64Array),
+    Float32(&'a Float32Array),
+    Float64(&'a Float64Array),
 }
 
 impl<'a> Values<'a> {
@@ -467,16 +620,19 @@ impl<'a> Values<'a> {
             return Err(invalid("byte operation requires a checked value channel"));
         };
         if let Some(layout) = ByteLayout::from_data_type(ty.data_type()) {
-            ByteSource::parse(argument.array(), layout, None)
+            return ByteSource::parse(argument.array(), layout, None)
                 .map(Self::Bytes)
-                .map_err(KernelFailure::from_domain)
-        } else if let Some(int) = argument.array().as_any().downcast_ref::<Int64Array>() {
-            Ok(Self::Integer(int))
-        } else {
-            Err(internal(
-                "byte operation argument differs from its frozen carrier",
-            ))
+                .map_err(KernelFailure::from_domain);
         }
+        let array = argument.array().as_any();
+        match ty.data_type() {
+            DataType::Int32 => array.downcast_ref::<Int32Array>().map(Self::Int32),
+            DataType::Int64 => array.downcast_ref::<Int64Array>().map(Self::Int64),
+            DataType::Float32 => array.downcast_ref::<Float32Array>().map(Self::Float32),
+            DataType::Float64 => array.downcast_ref::<Float64Array>().map(Self::Float64),
+            _ => None,
+        }
+        .ok_or_else(|| internal("byte operation argument differs from its frozen carrier"))
     }
 }
 
@@ -515,15 +671,28 @@ impl<'a> Reader<'a> {
     fn value(&self, ordinal: usize, row: usize) -> Result<Option<ByteRow<'a>>, KernelFailure> {
         let (argument, source) = &self.source;
         let source_row = argument.value_row(ordinal, row);
-        let bytes = match source {
-            Values::Bytes(source) => source
-                .value(source_row)
-                .map_err(KernelFailure::from_domain)?,
-            Values::Integer(source) => {
-                return Ok((!source.is_null(source_row))
-                    .then(|| ByteRow::Integer(source.value(source_row))));
-            }
-        };
+        let bytes =
+            match source {
+                Values::Bytes(source) => source
+                    .value(source_row)
+                    .map_err(KernelFailure::from_domain)?,
+                Values::Int32(source) => {
+                    return Ok((!source.is_null(source_row))
+                        .then(|| ByteRow::Int32(source.value(source_row))));
+                }
+                Values::Int64(source) => {
+                    return Ok((!source.is_null(source_row))
+                        .then(|| ByteRow::Int64(source.value(source_row))));
+                }
+                Values::Float32(source) => {
+                    return Ok((!source.is_null(source_row))
+                        .then(|| ByteRow::Float32(source.value(source_row))));
+                }
+                Values::Float64(source) => {
+                    return Ok((!source.is_null(source_row))
+                        .then(|| ByteRow::Float64(source.value(source_row))));
+                }
+            };
         let Some(bytes) = bytes else {
             return Ok(None);
         };
@@ -542,12 +711,21 @@ impl<'a> Reader<'a> {
                         })?;
                         Replacement::Text(text)
                     }
-                    Values::Integer(code) if code.is_null(row) => return Ok(None),
-                    Values::Integer(code) => Replacement::CodePoint(code.value(row)),
+                    Values::Int64(code) if code.is_null(row) => return Ok(None),
+                    Values::Int64(code) => Replacement::CodePoint(code.value(row)),
+                    _ => return Err(internal("unexpected UTF-8 replacement carrier")),
                 }
             }
         };
         Ok(Some(ByteRow::Bytes(bytes, replacement)))
+    }
+
+    fn bytes(&self, ordinal: usize, row: usize) -> Result<Option<&'a [u8]>, KernelFailure> {
+        match self.value(ordinal, row)? {
+            Some(ByteRow::Bytes(bytes, _)) => Ok(Some(bytes)),
+            None => Ok(None),
+            Some(_) => Err(internal("word decoding requires a binary carrier")),
+        }
     }
 }
 
@@ -559,7 +737,8 @@ fn measure(
 ) -> Result<Result<usize, &'static str>, KernelFailure> {
     use TrinoByteOp as Op;
     let result = match (operation, row) {
-        (Op::ToBigEndian64, ByteRow::Integer(_)) => 8,
+        (Op::ToBigEndian32, ByteRow::Int32(_)) | (Op::ToIeee75432, ByteRow::Float32(_)) => 4,
+        (Op::ToBigEndian64, ByteRow::Int64(_)) | (Op::ToIeee75464, ByteRow::Float64(_)) => 8,
         (Op::Md5, _) => 16,
         (Op::Sha256, _) => 32,
         (Op::Sha512, _) => 64,
@@ -594,13 +773,31 @@ fn visit(
     mut emit: impl FnMut(&[u8]) -> Result<(), KernelFailure>,
 ) -> Result<Result<(), &'static str>, KernelFailure> {
     use TrinoByteOp as Op;
-    let (bytes, replacement) = match row {
-        ByteRow::Bytes(bytes, replacement) => (bytes, replacement),
-        ByteRow::Integer(integer) if operation == Op::ToBigEndian64 => {
-            emit(&integer.to_be_bytes())?;
+    let (bytes, replacement) = match (operation, row) {
+        (_, ByteRow::Bytes(bytes, replacement)) => (bytes, replacement),
+        (Op::ToBigEndian32, ByteRow::Int32(value)) => {
+            emit(&value.to_be_bytes())?;
             return Ok(Ok(()));
         }
-        ByteRow::Integer(_) => return Err(internal("unexpected integer byte operation input")),
+        (Op::ToBigEndian64, ByteRow::Int64(value)) => {
+            emit(&value.to_be_bytes())?;
+            return Ok(Ok(()));
+        }
+        (Op::ToIeee75432, ByteRow::Float32(value)) => {
+            emit(&value.to_bits().to_be_bytes())?;
+            return Ok(Ok(()));
+        }
+        (Op::ToIeee75464, ByteRow::Float64(value)) => {
+            let bits = if value.is_nan() {
+                // Java doubleToLongBits canonicalizes every NaN.
+                0x7ff8_0000_0000_0000
+            } else {
+                value.to_bits()
+            };
+            emit(&bits.to_be_bytes())?;
+            return Ok(Ok(()));
+        }
+        _ => return Err(internal("unexpected numeric byte operation input")),
     };
     match operation {
         Op::ToUtf8 => {
@@ -687,7 +884,15 @@ fn visit(
                 _ => unreachable!("checked byte digest operation"),
             }
         }
-        Op::ToBigEndian64 | Op::Crc32 => return Err(internal("unexpected integer byte recipe")),
+        Op::ToBigEndian32
+        | Op::ToBigEndian64
+        | Op::FromBigEndian32
+        | Op::FromBigEndian64
+        | Op::ToIeee75432
+        | Op::ToIeee75464
+        | Op::FromIeee75432
+        | Op::FromIeee75464
+        | Op::Crc32 => return Err(internal("unexpected numeric byte recipe")),
     }
     Ok(Ok(()))
 }
@@ -752,7 +957,7 @@ mod tests {
             (i64::MIN, "8000000000000000"),
             (i64::MAX, "7FFFFFFFFFFFFFFF"),
         ] {
-            let result = apply(TrinoByteOp::ToBigEndian64, ByteRow::Integer(number), None).unwrap();
+            let result = apply(TrinoByteOp::ToBigEndian64, ByteRow::Int64(number), None).unwrap();
             assert_eq!(result.len(), 8);
             assert_eq!(hex::encode_upper(result), expected);
         }
