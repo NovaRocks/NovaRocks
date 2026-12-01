@@ -313,9 +313,9 @@ fn array_actual_owner_all_four_phases_keep_original_nested_state_codec() {
         Arc::new(Field::new("item", DataType::LargeBinary, true)),
         OffsetBuffer::new(vec![0_i32, 3].into()),
         Arc::new(LargeBinaryArray::from(vec![
-            Some(&[0x01, 0x20][..]),
+            Some(&[0x02, 0x20][..]),
             None,
-            Some(&[0x01, 0x44, 0x01, b'x'][..]),
+            Some(&[0x02, 0x44, 0x01, b'x'][..]),
         ])),
         None,
     ));

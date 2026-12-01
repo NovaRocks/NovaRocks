@@ -262,9 +262,9 @@ fn global_sort_public_compile_preserves_keys_occurrences_channels_and_inactive_f
 fn global_sort_downstream_project_filter_limit_keep_original_ordered_source() {
     let pool = checked_pool(
         Arc::new(LargeBinaryArray::from(vec![
-            Some(b"\x01\x80\x01\x00".as_slice()),
+            Some(b"\x02\x80\x01\x00".as_slice()),
             None,
-            Some(b"\x01\x60\x06\x01\x4a\x01\x00\x00\x00".as_slice()),
+            Some(b"\x02\x60\x06\x01\x4a\x01\x00\x00\x00".as_slice()),
         ])),
         true,
         ValueLogicalType::Json,

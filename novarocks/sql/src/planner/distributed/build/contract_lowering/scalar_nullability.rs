@@ -278,11 +278,7 @@ impl ScalarEmission<'_, '_> {
                 owner: entry.owner.clone(),
                 lambda_scope: entry.lambda_scope,
                 kind: Some(entry.kind),
-                captured: CapturedOperationalSource::call(entry.captured.captured()),
-                derived: match &entry.captured {
-                    LoweredExpressionLogicalSource::DerivedVariant(source) => Some(source.as_ref()),
-                    _ => None,
-                },
+                captured: CapturedOperationalSource::call(&entry.captured),
                 arguments: &entry.arguments,
                 channels: &entry.channels,
             },
@@ -290,9 +286,9 @@ impl ScalarEmission<'_, '_> {
         )
         .map_err(ContractLoweringError::from);
         let arguments = self.completed_specialization_result(projected)?;
-        let binding = entry.captured.captured().binding();
+        let binding = entry.captured.binding();
         let constraint = current_constraint(binding, &arguments, self.work)?;
-        let logical_count = entry.captured.captured().request().logical_argument_count;
+        let logical_count = entry.captured.request().logical_argument_count;
         let selected = super::scalar_emission::select_canonical_request_with_constraint(
             self.functions,
             self.control,

@@ -618,8 +618,7 @@ fn lower_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
             ),
             Distribution::Hash { keys, scheme } => {
                 let routing = match scheme.definition.algorithm {
-                    algorithm @ (PartitionHashAlgorithm::NativeExchangeV1
-                    | PartitionHashAlgorithm::NativeExchangeV2) => {
+                    algorithm if algorithm.is_ordinary_exchange() => {
                         StaticStreamRouting::OrdinaryHash { algorithm }
                     }
                     PartitionHashAlgorithm::NativeHierarchicalV1 => {

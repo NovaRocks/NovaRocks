@@ -333,11 +333,7 @@ impl StaticStreamBranch {
             return Err(StaticSinkError::InvalidPartitionExpressions);
         }
         if let StaticStreamRouting::OrdinaryHash { algorithm } = contract.routing
-            && !matches!(
-                algorithm,
-                novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV1
-                    | novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV2
-            )
+            && !algorithm.is_ordinary_exchange()
         {
             return Err(StaticSinkError::InvalidPartitionExpressions);
         }

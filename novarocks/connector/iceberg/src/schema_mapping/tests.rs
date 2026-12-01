@@ -22,8 +22,8 @@ use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 
 use super::{
     ICEBERG_INITIAL_DEFAULT_META_KEY, annotate_read_schema_from_scan_model,
-    apply_scan_field_id_recursive, canonical_name_mapping, sql_read_field,
-    sql_read_schema_from_iceberg,
+    apply_scan_field_id_recursive, canonical_name_mapping, is_variant_struct_data_type,
+    sql_read_field, sql_read_schema_from_iceberg,
 };
 use crate::iceberg::spec::{
     ListType, MapType, NestedField, PrimitiveType, Schema as IcebergSchema, StructType, Type,
@@ -529,4 +529,82 @@ fn two_physical_aliases_cannot_claim_one_iceberg_field() {
     let mapping = super::parse_name_mapping(r#"[{"field-id":1,"names":["old","new"]}]"#).unwrap();
     let error = super::apply_name_mapping_to_schema(&input, &mapping).unwrap_err();
     assert!(error.contains("multiple physical fields to ID 1"));
+}
+
+fn struct_of(fields: Vec<Field>) -> DataType {
+    DataType::Struct(fields.into())
+}
+
+#[test]
+fn variant_struct_gate_accepts_unshredded() {
+    let dt = struct_of(vec![
+        Field::new("metadata", DataType::Binary, false),
+        Field::new("value", DataType::Binary, true),
+    ]);
+    assert!(is_variant_struct_data_type(&dt));
+}
+
+#[test]
+fn variant_struct_gate_accepts_shredded_three_child() {
+    let typed_value = struct_of(vec![Field::new(
+        "a",
+        struct_of(vec![
+            Field::new("value", DataType::Binary, true),
+            Field::new("typed_value", DataType::Int64, true),
+        ]),
+        false,
+    )]);
+    let dt = struct_of(vec![
+        Field::new("metadata", DataType::Binary, false),
+        Field::new("value", DataType::Binary, true),
+        Field::new("typed_value", typed_value, true),
+    ]);
+    assert!(is_variant_struct_data_type(&dt));
+}
+
+#[test]
+fn variant_struct_gate_accepts_metadata_plus_typed_value_only() {
+    let dt = struct_of(vec![
+        Field::new("metadata", DataType::Binary, false),
+        Field::new("typed_value", DataType::Int64, true),
+    ]);
+    assert!(is_variant_struct_data_type(&dt));
+}
+
+#[test]
+fn variant_struct_gate_accepts_binary_view_children() {
+    let dt = struct_of(vec![
+        Field::new("metadata", DataType::BinaryView, false),
+        Field::new("value", DataType::BinaryView, true),
+    ]);
+    assert!(is_variant_struct_data_type(&dt));
+}
+
+#[test]
+fn variant_struct_gate_rejects_non_variant_shapes() {
+    // missing metadata
+    assert!(!is_variant_struct_data_type(&struct_of(vec![Field::new(
+        "value",
+        DataType::Binary,
+        true
+    )])));
+    // unknown extra field
+    assert!(!is_variant_struct_data_type(&struct_of(vec![
+        Field::new("metadata", DataType::Binary, false),
+        Field::new("value", DataType::Binary, true),
+        Field::new("extra", DataType::Int32, true),
+    ])));
+    // metadata only
+    assert!(!is_variant_struct_data_type(&struct_of(vec![Field::new(
+        "metadata",
+        DataType::Binary,
+        false
+    )])));
+    // metadata wrong type
+    assert!(!is_variant_struct_data_type(&struct_of(vec![
+        Field::new("metadata", DataType::Int32, false),
+        Field::new("value", DataType::Binary, true),
+    ])));
+    // not a struct
+    assert!(!is_variant_struct_data_type(&DataType::LargeBinary));
 }

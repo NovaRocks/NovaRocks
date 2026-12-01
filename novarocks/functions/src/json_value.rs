@@ -22,12 +22,13 @@ pub(crate) mod build;
 mod codec;
 pub(crate) use codec::validate_utf8;
 mod number;
+mod presented_number;
 mod render;
 
 pub use build::{Input, encode, parse};
 pub use codec::{Container, Entries, Entry, Kind, Lookup, Node, Number, Scalar};
 pub use novarocks_json_value_format::VERSION;
-pub(crate) use number::{FixedText, write_scalar_text};
+pub(crate) use number::{FixedText, number_digits, write_scalar_text};
 pub use number::{java_double_decimal, write_scalar_cast};
 pub use render::{TextCursor, TextEvent, format};
 
@@ -156,20 +157,20 @@ pub trait JsonWork {
     fn reserve_output(&mut self, bytes: usize) -> Result<(), KernelFailure>;
 }
 
-struct Scratch<T, R> {
-    values: Vec<T>,
+pub(crate) struct Scratch<T, R> {
+    pub(crate) values: Vec<T>,
     grant: Option<R>,
 }
 
 impl<T, R> Scratch<T, R> {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             values: Vec::new(),
             grant: None,
         }
     }
 
-    fn push(
+    pub(crate) fn push(
         &mut self,
         value: T,
         work: &mut impl JsonWork<Reservation = R>,

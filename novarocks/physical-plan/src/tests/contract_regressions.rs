@@ -480,7 +480,6 @@ pub(super) fn scan_lineage_filter(
                 relation: Box::new(relation),
                 provider_outputs: provider_outputs.into_boxed_slice(),
                 residuals: Box::default(),
-                derived_values: Box::default(),
             },
         })
         .unwrap();
@@ -905,7 +904,6 @@ fn aggregate_topn_filter() -> (Fragment, RuntimeFilter) {
                 relation: Box::new(relation),
                 provider_outputs: Box::from([(column, scan_value)]),
                 residuals: Box::default(),
-                derived_values: Box::default(),
             },
         })
         .unwrap();

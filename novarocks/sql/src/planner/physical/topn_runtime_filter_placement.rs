@@ -1411,7 +1411,6 @@ mod tests {
                     columns: vec![output.clone()],
                     predicates: Vec::new(),
                     required_columns: None,
-                    variant_columns: Vec::new(),
                     mv_rewritten_from: None,
                 }
                 .into(),

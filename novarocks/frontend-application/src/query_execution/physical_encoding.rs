@@ -3021,7 +3021,6 @@ mod tests {
                     relation: Box::new(relation),
                     provider_outputs: Box::from([(field, value)]),
                     residuals: Box::default(),
-                    derived_values: Box::default(),
                 },
                 Box::from([value]),
             )

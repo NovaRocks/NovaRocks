@@ -40,7 +40,9 @@ pub(crate) enum Source<'a> {
     Scalar(Scalar<'a>),
     StringToken(&'a str, usize),
     InlineString(super::FixedText<96>),
+    Base64(&'a [u8]),
     NumberToken(LexNumber),
+    PresentedNumber(super::FixedText<96>),
     Encoded(Node<'a>),
 }
 
@@ -390,8 +392,19 @@ fn item_size(source: Source<'_>) -> Result<usize, JsonError> {
         Source::Null => 1,
         Source::StringToken(_, len) => checked_add(1 + leb_size(len), len)?,
         Source::InlineString(text) => scalar_layout(Scalar::String(text.as_str()))?.1,
+        Source::Base64(bytes) => {
+            let len = bytes
+                .len()
+                .div_ceil(3)
+                .checked_mul(4)
+                .ok_or(KernelFailure::ResourceExhausted)?;
+            checked_add(1 + leb_size(len), len)?
+        }
         Source::Scalar(scalar) => scalar_layout(scalar)?.1,
         Source::NumberToken(number) => with_scalar(number, |scalar| Ok(scalar_layout(scalar)?.1))?,
+        Source::PresentedNumber(text) => {
+            super::presented_number::PreparedNumber::new(text.as_str())?.encoded_len()
+        }
         Source::Encoded(node) => node.item_bytes().len(),
     })
 }
@@ -401,7 +414,7 @@ fn checked_add(left: usize, right: usize) -> Result<usize, KernelFailure> {
         .ok_or(KernelFailure::ResourceExhausted)
 }
 
-fn with_scalar<T>(
+pub(super) fn with_scalar<T>(
     number: LexNumber,
     operation: impl FnOnce(Scalar<'_>) -> Result<T, JsonError>,
 ) -> Result<T, JsonError> {
@@ -538,6 +551,24 @@ fn write_item(
             1 + write_key(Source::Scalar(Scalar::String(text)), &mut dst[1..], work)?
         }
         Source::Scalar(value) => write_scalar(value, dst)?,
+        Source::Base64(bytes) => {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            dst[0] = STRING_TAG;
+            let len = bytes
+                .len()
+                .div_ceil(3)
+                .checked_mul(4)
+                .ok_or(KernelFailure::ResourceExhausted)?;
+            let start = 1 + write_leb(&mut dst[1..], len);
+            let mut at = start;
+            for chunk in bytes.chunks(768) {
+                work.step()?;
+                at += STANDARD
+                    .encode_slice(chunk, &mut dst[at..])
+                    .map_err(|_| JsonValueError::Extent)?;
+            }
+            at
+        }
         Source::InlineString(text) => {
             write_item(Source::Scalar(Scalar::String(text.as_str())), dst, work)?
         }
@@ -547,6 +578,9 @@ fn write_item(
         }
         Source::NumberToken(number) => {
             with_scalar(number, |scalar| Ok(write_scalar(scalar, dst)?))?
+        }
+        Source::PresentedNumber(text) => {
+            super::presented_number::PreparedNumber::new(text.as_str())?.write(dst)
         }
         Source::Encoded(node) => {
             let item = node.item_bytes();

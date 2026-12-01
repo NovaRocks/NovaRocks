@@ -433,6 +433,19 @@ fn prepare_value(
         return Ok(recipe);
     }
 
+    if source.logical_type() == ValueLogicalType::Variant
+        || result.logical_type() == ValueLogicalType::Variant
+    {
+        if !matches!(mode, TrinoCastMode::Explicit | TrinoCastMode::Try) {
+            return Err(CastPrepareError::Illegal);
+        }
+        let operation = super::variant_mode::bind(source, result, work)?;
+        if operation == super::variant_mode::Operation::Structure {
+            recipe.array_failure_mode = Some(failure_mode);
+        }
+        recipe.body = CastBody::Variant(operation);
+        return Ok(recipe);
+    }
     if !context_allows(from, to, mode) {
         return Err(CastPrepareError::Illegal);
     }

@@ -17,8 +17,8 @@
 
 use super::{JsonValueError as Error, MAX_DEPTH, ObservedError};
 use novarocks_json_value_format::{
-    ARRAY, INDEX_ARRAY, INDEX_OBJECT, NULL, OBJECT, SCALAR, container_is_object as container_kind,
-    exact_item, read_length, root_item, split_item,
+    ARRAY, INDEX_ARRAY, INDEX_OBJECT, NULL, OBJECT, PRESENTED_NUMBER, SCALAR,
+    container_is_object as container_kind, exact_item, read_length, root_item, split_item,
 };
 use novarocks_type_contract::{
     PICOS_PER_SECOND, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue, TimeZoneKey,
@@ -92,12 +92,23 @@ impl<'a> Node<'a> {
         Ok(Some(Reader(&self.0[1..]).blob()?))
     }
 
+    /// The validated presentation override retained by a constructed number.
+    pub(crate) fn number_token(self) -> Result<Option<&'a str>, Error> {
+        if self.0[0] == PRESENTED_NUMBER {
+            return Ok(Some(super::presented_number::read(self.0)?.1));
+        }
+        Ok(None)
+    }
+
     pub fn item_bytes(self) -> &'a [u8] {
         self.0
     }
 
     pub fn kind(self) -> Result<Kind<'a>, Error> {
         let tag = self.0[0];
+        if tag == PRESENTED_NUMBER {
+            return Ok(Kind::Scalar(super::presented_number::read(self.0)?.0));
+        }
         if tag == NULL {
             return Ok(Kind::Null);
         }
@@ -229,7 +240,7 @@ impl<'a> Node<'a> {
     }
 }
 
-pub(super) type RawEntry<'a> = (Option<&'a [u8]>, Node<'a>, usize);
+pub(crate) type RawEntry<'a> = (Option<&'a [u8]>, Node<'a>, usize);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Container<'a> {
@@ -371,7 +382,7 @@ impl<'a> Container<'a> {
 
     /// Direct member-order traversal, retaining a resumable position. The
     /// renderer validates keys incrementally as it writes escaped UTF-8.
-    pub(super) fn raw_next(
+    pub(crate) fn raw_next(
         self,
         index: usize,
         consumed: usize,
@@ -635,7 +646,7 @@ impl<'a> Reader<'a> {
         std::str::from_utf8(self.blob()?).map_err(|_| Error::Text)
     }
 
-    fn scalar(&mut self, subtag: u8) -> Result<Scalar<'a>, Error> {
+    pub(super) fn scalar(&mut self, subtag: u8) -> Result<Scalar<'a>, Error> {
         Ok(match subtag {
             1 => match self.byte()? {
                 0 => Scalar::Boolean(false),

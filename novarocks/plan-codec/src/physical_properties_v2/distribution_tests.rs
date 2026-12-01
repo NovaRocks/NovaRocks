@@ -220,6 +220,14 @@ fn distribution_six_variants_and_both_hash_algorithms_have_independent_wire_orac
             expected_hash(4),
         ),
         (
+            hash(PartitionHashAlgorithm::NativeVariantV1),
+            expected_hash(5),
+        ),
+        (
+            hash(PartitionHashAlgorithm::NativeVariantGroupingV1),
+            expected_hash(6),
+        ),
+        (
             hash(PartitionHashAlgorithm::NativeBucketCrc32V1),
             expected_hash(2),
         ),

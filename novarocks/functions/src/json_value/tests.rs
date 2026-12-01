@@ -93,10 +93,10 @@ fn text(raw: &str) -> String {
 #[test]
 fn layouts_preserve_compact_wire_facts() {
     let mut work = TestWork::default();
-    assert_eq!(parse("null", &mut work).unwrap(), [1, 0x20]);
+    assert_eq!(parse("null", &mut work).unwrap(), [VERSION, 0x20]);
     assert_eq!(
         parse("12.99", &mut work).unwrap(),
-        [1, 0x52, 4, 2, 2, 0x13, 0x05]
+        [VERSION, 0x52, 4, 2, 2, 0x13, 0x05]
     );
     let array = parse("[12.99,5.49,100.00]", &mut work).unwrap();
     assert_eq!(array.len(), 22);
@@ -212,18 +212,19 @@ fn external_validation_rejects_noncanonical_tags_directories_and_extents() {
     let mut work = TestWork::default();
     for bytes in [
         &[0, 0x20][..],
-        &[1, 0x21],
-        &[1, 0x40],
-        &[1, 0x43, 0],
-        &[1, 0x44, 0x80, 0],
-        &[1, 0x44, 0x80],
-        &[1, 0x44, 1, 0xff],
-        &[1, 0x20, 0x20],
+        &[1, 0x20], // expired root version
+        &[VERSION, 0x21],
+        &[VERSION, 0x40],
+        &[VERSION, 0x43, 0],
+        &[VERSION, 0x44, 0x80, 0],
+        &[VERSION, 0x44, 0x80],
+        &[VERSION, 0x44, 1, 0xff],
+        &[VERSION, 0x20, 0x20],
         &[
-            1, 0x60, 9, 8, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
+            VERSION, 0x60, 9, 8, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
         ],
         &[
-            1, 0x44, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02,
+            VERSION, 0x44, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02,
         ],
     ] {
         assert!(!valid(bytes), "{bytes:?}");
@@ -231,7 +232,7 @@ fn external_validation_rejects_noncanonical_tags_directories_and_extents() {
     let mut wrong_offsets = parse("[null,null,null,null,null,null,null,null]", &mut work).unwrap();
     wrong_offsets[6] = wrong_offsets[5];
     assert!(!valid(&wrong_offsets));
-    let mut nonminimal = vec![1, 0xa8, 27, 8];
+    let mut nonminimal = vec![VERSION, 0xa8, 27, 8];
     for offset in 0_u16..9 {
         nonminimal.extend(offset.to_le_bytes());
     }
@@ -276,10 +277,10 @@ fn finite_coefficients_share_minimal_signed_bytes_without_losing_decimal_scale()
         assert!(valid(&bytes));
     }
     for coefficient in [&[][..], &[0, 0], &[0x80, 0xff], &[0x17, 0]] {
-        let mut decimal = vec![1, 0x52, 38, 0, coefficient.len() as u8];
+        let mut decimal = vec![VERSION, 0x52, 38, 0, coefficient.len() as u8];
         decimal.extend(coefficient);
         assert!(!valid(&decimal));
-        let mut number = vec![1, 0x54, 0, 0, 0, 0, 0, coefficient.len() as u8];
+        let mut number = vec![VERSION, 0x54, 0, 0, 0, 0, 0, coefficient.len() as u8];
         number.extend(coefficient);
         assert!(!valid(&number));
     }
@@ -381,7 +382,7 @@ fn maximum_depth_uses_one_resumable_cursor_and_original_scratch() {
     assert_eq!(peak, work.live.get());
     direct.reset();
     assert_eq!(
-        direct.advance(&[1, 0x20], &mut work).unwrap(),
+        direct.advance(&[VERSION, 0x20], &mut work).unwrap(),
         TextEvent::EnteredItem
     );
     let input = format!("[{input}]");

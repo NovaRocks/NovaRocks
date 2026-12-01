@@ -1036,6 +1036,7 @@ fn lower_core_with_creation<H, F: novarocks_type_contract::ValueSchemaCreationFa
             columns.push((*value, ty.clone()));
         }
         if columns.len() != planned.canonical_types.len() {
+            // The probe may already carry marks from earlier joins.
             let mark = node
                 .output
                 .columns
@@ -1043,7 +1044,7 @@ fn lower_core_with_creation<H, F: novarocks_type_contract::ValueSchemaCreationFa
                 .find(|value| {
                     matches!(
                         fragment.values()[value].origin,
-                        ValueOrigin::JoinMark { .. }
+                        ValueOrigin::JoinMark { node: owner } if owner == node.id
                     )
                 })
                 .ok_or(FragmentCompileError::Invalid(
@@ -1110,11 +1111,7 @@ fn lower_core_with_creation<H, F: novarocks_type_contract::ValueSchemaCreationFa
                     if !same {
                         return Err(unsupported(node, "join key carriers differ"));
                     }
-                    if !key.match_relation.supports(
-                        probe_type.data_type(),
-                        probe_type.logical_type(),
-                        key.null_safe,
-                    ) {
+                    if !key.match_relation.supports_typed(probe_type, key.null_safe) {
                         return Err(unsupported(
                             node,
                             "join key match relation differs from its actual type or NULL mode",
@@ -1133,10 +1130,10 @@ fn lower_core_with_creation<H, F: novarocks_type_contract::ValueSchemaCreationFa
             let keys = lower_keys(condition.keys(), work)?;
             if condition.is_null_aware() {
                 for key in &keys {
-                    if key.match_relation != novarocks_type_contract::JoinKeyMatch::Grouping {
+                    if !key.match_relation.supports_null_aware() {
                         return Err(unsupported(
                             node,
-                            "NULL-aware membership value keys require grouping equality",
+                            "NULL-aware membership value keys require a supported match relation",
                         )
                         .into());
                     }

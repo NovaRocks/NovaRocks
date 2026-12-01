@@ -554,7 +554,6 @@ mod tests {
                 columns: vec![output(id, name)],
                 predicates,
                 required_columns: None,
-                variant_columns: Vec::new(),
                 mv_rewritten_from: None,
             }),
             children: Vec::new(),

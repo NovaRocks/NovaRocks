@@ -28,6 +28,7 @@ use arrow::record_batch::RecordBatch;
 use chrono::{Datelike, Timelike};
 use novarocks_functions::KernelFailure;
 use novarocks_functions::json_value::{JsonError, JsonWork, TextCursor, TextEvent};
+use novarocks_functions::variant_value::presentation::{JsonPrimitive, write_json_primitive};
 use novarocks_result_contract::{
     CharacterKind, CharacterType, ClientRenderSchema, FrozenRootOutput, NativeRenderType as N,
     RenderField, RenderTimeUnit, RootOutputContract, RootProfileV1 as V,
@@ -42,8 +43,9 @@ mod utf8;
 use legacy_map_key::LegacyMapKeys;
 #[path = "variant_cursor.rs"]
 mod variant_cursor;
+use novarocks_value_arrays::variant::{Value, ValueKind};
 use utf8::Utf8;
-use variant_cursor::{Collection, VariantView};
+use variant_cursor::VariantView;
 
 fn error(kind: E) -> RenderError {
     RenderError {
@@ -304,17 +306,8 @@ enum EncodeStep {
     Variant(Variant),
     VariantCollection {
         value: Variant,
-        info: Collection,
         next: usize,
-        phase: u8,
-        object: bool,
-    },
-    Metadata {
-        source: Source,
-        view: VariantView,
-        next: usize,
-        at: usize,
-        utf8: Utf8,
+        value_pending: bool,
     },
 }
 fn stream_next(
@@ -749,38 +742,6 @@ impl CellCursor {
                     poll => return Ok(poll),
                 }
             }
-            if let Some(EncodeStep::Metadata {
-                source,
-                view,
-                next,
-                at,
-                utf8,
-            }) = self.stack.last_mut()
-            {
-                if *next == view.dictionary_size {
-                    self.stack.pop();
-                    continue;
-                }
-                let data = source.data()?;
-                let range = view.key(data, *next)?;
-                b.scan(32);
-                let n = (range.len() - *at).min(V::EMIT_BYTES_PER_TURN - b.work - 1);
-                for c in &data[range.start + *at..range.start + *at + n] {
-                    utf8.feed(*c)?;
-                }
-                *at += n;
-                b.scan(n);
-                if *at == range.len() {
-                    utf8.finish()?;
-                    if !b.cell() {
-                        return Ok(Poll::Yield);
-                    }
-                    *next += 1;
-                    *at = 0;
-                    *utf8 = Utf8::default();
-                }
-                continue;
-            }
             let Some(task) = self.stack.pop() else {
                 return Ok(Poll::Done);
             };
@@ -976,7 +937,6 @@ impl CellCursor {
                         }
                     }
                 }
-                EncodeStep::Metadata { .. } => unreachable!("metadata is checked in place"),
                 EncodeStep::Variant(value) => {
                     if !b.cell() {
                         self.push(EncodeStep::Variant(value))?;
@@ -984,237 +944,122 @@ impl CellCursor {
                     }
                     self.element()?;
                     b.scan(32);
-                    if value.depth > 64 {
+                    if value.depth > V::MAX_DEPTH {
                         return Err(error(E::DepthLimit));
                     }
                     self.variant(value, b)?;
                 }
                 EncodeStep::VariantCollection {
                     value,
-                    info,
                     next,
-                    phase,
-                    object,
+                    value_pending,
                 } => {
-                    if next < info.count {
-                        let data = value.source.data()?;
-                        let range = info.child(data, next, value.range.end)?;
-                        if object && phase == 0 {
-                            let id = variant_cursor::read(
-                                data,
-                                info.ids + next * info.id_width,
-                                info.id_width,
-                            )? as usize;
-                            let key = value.view.key(data, id)?;
-                            let source = value.source.slice(key)?;
-                            self.push(EncodeStep::VariantCollection {
-                                value,
-                                info,
-                                next,
-                                phase: 1,
-                                object,
-                            })?;
-                            let mut stream = Stream::new(source, Mode::Json);
-                            stream.utf8 = Some(Utf8::default());
-                            self.literal(b"\"")?;
-                            self.push(EncodeStep::Stream(stream))?;
-                            self.literal(b"\"")?;
-                            if next != 0 {
-                                self.literal(b",")?;
-                            }
-                        } else {
-                            let mut child = value.clone();
-                            child.range = range;
-                            child.depth += 1;
-                            self.push(EncodeStep::VariantCollection {
-                                value,
-                                info,
-                                next: next + 1,
-                                phase: 0,
-                                object,
-                            })?;
-                            self.push(EncodeStep::Variant(child))?;
-                            if object {
-                                self.literal(b":")?;
-                            } else if next != 0 {
-                                self.literal(b",")?;
-                            }
+                    b.scan(32);
+                    let data = value.source.data()?;
+                    let node = variant_node(data, &value.range)?;
+                    let (info, object) = match node.kind() {
+                        ValueKind::Object(info) => (info, true),
+                        ValueKind::Array(info) => (info, false),
+                        ValueKind::Primitive(_) => return Err(invalid()),
+                    };
+                    if next == info.len() {
+                        continue;
+                    }
+                    if object && !value_pending {
+                        let id = info.field_id(next).map_err(|_| variant_cursor::invalid())?;
+                        let key = value
+                            .view
+                            .dictionary(data)?
+                            .key_bytes(id)
+                            .map_err(|_| variant_cursor::invalid())?;
+                        let source = value.source.slice(variant_cursor::range(data, key)?)?;
+                        self.push(EncodeStep::VariantCollection {
+                            value,
+                            next,
+                            value_pending: true,
+                        })?;
+                        self.quoted(source, Mode::Json, b'"')?;
+                        if next != 0 {
+                            self.literal(b",")?;
+                        }
+                    } else {
+                        let child = info
+                            .child(next)
+                            .map_err(|_| variant_cursor::invalid())?
+                            .ok_or_else(invalid)?;
+                        let child = Variant {
+                            source: value.source.clone(),
+                            view: value.view,
+                            range: variant_cursor::range(data, child.bytes())?,
+                            depth: value.depth + 1,
+                        };
+                        self.push(EncodeStep::VariantCollection {
+                            value,
+                            next: next + 1,
+                            value_pending: false,
+                        })?;
+                        self.push(EncodeStep::Variant(child))?;
+                        if object {
+                            self.literal(b":")?;
+                        } else if next != 0 {
+                            self.literal(b",")?;
                         }
                     }
                 }
             }
         }
     }
-    fn variant(&mut self, v: Variant, b: &mut Budget) -> Result<(), RenderError> {
-        let data = v.source.data()?;
-        let bytes = data
-            .get(v.range.clone())
-            .ok_or_else(|| error(E::InvalidVariant))?;
-        let head = *bytes.first().ok_or_else(|| error(E::InvalidVariant))?;
-        match head & 3 {
-            2 | 3 => {
-                if v.depth >= V::MAX_DEPTH {
+    fn variant(&mut self, value: Variant, b: &mut Budget) -> Result<(), RenderError> {
+        let data = value.source.data()?;
+        let node = variant_node(data, &value.range)?;
+        match node.kind() {
+            ValueKind::Primitive(primitive) => {
+                let mut atom = Atom::new();
+                match write_json_primitive(&mut atom, primitive)
+                    .map_err(|_| variant_cursor::invalid())?
+                {
+                    JsonPrimitive::Token => {
+                        b.scan(atom.len * 2 + 512);
+                        self.push(EncodeStep::Atom(atom))?;
+                    }
+                    JsonPrimitive::String(bytes) => {
+                        let source = value.source.slice(variant_cursor::range(data, bytes)?)?;
+                        self.quoted(source, Mode::Json, b'"')?;
+                    }
+                    JsonPrimitive::Binary(bytes) => {
+                        let source = value.source.slice(variant_cursor::range(data, bytes)?)?;
+                        self.quoted(source, Mode::Base64, b'"')?;
+                    }
+                }
+            }
+            kind @ (ValueKind::Object(info) | ValueKind::Array(info)) => {
+                if value.depth >= V::MAX_DEPTH {
                     return Err(error(E::DepthLimit));
                 }
-                let object = head & 3 == 2;
-                let info = Collection::parse(data, v.range.clone(), object)?;
-                if info.count > V::MAX_ELEMENTS_PER_ROW {
+                if info.len() > V::MAX_ELEMENTS_PER_ROW {
                     return Err(extent_error(E::ElementLimit, self.elements));
                 }
+                let object = matches!(kind, ValueKind::Object(_));
                 self.literal(if object { b"}" } else { b"]" })?;
                 self.push(EncodeStep::VariantCollection {
-                    value: v,
-                    info,
+                    value,
                     next: 0,
-                    phase: 0,
-                    object,
+                    value_pending: false,
                 })?;
                 self.literal(if object { b"{" } else { b"[" })?;
             }
-            1 => {
-                let len = (head >> 2) as usize;
-                if len + 1 != bytes.len() {
-                    return Err(error(E::InvalidVariant));
-                }
-                self.quoted(
-                    v.source.slice(v.range.start + 1..v.range.end)?,
-                    Mode::Json,
-                    b'"',
-                )?;
-            }
-            0 => {
-                let tag = head >> 2;
-                let payload = &bytes[1..];
-                // Each primitive is bounded and validated before formatting.
-                let a = match tag {
-                    0 => {
-                        if !payload.is_empty() {
-                            return Err(error(E::InvalidVariant));
-                        }
-                        Some(Atom::literal(b"null"))
-                    }
-                    1 | 2 => {
-                        if !payload.is_empty() {
-                            return Err(error(E::InvalidVariant));
-                        }
-                        Some(Atom::literal(if tag == 1 { b"true" } else { b"false" }))
-                    }
-                    3 => Some(atom!(
-                        "{}",
-                        i8::from_le_bytes(
-                            payload.try_into().map_err(|_| error(E::InvalidVariant))?
-                        )
-                    )),
-                    4 => Some(atom!(
-                        "{}",
-                        i16::from_le_bytes(
-                            payload.try_into().map_err(|_| error(E::InvalidVariant))?
-                        )
-                    )),
-                    5 => Some(atom!(
-                        "{}",
-                        i32::from_le_bytes(
-                            payload.try_into().map_err(|_| error(E::InvalidVariant))?
-                        )
-                    )),
-                    6 => Some(atom!(
-                        "{}",
-                        i64::from_le_bytes(
-                            payload.try_into().map_err(|_| error(E::InvalidVariant))?
-                        )
-                    )),
-                    7 | 14 => Some(if tag == 7 {
-                        trino_json::float64(
-                            f64::from_le_bytes(
-                                payload.try_into().map_err(|_| error(E::InvalidVariant))?,
-                            ),
-                            b,
-                        )?
-                    } else {
-                        trino_json::float32(
-                            f32::from_le_bytes(
-                                payload.try_into().map_err(|_| error(E::InvalidVariant))?,
-                            ),
-                            b,
-                        )?
-                    }),
-                    8..=10 => {
-                        let width = match tag {
-                            8 => 4,
-                            9 => 8,
-                            _ => 16,
-                        };
-                        if payload.len() != width + 1 || payload[0] > 38 {
-                            return Err(error(E::InvalidVariant));
-                        }
-                        let mut raw = [0; 16];
-                        let sign = payload[width] & 0x80 != 0;
-                        raw[..width].copy_from_slice(&payload[1..]);
-                        if sign {
-                            raw[width..].fill(0xff);
-                        }
-                        let mut a =
-                            decimal128(i128::from_le_bytes(raw), payload[0] as usize, None)?;
-                        a = trino_json::variant_decimal(a, payload[0])?;
-                        Some(a)
-                    }
-                    11 => {
-                        let days = i32::from_le_bytes(
-                            payload.try_into().map_err(|_| error(E::InvalidVariant))?,
-                        );
-                        Some(atom!("\"{}\"", date_atom(days)?))
-                    }
-                    12 | 13 | 17 | 18 | 19 => {
-                        let raw = i64::from_le_bytes(
-                            payload.try_into().map_err(|_| error(E::InvalidVariant))?,
-                        );
-                        let unit = if matches!(tag, 18 | 19) {
-                            RenderTimeUnit::Nanosecond
-                        } else {
-                            RenderTimeUnit::Microsecond
-                        };
-                        let ty = if tag == 17 {
-                            N::Time { unit }
-                        } else {
-                            N::Timestamp {
-                                unit,
-                                timezone: None,
-                            }
-                        };
-                        let mut text = trino_json::temporal(raw, unit, &ty, true)?;
-                        if matches!(tag, 12 | 18) {
-                            text.write_str(" UTC").map_err(|_| invalid())?;
-                        }
-                        Some(atom!("\"{}\"", text))
-                    }
-                    15 | 16 => {
-                        let len = variant_cursor::read(payload, 0, 4)? as usize;
-                        if len.checked_add(4) != Some(payload.len()) {
-                            return Err(error(E::InvalidVariant));
-                        }
-                        self.quoted(
-                            v.source.slice(v.range.start + 5..v.range.end)?,
-                            if tag == 15 { Mode::Base64 } else { Mode::Json },
-                            b'"',
-                        )?;
-                        None
-                    }
-                    20 => {
-                        let raw = payload.try_into().map_err(|_| error(E::InvalidVariant))?;
-                        Some(trino_json::uuid(raw)?)
-                    }
-                    _ => return Err(error(E::InvalidVariant)),
-                };
-                if let Some(a) = a {
-                    b.scan(a.len * 2 + 512);
-                    self.push(EncodeStep::Atom(a))?;
-                }
-            }
-            _ => return Err(error(E::InvalidVariant)),
         }
         Ok(())
     }
 }
+
+fn variant_node<'a>(data: &'a [u8], range: &Range<usize>) -> Result<Value<'a>, RenderError> {
+    let bytes = data
+        .get(range.clone())
+        .ok_or_else(variant_cursor::invalid)?;
+    Value::parse(bytes).map_err(|_| variant_cursor::invalid())
+}
+
 impl std::fmt::Display for Atom {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(std::str::from_utf8(&self.data[..self.len]).map_err(|_| std::fmt::Error)?)

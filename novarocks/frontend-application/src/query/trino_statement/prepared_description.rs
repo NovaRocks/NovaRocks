@@ -29,8 +29,8 @@ use novarocks_query_application::{
 use novarocks_result_contract::{ClientPresentationFamily, TrinoJsonFacts};
 use novarocks_spi::connector::ConnectorIoAdmissionPort;
 use novarocks_sql::compiler::{
-    ConstantValidation, SqlCapturedCatalogPreparation, SqlDescribedColumn, SqlExpressionConstants,
-    SqlFunctionCatalog, SqlPreparedParameters, SqlSessionContext, SqlWriteAssignments,
+    ConstantValidation, SqlCapturedCatalogPreparation, SqlDescribedColumn, SqlFunctionCatalog,
+    SqlPreparedParameters, SqlSessionContext, SqlWriteAssignments,
 };
 use novarocks_type_contract::{
     CharacterKind, CharacterType, FunctionValueType, ValueKind, ValueLayout, ValueTypeRef,
@@ -313,7 +313,6 @@ async fn run_description(
                 prepared.query,
                 Some(DescriptionWrite {
                     assignments: Some(Arc::new(prepared.assignments)),
-                    constants: prepared.constants,
                     ctas_target: None,
                     result_field,
                 }),
@@ -351,7 +350,6 @@ async fn run_description(
                 preparation.query,
                 Some(DescriptionWrite {
                     assignments: None,
-                    constants: None,
                     ctas_target: None,
                     result_field,
                 }),
@@ -408,7 +406,6 @@ async fn run_description(
                 prepared.query,
                 Some(DescriptionWrite {
                     assignments: prepared.assignments,
-                    constants: None,
                     ctas_target: None,
                     result_field,
                 }),
@@ -449,7 +446,6 @@ async fn run_description(
                 prepared.query,
                 Some(DescriptionWrite {
                     assignments: None,
-                    constants: None,
                     ctas_target: prepared.target,
                     result_field,
                 }),
@@ -622,7 +618,6 @@ pub(crate) struct DescriptionCpuInput {
 
 struct DescriptionWrite {
     assignments: Option<Arc<SqlWriteAssignments>>,
-    constants: Option<SqlExpressionConstants>,
     ctas_target: Option<crate::query::ctas_action::trino::CtasDescriptionTarget>,
     result_field: ResultField,
 }
@@ -630,7 +625,6 @@ struct DescriptionWrite {
 impl DescriptionCpuInput {
     pub(crate) fn run(self) -> Result<OwnedLocalResult, QueryServiceError> {
         let mut write = self.write;
-        let constants = write.as_mut().and_then(|write| write.constants.take());
         let ctas = write.as_mut().and_then(|write| write.ctas_target.take());
         let described = match ctas.as_ref() {
             Some(_) => self.preparation.describe_ctas_source(
@@ -647,7 +641,7 @@ impl DescriptionCpuInput {
                 write
                     .as_ref()
                     .and_then(|write| write.assignments.as_deref()),
-                constants,
+                None,
             ),
         };
         let mut described = described.map_err(|error| {

@@ -451,3 +451,32 @@ fn canonical_default_json_query_examples_retain_the_plain_profile() {
         assert!(super::is_plain_json_query(expression), "{source}");
     }
 }
+
+#[test]
+fn variant_subscript_and_null_test_keep_the_nominal_sql_domain() {
+    use novarocks_type_contract::ValueLogicalType;
+    let expected = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        true,
+        ValueLogicalType::Variant,
+    )
+    .unwrap();
+    for source in [
+        "SELECT (CAST(NULL AS VARIANT))['a']",
+        "SELECT (CAST(NULL AS VARIANT))[9223372036854775807]",
+    ] {
+        assert_single_analyzed_type(source, expected.clone());
+    }
+    assert_single_analyzed_type(
+        "SELECT variant_is_null(CAST(NULL AS VARIANT))",
+        FunctionValueType::new(DataType::Boolean, true),
+    );
+    let source = "SELECT (CAST(NULL AS VARIANT))[1.5]";
+    assert_analyzer_rejection(
+        &parse_query(source).unwrap(),
+        source,
+        "VARIANT subscript",
+        AnalyzeErrorKind::TypeMismatch,
+        "sql.analyze.type_mismatch",
+    );
+}

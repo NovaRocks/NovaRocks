@@ -206,7 +206,7 @@ fn actual_unpivot_cv_refuses_declared_source_and_output_domain_drift() {
     .unwrap();
     let json = cv(
         Arc::new(arrow::array::LargeBinaryArray::from(vec![
-            b"\x01\x80\x01\x00".as_slice(),
+            b"\x02\x80\x01\x00".as_slice(),
         ])),
         ty,
         0,

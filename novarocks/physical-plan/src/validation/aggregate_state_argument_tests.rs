@@ -364,3 +364,45 @@ fn special_string_map_profile_cannot_accept_nested_json_by_arrow_shape() {
         &constant, &nominal
     ));
 }
+
+#[test]
+fn variant_count_distinct_state_binding_cannot_cross_a_shared_binary_carrier() {
+    use arrow_schema::DataType;
+    use novarocks_type_contract::{AggregateStateFormatId, FunctionOverloadId, ValueLogicalType};
+
+    let mut variant = binding(
+        crate::ValueType::try_with_logical_type(
+            DataType::LargeBinary,
+            true,
+            ValueLogicalType::Variant,
+        )
+        .unwrap(),
+    );
+    variant.function.overload =
+        FunctionOverloadId::try_new("builtin.aggregate/multi_distinct_count/variant-key-v1")
+            .unwrap();
+    let state = variant.merge_state.as_mut().unwrap();
+    state.intermediate_type = crate::ValueType::new(DataType::Binary, false);
+    state.state_argument_contract = AggregateStateArgumentContract::ExactSignature;
+    state.state_format =
+        AggregateStateFormatId::try_new("novarocks/multi_distinct_count/variant-key-state-v1")
+            .unwrap();
+    assert!(matches(&variant, &variant.clone()));
+
+    let mut foreign_format = variant.clone();
+    foreign_format.merge_state.as_mut().unwrap().state_format =
+        AggregateStateFormatId::try_new("novarocks/multi_distinct_count/state-v1").unwrap();
+    assert!(!matches(&variant, &foreign_format));
+
+    let mut foreign_overload = variant.clone();
+    foreign_overload.function.overload =
+        FunctionOverloadId::try_new("builtin.aggregate/multi_distinct_count/derived-v1").unwrap();
+    assert!(!matches(&variant, &foreign_overload));
+
+    let mut foreign_source = variant.clone();
+    set_argument(
+        &mut foreign_source,
+        crate::ValueType::new(DataType::LargeBinary, true),
+    );
+    assert!(!matches(&variant, &foreign_source));
+}

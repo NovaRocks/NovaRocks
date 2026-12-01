@@ -271,18 +271,22 @@ fn scan_fixture(count: usize) -> Fragment {
     scan.kind = NodeKind::Scan {
         occurrence: ProviderReadOccurrenceId::new(0),
         relation: Box::new(relation),
-        provider_outputs: Box::from([(column, ValueId::new(7))]),
-        residuals: Box::default(),
-        derived_values: (0..count)
-            .map(|ordinal| ValueId::new(if ordinal % 2 == 0 { 7 } else { 9 }))
+        provider_outputs: std::iter::once((column.clone(), ValueId::new(7)))
+            .chain((0..count).map(|ordinal| {
+                (
+                    column.clone(),
+                    ValueId::new(if ordinal % 2 == 0 { 7 } else { 9 }),
+                )
+            }))
             .collect(),
+        residuals: Box::default(),
     };
     let mut parts = empty().into_parts();
     parts.nodes.insert(NodeId::new(0), scan);
     parts.into()
 }
 #[test]
-fn scan_provider_and_derived_occurrences_create_their_own_shared_port_and_real_quantum() {
+fn scan_provider_occurrences_create_their_own_shared_port_and_real_quantum() {
     let fragment = scan_fixture(320);
     let control = Control::default();
     let (borrowed, _) = run(&fragment, &control).unwrap();

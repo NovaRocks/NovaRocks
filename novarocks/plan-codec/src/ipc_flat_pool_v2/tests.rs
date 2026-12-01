@@ -699,7 +699,7 @@ fn actual_flat_writer_exact_timezone_and_nominal_metadata_use_original_source() 
             );
         }
     }
-    let document = b"\x01\x80\x08\x01\x01v\x4a\x07\x00\x00\x00".as_slice();
+    let document = b"\x02\x80\x08\x01\x01v\x4a\x07\x00\x00\x00".as_slice();
     for labelled in [false, true] {
         let ty = FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,

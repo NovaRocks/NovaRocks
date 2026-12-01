@@ -1493,8 +1493,11 @@ impl CompiledPartitionRoute {
     fn uses_typed_hash(self) -> bool {
         matches!(
             self,
-            Self::OrdinaryHash(novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV2)
-                | Self::HierarchicalV1
+            Self::OrdinaryHash(
+                novarocks_type_contract::PartitionHashAlgorithm::NativeExchangeV2
+                    | novarocks_type_contract::PartitionHashAlgorithm::NativeVariantV1
+                    | novarocks_type_contract::PartitionHashAlgorithm::NativeVariantGroupingV1
+            ) | Self::HierarchicalV1
                 | Self::ConditionalKeyV1
         )
     }
@@ -1715,7 +1718,8 @@ fn selected_partition_rows(
 
 /// Form disjoint original-row selections using the shared canonical tuple
 /// author and this level's frozen domain. Bypass is per row and per producer,
-/// and advances only for FALSE/NULL applicability rows across batch boundaries.
+/// and advances only for bypassed conditional rows or independent grouping
+/// occurrences across batch boundaries.
 fn instance_partition_rows(
     keys: &CompiledPartitionBatch,
     source: &Chunk,
@@ -1726,6 +1730,7 @@ fn instance_partition_rows(
 ) -> ExecutionResult<Vec<Vec<u32>>> {
     use crate::exec::hash_table::partition_keys::{
         native_exchange_v2_hashes_observed, native_tuple_hashes_observed, require_non_null_keys,
+        variant_tuple_hashes_observed,
     };
     use novarocks_type_contract::{PartitionHashAlgorithm, PartitionHashDomain};
     use novarocks_value_arrays::reachability::ReachableRows;
@@ -1738,6 +1743,9 @@ fn instance_partition_rows(
     }
     let ordinary_v2 = keys.route
         == CompiledPartitionRoute::OrdinaryHash(PartitionHashAlgorithm::NativeExchangeV2);
+    let variant = matches!(keys.route, CompiledPartitionRoute::OrdinaryHash(algorithm) if algorithm.is_variant());
+    let variant_grouping = keys.route
+        == CompiledPartitionRoute::OrdinaryHash(PartitionHashAlgorithm::NativeVariantGroupingV1);
     let conditional = keys.route == CompiledPartitionRoute::ConditionalKeyV1;
     if conditional != keys.selected_rows.is_some() {
         return Err(stream_contract(
@@ -1779,6 +1787,8 @@ fn instance_partition_rows(
         }
         let hash_row = if ordinary_v2 {
             native_exchange_v2_hashes_observed
+        } else if variant {
+            variant_tuple_hashes_observed
         } else {
             native_tuple_hashes_observed
         };
@@ -1811,20 +1821,23 @@ fn instance_partition_rows(
             Some(_) => None,
         };
         let destination = if let Some(selected) = selected_index {
-            let hash = hashes
+            let batch = hashes
                 .as_ref()
-                .and_then(|batch| batch.as_slice()[selected])
+                .ok_or_else(|| stream_contract("selected exchange batch has no canonical hash"))?;
+            let hash = batch.as_slice()[selected]
                 .ok_or_else(|| stream_contract("selected exchange key has no canonical hash"))?;
-            let hash = if ordinary_v2 {
-                hash
+            if variant_grouping && !batch.is_matchable(selected) {
+                next_partition_destination(bypass_cursor, destinations)
             } else {
-                PartitionHashDomain::InstanceV1.mix(hash)
-            };
-            (hash % destinations as u64) as usize
+                let hash = if ordinary_v2 {
+                    hash
+                } else {
+                    PartitionHashDomain::InstanceV1.mix(hash)
+                };
+                (hash % destinations as u64) as usize
+            }
         } else {
-            let destination = *bypass_cursor % destinations;
-            *bypass_cursor = (destination + 1) % destinations;
-            destination
+            next_partition_destination(bypass_cursor, destinations)
         };
         counts[destination] += 1;
         assignment.push(destination);
@@ -1840,6 +1853,12 @@ fn instance_partition_rows(
     }
     checkpoint()?;
     Ok(rows)
+}
+
+pub(super) fn next_partition_destination(cursor: &mut usize, destinations: usize) -> usize {
+    let destination = *cursor % destinations;
+    *cursor = (destination + 1) % destinations;
+    destination
 }
 
 /// Factory for distributed stream sinks that serialize and transmit chunks to remote fragment instances.
@@ -2888,9 +2907,13 @@ impl DataStreamSinkOperator {
                 // Preserve the ordinary path's exact historical refusal.
                 // New routes use the signed logical type rather than guessing
                 // VARIANT from a plain binary carrier.
+                let variant_route = matches!(
+                    state.keys.route, CompiledPartitionRoute::OrdinaryHash(algorithm) if algorithm.is_variant()
+                );
                 if (!state.keys.route.uses_typed_hash()
                     && matches!(array.data_type(), DataType::LargeBinary))
-                    || ty.logical_type() == novarocks_type_contract::ValueLogicalType::Variant
+                    || (!variant_route
+                        && novarocks_type_contract::contains_variant(ty.value_type()))
                 {
                     return Err(stream_contract(
                         "VARIANT is not supported in HASH_PARTITIONED partition keys",

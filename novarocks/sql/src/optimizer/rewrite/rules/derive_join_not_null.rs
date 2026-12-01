@@ -378,7 +378,6 @@ mod tests {
                 .collect(),
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         };
         OptExpr::leaf(Operator::LogicalScan(scan))
@@ -779,7 +778,6 @@ mod tests {
             }],
             predicates: vec![pred_l_id],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         };
         let right_scan = ScanOp {
@@ -809,7 +807,6 @@ mod tests {
             }],
             predicates: vec![pred_r_id],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         };
 

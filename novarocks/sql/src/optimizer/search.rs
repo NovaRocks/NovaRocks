@@ -663,7 +663,6 @@ mod tests {
             columns: vec![],
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         });
         let expr = MExpr {
@@ -808,7 +807,6 @@ mod tests {
                 columns: vec![],
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             children: vec![],
@@ -830,7 +828,6 @@ mod tests {
                 columns: vec![],
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             children: vec![],
@@ -1023,7 +1020,6 @@ mod tests {
                 columns: vec![],
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             children: vec![],
@@ -1315,7 +1311,6 @@ mod tests {
             columns: vec![],
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         });
         let expr = MExpr {
@@ -1841,7 +1836,6 @@ mod tests {
                 columns: vec![],
                 predicates: vec![],
                 required_columns: None,
-                variant_columns: vec![],
                 mv_rewritten_from: None,
             }),
             children: vec![],
@@ -1939,7 +1933,6 @@ mod cascaded_derivation_tests {
             columns: vec![],
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         })
     }

@@ -480,7 +480,6 @@ fn scan_with_guarantee(residual: bool, scope: RootScope) -> (FragmentBuilder, No
                 } else {
                     Box::default()
                 },
-                derived_values: Box::default(),
             },
             expressions: None,
         })

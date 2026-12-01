@@ -339,7 +339,6 @@ mod tests {
             columns: vec![output_col("a"), output_col("b")],
             predicates: vec![],
             required_columns: None,
-            variant_columns: vec![],
             mv_rewritten_from: None,
         }))
     }

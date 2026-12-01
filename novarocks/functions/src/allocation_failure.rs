@@ -62,6 +62,23 @@ pub fn reserve_with_receipt<T, E: AllocationRefusalSource>(
     reserve: impl FnOnce() -> Result<T, E>,
     project_container: impl FnOnce(E) -> KernelFailure,
 ) -> Result<T, KernelFailure> {
+    let (result, failure) = with_allocation_receipt(owner, reserve);
+    result.map_err(|source| {
+        if source.allocator_refusal() == Some(true)
+            && let Some(failure) = failure
+        {
+            return failure;
+        }
+        project_container(source)
+    })
+}
+
+/// Execute caller-owned traversal that may make nested, fallible allocations.
+/// The caller uses the receipt only for the corresponding allocator refusal.
+pub fn with_allocation_receipt<R>(
+    owner: AllocationOperationOwner,
+    run: impl FnOnce() -> R,
+) -> (R, Option<KernelFailure>) {
     let previous = ALLOCATION_OPERATION.with(|active| {
         active.replace(Some(AllocationOperation {
             owner,
@@ -69,7 +86,7 @@ pub fn reserve_with_receipt<T, E: AllocationRefusalSource>(
         }))
     });
     let restore = RestoreAllocationOperation(previous);
-    let result = reserve();
+    let result = run();
     let failure = ALLOCATION_OPERATION.with(|active| {
         active
             .borrow_mut()
@@ -79,14 +96,7 @@ pub fn reserve_with_receipt<T, E: AllocationRefusalSource>(
             .take()
     });
     drop(restore);
-    result.map_err(|source| {
-        if source.allocator_refusal() == Some(true)
-            && let Some(failure) = failure
-        {
-            return failure;
-        }
-        project_container(source)
-    })
+    (result, failure)
 }
 
 /// The allocator uses only the caller's currently borrowed operation. Legacy

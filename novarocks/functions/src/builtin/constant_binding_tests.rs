@@ -230,27 +230,22 @@ impl PureCompileControl for Control {
 
 #[test]
 fn actual_selected_long_text_read_preserves_every_original_callback_and_primary_cause() {
-    let (_, resolver) = super::dynamic_definition_parts("variant_get").unwrap();
-    let path = "x".repeat(320 * 1024);
+    let (_, resolver) = super::dynamic_definition_parts("named_struct").unwrap();
+    let field_name = "x".repeat(320 * 1024);
     let values = pool(
         Arc::new(StringArray::from(vec![
             Some("unused"),
-            Some(path.as_str()),
+            Some(field_name.as_str()),
             None,
         ])),
         FunctionValueType::new(DataType::Utf8, true),
     );
     let args = [
+        argument(values.value(1).unwrap()),
         FunctionArgument::Value {
-            value_type: FunctionValueType::try_with_logical_type(
-                DataType::LargeBinary,
-                false,
-                ValueLogicalType::Variant,
-            )
-            .unwrap(),
+            value_type: FunctionValueType::new(DataType::Int64, false),
             constant: None,
         },
-        argument(values.value(1).unwrap()),
     ];
     let good = Control::default();
     let selected = resolver.resolve(request(&args), &good).unwrap();

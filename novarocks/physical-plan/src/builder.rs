@@ -123,7 +123,7 @@ impl FragmentBuilder {
     }
 
     /// Exact input declarations, in the node's input order. A Scan sees only
-    /// its provider outputs; derived scan outputs cannot feed their own unit.
+    /// its provider outputs.
     pub fn node_ports(&self, node: NodeId) -> Result<Vec<ExprPort>, BuildError> {
         let definition = self
             .nodes
