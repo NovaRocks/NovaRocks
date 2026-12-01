@@ -374,7 +374,6 @@ pub(crate) fn validate_fragment_sink(fragment: &Fragment, errors: &mut Validatio
         .get(&fragment.root())
         .map(|root| root.output.columns.as_ref())
         .unwrap_or_default();
-    let root_values = root_output.iter().copied().collect::<BTreeSet<_>>();
     let root_multiplicity = fragment
         .nodes()
         .get(&fragment.root())
@@ -403,6 +402,7 @@ pub(crate) fn validate_fragment_sink(fragment: &Fragment, errors: &mut Validatio
             }
         }
         FragmentSink::Router { effect, routes } => {
+            let root_values = root_output.iter().copied().collect::<BTreeSet<_>>();
             if root_multiplicity != Some(RowMultiplicity::SingleCopy) {
                 errors.push(ValidationError::new(
                     &path,

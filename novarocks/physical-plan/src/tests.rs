@@ -852,12 +852,15 @@ fn assert_fragment_graph_late_control(plan: &PhysicalPlan) {
         }
     }
 
-    // The topology stage follows validation of the original edge mapping.
-    // Measure that prefix and the actual Kahn stage on the same control.
+    // Measure the original fragment and edge checks before the Kahn walk.
     let graph_control = Trace::default();
     let mut graph_work =
         CompileCheckpoints::try_new(&graph_control, CompilePhase::Validate).unwrap();
     let mut errors = crate::validation::ValidationContext::new();
+    for fragment in plan.fragments().values() {
+        crate::validation::validate_fragment_into(fragment, &mut errors, Some(&mut graph_work))
+            .unwrap();
+    }
     crate::validation::validate_edges_in(plan, &mut errors, &mut graph_work).unwrap();
     let after_edges = graph_control.units.lock().unwrap().len();
     crate::validation::validate_fragment_graph_in(plan, &mut errors, &mut graph_work).unwrap();

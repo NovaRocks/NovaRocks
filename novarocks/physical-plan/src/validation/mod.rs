@@ -83,7 +83,8 @@ pub const MAX_PIPELINE_DOP: u32 = 1 << 20;
 
 pub fn validate_fragment(fragment: &Fragment, cuts: &FragmentCuts) -> Result<(), ValidationErrors> {
     let mut errors = ValidationContext::new();
-    validate_fragment_into(fragment, &mut errors);
+    validate_fragment_into(fragment, &mut errors, None)
+        .expect("plain fragment validation has no caller control");
     validate_fragment_cut_resources(fragment, cuts, &mut errors);
     if !errors.is_empty() {
         return Err(ValidationErrors::from_collector(errors));
@@ -100,7 +101,8 @@ pub fn validate_fragment(fragment: &Fragment, cuts: &FragmentCuts) -> Result<(),
 
 pub(crate) fn validate_fragment_definition(fragment: &Fragment) -> Result<(), ValidationErrors> {
     let mut errors = ValidationContext::new();
-    validate_fragment_into(fragment, &mut errors);
+    validate_fragment_into(fragment, &mut errors, None)
+        .expect("plain fragment validation has no caller control");
     validate_fragment_partition_identities(fragment, &FragmentCuts::default(), &mut errors);
     if errors.is_empty() {
         Ok(())
@@ -306,7 +308,7 @@ fn validate_plan_with_limits_core<V: PlanValidationObservation>(
     }
 
     for fragment in plan.fragments().values() {
-        validate_fragment_into(fragment, &mut errors);
+        observation.observe(|work| validate_fragment_into(fragment, &mut errors, Some(work)))?;
         for reference in fragment.calls().parameter_references().chain(
             fragment
                 .nodes()
@@ -512,13 +514,17 @@ pub(crate) fn validate_provider_read_occurrences(
     }
 }
 
-pub(crate) fn validate_fragment_into(fragment: &Fragment, errors: &mut ValidationContext) {
+pub(crate) fn validate_fragment_into(
+    fragment: &Fragment,
+    errors: &mut ValidationContext,
+    work: Option<&mut CompileCheckpoints<'_>>,
+) -> Result<(), CompileControlError> {
     let previous_errors = errors.len();
     validate_fragment_resources(fragment, errors);
     if errors.len() != previous_errors {
-        return;
+        return Ok(());
     }
-    validate_fragment_structure_into(fragment, errors);
+    validate_fragment_structure_into_core(fragment, errors, &mut PlainFragmentScratch { work })?;
     if errors.checks_output_and_effect_proofs()
         && let Err(error) = fragment
             .calls()
@@ -533,6 +539,7 @@ pub(crate) fn validate_fragment_into(fragment: &Fragment, errors: &mut Validatio
         };
         errors.push(error);
     }
+    Ok(())
 }
 
 // The original structure body chooses only owned scratch operations. All
