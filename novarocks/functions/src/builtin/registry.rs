@@ -1203,11 +1203,16 @@ fn register_json_fns(m: &mut HashMap<String, Vec<Signature>>) {
             Signature::new(vec![TypeSpec::AnyType], TypeSpec::Utf8),
         );
     }
-    add(
-        m,
+    for name in [
         crate::json_canonical::FUNCTION_NAME,
-        Signature::new(vec![TypeSpec::Json], TypeSpec::Binary),
-    );
+        crate::json_canonical::VIEW_FUNCTION_NAME,
+    ] {
+        add(
+            m,
+            name,
+            Signature::new(vec![TypeSpec::Json], TypeSpec::Binary),
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

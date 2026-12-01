@@ -189,7 +189,7 @@ fn as_range_conjunct(
     if let Some((op, [left, right])) =
         crate::common::binary_operator::scalar_comparison(arena, expr)
         && [left, right].into_iter().all(|operand| {
-            crate::common::binary_operator::permits_equality_substitution(arena.data_type(operand))
+            crate::common::binary_operator::permits_equality_substitution(arena.value_type(operand))
         })
     {
         let (col, operand, op) = match (col_of(left), col_of(right)) {
@@ -227,7 +227,7 @@ fn as_range_conjunct(
         return Ok(None);
     };
     let Some(col) = col_of(probe).filter(|_| {
-        crate::common::binary_operator::permits_equality_substitution(arena.data_type(probe))
+        crate::common::binary_operator::permits_equality_substitution(arena.value_type(probe))
     }) else {
         return Ok(None);
     };

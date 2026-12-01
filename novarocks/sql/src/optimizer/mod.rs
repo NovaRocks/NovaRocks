@@ -357,6 +357,7 @@ fn optimize_with_root_property(
     // 6. Derive initial statistics.
     control.checkpoint(CompilePhase::Validate, 0)?;
     stats::derive_group_statistics(&mut memo, &stats_input, control)?;
+    cascades_rules::json_grouping::prepare_json_grouping(&mut memo, &stats_input, control)?;
 
     // 6b. In-memo multi-candidate join reorder (StarRocks-aligned, one-shot):
     //     inject alternative join orders into each reorderable inner/cross

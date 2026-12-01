@@ -21,6 +21,7 @@ pub(crate) mod equivalence_predicate;
 pub(crate) mod implement;
 pub(crate) mod join_associativity;
 pub(crate) mod join_commutativity;
+pub(super) mod json_grouping;
 pub(crate) mod multi_join_reorder;
 pub(crate) mod mv_rewrite;
 pub(crate) mod push_topn_through_join;

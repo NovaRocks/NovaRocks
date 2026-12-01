@@ -222,7 +222,26 @@ fn output_columns_for_physical_expr(
         Operator::PhysicalProject(project) => {
             project_output_columns(project, scalars, &group_output_columns, children)
         }
-        Operator::PhysicalHashJoin(join) => join_output_columns(join.join_type, children),
+        Operator::PhysicalHashJoin(join) => {
+            let mut output = join_output_columns(join.join_type, children)?;
+            let private_keys = join
+                .condition
+                .keys()
+                .iter()
+                .filter(|key| {
+                    key.match_relation == novarocks_type_contract::JoinKeyMatch::JsonCanonical
+                })
+                .flat_map(|key| [key.left, key.right])
+                .filter_map(|operand| match scalars.node(operand) {
+                    ScalarNode::ColumnRef(id) => Some(*id),
+                    _ => None,
+                })
+                .collect::<std::collections::HashSet<_>>();
+            if !private_keys.is_empty() {
+                output.retain(|column| !private_keys.contains(&column.column_id));
+            }
+            Ok(output)
+        }
         Operator::PhysicalNestLoopJoin(join) => join_output_columns(join.join_type, children),
         // An operator that emits its input unchanged emits exactly what its
         // child produces, which is not the same list as the logical group's:

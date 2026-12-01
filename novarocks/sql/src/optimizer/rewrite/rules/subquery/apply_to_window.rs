@@ -436,7 +436,7 @@ fn check_preconditions_opt(
         // Correlated equality and PARTITION BY must identify the same rows.
         // Ordinary floating equality and grouping disagree on NaN.
         if ![outer_side, inner_side].into_iter().all(|operand| {
-            crate::common::binary_operator::permits_equality_substitution(arena.data_type(operand))
+            crate::common::binary_operator::permits_equality_substitution(arena.value_type(operand))
         }) {
             return None;
         }

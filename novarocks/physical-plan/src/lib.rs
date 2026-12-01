@@ -179,7 +179,9 @@ pub fn supports_result_content_key(data_type: &arrow_schema::DataType) -> bool {
 /// Revision 53 freezes retained CTE multicast delivery on main.
 /// Revision 54 combines retained CTE multicast with native JSON v2, Variant
 /// join, partition and DISTINCT keys, and the retirement of derived Scan values.
-pub const PLAN_CONTRACT_REVISION: u32 = 54;
+/// Revision 55 freezes canonical JSON join placement and admits checked
+/// group representatives over independently declared JSON comparison keys.
+pub const PLAN_CONTRACT_REVISION: u32 = 55;
 
 #[cfg(test)]
 mod tests;

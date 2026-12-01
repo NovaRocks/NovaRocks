@@ -883,7 +883,8 @@ fn checked_address(
 
 mod composite;
 pub use composite::{
-    ComparisonAllocator, CompositeComparisonResult, PreparedCompositeComparisonRecipe,
+    ComparisonAllocator, ComparisonKeyScope, CompositeComparisonResult,
+    PreparedCompositeComparisonRecipe,
 };
 
 mod nullsafe;

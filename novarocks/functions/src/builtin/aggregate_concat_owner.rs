@@ -236,6 +236,7 @@ impl PureFunctionMetadataOwner for ConcatOwner {
                 logical_argument_count,
                 distinct,
                 ordered,
+                false,
                 is_unresolved,
                 control,
             )?;

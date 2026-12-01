@@ -641,7 +641,7 @@ fn equi_columns(arena: &ScalarArena, expr: ScalarId) -> Option<(ColumnId, Column
     };
     // Transitive substitution requires a stronger relation than IEEE equality.
     if ![left, right].into_iter().all(|operand| {
-        crate::common::binary_operator::permits_equality_substitution(arena.data_type(operand))
+        crate::common::binary_operator::permits_equality_substitution(arena.value_type(operand))
     }) {
         return None;
     }

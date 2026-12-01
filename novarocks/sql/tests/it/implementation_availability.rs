@@ -612,11 +612,13 @@ mod fold_frontiers {
 
 #[test]
 fn aggregate_windows_use_exact_owner_and_original_modifiers() {
+    use novarocks_physical_plan::{AggregatePhase, NodeKind};
     use novarocks_sql::{
         analyze_error::AnalyzeErrorKind,
         compiler::{SqlCompileError, SqlCompileProgressError},
     };
     use novarocks_sql_testkit::try_sql_source_with_declared_fields;
+    use novarocks_type_contract::ValueLogicalType;
 
     let fields = [
         Field::new("k", DataType::Int64, false),
@@ -634,6 +636,42 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
         try_sql_source_with_declared_fields(sql, &fields)
             .unwrap_or_else(|failure| panic!("{sql}: {failure:?}"));
     }
+
+    let json_distinct = try_sql_source_with_declared_fields(
+        r#"SELECT array_agg(DISTINCT JSON '{"x":1}') OVER (ORDER BY k) FROM t"#,
+        &fields,
+    )
+    .unwrap();
+    let (fragment, node, window) = json_distinct
+        .plan()
+        .fragments()
+        .values()
+        .flat_map(|fragment| fragment.nodes().values().map(move |node| (fragment, node)))
+        .find_map(|(fragment, node)| match &node.kind {
+            NodeKind::Window(window) => Some((fragment, node, window)),
+            _ => None,
+        })
+        .expect("the exact aggregate is lowered as a window call");
+    let [call] = window.calls.as_ref() else {
+        panic!("expected the original DISTINCT window call");
+    };
+    let [argument] = call.arguments.as_ref() else {
+        panic!("expected the original scalar JSON argument");
+    };
+    assert_eq!(
+        call.binding.function_id.as_str(),
+        "builtin.aggregate/array_agg/v1"
+    );
+    assert!(call.distinct);
+    assert!(call.order_by.is_empty());
+    assert_eq!(window.order_by.len(), 1);
+    assert_eq!(
+        call.aggregate_binding.as_ref().unwrap().phase,
+        AggregatePhase::Single
+    );
+    let input = fragment.root_expression(node.id, *argument).unwrap();
+    assert_eq!(input.ty.data_type(), &DataType::LargeBinary);
+    assert_eq!(input.ty.logical_type(), ValueLogicalType::Json);
 
     for (sql, kind, overload) in [
         (
@@ -665,11 +703,6 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
             "SELECT array_agg(DISTINCT v ORDER BY k) OVER (ORDER BY k) FROM t",
             AnalyzeErrorKind::ExpressionNotInDistinct,
             "",
-        ),
-        (
-            r#"SELECT array_agg(DISTINCT JSON '{"x":1}') OVER (ORDER BY k) FROM t"#,
-            AnalyzeErrorKind::UnavailableImplementation,
-            "array_agg/derived-v1",
         ),
         (
             "SELECT listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY k) FROM t",

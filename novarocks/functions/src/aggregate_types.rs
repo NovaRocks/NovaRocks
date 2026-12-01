@@ -703,7 +703,9 @@ fn aggregate_type_recipes_core<'a>(
                 _ => existing(),
             },
         ),
-        "any_value" => (existing(), existing()),
+        "any_value" | novarocks_type_contract::JSON_GROUP_REPRESENTATIVE_NAME => {
+            (existing(), existing())
+        }
         "group_concat" | "string_agg" | "listagg" => (
             scalar(if *first == DataType::Utf8View {
                 DataType::Utf8View

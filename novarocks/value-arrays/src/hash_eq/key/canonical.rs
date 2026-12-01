@@ -36,7 +36,8 @@ impl PreparedKeyOperations {
         write_variant: &mut VariantLeafWriter<'_, E>,
         emit: &mut KeyWriter<'_, E>,
     ) -> Result<bool, ValueFailure<E>> {
-        if self.relation != KeyRelation::Identical || !self.variant_leaves {
+        if self.relation != KeyRelation::Identical || !self.variant_leaves || self.has_json_leaves()
+        {
             return Err(invalid(ValueViolation::Layout).into());
         }
         self.check_input(values, work)?;
@@ -76,6 +77,7 @@ fn write_key<A: Allocator + Clone, E>(
             emit(&[5])?;
             matchable = write_variant(value, work, emit)?;
         }
+        Value::Json(_) => return Err(invalid(ValueViolation::Layout).into()),
         Value::Sequence(sequence) => {
             emit_header(emit, 6, sequence.len())?;
             for index in 0..sequence.len() {

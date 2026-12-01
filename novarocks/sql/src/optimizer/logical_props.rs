@@ -222,7 +222,7 @@ fn collect_strict_column_equalities_inner(
         crate::common::binary_operator::scalar_comparison(scalars, expr)
         && [left, right].iter().all(|&operand| {
             crate::common::binary_operator::permits_equality_substitution(
-                scalars.data_type(operand),
+                scalars.value_type(operand),
             )
         })
         && let (Some(left_id), Some(right_id)) = (
@@ -272,7 +272,7 @@ fn collect_literal_equalities_inner(
         crate::common::binary_operator::scalar_comparison(scalars, expr)
         && [left, right].iter().all(|&operand| {
             crate::common::binary_operator::permits_equality_substitution(
-                scalars.data_type(operand),
+                scalars.value_type(operand),
             )
         })
     {

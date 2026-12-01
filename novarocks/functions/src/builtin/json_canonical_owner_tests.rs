@@ -21,7 +21,7 @@ use crate::{
     InvocationScalarEvaluationInstance, ScopedExpressionEffects, Selection,
     specialize_invocation_scalar,
 };
-use arrow_array::{ArrayRef, BinaryArray, LargeBinaryArray};
+use arrow_array::{ArrayRef, BinaryArray, BinaryViewArray, LargeBinaryArray};
 use arrow_schema::DataType;
 use novarocks_type_contract::{
     DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId, ExpressionEffectContext,
@@ -32,18 +32,15 @@ use std::{
     ptr::NonNull,
     sync::atomic::{AtomicUsize, Ordering},
 };
-fn owner() -> JsonCanonicalOwner {
+fn owner(name: &str) -> JsonCanonicalOwner {
     let signatures = super::super::registry::builtin_scalar_declarations()
         .into_iter()
-        .find(|(name, _)| name == crate::json_canonical::FUNCTION_NAME)
+        .find(|(candidate, _)| candidate == name)
         .unwrap()
         .1;
-    let (decl, resolver) = super::super::catalogue::scalar_definition_parts(
-        crate::json_canonical::FUNCTION_NAME,
-        &signatures,
-        FunctionKind::Scalar,
-    )
-    .unwrap();
+    let (decl, resolver) =
+        super::super::catalogue::scalar_definition_parts(name, &signatures, FunctionKind::Scalar)
+            .unwrap();
     JsonCanonicalOwner::new(decl, resolver).unwrap()
 }
 fn args(nullable: bool, logical: ValueLogicalType) -> [FunctionArgument; 1] {
@@ -103,8 +100,8 @@ impl KernelEvaluationControl for Control {
         panic!("JSON canonicalizer does not wait")
     }
 }
-fn instance(host: Arc<Host>) -> InvocationScalarEvaluationInstance {
-    let owner = owner();
+fn instance(name: &str, host: Arc<Host>) -> InvocationScalarEvaluationInstance {
+    let owner = owner(name);
     let args = args(true, ValueLogicalType::Json);
     let control = crate::binding_test_control();
     let selected = Arc::new(owner.resolve(request(&args), control).unwrap());
@@ -146,58 +143,50 @@ fn instance(host: Arc<Host>) -> InvocationScalarEvaluationInstance {
 }
 #[test]
 fn canonical_key_hidden_exact_json_profile_and_nullability() {
+    use crate::json_canonical::{FUNCTION_NAME, VIEW_FUNCTION_NAME};
+
     let catalogue = super::super::catalogue::build_builtin_engine_function_catalog().unwrap();
-    let owner = owner();
     let control = crate::binding_test_control();
-    assert_eq!(
-        catalogue
-            .definition_by_id(owner.declaration.function_id())
-            .unwrap()
-            .visibility(),
-        FunctionVisibility::Hidden
-    );
-    for nullable in [false, true] {
-        let args = args(nullable, ValueLogicalType::Json);
-        assert!(matches!(
-            catalogue.resolve_bound_user(
-                crate::json_canonical::FUNCTION_NAME,
-                FunctionKind::Scalar,
-                request(&args),
-                control
-            ),
-            Err(FunctionBindingError::HiddenFunction)
-        ));
-        let binding = catalogue
-            .resolve_bound_trusted(
-                crate::json_canonical::FUNCTION_NAME,
-                FunctionKind::Scalar,
-                request(&args),
-                control,
-            )
-            .unwrap();
-        let FunctionResultType::Scalar(result) = binding.selected.result_type else {
-            panic!("scalar result")
-        };
-        assert_eq!(result.data_type(), &DataType::Binary);
-        assert_eq!(result.logical_type(), ValueLogicalType::Physical);
-        assert_eq!(result.nullable(), nullable);
+    for (name, carrier) in [
+        (FUNCTION_NAME, DataType::Binary),
+        (VIEW_FUNCTION_NAME, DataType::BinaryView),
+    ] {
+        let owner = owner(name);
+        assert_eq!(
+            catalogue
+                .definition_by_id(owner.declaration.function_id())
+                .unwrap()
+                .visibility(),
+            FunctionVisibility::Hidden
+        );
+        for nullable in [false, true] {
+            let args = args(nullable, ValueLogicalType::Json);
+            assert!(matches!(
+                catalogue.resolve_bound_user(name, FunctionKind::Scalar, request(&args), control),
+                Err(FunctionBindingError::HiddenFunction)
+            ));
+            let binding = catalogue
+                .resolve_bound_trusted(name, FunctionKind::Scalar, request(&args), control)
+                .unwrap();
+            let FunctionResultType::Scalar(result) = binding.selected.result_type else {
+                panic!("scalar result")
+            };
+            assert_eq!(result.data_type(), &carrier);
+            assert_eq!(result.logical_type(), ValueLogicalType::Physical);
+            assert_eq!(result.nullable(), nullable);
+        }
+        let physical = args(true, ValueLogicalType::Physical);
+        assert!(
+            catalogue
+                .resolve_bound_trusted(name, FunctionKind::Scalar, request(&physical), control)
+                .is_err()
+        );
     }
-    let physical = args(true, ValueLogicalType::Physical);
-    assert!(
-        catalogue
-            .resolve_bound_trusted(
-                crate::json_canonical::FUNCTION_NAME,
-                FunctionKind::Scalar,
-                request(&physical),
-                control
-            )
-            .is_err()
-    );
 }
 #[test]
 fn canonical_selected_sparse_and_last_buffer_alias_keep_original_host() {
     let host = Arc::new(Host::default());
-    let mut kernel = instance(host.clone());
+    let mut kernel = instance(crate::json_canonical::FUNCTION_NAME, host.clone());
     let source: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
         Some(b"unselected invalid".as_slice()),
         Some(b"\x02\x20".as_slice()),
@@ -232,11 +221,70 @@ fn canonical_selected_sparse_and_last_buffer_alias_keep_original_host() {
     assert_eq!(host.opaque.load(Ordering::SeqCst), 0);
     assert_eq!(host.owned.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn canonical_view_matches_binary_and_keeps_the_long_key_backing_charged() {
+    use crate::json_canonical::{FUNCTION_NAME, VIEW_FUNCTION_NAME};
+
+    let host = Arc::new(Host::default());
+    let mut binary = instance(FUNCTION_NAME, host.clone());
+    let mut view = instance(VIEW_FUNCTION_NAME, host.clone());
+    let long_json = [
+        [crate::json_value::VERSION, 0x44, 0x10].as_slice(),
+        b"abcdefghijklmnop",
+    ]
+    .concat();
+    let source: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
+        Some(b"unselected invalid".as_slice()),
+        Some(long_json.as_slice()),
+        None,
+    ]));
+    let selection = Selection::try_sparse(3, &[1, 2]).unwrap();
+    let arguments = [EvaluatedArgument::Column(&source)];
+    let binary_out = binary
+        .evaluate(
+            selection,
+            &arguments,
+            crate::ScalarInvocationActivation::Activated,
+            &Control,
+        )
+        .unwrap();
+    let view_out = view
+        .evaluate(
+            selection,
+            &arguments,
+            crate::ScalarInvocationActivation::Activated,
+            &Control,
+        )
+        .unwrap();
+    let expected = binary_out
+        .values()
+        .as_any()
+        .downcast_ref::<BinaryArray>()
+        .unwrap();
+    let actual = view_out
+        .values()
+        .as_any()
+        .downcast_ref::<BinaryViewArray>()
+        .unwrap();
+    assert!(actual.value(0).len() > 12);
+    assert!(actual.iter().eq(expected.iter()));
+    let backing = actual.data_buffers()[0].clone();
+    drop(view_out);
+    drop(binary_out);
+    drop(view);
+    drop(binary);
+    assert!(host.opaque.load(Ordering::SeqCst) > 0);
+    drop(backing);
+    assert_eq!(host.opaque.load(Ordering::SeqCst), 0);
+    assert_eq!(host.owned.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn canonical_invalid_native_json_preserves_invariant_and_failed_instance_lifecycle() {
     use novarocks_failure_contract::{FailureClass, FailureProjection};
     let host = Arc::new(Host::default());
-    let mut kernel = instance(host.clone());
+    let mut kernel = instance(crate::json_canonical::FUNCTION_NAME, host.clone());
     let source: ArrayRef = Arc::new(LargeBinaryArray::from(vec![Some(b"not JSON".as_slice())]));
     let failure = kernel
         .evaluate(

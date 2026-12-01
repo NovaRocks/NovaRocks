@@ -1049,10 +1049,16 @@ fn build_recursive_node(
                 }
                 _ => None,
             };
-            let source: Box<dyn OperatorFactory> = Box::new(
-                ExchangeSourceFactory::new_compiled(node_id, binding)
-                    .with_position_shards(position_shards),
-            );
+            let source = ExchangeSourceFactory::new_compiled(node_id, binding)
+                .with_position_shards(position_shards);
+            #[cfg(novarocks_dev_controls)]
+            let source = {
+                // receiver_node_id already checked that this node has a
+                // compiled inbound edge with the original addresses.
+                let edge = &program.exchange_inputs()[&id];
+                source.with_observed_edge(edge.edge, edge.source_fragment)
+            };
+            let source: Box<dyn OperatorFactory> = Box::new(source);
             // Every driver pulls from the one instance-wide receiver.
             let pipeline = new_source_pipeline(ctx, source);
             Ok(PipelineBuildResult {

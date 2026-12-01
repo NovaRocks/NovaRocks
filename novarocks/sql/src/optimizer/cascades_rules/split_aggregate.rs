@@ -721,10 +721,28 @@ mod tests {
     fn split_preserves_actual_selected_value_domains_through_local_and_global() {
         use arrow::datatypes::Field;
         use novarocks_functions::FunctionArgument;
-        use novarocks_type_contract::ValueLogicalType;
+        use novarocks_type_contract::{
+            CompileCheckpoints, CompilePhase, JSON_GROUP_REPRESENTATIVE_ID,
+            JSON_GROUP_REPRESENTATIVE_NAME, ValueLogicalType,
+        };
         use std::sync::Arc;
 
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        let json = FunctionValueType::try_with_logical_type(
+            DataType::LargeBinary,
+            true,
+            ValueLogicalType::Json,
+        )
+        .unwrap();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+        let representative = novarocks_expression::typing::row_constructor_result(
+            [(None, &json)].into_iter(),
+            &mut work,
+        )
+        .unwrap();
+        work.finish().unwrap();
         let sources = [
+            (JSON_GROUP_REPRESENTATIVE_NAME, representative),
             ("count", FunctionValueType::new(DataType::Int64, false)),
             ("count", FunctionValueType::new(DataType::Int64, true)),
             ("min", FunctionValueType::new(DataType::Utf8, false)),
@@ -782,15 +800,30 @@ mod tests {
                 novarocks_type_contract::DecimalOverflowPolicy::OutputNull,
             );
             let result = crate::functions::aggregate_result_type(&resolved).clone();
-            let state = crate::functions::aggregate_selection(&resolved)
-                .intermediate_type
-                .clone();
+            let aggregate_selection = crate::functions::aggregate_selection(&resolved);
+            let state = aggregate_selection.intermediate_type.clone();
             if name == "count" {
                 assert_eq!(state, FunctionValueType::new(DataType::Int64, false));
             } else if name == "any_value" {
                 let nullable_source = source.with_nullable(true).unwrap();
                 assert_eq!(result, nullable_source);
                 assert_eq!(state, nullable_source);
+            } else if name == JSON_GROUP_REPRESENTATIVE_NAME {
+                assert_eq!(resolved.function_id.as_str(), JSON_GROUP_REPRESENTATIVE_ID);
+                assert_eq!(
+                    resolved.selected.overload.as_str(),
+                    "builtin.aggregate/__json_group_representative/derived-v1"
+                );
+                assert_eq!(
+                    aggregate_selection.state_format.as_str(),
+                    "novarocks/__json_group_representative/state-v1"
+                );
+                assert_eq!(result, source);
+                assert_eq!(state, source.with_nullable(true).unwrap());
+                assert_eq!(
+                    state.child_at(0).unwrap().logical_type(),
+                    ValueLogicalType::Json
+                );
             }
             let input = OutputColumn {
                 column_id: ColumnId(2),
@@ -798,10 +831,15 @@ mod tests {
                 value_type: source.clone(),
                 is_internal: false,
             };
+            let group_type = if name == JSON_GROUP_REPRESENTATIVE_NAME {
+                FunctionValueType::new(DataType::BinaryView, true)
+            } else {
+                source.clone()
+            };
             let group = OutputColumn {
                 column_id: ColumnId(1),
                 name: "g".into(),
-                value_type: source.clone(),
+                value_type: group_type.clone(),
                 is_internal: false,
             };
             let output = OutputColumn {
@@ -874,11 +912,18 @@ mod tests {
             else {
                 panic!("local aggregate");
             };
+            assert_eq!(local.stage, AggStage::Local);
+            assert_eq!(local.is_merge, [false]);
+            assert_eq!(global.stage, AggStage::Global);
+            assert_eq!(global.is_merge, [true]);
             assert_eq!(local.output_layout.aggregate_columns[0].value_type, state);
-            assert_eq!(local.output_layout.group_key_columns[0].value_type, source);
+            assert_eq!(
+                local.output_layout.group_key_columns[0].value_type,
+                group_type
+            );
             assert_eq!(global.output_layout.aggregate_columns[0].value_type, result);
             assert_eq!(global.output_columns[1].value_type, output.value_type);
-            assert_eq!(memo.scalars.value_type(global.group_by[0]), &source);
+            assert_eq!(memo.scalars.value_type(global.group_by[0]), &group_type);
             assert!(std::ptr::eq(
                 local.aggregates[0].source.binding().resolved(),
                 resolved.resolved()
