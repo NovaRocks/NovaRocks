@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 
 use super::contribution::{
     ContributionCodecError, MembershipValues, ValueDomainDelta, decode_value_domain,
-    encode_value_domain,
+    encode_value_domain, value_domain_encoded_len,
 };
 
 pub const MAX_FEEDBACK_DOMAIN_BYTES: usize = 64 * 1024;
@@ -88,17 +88,54 @@ impl RuntimeFilterFeedbackDomain {
         if exact.encode(max_encoded_bytes).is_ok() {
             return Ok(exact);
         }
-        if let Some((lower, upper)) = enclosing_bounds(membership) {
-            let range = Self::EnclosingRange {
-                lower,
-                upper,
-                contains_null: membership.contains_null(),
-            };
-            if range.encode(max_encoded_bytes).is_ok() {
-                return Ok(range);
-            }
+        Self::project_bounds(
+            enclosing_bounds(membership),
+            membership.contains_null(),
+            max_encoded_bytes,
+        )
+    }
+
+    /// Tests whether the exact projection fits without encoding an accumulated
+    /// membership set. The caller supplies the size produced by the values codec.
+    pub fn exact_fits(
+        membership_values_bytes: usize,
+        limit: usize,
+    ) -> Result<bool, RuntimeFilterFeedbackDomainError> {
+        let limit = capped_limit(limit)?;
+        let payload = value_domain_encoded_len(membership_values_bytes)
+            .map_err(ContributionCodecError::from)?;
+        Ok(payload
+            .checked_add(HEADER_LEN)
+            .is_some_and(|size| size <= limit))
+    }
+
+    /// Projects the complete bounds of a membership domain when exact
+    /// encoding has already been ruled out. A limit miss widens to All.
+    pub fn project_bounds(
+        bounds: Option<(ValueDomainDelta, ValueDomainDelta)>,
+        contains_null: bool,
+        limit: usize,
+    ) -> Result<Self, RuntimeFilterFeedbackDomainError> {
+        let limit = capped_limit(limit)?;
+        let Some((lower, upper)) = bounds else {
+            return Ok(Self::All);
+        };
+        if !supports_enclosing_bounds(lower.values()) {
+            return Ok(Self::All);
         }
-        Ok(Self::All)
+        let range = Self::EnclosingRange {
+            lower,
+            upper,
+            contains_null,
+        };
+        match range.encode(limit) {
+            Ok(_) => Ok(range),
+            Err(RuntimeFilterFeedbackDomainError::ResourceLimit)
+            | Err(RuntimeFilterFeedbackDomainError::Contribution(
+                ContributionCodecError::EncodedSizeExceeded,
+            )) => Ok(Self::All),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn encode(
@@ -268,9 +305,14 @@ fn range_supported(values: &MembershipValues) -> bool {
     )
 }
 
+/// Whether this declaration can produce bounds for terminal FE feedback.
+pub fn supports_enclosing_bounds(values: &MembershipValues) -> bool {
+    range_supported(values) && !matches!(values, MembershipValues::Temporal { .. })
+}
+
 fn enclosing_bounds(domain: &ValueDomainDelta) -> Option<(ValueDomainDelta, ValueDomainDelta)> {
     let values = domain.values();
-    if values.is_empty() || !range_supported(values) {
+    if values.is_empty() || !supports_enclosing_bounds(values) {
         return None;
     }
     let (lower, upper) = match values {
@@ -331,6 +373,83 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feedback_size_matches_exact_canonical_bytes_at_budget_boundary() {
+        let values = MembershipValues::utf8(["", "a", "å"]);
+        let values_len = values.encoded_len_for_count(3, 3).unwrap();
+        let membership = ValueDomainDelta::new(values, true);
+        let exact = RuntimeFilterFeedbackDomain::Exact(membership.clone());
+        let bytes = exact.encode(MAX_FEEDBACK_DOMAIN_BYTES).unwrap();
+        assert!(RuntimeFilterFeedbackDomain::exact_fits(values_len, bytes.len()).unwrap());
+        assert!(!RuntimeFilterFeedbackDomain::exact_fits(values_len, bytes.len() - 1).unwrap());
+        assert_eq!(
+            RuntimeFilterFeedbackDomain::project(&membership, bytes.len()).unwrap(),
+            exact
+        );
+    }
+
+    #[test]
+    fn final_text_bounds_can_fit_after_earlier_endpoints_were_too_long() {
+        let long_low = "a".repeat(128);
+        let long_high = "z".repeat(128);
+        let initial = ValueDomainDelta::new(
+            MembershipValues::utf8([long_low.clone(), long_high.clone()]),
+            true,
+        );
+        let complete = ValueDomainDelta::new(
+            MembershipValues::utf8([long_low, long_high, "!".into(), "~".into()]),
+            true,
+        );
+        let expected = RuntimeFilterFeedbackDomain::EnclosingRange {
+            lower: ValueDomainDelta::new(MembershipValues::utf8(["!"]), false),
+            upper: ValueDomainDelta::new(MembershipValues::utf8(["~"]), false),
+            contains_null: true,
+        };
+        let expected_bytes = expected.encode(MAX_FEEDBACK_DOMAIN_BYTES).unwrap();
+        let limit = expected_bytes.len();
+        assert_eq!(
+            RuntimeFilterFeedbackDomain::project_bounds(enclosing_bounds(&initial), true, limit)
+                .unwrap(),
+            RuntimeFilterFeedbackDomain::All,
+        );
+        let projected = RuntimeFilterFeedbackDomain::project_bounds(
+            enclosing_bounds(&complete),
+            complete.contains_null(),
+            limit,
+        )
+        .unwrap();
+        assert_eq!(projected, expected);
+        assert_eq!(projected.encode(limit).unwrap(), expected_bytes);
+        assert_eq!(
+            RuntimeFilterFeedbackDomain::project(&complete, limit).unwrap(),
+            expected
+        );
+        assert_eq!(
+            RuntimeFilterFeedbackDomain::project_bounds(
+                enclosing_bounds(&complete),
+                true,
+                limit - 1
+            )
+            .unwrap(),
+            RuntimeFilterFeedbackDomain::All,
+        );
+    }
+
+    #[test]
+    fn final_float_bounds_do_not_publish_a_range() {
+        let singleton = ValueDomainDelta::new(MembershipValues::float64([4.0]), false);
+        assert!(enclosing_bounds(&singleton).is_none());
+        assert_eq!(
+            RuntimeFilterFeedbackDomain::project_bounds(
+                Some((singleton.clone(), singleton)),
+                false,
+                1024,
+            )
+            .unwrap(),
+            RuntimeFilterFeedbackDomain::All,
+        );
+    }
 
     #[test]
     fn oversized_integer_set_widens_to_a_canonical_range() {

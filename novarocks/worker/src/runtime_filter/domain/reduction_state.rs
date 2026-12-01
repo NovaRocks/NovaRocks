@@ -9,16 +9,20 @@ use std::collections::{BTreeMap, HashMap};
 
 use novarocks_execution::runtime_filter::{
     LogicalVersion, ProducerSequence, RuntimeFilterContribution as EncodedContribution,
-    RuntimeFilterExecutionContract, RuntimeFilterProducerKind,
+    RuntimeFilterExecutionContract, RuntimeFilterProducerKind, RuntimeFilterReduction,
     contribution::{
         OrderedTuple, RuntimeFilterContribution as TypedContribution, TopKSummary, ValueDomainDelta,
     },
+    feedback_domain::RuntimeFilterFeedbackDomain,
 };
 
 use super::{
     BackendInstallPolicy, BackendInstallPolicyError, BackendProducerStreamIdentity,
     BackendReducedLogicalSnapshot, MembershipReducer, ReducerError,
+    reducer::{BoundedMembershipReducer, PreparedMembership, expanded_capacity},
 };
+
+pub(super) use super::reducer::BoundedMembershipLimits;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackendReductionApply {
@@ -26,6 +30,7 @@ pub enum BackendReductionApply {
     Duplicate,
     Stale,
     SequenceAdvancedEqual,
+    StreamAcceptedNoGlobalChange,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -82,6 +87,7 @@ pub struct BackendReductionState {
     policy: BackendInstallPolicy,
     streams: HashMap<BackendProducerStreamIdentity, StreamReplay>,
     membership: Option<MembershipReducer>,
+    bounded_membership: Option<BoundedMembershipReducer>,
     ordered: Option<OrderedTuple>,
     topk: BTreeMap<BackendProducerStreamIdentity, TopKSummary>,
     version: Option<LogicalVersion>,
@@ -90,7 +96,9 @@ pub struct BackendReductionState {
 pub(super) struct PreparedReduction {
     apply: BackendReductionApply,
     replay: Option<(BackendProducerStreamIdentity, StreamReplay)>,
+    replay_growth: Option<HashMap<BackendProducerStreamIdentity, StreamReplay>>,
     membership: Option<ValueDomainDelta>,
+    bounded_membership: Option<PreparedMembership>,
     ordered: Option<OrderedTuple>,
     topk: Option<BTreeMap<BackendProducerStreamIdentity, TopKSummary>>,
     snapshot: Option<BackendReducedLogicalSnapshot>,
@@ -101,12 +109,21 @@ impl PreparedReduction {
         Self {
             apply,
             replay: None,
+            replay_growth: None,
             membership: None,
+            bounded_membership: None,
             ordered: None,
             topk: None,
             snapshot: None,
         }
     }
+}
+
+/// One immutable conclusion at the original CompleteOnce coverage point.
+pub(super) struct BoundedMembershipCompletion {
+    pub(super) artifact: Option<BackendReducedLogicalSnapshot>,
+    pub(super) artifact_over_limit: bool,
+    pub(super) frontend: Option<RuntimeFilterFeedbackDomain>,
 }
 
 impl BackendReductionState {
@@ -122,10 +139,78 @@ impl BackendReductionState {
             policy,
             streams: HashMap::new(),
             membership,
+            bounded_membership: None,
             ordered: None,
             topk: BTreeMap::new(),
             version: None,
         })
+    }
+
+    pub(super) fn enable_bounded_membership(
+        &mut self,
+        limits: BoundedMembershipLimits,
+    ) -> Result<(), BackendReductionStateError> {
+        let (
+            RuntimeFilterProducerKind::Membership,
+            RuntimeFilterReduction::SetUnion,
+            RuntimeFilterExecutionContract::Membership(schema),
+        ) = (
+            self.policy.producer().kind(),
+            self.policy.producer().reduction(),
+            self.policy.producer().contract(),
+        )
+        else {
+            return Err(BackendReductionStateError::Reducer(
+                ReducerError::TypeMismatch,
+            ));
+        };
+        let bounded = BoundedMembershipReducer::new(schema.clone(), limits)
+            .map_err(BackendReductionStateError::Reducer)?;
+        self.membership = None;
+        self.bounded_membership = Some(bounded);
+        Ok(())
+    }
+
+    pub(super) const fn is_bounded_membership(&self) -> bool {
+        self.bounded_membership.is_some()
+    }
+
+    pub(super) fn bounded_membership_sealed(&self) -> bool {
+        self.bounded_membership
+            .as_ref()
+            .is_some_and(BoundedMembershipReducer::sealed)
+    }
+
+    pub(super) fn prepare_bounded_completion(
+        &self,
+        empty_content_demand: bool,
+    ) -> Result<Option<BoundedMembershipCompletion>, BackendReductionStateError> {
+        let reducer =
+            self.bounded_membership
+                .as_ref()
+                .ok_or(BackendReductionStateError::Reducer(
+                    ReducerError::TypeMismatch,
+                ))?;
+        Ok(reducer
+            .prepare_completion(empty_content_demand)
+            .map(|completion| BoundedMembershipCompletion {
+                artifact: completion.artifact.map(|artifact| {
+                    BackendReducedLogicalSnapshot::membership(
+                        self.policy.channel().channel_id(),
+                        LogicalVersion::FIRST,
+                        artifact,
+                    )
+                }),
+                artifact_over_limit: completion.artifact_over_limit,
+                frontend: completion.frontend,
+            }))
+    }
+
+    pub(super) fn publish_bounded_completion(&mut self) {
+        self.bounded_membership
+            .as_mut()
+            .expect("only the bounded reducer seals a bounded completion")
+            .publish_completion();
     }
 
     #[allow(
@@ -137,6 +222,9 @@ impl BackendReductionState {
     }
 
     pub fn latest_snapshot(&self) -> Option<BackendReducedLogicalSnapshot> {
+        if self.is_bounded_membership() {
+            return None;
+        }
         let version = self.version?;
         match self.policy.producer().contract() {
             RuntimeFilterExecutionContract::Membership(_) => {
@@ -208,6 +296,46 @@ impl BackendReductionState {
             return Ok(PreparedReduction::new(outcome));
         }
         let mut prepared = PreparedReduction::new(BackendReductionApply::SequenceAdvancedEqual);
+        if let Some(reducer) = &self.bounded_membership {
+            let TypedContribution::Membership(delta) = decoded else {
+                return Err(BackendReductionStateError::Reducer(
+                    ReducerError::TypeMismatch,
+                ));
+            };
+            if !reducer.retained_exact_keys() {
+                // An accepted new sequence after loss of exact coverage
+                // does not prove equality to the discarded logical set.
+                prepared.apply = BackendReductionApply::StreamAcceptedNoGlobalChange;
+            }
+            prepared.bounded_membership = reducer
+                .prepare(delta)
+                .map_err(BackendReductionStateError::Reducer)?;
+            if prepared
+                .bounded_membership
+                .as_ref()
+                .is_some_and(PreparedMembership::changed)
+            {
+                prepared.apply = BackendReductionApply::Applied {
+                    version: self.next_version()?,
+                };
+            }
+            if !self.streams.contains_key(&stream) && self.streams.len() == self.streams.capacity()
+            {
+                // Reserve privately. Failed Work cannot leave a new stream or
+                // a larger replay table behind in the previously live state.
+                let required = self.streams.len().checked_add(1).ok_or(
+                    BackendReductionStateError::Reducer(ReducerError::SizeOverflow),
+                )?;
+                let capacity = expanded_capacity(self.streams.capacity(), required)
+                    .map_err(BackendReductionStateError::Reducer)?;
+                let mut next = HashMap::new();
+                next.try_reserve(capacity)
+                    .map_err(|_| BackendReductionStateError::Reducer(ReducerError::SizeOverflow))?;
+                prepared.replay_growth = Some(next);
+            }
+            prepared.replay = Some((stream, next_replay));
+            return Ok(prepared);
+        }
         match (&decoded, self.policy.producer().kind()) {
             (TypedContribution::Membership(_), RuntimeFilterProducerKind::Membership)
             | (TypedContribution::FinalDomain(_), RuntimeFilterProducerKind::FinalDomain) => {
@@ -242,10 +370,7 @@ impl BackendReductionState {
             _ => return Err(BackendReductionStateError::OrderedContract),
         }
         if prepared.membership.is_some() || prepared.ordered.is_some() {
-            let version = self.version.map_or(Ok(LogicalVersion::FIRST), |v| {
-                v.checked_next()
-                    .ok_or(BackendReductionStateError::VersionOverflow)
-            })?;
+            let version = self.next_version()?;
             let channel = self.policy.channel().channel_id();
             prepared.snapshot = if let Some(domain) = &prepared.membership {
                 Some(BackendReducedLogicalSnapshot::membership(
@@ -273,6 +398,12 @@ impl BackendReductionState {
         &mut self,
         prepared: PreparedReduction,
     ) -> (BackendReductionApply, Option<BackendReducedLogicalSnapshot>) {
+        if let Some(mut replacement) = prepared.replay_growth {
+            for (stream, replay) in std::mem::take(&mut self.streams) {
+                replacement.insert(stream, replay);
+            }
+            self.streams = replacement;
+        }
         if let Some((stream, replay)) = prepared.replay {
             self.streams.insert(stream, replay);
         }
@@ -281,6 +412,12 @@ impl BackendReductionState {
                 .as_mut()
                 .expect("membership contract owns reducer")
                 .publish_delta(domain);
+        }
+        if let Some(delta) = prepared.bounded_membership {
+            self.bounded_membership
+                .as_mut()
+                .expect("bounded candidate belongs to bounded membership reducer")
+                .apply(delta);
         }
         if let Some(bound) = prepared.ordered {
             self.ordered = Some(bound);
@@ -292,6 +429,14 @@ impl BackendReductionState {
             self.version = Some(version);
         }
         (prepared.apply, prepared.snapshot)
+    }
+
+    fn next_version(&self) -> Result<LogicalVersion, BackendReductionStateError> {
+        self.version.map_or(Ok(LogicalVersion::FIRST), |version| {
+            version
+                .checked_next()
+                .ok_or(BackendReductionStateError::VersionOverflow)
+        })
     }
 
     fn prepare_tighter_bound(
@@ -420,9 +565,10 @@ mod tests {
     use novarocks_execution::runtime_filter::{
         LogicalVersion, PartitionId, ProducerSequence, RuntimeFilterBindingId,
         RuntimeFilterChannelId, RuntimeFilterContribution, RuntimeFilterContributionKind,
-        RuntimeFilterExecutionContract, RuntimeFilterProducerContract,
+        RuntimeFilterExecutionContract, RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics,
+        RuntimeFilterProducerContract,
         contribution::{
-            ContributionCodecExpectation, OrderedScalar, OrderedTuple,
+            ContributionCodecExpectation, MembershipValues, OrderedScalar, OrderedTuple,
             RuntimeFilterContribution as TypedContribution, RuntimeOrderContract, RuntimeOrderKey,
             RuntimeTopKSummaryContract, TopKSummary, encode_contribution,
         },
@@ -678,5 +824,293 @@ mod tests {
                 .expect("rejected non-monotonic replacement did not consume sequence"),
             (BackendReductionApply::SequenceAdvancedEqual, None)
         );
+    }
+
+    fn bounded_membership(
+        data_type: &DataType,
+        limits: BoundedMembershipLimits,
+    ) -> BackendReductionState {
+        let schema = RuntimeFilterMembershipSchema::new(
+            data_type,
+            RuntimeFilterNullSemantics::NullSafeEqual,
+        )
+        .unwrap();
+        let producer = RuntimeFilterProducerContract::membership(
+            RuntimeFilterBindingId::new(7),
+            RuntimeFilterChannelId::new(11),
+            RuntimeFilterExecutionContract::Membership(schema),
+        )
+        .unwrap();
+        let policy = BackendInstallPolicy::new(
+            BackendParticipantIdentity::new(UniqueId::new(17, 19), 23),
+            producer,
+            BackendCoverage::witness(BackendCoverageWitnessId::new(29)),
+            CONTRIBUTION_BUDGET,
+        )
+        .unwrap();
+        let mut state = BackendReductionState::new(policy).unwrap();
+        state.enable_bounded_membership(limits).unwrap();
+        state
+    }
+
+    fn encode_membership(
+        state: &BackendReductionState,
+        values: MembershipValues,
+        contains_null: bool,
+    ) -> RuntimeFilterContribution {
+        let RuntimeFilterExecutionContract::Membership(schema) =
+            state.policy().producer().contract()
+        else {
+            panic!("bounded tests use the native membership contract");
+        };
+        let encoded = encode_contribution(
+            &TypedContribution::Membership(ValueDomainDelta::new(values, contains_null)),
+            ContributionCodecExpectation::membership(schema.data_type(), schema.digest()),
+            CONTRIBUTION_BUDGET,
+        )
+        .unwrap();
+        RuntimeFilterContribution::new(
+            RuntimeFilterContributionKind::Membership,
+            *encoded.schema_digest(),
+            encoded.into_parts().1,
+        )
+    }
+
+    #[test]
+    fn bounded_membership_interleaves_streams_and_preserves_empty_str_and_replay() {
+        let mut state = bounded_membership(
+            &DataType::Utf8,
+            BoundedMembershipLimits {
+                artifact_budget: Some(4096),
+                accepts_empty_artifact: true,
+                frontend_budget: Some(1024),
+            },
+        );
+        let a = stream(state.policy(), 31);
+        let b = stream(state.policy(), 41);
+        let ordinary = encode_membership(&state, MembershipValues::utf8(["a"]), false);
+        let empty_str = encode_membership(&state, MembershipValues::utf8([""]), false);
+        let upper = encode_membership(&state, MembershipValues::utf8(["z"]), true);
+        let zero = ProducerSequence::new(0);
+        let one = ProducerSequence::new(1);
+        assert_eq!(
+            state.submit(a, zero, ordinary.clone()).unwrap(),
+            (
+                BackendReductionApply::Applied {
+                    version: LogicalVersion::FIRST
+                },
+                None
+            )
+        );
+        assert_eq!(
+            state.submit(a, one, empty_str.clone()).unwrap(),
+            (
+                BackendReductionApply::Applied {
+                    version: LogicalVersion::new(2)
+                },
+                None
+            )
+        );
+        assert_eq!(
+            state.submit(b, zero, upper).unwrap(),
+            (
+                BackendReductionApply::Applied {
+                    version: LogicalVersion::new(3)
+                },
+                None
+            )
+        );
+        assert_eq!(
+            state.submit(a, one, empty_str).unwrap(),
+            (BackendReductionApply::Duplicate, None)
+        );
+        assert_eq!(
+            state.submit(a, zero, ordinary.clone()).unwrap(),
+            (BackendReductionApply::Stale, None)
+        );
+        assert_eq!(
+            state.submit(a, one, ordinary.clone()),
+            Err(BackendReductionStateError::ReplayConflict)
+        );
+        assert_eq!(
+            state.submit(a, ProducerSequence::new(2), ordinary).unwrap(),
+            (BackendReductionApply::SequenceAdvancedEqual, None)
+        );
+        assert!(state.latest_snapshot().is_none());
+        let completed = state.prepare_bounded_completion(false).unwrap().unwrap();
+        let expected = ValueDomainDelta::new(MembershipValues::utf8(["", "a", "z"]), true);
+        let artifact = completed.artifact.unwrap();
+        assert_eq!(artifact.logical_version(), LogicalVersion::FIRST);
+        assert_eq!(
+            artifact.domain(),
+            &BackendReducedLogicalDomain::Membership(expected.clone())
+        );
+        assert_eq!(
+            completed.frontend,
+            Some(RuntimeFilterFeedbackDomain::Exact(expected))
+        );
+        assert!(!state.bounded_membership_sealed());
+        state.publish_bounded_completion();
+        assert!(state.bounded_membership_sealed());
+    }
+
+    #[test]
+    fn bounded_membership_discards_rejected_candidates_with_or_without_growth() {
+        use crate::runtime_filter::participant::RuntimeFilterWorkDelivery;
+        use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
+        use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority};
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::num::NonZeroU64;
+
+        struct Backing<'a>(&'a AttributingAllocator<System>, *mut u8, Layout);
+        impl Drop for Backing<'_> {
+            fn drop(&mut self) {
+                // SAFETY: the guard owns this allocation with its original layout.
+                unsafe { self.0.dealloc(self.1, self.2) }
+            }
+        }
+
+        // Unit tests use the system allocator. Inject one genuinely attributed
+        // allocation alongside the prepared candidate to reject publication.
+        let mut config = AuthorityConfig::new(128 * 1024, 64 * 1024, 64 * 1024);
+        config.max_accounts = 32;
+        config.metadata_budget_bytes = 16 * 1024;
+        config.max_active_owners = 4;
+        let authority = MemoryAuthority::new(config).unwrap();
+        let allocator = AttributingAllocator::new(System);
+        let reject =
+            |state: &mut BackendReductionState, stream, sequence, encoded, first_stream| {
+                let allocation_bytes = ATTRIBUTION_THRESHOLD_BYTES * 2;
+                let limit = NonZeroU64::new(ATTRIBUTION_THRESHOLD_BYTES as u64).unwrap();
+                let work = authority
+                    .create_governed_work(ExternalRef::NONE, limit)
+                    .unwrap();
+                let delivery = RuntimeFilterWorkDelivery::new(work.clone());
+                let failure = delivery.prepare(|| {
+                    let candidate = state.prepare(stream, sequence, encoded)?;
+                    assert_eq!(candidate.replay_growth.is_some(), first_stream);
+                    let layout = Layout::from_size_align(allocation_bytes, 8).unwrap();
+                    // SAFETY: layout is valid and the guard takes ownership of the allocation.
+                    let pointer = unsafe { allocator.alloc(layout) };
+                    assert!(!pointer.is_null());
+                    Ok::<_, BackendReductionStateError>((
+                        candidate,
+                        Backing(&allocator, pointer, layout),
+                    ))
+                });
+                assert!(failure.is_err());
+                assert!(work.work_terminal_failure().is_some());
+                assert_eq!(allocator.snapshot().live_bytes, 0);
+            };
+
+        let mut state = bounded_membership(
+            &DataType::Int32,
+            BoundedMembershipLimits {
+                artifact_budget: Some(4096),
+                accepts_empty_artifact: true,
+                frontend_budget: None,
+            },
+        );
+        let a = stream(state.policy(), 31);
+        let b = stream(state.policy(), 41);
+        let zero = ProducerSequence::new(0);
+        let one = ProducerSequence::new(1);
+        let encoded = encode_membership(&state, MembershipValues::int32([1]), false);
+        reject(&mut state, a, zero, encoded.clone(), true);
+        assert_eq!(state.version, None);
+        assert!(state.streams.is_empty());
+        assert!(state.prepare_bounded_completion(false).unwrap().is_none());
+        state.submit(a, zero, encoded).unwrap();
+
+        let same_capacity = encode_membership(&state, MembershipValues::int32([2]), false);
+        reject(&mut state, a, one, same_capacity, false);
+        let grows_membership = encode_membership(&state, MembershipValues::int32(2..70), false);
+        reject(&mut state, b, zero, grows_membership, false);
+        assert_eq!(state.version, Some(LogicalVersion::FIRST));
+        assert_eq!(state.streams.len(), 1);
+
+        let retry = encode_membership(&state, MembershipValues::int32([70]), false);
+        state.submit(a, one, retry).unwrap();
+        let retry = encode_membership(&state, MembershipValues::int32([71]), false);
+        state.submit(b, zero, retry).unwrap();
+        let artifact = state
+            .prepare_bounded_completion(false)
+            .unwrap()
+            .unwrap()
+            .artifact
+            .unwrap();
+        assert_eq!(
+            artifact.domain(),
+            &BackendReducedLogicalDomain::Membership(ValueDomainDelta::new(
+                MembershipValues::int32([1, 70, 71]),
+                false
+            ))
+        );
+    }
+
+    #[test]
+    fn bounded_membership_keeps_complete_frontend_bounds_after_be_and_exact_overflow() {
+        let feedback_budget = 192;
+        let mut state = bounded_membership(
+            &DataType::Int32,
+            BoundedMembershipLimits {
+                artifact_budget: Some(512),
+                accepts_empty_artifact: true,
+                frontend_budget: Some(feedback_budget),
+            },
+        );
+        let a = stream(state.policy(), 31);
+        let b = stream(state.policy(), 41);
+        let zero = ProducerSequence::new(0);
+        let one = ProducerSequence::new(1);
+        let first = encode_membership(&state, MembershipValues::int32([-50]), false);
+        state.submit(a, zero, first).unwrap();
+        let bulk = encode_membership(&state, MembershipValues::int32(0..200), true);
+        state.submit(b, zero, bulk).unwrap();
+        let last = encode_membership(&state, MembershipValues::int32([220]), false);
+        state.submit(a, one, last).unwrap();
+        let completed = state.prepare_bounded_completion(false).unwrap().unwrap();
+        assert!(completed.artifact_over_limit);
+        assert!(completed.artifact.is_none());
+        let oracle = RuntimeFilterFeedbackDomain::project(
+            &ValueDomainDelta::new(MembershipValues::int32([-50, 0, 220]), true),
+            feedback_budget,
+        )
+        .unwrap();
+        let RuntimeFilterFeedbackDomain::Exact(_) = oracle else {
+            panic!("small controls must fit");
+        };
+        let oracle = RuntimeFilterFeedbackDomain::project(
+            &ValueDomainDelta::new(MembershipValues::int32((-50..200).chain([220])), true),
+            feedback_budget,
+        )
+        .unwrap();
+        assert!(matches!(
+            oracle,
+            RuntimeFilterFeedbackDomain::EnclosingRange { .. }
+        ));
+        assert_eq!(completed.frontend, Some(oracle));
+        let interior = encode_membership(&state, MembershipValues::int32([5]), false);
+        assert_eq!(
+            state.submit(b, one, interior).unwrap(),
+            (BackendReductionApply::StreamAcceptedNoGlobalChange, None)
+        );
+    }
+
+    #[test]
+    fn bounded_membership_empty_demand_obeys_frontend_artifact_budget() {
+        let state = bounded_membership(
+            &DataType::Int32,
+            BoundedMembershipLimits {
+                artifact_budget: None,
+                accepts_empty_artifact: false,
+                frontend_budget: Some(6),
+            },
+        );
+        assert!(state.prepare_bounded_completion(false).unwrap().is_none());
+        let completed = state.prepare_bounded_completion(true).unwrap().unwrap();
+        assert!(completed.artifact.is_none());
+        assert!(!completed.artifact_over_limit);
+        assert_eq!(completed.frontend, Some(RuntimeFilterFeedbackDomain::All));
     }
 }

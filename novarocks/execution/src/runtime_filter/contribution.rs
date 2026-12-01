@@ -252,14 +252,38 @@ impl MembershipValues {
             Self::Decimal128 { values, .. } => values.is_empty(),
         }
     }
+    /// Exact size of the encoded membership values for this type declaration.
+    /// Counts refer to the entire distinct set. For text, supply the sum of
+    /// the UTF-8 bytes without the per-key length prefixes.
+    pub fn encoded_len_for_count(
+        &self,
+        count: usize,
+        utf8_bytes: usize,
+    ) -> Result<usize, ContributionSizeError> {
+        let mut encoding = MembershipEncoding::Measure {
+            key_count: count,
+            utf8_bytes,
+            size: 0,
+        };
+        self.encode_values(&mut encoding)?;
+        let MembershipEncoding::Measure { size, .. } = encoding else {
+            unreachable!("value measurement keeps the original mode");
+        };
+        Ok(size)
+    }
+
     fn encode_into(&self, out: &mut Vec<u8>) -> Result<(), ContributionSizeError> {
+        self.encode_values(&mut MembershipEncoding::Write(out))
+    }
+
+    fn encode_values(
+        &self,
+        encoding: &mut MembershipEncoding<'_>,
+    ) -> Result<(), ContributionSizeError> {
         macro_rules! fixed {
             ($tag:expr, $values:expr, $encode:expr) => {{
-                out.push($tag);
-                push_count(out, $values.len())?;
-                for v in $values {
-                    out.extend_from_slice(&$encode(v));
-                }
+                encoding.raw(&[$tag])?;
+                encoding.fixed($values, $encode)
             }};
         }
         match self {
@@ -272,11 +296,8 @@ impl MembershipValues {
             Self::Float32(v) => fixed!(7, v, |x: &CanonicalF32| x.bits().to_be_bytes()),
             Self::Float64(v) => fixed!(8, v, |x: &CanonicalF64| x.bits().to_be_bytes()),
             Self::Utf8(v) => {
-                out.push(9);
-                push_count(out, v.len())?;
-                for x in v {
-                    push_bytes(out, x.as_bytes())?;
-                }
+                encoding.raw(&[9])?;
+                encoding.text(v)
             }
             Self::Date32(v) => fixed!(10, v, |x: &i32| x.to_be_bytes()),
             Self::Timestamp {
@@ -284,42 +305,113 @@ impl MembershipValues {
                 timezone,
                 values,
             } => {
-                out.extend_from_slice(&[11, time_unit_tag(unit)]);
-                match timezone {
-                    None => out.push(0),
-                    Some(tz) => {
-                        out.push(1);
-                        push_bytes(out, tz.as_bytes())?;
-                    }
-                };
-                push_count(out, values.len())?;
-                for x in values {
-                    out.extend_from_slice(&x.to_be_bytes());
+                encoding.raw(&[11, time_unit_tag(unit), u8::from(timezone.is_some())])?;
+                if let Some(timezone) = timezone {
+                    encoding.bytes(timezone.as_bytes())?;
                 }
+                encoding.fixed(values, |value| value.to_be_bytes())
             }
             Self::Temporal {
                 carrier_width,
                 values,
             } => {
-                out.extend_from_slice(&[13, *carrier_width as u8]);
-                push_count(out, values.len())?;
-                for value in values {
-                    out.extend_from_slice(value);
-                }
+                encoding.raw(&[13, *carrier_width as u8])?;
+                encoding.fixed(values, |values| *values)
             }
             Self::Decimal128 {
                 precision,
                 scale,
                 values,
             } => {
-                out.extend_from_slice(&[12, *precision, *scale as u8]);
-                push_count(out, values.len())?;
-                for x in values {
-                    out.extend_from_slice(&x.to_be_bytes());
-                }
+                encoding.raw(&[12, *precision, *scale as u8])?;
+                encoding.fixed(values, |value| value.to_be_bytes())
             }
-        };
+        }
+    }
+}
+
+enum MembershipEncoding<'a> {
+    Write(&'a mut Vec<u8>),
+    Measure {
+        key_count: usize,
+        utf8_bytes: usize,
+        size: usize,
+    },
+}
+
+impl MembershipEncoding<'_> {
+    fn add_bytes(size: &mut usize, bytes: usize) -> Result<(), ContributionSizeError> {
+        *size = size
+            .checked_add(bytes)
+            .ok_or(ContributionSizeError::SizeOverflow)?;
         Ok(())
+    }
+
+    fn raw(&mut self, bytes: &[u8]) -> Result<(), ContributionSizeError> {
+        match self {
+            Self::Write(out) => {
+                out.extend_from_slice(bytes);
+                Ok(())
+            }
+            Self::Measure { size, .. } => Self::add_bytes(size, bytes.len()),
+        }
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) -> Result<(), ContributionSizeError> {
+        self.raw(&canonical_count(bytes.len())?)?;
+        self.raw(bytes)
+    }
+
+    fn key_count(&mut self, actual: usize) -> Result<usize, ContributionSizeError> {
+        let count = match self {
+            Self::Write(_) => actual,
+            Self::Measure { key_count, .. } => *key_count,
+        };
+        self.raw(&canonical_count(count)?)?;
+        Ok(count)
+    }
+
+    fn fixed<T, const WIDTH: usize>(
+        &mut self,
+        values: &BTreeSet<T>,
+        encode: impl Fn(&T) -> [u8; WIDTH],
+    ) -> Result<(), ContributionSizeError> {
+        let count = self.key_count(values.len())?;
+        match self {
+            Self::Write(out) => {
+                for value in values {
+                    out.extend_from_slice(&encode(value));
+                }
+                Ok(())
+            }
+            Self::Measure { size, .. } => Self::add_bytes(
+                size,
+                count
+                    .checked_mul(WIDTH)
+                    .ok_or(ContributionSizeError::SizeOverflow)?,
+            ),
+        }
+    }
+
+    fn text(&mut self, values: &BTreeSet<String>) -> Result<(), ContributionSizeError> {
+        let count = self.key_count(values.len())?;
+        match self {
+            Self::Write(out) => {
+                for value in values {
+                    push_bytes(out, value.as_bytes())?;
+                }
+                Ok(())
+            }
+            Self::Measure {
+                size, utf8_bytes, ..
+            } => {
+                let prefixes = count
+                    .checked_mul(std::mem::size_of::<u64>())
+                    .ok_or(ContributionSizeError::SizeOverflow)?;
+                Self::add_bytes(size, prefixes)?;
+                Self::add_bytes(size, *utf8_bytes)
+            }
+        }
     }
 }
 
@@ -340,6 +432,9 @@ impl ValueDomainDelta {
     }
     pub const fn contains_null(&self) -> bool {
         self.contains_null
+    }
+    pub fn into_parts(self) -> (MembershipValues, bool) {
+        (self.values, self.contains_null)
     }
     pub fn data_type(&self) -> DataType {
         self.values.data_type()
@@ -364,6 +459,17 @@ impl ValueDomainDelta {
             .expect("canonical contribution lengths fit u64");
         Sha256::digest(canonical).into()
     }
+}
+
+/// Size of the canonical domain around the encoded membership values. The
+/// version is length-prefixed and the NULL fact always occupies one byte.
+pub fn value_domain_encoded_len(
+    membership_values_bytes: usize,
+) -> Result<usize, ContributionSizeError> {
+    let overhead = std::mem::size_of::<u64>() + FINGERPRINT_VERSION_TAG.len() + 1;
+    membership_values_bytes
+        .checked_add(overhead)
+        .ok_or(ContributionSizeError::SizeOverflow)
 }
 
 /// Encodes one membership domain without a contribution envelope.
@@ -2433,12 +2539,15 @@ fn compare_scalar_ref(
         _ => return Err(OrderedTupleError::TypeMismatch.into()),
     })
 }
+fn canonical_count(
+    count: usize,
+) -> Result<[u8; std::mem::size_of::<u64>()], ContributionSizeError> {
+    Ok(u64::try_from(count)
+        .map_err(|_| ContributionSizeError::LengthExceedsCanonicalRange)?
+        .to_be_bytes())
+}
 fn push_count(out: &mut Vec<u8>, count: usize) -> Result<(), ContributionSizeError> {
-    out.extend_from_slice(
-        &u64::try_from(count)
-            .map_err(|_| ContributionSizeError::LengthExceedsCanonicalRange)?
-            .to_be_bytes(),
-    );
+    out.extend_from_slice(&canonical_count(count)?);
     Ok(())
 }
 fn push_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), ContributionSizeError> {
@@ -2516,6 +2625,52 @@ mod tests {
     };
     use arrow::array::{ArrayRef, Int32Array};
     use arrow::datatypes::DataType;
+
+    #[test]
+    fn membership_size_matches_canonical_bytes_without_visiting_existing_keys() {
+        let fixtures = [
+            (MembershipValues::int32([1, 2, 1]), 2, 0),
+            (MembershipValues::utf8(["", "å", "abc", "abc"]), 3, 5),
+            (
+                MembershipValues::timestamp(TimeUnit::Microsecond, Some("UTC"), [1, 3]),
+                2,
+                0,
+            ),
+            (
+                MembershipValues::timestamp(TimeUnit::Second, None::<String>, [1, 3]),
+                2,
+                0,
+            ),
+            (MembershipValues::decimal128(18, 3, [1, 5]).unwrap(), 2, 0),
+            (
+                MembershipValues::Temporal {
+                    carrier_width: 14,
+                    values: BTreeSet::from([[0; 12], [1; 12]]),
+                },
+                2,
+                0,
+            ),
+        ];
+        for (values, count, utf8_bytes) in fixtures {
+            let values_len = values.encoded_len_for_count(count, utf8_bytes).unwrap();
+            let encoded_len = value_domain_encoded_len(values_len).unwrap();
+            for contains_null in [false, true] {
+                let domain = ValueDomainDelta::new(values.clone(), contains_null);
+                assert_eq!(
+                    encode_value_domain(&domain, encoded_len).unwrap().len(),
+                    encoded_len
+                );
+                assert_eq!(
+                    encode_value_domain(&domain, encoded_len - 1),
+                    Err(ContributionCodecError::EncodedSizeExceeded),
+                );
+            }
+        }
+        assert_eq!(
+            MembershipValues::int64([]).encoded_len_for_count(usize::MAX, 0),
+            Err(ContributionSizeError::SizeOverflow),
+        );
+    }
 
     /// Frozen NRFC header/tuple framing is independent of the shared visitor.
     #[test]

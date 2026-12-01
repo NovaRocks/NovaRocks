@@ -330,12 +330,15 @@ pub struct RangeResidentData {
 }
 
 impl ResidentMembershipIndex {
+    fn text_heap_bytes(key_count: usize) -> Result<usize, ArtifactContractError> {
+        key_count
+            .checked_mul(std::mem::size_of::<usize>())
+            .ok_or(ArtifactContractError::ResidentSizeOverflow)
+    }
+
     pub fn heap_bytes(&self) -> Result<usize, ArtifactContractError> {
         match self {
-            Self::Utf8 { length_offsets, .. } => length_offsets
-                .len()
-                .checked_mul(std::mem::size_of::<usize>())
-                .ok_or(ArtifactContractError::ResidentSizeOverflow),
+            Self::Utf8 { length_offsets, .. } => Self::text_heap_bytes(length_offsets.len()),
             Self::EmptyDomain | Self::Fixed { .. } => Ok(0),
         }
     }
@@ -539,8 +542,14 @@ impl PhysicalArtifact {
             .map(ResidentMembershipIndex::heap_bytes)
             .transpose()?
             .unwrap_or(0);
-        self.canonical_bytes
-            .len()
+        Self::resident_component_bytes(self.canonical_bytes.len(), index_heap)
+    }
+
+    fn resident_component_bytes(
+        leaf_bytes: usize,
+        index_heap: usize,
+    ) -> Result<usize, ArtifactContractError> {
+        leaf_bytes
             .checked_add(std::mem::size_of::<Self>())
             .and_then(|bytes| bytes.checked_add(std::mem::size_of::<Arc<[u8]>>()))
             .and_then(|bytes| bytes.checked_add(index_heap))
@@ -561,6 +570,48 @@ pub struct ArtifactBundle {
 }
 
 impl ArtifactBundle {
+    const ENCODED_HEADER_BYTES: usize = 4 + 32 + 2;
+
+    fn encoded_with_leaf(
+        bundle_bytes: usize,
+        leaf_bytes: usize,
+    ) -> Result<usize, ArtifactContractError> {
+        bundle_bytes
+            .checked_add(9)
+            .and_then(|size| size.checked_add(leaf_bytes))
+            .ok_or(ArtifactContractError::LengthOverflow)
+    }
+
+    fn resident_overhead_bytes(
+        profile_bytes: usize,
+        leaf_count: usize,
+    ) -> Result<usize, ArtifactContractError> {
+        let refs = leaf_count
+            .checked_mul(std::mem::size_of::<(ArtifactKind, Arc<PhysicalArtifact>)>())
+            .ok_or(ArtifactContractError::ResidentSizeOverflow)?;
+        std::mem::size_of::<Self>()
+            .checked_add(profile_bytes)
+            .and_then(|bytes| bytes.checked_add(refs))
+            .ok_or(ArtifactContractError::ResidentSizeOverflow)
+    }
+
+    /// Lower bound for a cap shared by the encoded bundle and resident
+    /// admission. The unknown profile bytes are deliberately excluded.
+    pub(super) fn single_membership_minimum_bytes(
+        leaf_bytes: usize,
+        text_key_count: usize,
+    ) -> Result<usize, ArtifactContractError> {
+        let encoded = Self::encoded_with_leaf(Self::ENCODED_HEADER_BYTES, leaf_bytes)?;
+        let index_bytes = ResidentMembershipIndex::text_heap_bytes(text_key_count)?;
+        let resident = Self::resident_overhead_bytes(0, 1)?
+            .checked_add(PhysicalArtifact::resident_component_bytes(
+                leaf_bytes,
+                index_bytes,
+            )?)
+            .ok_or(ArtifactContractError::ResidentSizeOverflow)?;
+        Ok(encoded.max(resident))
+    }
+
     pub fn new(
         channel_id: u32,
         version: LogicalVersion,
@@ -573,7 +624,7 @@ impl ArtifactBundle {
         }
         artifacts.sort_unstable_by_key(|(kind, _)| *kind);
         let mut schema = None;
-        let mut encoded = 4usize + 32 + 2;
+        let mut encoded = Self::ENCODED_HEADER_BYTES;
         for (index, (kind, artifact)) in artifacts.iter().enumerate() {
             if index > 0 && artifacts[index - 1].0 == *kind {
                 return Err(ArtifactContractError::DuplicateKind);
@@ -593,10 +644,7 @@ impl ArtifactBundle {
             {
                 return Err(ArtifactContractError::SchemaMismatch);
             }
-            encoded = encoded
-                .checked_add(9)
-                .and_then(|size| size.checked_add(artifact.canonical_bytes().len()))
-                .ok_or(ArtifactContractError::LengthOverflow)?;
+            encoded = Self::encoded_with_leaf(encoded, artifact.canonical_bytes().len())?;
         }
         if encoded > max_artifact_bytes {
             return Err(ArtifactContractError::EncodedSizeExceeded);
@@ -613,14 +661,8 @@ impl ArtifactBundle {
         profile: &ConsumerArtifactProfile,
         artifacts: &[(ArtifactKind, Arc<PhysicalArtifact>)],
     ) -> Result<usize, ArtifactContractError> {
-        let refs = artifacts
-            .len()
-            .checked_mul(std::mem::size_of::<(ArtifactKind, Arc<PhysicalArtifact>)>())
-            .ok_or(ArtifactContractError::ResidentSizeOverflow)?;
-        let overhead = std::mem::size_of::<Self>()
-            .checked_add(profile.canonical_bytes().len())
-            .and_then(|bytes| bytes.checked_add(refs))
-            .ok_or(ArtifactContractError::ResidentSizeOverflow)?;
+        let overhead =
+            Self::resident_overhead_bytes(profile.canonical_bytes().len(), artifacts.len())?;
         artifacts.iter().try_fold(overhead, |bytes, (_, artifact)| {
             bytes
                 .checked_add(artifact.accounted_resident_component_bytes()?)
