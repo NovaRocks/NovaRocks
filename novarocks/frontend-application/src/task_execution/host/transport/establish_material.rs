@@ -219,7 +219,8 @@ impl AttemptEstablishMaterial {
                     row.credential_domain,
                     row.credential_epoch,
                     original.initial_lease_valid_for(),
-                ),
+                )
+                .with_required_task_catalogs(row.facts.requires_task_catalogs),
                 native_compatibility_id: compatibility,
             },
         )
@@ -300,16 +301,19 @@ impl AttemptEstablishMaterial {
         }
         if initial {
             row.original.get_or_init(|| {
-                Arc::new(EstablishParticipation::new(
-                    operation,
-                    target,
-                    *ticket,
-                    row.facts.catalog_binding.clone(),
-                    row.facts.initial_runtime_filter.clone(),
-                    row.facts.query_options.clone(),
-                    row.facts.initial_credential.clone(),
-                    *initial_lease_valid_for,
-                ))
+                Arc::new(
+                    EstablishParticipation::new(
+                        operation,
+                        target,
+                        *ticket,
+                        row.facts.catalog_binding.clone(),
+                        row.facts.initial_runtime_filter.clone(),
+                        row.facts.query_options.clone(),
+                        row.facts.initial_credential.clone(),
+                        *initial_lease_valid_for,
+                    )
+                    .with_required_task_catalogs(row.facts.requires_task_catalogs),
+                )
             });
         }
         self.resolve(intent)

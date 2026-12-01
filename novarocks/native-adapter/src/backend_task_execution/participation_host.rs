@@ -57,6 +57,7 @@ use std::sync::{
 };
 
 use novarocks_execution::runtime::query_options::QueryOptions;
+use novarocks_execution_contract::CatalogManagementMode;
 use novarocks_execution_contract::task_execution::domain::ContentFingerprint;
 use novarocks_execution_contract::task_execution::identity::{ParticipationRef, TaskIdentity};
 use novarocks_execution_contract::task_execution::operation::ParticipationDomainUpdate;
@@ -71,6 +72,9 @@ use novarocks_task_codec::domain::{WireCredential, stored_message};
 use novarocks_types::QueryExecutionId;
 use tracing::error;
 
+use super::catalog_authority::{
+    self, CatalogAuthority, CatalogAuthorityFailure, CatalogInstallation,
+};
 use super::execution_host::EstablishedQueryOptions;
 use crate::runtime_filter_ingress::BackendRuntimeFilterParticipantAuthority;
 use crate::{
@@ -120,6 +124,7 @@ struct ParticipationFacts {
     released: bool,
     /// The immutable query contract every task must match before preparation.
     query_options: Option<EstablishedQueryOptions>,
+    catalog_authority: Option<CatalogAuthority>,
     /// `None` either because the query installs no runtime filter on this
     /// backend, or because the side that tore the participation down already took it.
     participant: Option<Arc<RuntimeFilterParticipant>>,
@@ -265,6 +270,7 @@ impl HostParticipations {
 pub struct NativeParticipationHost {
     queries: crate::native_query_context::NativeQueryContextRuntime,
     catalog_manager: Arc<CatalogManager<ConnectorExecutionRoleBinding>>,
+    catalog_management_mode: Option<CatalogManagementMode>,
     execution_role_binding_factories: Arc<ConnectorExecutionRoleBindingFactorySet>,
     runtime_filter_installer: Arc<RuntimeFilterParticipantInstaller>,
     catalog_install_runtime: BackendDataRuntime,
@@ -347,6 +353,7 @@ impl NativeParticipationHost {
         Self {
             queries,
             catalog_manager,
+            catalog_management_mode: None,
             execution_role_binding_factories,
             runtime_filter_installer,
             catalog_install_runtime,
@@ -373,6 +380,14 @@ impl NativeParticipationHost {
         controls: Option<Arc<crate::test_observation_controls::NativeObservationControls>>,
     ) -> Self {
         self.observations = controls;
+        self
+    }
+
+    pub(crate) fn with_catalog_management_mode(
+        mut self,
+        mode: Option<CatalogManagementMode>,
+    ) -> Self {
+        self.catalog_management_mode = mode;
         self
     }
 
@@ -632,7 +647,7 @@ impl NativeParticipationHost {
         participation: ParticipationRef,
         installed: &InstalledParticipation,
         issuer: &InstanceWorkIssuer,
-        catalogs: Vec<CatalogProperties>,
+        catalogs: CatalogInstallation,
         contribution: &proto::RuntimeFilterContribution,
         options: QueryOptions,
         options_fingerprint: ContentFingerprint,
@@ -643,6 +658,17 @@ impl NativeParticipationHost {
             return Err(cancelled_establish());
         }
         let execution_id = participation.query_execution_id();
+        let catalog_authority = catalogs.authority();
+        if let Some(authority) = catalog_authority.as_ref() {
+            authority.validate_credential_owners(material.leases())?;
+        }
+        if let CatalogInstallation::Static(handles) = &catalogs {
+            self.catalog_manager
+                .acquire_static_catalogs(execution_id, handles)
+                .map_err(|error| {
+                    catalog_authority::rejection(CatalogAuthorityFailure::Static(error))
+                })?;
+        }
 
         // Credentials first: a catalog runtime is the thing most likely to need
         // scoped storage access, so the authority has to exist before the
@@ -684,6 +710,7 @@ impl NativeParticipationHost {
             if facts.released {
                 return Err(cancelled_establish());
             }
+            facts.catalog_authority = catalog_authority;
             facts.query_options = Some(EstablishedQueryOptions::new(
                 Arc::new(options),
                 options_fingerprint,
@@ -699,7 +726,18 @@ impl NativeParticipationHost {
             self.adopt_participant(participation, installed, participant)?;
         }
 
-        self.install_catalogs(execution_id, catalogs, installed, stopped)?;
+        match catalogs {
+            CatalogInstallation::Legacy(catalogs) => {
+                self.install_catalogs(execution_id, catalogs, installed, stopped)?
+            }
+            CatalogInstallation::Static(_) => self.publish_catalog_lease_metrics(),
+            CatalogInstallation::DevMemory(_, definitions) => self.install_catalogs(
+                execution_id,
+                definitions.into_install_properties().collect(),
+                installed,
+                stopped,
+            )?,
+        }
 
         // The last word. Every install above is published in the record by the
         // time this runs, so a release that arrives from here on finds all of
@@ -1040,7 +1078,10 @@ impl ParticipationHostInstance for NativeParticipationInstance {
         }
         let result = (|| {
             let options_fingerprint = request.query_options().fingerprint();
-            let catalogs = catalog_bindings(request.catalog_binding().as_ref())?;
+            let catalogs = CatalogInstallation::decode(
+                request.catalog_binding().as_ref(),
+                self.host.catalog_management_mode,
+            )?;
             let contribution = runtime_filter_install(request.initial_runtime_filter().as_ref())?;
             let options = query_options(request.query_options().as_ref())?;
             let material = credential_material(request.initial_credential())?;
@@ -1304,6 +1345,15 @@ impl NativeParticipationHost {
                 // this rotation as the exact next epoch, and this backend mints
                 // nothing: there is no prepare, no commit, and no catalog call.
                 let material = credential_material(update)?;
+                let authority = installed
+                    .facts
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .catalog_authority
+                    .clone();
+                if let Some(authority) = authority {
+                    authority.validate_credential_owners(material.leases())?;
+                }
                 installed.credentials.install(material.leases())
             }
         }
@@ -1685,6 +1735,61 @@ use novarocks_spi::connector::{
 };
 
 impl TaskParticipationFacts for NativeParticipationHost {
+    fn validate_task_catalogs(
+        &self,
+        execution: QueryExecutionId,
+        handles: Option<&[novarocks_spi::connector::CatalogHandle]>,
+    ) -> Result<bool, HostRejection> {
+        let Some(mode) = self.catalog_management_mode else {
+            return Ok(false);
+        };
+        let participation = self.participation_for_execution(execution).ok_or_else(|| {
+            participation_facts_rejection(ParticipationFactsFailure::TaskParticipationUnavailable(
+                execution,
+            ))
+        })?;
+        let installed = self.active_participation(participation)?;
+        let authority = {
+            let facts = installed
+                .facts
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if facts.released {
+                return Err(participation_facts_rejection(
+                    ParticipationFactsFailure::Released,
+                ));
+            }
+            facts.catalog_authority.clone()
+        };
+        let (Some(authority), Some(handles)) = (authority, handles) else {
+            return Err(catalog_authority::rejection(
+                CatalogAuthorityFailure::TaskSubset,
+            ));
+        };
+        for handle in handles {
+            if authority.handles.binary_search(handle).is_err() {
+                return Err(catalog_authority::rejection(
+                    CatalogAuthorityFailure::TaskSubset,
+                ));
+            }
+            if self
+                .catalog_manager
+                .resolve_for_query(execution, handle)
+                .is_none()
+            {
+                let failure = if mode == CatalogManagementMode::Static {
+                    CatalogAuthorityFailure::Static(
+                        novarocks_worker::StaticCatalogDefinitionError::Missing(handle.clone()),
+                    )
+                } else {
+                    CatalogAuthorityFailure::TaskSubset
+                };
+                return Err(catalog_authority::rejection(failure));
+            }
+        }
+        Ok(true)
+    }
+
     fn query_context(
         &self,
         execution: QueryExecutionId,

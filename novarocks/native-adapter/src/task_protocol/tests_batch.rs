@@ -421,6 +421,7 @@ fn establish_with_compatibility(
                     proto::EstablishParticipationRequest {
                         participation: Some(encode_participation_ref(participation)),
                         catalog_set: Some(catalog::CatalogSet::default()),
+                        catalog_assignment: None,
                         initial_runtime_filter: Some(proto::RuntimeFilterContribution::default()),
                         initial_credential: Some(proto::ParticipationCredentialDomain {
                             credential_domain_id: 1,

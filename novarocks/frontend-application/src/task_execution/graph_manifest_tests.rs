@@ -1018,6 +1018,7 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
             _participation: ParticipationRef,
         ) -> Result<ParticipationEstablishFacts, TaskExecutionError> {
             Ok(ParticipationEstablishFacts {
+                requires_task_catalogs: false,
                 catalog_binding: Arc::new(novarocks_task_codec::domain::WireContent::new(
                     b"test.catalog",
                     novarocks_proto_models::catalog::CatalogSet::default(),

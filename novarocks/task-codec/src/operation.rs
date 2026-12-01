@@ -32,6 +32,7 @@ use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
+use novarocks_execution_contract::CatalogManagementMode;
 use novarocks_execution_contract::task_execution::creation::{FrozenBytes, TaskCreationInput};
 use novarocks_execution_contract::task_execution::descriptor::TaskDescriptor;
 use novarocks_execution_contract::task_execution::domain::{
@@ -65,9 +66,9 @@ use prost::Message;
 use crate::creation::decode_task_assignment;
 use crate::descriptor::decode_task_descriptor;
 use crate::domain::{
-    DecodedParticipationDomain, DecodedTaskDomain, MAX_DOMAIN_UPDATES, WireContent,
-    decode_credential_domain, decode_participation_domain, decode_plan_node_split_receipt,
-    decode_task_domain,
+    CatalogBindingWire, DecodedParticipationDomain, DecodedTaskDomain, MAX_DOMAIN_UPDATES,
+    WireContent, decode_credential_domain, decode_participation_domain,
+    decode_plan_node_split_receipt, decode_task_domain,
 };
 use crate::resource_preflight::check_creation_metadata;
 
@@ -203,7 +204,8 @@ pub struct DecodedEstablishParticipation {
     participation: ParticipationRef,
     envelope: OperationEnvelope,
     admission_ticket_id: AdmissionTicketId,
-    catalog_set: Arc<WireContent<novarocks_proto_models::catalog::CatalogSet>>,
+    catalog_binding: Arc<dyn CodecOwnedContent>,
+    catalog_assignment_mode: Option<CatalogManagementMode>,
     initial_runtime_filter: Arc<WireContent<novarocks::RuntimeFilterContribution>>,
     query_options: Arc<WireContent<novarocks::QueryOptions>>,
     initial_credential: DecodedParticipationDomain,
@@ -224,9 +226,8 @@ impl DecodedEstablishParticipation {
         self.admission_ticket_id
     }
 
-    /// The catalog binding, for the backend's shared-fact owner.
-    pub fn catalog_set(&self) -> &novarocks_proto_models::catalog::CatalogSet {
-        self.catalog_set.wire()
+    pub const fn catalog_assignment_mode(&self) -> Option<CatalogManagementMode> {
+        self.catalog_assignment_mode
     }
 
     /// The initial runtime filter, for the backend's shared-fact owner.
@@ -291,16 +292,19 @@ impl DecodedUpdateParticipation {
                     // rather than a wire condition.
                     return None;
                 };
-                Some(UpdateParticipation::Establish(EstablishParticipation::new(
-                    request.envelope().operation_id(),
-                    request.participation(),
-                    request.admission_ticket_id(),
-                    Arc::clone(&request.catalog_set) as Arc<dyn CodecOwnedContent>,
-                    Arc::clone(&request.initial_runtime_filter) as Arc<dyn CodecOwnedContent>,
-                    Arc::clone(&request.query_options) as Arc<dyn CodecOwnedContent>,
-                    update.clone(),
-                    request.initial_lease_valid_for(),
-                )))
+                Some(UpdateParticipation::Establish(
+                    EstablishParticipation::new(
+                        request.envelope().operation_id(),
+                        request.participation(),
+                        request.admission_ticket_id(),
+                        Arc::clone(&request.catalog_binding),
+                        Arc::clone(&request.initial_runtime_filter) as Arc<dyn CodecOwnedContent>,
+                        Arc::clone(&request.query_options) as Arc<dyn CodecOwnedContent>,
+                        update.clone(),
+                        request.initial_lease_valid_for(),
+                    )
+                    .with_required_task_catalogs(request.catalog_assignment_mode().is_some()),
+                ))
             }
             Self::AdvanceDomain {
                 participation,
@@ -761,13 +765,12 @@ fn decode_update_participation(
                 admission_ticket_id,
                 establish_path.clone().field("admission_ticket_id"),
             )?;
-            let catalog_set = establish.catalog_set.clone().ok_or_else(|| {
-                missing(
-                    establish_path.clone().field("catalog_set"),
-                    "establish requires a catalog set",
-                )
-            })?;
-            let catalog_set = Arc::new(WireContent::new(ESTABLISH_CATALOG_DOMAIN_TAG, catalog_set));
+            let (catalog_binding, catalog_assignment_mode) = CatalogBindingWire::decode(
+                establish.catalog_set.as_ref(),
+                establish.catalog_assignment.as_ref(),
+                ESTABLISH_CATALOG_DOMAIN_TAG,
+                establish_path.clone(),
+            )?;
             let initial_runtime_filter =
                 establish.initial_runtime_filter.clone().ok_or_else(|| {
                     missing(
@@ -856,7 +859,8 @@ fn decode_update_participation(
                     participation,
                     envelope,
                     admission_ticket_id,
-                    catalog_set,
+                    catalog_binding,
+                    catalog_assignment_mode,
                     initial_runtime_filter,
                     query_options,
                     initial_credential,
@@ -1996,12 +2000,13 @@ pub fn encode_advance_participation_domain(
 /// Encodes one establish.
 pub fn encode_establish_participation(
     request: &EstablishParticipation,
-    catalog_set: novarocks_proto_models::catalog::CatalogSet,
+    catalog: CatalogBindingWire<'_>,
     initial_runtime_filter: novarocks::RuntimeFilterContribution,
     initial_credential: novarocks::ParticipationCredentialDomain,
     query_options: novarocks::QueryOptions,
     native_compatibility_id: NativeCompatibilityId,
 ) -> novarocks::TaskOperation {
+    let (catalog_set, catalog_assignment) = catalog.into_fields();
     novarocks::TaskOperation {
         envelope: Some(encode_envelope(request.envelope())),
         operation: Some(novarocks::task_operation::Operation::UpdateParticipation(
@@ -2009,7 +2014,8 @@ pub fn encode_establish_participation(
                 command: Some(novarocks::update_participation_request::Command::Establish(
                     novarocks::EstablishParticipationRequest {
                         participation: Some(encode_participation_ref(request.participation())),
-                        catalog_set: Some(catalog_set),
+                        catalog_set,
+                        catalog_assignment,
                         initial_runtime_filter: Some(initial_runtime_filter),
                         initial_credential: Some(initial_credential),
                         initial_lease: Some(crate::lease::encode_lease_grant(

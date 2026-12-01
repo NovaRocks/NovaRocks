@@ -526,6 +526,7 @@ fn scan_repeated_message_field(
 
 fn scan_batch(raw: &[u8], control: bool) -> ScanResult {
     let mut count = 0;
+    let mut catalog_decode_bytes = 0;
     for_fields(raw, |field, value| {
         if field == 1
             && let Value::Bytes(operation) = value
@@ -536,7 +537,7 @@ fn scan_batch(raw: &[u8], control: bool) -> ScanResult {
                 "task operation batch exceeds 32 items",
             )?;
             if !control {
-                scan_operation(operation)?;
+                scan_operation(operation, &mut catalog_decode_bytes)?;
             } else {
                 let mut count = 0;
                 for_fields(operation, |field, value| {
@@ -560,12 +561,12 @@ fn scan_batch(raw: &[u8], control: bool) -> ScanResult {
     })
 }
 
-fn scan_operation(raw: &[u8]) -> ScanResult {
+fn scan_operation(raw: &[u8], catalogs: &mut usize) -> ScanResult {
     let mut update_domains = 0;
     for_fields(raw, |field, value| {
         match (field, value) {
             (3, Value::Bytes(update)) => scan_update_task(update, &mut update_domains)?,
-            (4, Value::Bytes(update)) => scan_update_participation(update)?,
+            (4, Value::Bytes(update)) => scan_update_participation(update, catalogs)?,
             _ => {}
         }
         Ok(())
@@ -603,16 +604,20 @@ fn scan_task_domain(raw: &[u8]) -> ScanResult {
     })
 }
 
-fn scan_update_participation(raw: &[u8]) -> ScanResult {
+fn scan_update_participation(raw: &[u8], catalogs: &mut usize) -> ScanResult {
     for_fields(raw, |field, value| {
         match (field, value) {
             (1, Value::Bytes(establish)) => {
                 let mut descriptors = 0;
                 for_fields(establish, |field, value| {
-                    if field == 4
-                        && let Value::Bytes(credential) = value
-                    {
-                        scan_credential_domain(credential, &mut descriptors)?;
+                    match (field, value) {
+                        (4, Value::Bytes(credential)) => {
+                            scan_credential_domain(credential, &mut descriptors)?
+                        }
+                        (9, Value::Bytes(assignment)) => {
+                            scan_catalog_assignment(assignment, catalogs)?
+                        }
+                        _ => {}
                     }
                     Ok(())
                 })?;
@@ -620,14 +625,21 @@ fn scan_update_participation(raw: &[u8]) -> ScanResult {
             (2, Value::Bytes(advance)) => {
                 let mut descriptors = 0;
                 for_fields(advance, |field, value| {
-                    if field == 2
-                        && let Value::Bytes(domain) = value
-                    {
+                    if let (2, Value::Bytes(domain)) = (field, value) {
                         for_fields(domain, |field, value| {
-                            if field == 3
-                                && let Value::Bytes(credential) = value
-                            {
-                                scan_credential_domain(credential, &mut descriptors)?;
+                            match (field, value) {
+                                (1, Value::Bytes(catalog_domain)) => {
+                                    for_fields(catalog_domain, |field, value| {
+                                        if let (3, Value::Bytes(assignment)) = (field, value) {
+                                            scan_catalog_assignment(assignment, catalogs)?;
+                                        }
+                                        Ok(())
+                                    })?
+                                }
+                                (3, Value::Bytes(credential)) => {
+                                    scan_credential_domain(credential, &mut descriptors)?
+                                }
+                                _ => {}
                             }
                             Ok(())
                         })?;
@@ -636,6 +648,47 @@ fn scan_update_participation(raw: &[u8]) -> ScanResult {
                 })?;
             }
             _ => {}
+        }
+        Ok(())
+    })
+}
+
+fn scan_catalog_assignment(raw: &[u8], decoded: &mut usize) -> ScanResult {
+    for_fields(raw, |field, value| {
+        match (field, value) {
+            (1, Value::Bytes(handles)) => scan_catalog_handles(handles, decoded)?,
+            (2, Value::Bytes(development)) => for_fields(development, |field, value| {
+                match (field, value) {
+                    (1, Value::Bytes(handles)) => scan_catalog_handles(handles, decoded)?,
+                    (2, Value::Bytes(definition)) => {
+                        scan_development_catalog_definition(definition, decoded)?
+                    }
+                    _ => {}
+                }
+                Ok(())
+            })?,
+            _ => {}
+        }
+        Ok(())
+    })
+}
+
+fn scan_development_catalog_definition(raw: &[u8], decoded: &mut usize) -> ScanResult {
+    use novarocks_proto_models::catalog::{CatalogProperty, DevelopmentCatalogDefinition};
+
+    charge_catalog_decode(
+        decoded,
+        4 * raw.len(),
+        4 * std::mem::size_of::<DevelopmentCatalogDefinition>(),
+    )?;
+    for_fields(raw, |field, value| {
+        if let (4, Value::Bytes(property)) = (field, value) {
+            // Generated and typed property vectors plus canonical replay scratch.
+            charge_catalog_decode(
+                decoded,
+                2 * property.len(),
+                4 * std::mem::size_of::<CatalogProperty>(),
+            )?;
         }
         Ok(())
     })
@@ -722,16 +775,22 @@ fn scan_catalog_handles(raw: &[u8], decoded: &mut usize) -> ScanResult {
             // immutable slice while the typed codec freezes the latter.
             let elements =
                 2 * (std::mem::size_of::<WireHandle>() + std::mem::size_of::<CatalogHandle>());
-            let allocation = 2 * handle.len() + elements + 2 * std::mem::size_of::<usize>();
-            *decoded = decoded.saturating_add(allocation);
-            if *decoded > NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES {
-                return Err(limit(
-                    "catalog handle metadata exceeds native decode capacity",
-                ));
-            }
+            charge_catalog_decode(
+                decoded,
+                2 * handle.len(),
+                elements + 2 * std::mem::size_of::<usize>(),
+            )?;
         }
         Ok(())
     })
+}
+
+fn charge_catalog_decode(decoded: &mut usize, bytes: usize, structures: usize) -> ScanResult {
+    *decoded = decoded.saturating_add(bytes).saturating_add(structures);
+    if *decoded > NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES {
+        return Err(limit("catalog metadata exceeds native decode capacity"));
+    }
+    Ok(())
 }
 
 fn scan_topology(raw: &[u8], counts: &mut MetadataCounts) -> ScanResult {
@@ -1058,7 +1117,39 @@ mod tests {
         write_bytes_field(&mut metadata, 2, &descriptor);
         assert_eq!(
             check_creation_metadata(&metadata).unwrap_err().to_string(),
-            "catalog handle metadata exceeds native decode capacity"
+            "catalog metadata exceeds native decode capacity"
+        );
+    }
+
+    #[test]
+    fn managed_catalog_domains_share_the_decode_budget_across_batch_items() {
+        let mut development = Vec::new();
+        let count = NATIVE_GRPC_DECODED_MESSAGE_MAX_BYTES
+            / (4 * std::mem::size_of::<
+                novarocks_proto_models::catalog::DevelopmentCatalogDefinition,
+            >())
+            / 2
+            + 1;
+        for _ in 0..count {
+            write_bytes_field(&mut development, 2, &[]);
+        }
+        let wrap = |number, body: &[u8]| {
+            let mut encoded = Vec::new();
+            write_bytes_field(&mut encoded, number, body);
+            encoded
+        };
+        let assignment = wrap(2, &development);
+        let establish = wrap(1, &wrap(4, &wrap(1, &wrap(9, &assignment))));
+        let advance = wrap(
+            1,
+            &wrap(4, &wrap(2, &wrap(2, &wrap(1, &wrap(3, &assignment))))),
+        );
+        assert!(check_operation_batch(&establish).is_ok());
+        assert!(check_operation_batch(&advance).is_ok());
+        let batch = [establish, advance].concat();
+        assert_eq!(
+            check_operation_batch(&batch).unwrap_err().to_string(),
+            "catalog metadata exceeds native decode capacity"
         );
     }
 

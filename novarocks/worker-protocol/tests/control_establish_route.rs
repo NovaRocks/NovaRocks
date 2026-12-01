@@ -96,6 +96,7 @@ fn request(token: u64, operation: TaskOperationId, deadline: u64) -> RequestRepl
 }
 fn semantics() -> EstablishSemanticFacts {
     EstablishSemanticFacts {
+        requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
         shared_filter: ContentFingerprint::from_bytes([2; 16]),
         query_options: ContentFingerprint::from_bytes([3; 16]),
@@ -346,6 +347,7 @@ fn same_operation_routes_each_existing_participation_request_without_joining_the
     let mut f = Fixture::new(4, 8);
     let second = request(3, f.original.operation, 6);
     let changed = EstablishSemanticFacts {
+        requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([9; 16]),
         ..semantics()
     };

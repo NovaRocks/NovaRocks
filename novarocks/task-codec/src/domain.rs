@@ -32,7 +32,6 @@
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_execution_contract::TaskIdentity;
 use novarocks_execution_contract::task_execution::domain::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, DomainVersion, EdgeOpenVersion, ExchangeEdgeId, PlanNodeId, SplitOffer,
@@ -42,17 +41,19 @@ use novarocks_execution_contract::task_execution::operation::{
     CredentialUpdate, ParticipationDomainUpdate, PlanNodeSplitReceipt, SplitAssignmentIntent,
     TaskDomainUpdate,
 };
-use novarocks_proto_models::novarocks;
+use novarocks_execution_contract::{CatalogManagementMode, TaskIdentity};
+use novarocks_proto_models::{catalog, novarocks};
 use prost::Message;
 use sha2::{Digest, Sha256};
 
+use novarocks_proto_codec::catalog::ParticipationCatalogAssignment;
 use novarocks_proto_codec::connector_read::SplitAssignment;
 use novarocks_proto_codec::lifecycle::{
     decode_credential_lease_descriptor, validate_initial_credential_lease_descriptors,
 };
 use novarocks_proto_codec::{FieldPath, ProtocolError};
 
-use crate::{invalid, missing, out_of_range};
+use crate::{inconsistent, invalid, missing, out_of_range};
 use novarocks_spi::connector::CredentialLeaseDescriptor;
 
 /// Largest number of domain changes one operation may carry.
@@ -162,6 +163,74 @@ pub fn stored_credential(content: &dyn ConfidentialContent) -> Option<&WireCrede
 const SPLIT_DOMAIN_TAG: &[u8] = b"novarocks.task_execution.split_assignment.v1";
 const TASK_FILTER_DOMAIN_TAG: &[u8] = b"novarocks.task_execution.task_dynamic_filter.v1";
 const CATALOG_DOMAIN_TAG: &[u8] = b"novarocks.task_execution.catalog_binding.v1";
+pub const MANAGED_CATALOG_DOMAIN_TAG: &[u8] = b"novarocks.task_execution.catalog_assignment.v1";
+
+/// The two wire generations of one catalog-binding domain while the old lane
+/// still exists. A managed assignment binds its exact mode and handles.
+pub enum CatalogBindingWire<'a> {
+    Legacy(&'a catalog::CatalogSet),
+    Managed(&'a catalog::ParticipationCatalogAssignment),
+}
+
+impl<'a> CatalogBindingWire<'a> {
+    pub fn from_content(content: &'a dyn CodecOwnedContent) -> Option<Self> {
+        if let Some(raw) = stored_message::<catalog::ParticipationCatalogAssignment>(content) {
+            Some(Self::Managed(raw))
+        } else {
+            stored_message::<catalog::CatalogSet>(content).map(Self::Legacy)
+        }
+    }
+
+    pub(crate) fn decode(
+        legacy: Option<&catalog::CatalogSet>,
+        managed: Option<&catalog::ParticipationCatalogAssignment>,
+        legacy_tag: &'static [u8],
+        path: FieldPath,
+    ) -> Result<(Arc<dyn CodecOwnedContent>, Option<CatalogManagementMode>), ProtocolError> {
+        match (legacy, managed) {
+            (Some(legacy), None) => {
+                Ok((Arc::new(WireContent::new(legacy_tag, legacy.clone())), None))
+            }
+            (None, Some(managed)) => {
+                let assignment = ParticipationCatalogAssignment::from_proto(
+                    managed,
+                    path.field("catalog_assignment"),
+                )?;
+                Ok((
+                    Arc::new(WireContent::new(
+                        MANAGED_CATALOG_DOMAIN_TAG,
+                        managed.clone(),
+                    )),
+                    Some(assignment.mode()),
+                ))
+            }
+            (None, None) => Err(missing(path, "a participation catalog binding is required")),
+            (Some(_), Some(_)) => Err(inconsistent(
+                path,
+                "a participation must declare exactly one catalog binding carrier",
+            )),
+        }
+    }
+
+    pub(crate) fn encoded_field(&self, legacy_tag: u32, managed_tag: u32) -> (u32, usize) {
+        match self {
+            Self::Legacy(raw) => (legacy_tag, raw.encoded_len()),
+            Self::Managed(raw) => (managed_tag, raw.encoded_len()),
+        }
+    }
+
+    pub(crate) fn into_fields(
+        self,
+    ) -> (
+        Option<catalog::CatalogSet>,
+        Option<catalog::ParticipationCatalogAssignment>,
+    ) {
+        match self {
+            Self::Legacy(raw) => (Some(raw.clone()), None),
+            Self::Managed(raw) => (None, Some(raw.clone())),
+        }
+    }
+}
 const SHARED_FILTER_DOMAIN_TAG: &[u8] = b"novarocks.task_execution.shared_dynamic_filter.v1";
 
 /// The storage scopes one rotation announces, and how each is acquired.
@@ -540,18 +609,18 @@ pub fn encode_neutral_participation_domain(
 ) -> Result<novarocks::ParticipationDomainUpdate, ProtocolError> {
     let domain = match value {
         ParticipationDomainUpdate::CatalogBinding { version, payload } => {
-            let catalog_set =
-                stored_message::<novarocks_proto_models::catalog::CatalogSet>(payload.as_ref())
-                    .ok_or_else(|| {
-                        invalid(
-                            path.field("catalog_binding"),
-                            "catalog binding payload is not a codec-produced catalog set",
-                        )
-                    })?;
+            let catalog = CatalogBindingWire::from_content(payload.as_ref()).ok_or_else(|| {
+                invalid(
+                    path.field("catalog_binding"),
+                    "catalog binding payload is not codec-produced",
+                )
+            })?;
+            let (catalog_set, catalog_assignment) = catalog.into_fields();
             novarocks::participation_domain_update::Domain::CatalogBinding(
                 novarocks::ParticipationCatalogDomain {
                     version: version.get(),
-                    catalog_set: Some(catalog_set.clone()),
+                    catalog_set,
+                    catalog_assignment,
                 },
             )
         }
@@ -692,7 +761,7 @@ pub fn encode_neutral_task_domain(
 pub enum DecodedParticipationDomain {
     CatalogBinding {
         version: DomainVersion,
-        content: Arc<WireContent<novarocks_proto_models::catalog::CatalogSet>>,
+        content: Arc<dyn CodecOwnedContent>,
     },
     SharedDynamicFilter {
         version: DomainVersion,
@@ -712,7 +781,7 @@ impl DecodedParticipationDomain {
             Self::CatalogBinding { version, content } => {
                 ParticipationDomainUpdate::CatalogBinding {
                     version: *version,
-                    payload: Arc::clone(content) as Arc<dyn CodecOwnedContent>,
+                    payload: Arc::clone(content),
                 }
             }
             Self::SharedDynamicFilter { version, content } => {
@@ -775,16 +844,13 @@ pub fn decode_participation_domain(
             let version = DomainVersion::new(catalog.version).map_err(|error| {
                 invalid(catalog_path.clone().field("version"), error.to_string())
             })?;
-            let catalog_set = catalog.catalog_set.clone().ok_or_else(|| {
-                missing(
-                    catalog_path.field("catalog_set"),
-                    "catalog binding requires a catalog set",
-                )
-            })?;
-            Ok(DecodedParticipationDomain::CatalogBinding {
-                version,
-                content: Arc::new(WireContent::new(CATALOG_DOMAIN_TAG, catalog_set)),
-            })
+            let (content, _) = CatalogBindingWire::decode(
+                catalog.catalog_set.as_ref(),
+                catalog.catalog_assignment.as_ref(),
+                CATALOG_DOMAIN_TAG,
+                catalog_path,
+            )?;
+            Ok(DecodedParticipationDomain::CatalogBinding { version, content })
         }
         novarocks::participation_domain_update::Domain::SharedDynamicFilter(filter) => {
             let filter_path = path.field("shared_dynamic_filter");

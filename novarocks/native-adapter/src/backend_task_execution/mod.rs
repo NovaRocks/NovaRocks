@@ -32,6 +32,7 @@
 //! They do not create another task registry or status owner.
 // Design: ADR-0161 (docs/adr/ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md)
 
+mod catalog_authority;
 mod compiled_package;
 pub(crate) mod execution_host;
 mod participation_host;

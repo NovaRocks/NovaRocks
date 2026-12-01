@@ -1659,6 +1659,7 @@ mod tests {
                                             participation(process),
                                         )),
                                         catalog_set: Some(catalog::CatalogSet::default()),
+                                        catalog_assignment: None,
                                         initial_runtime_filter: Some(
                                             novarocks::RuntimeFilterContribution::default(),
                                         ),

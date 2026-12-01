@@ -106,6 +106,28 @@ message CatalogSet {
   repeated CatalogProperties catalogs = 1;
 }
 
+// Exact catalog authority for the Tasks assigned to one participation.
+// The arm declares how the backend obtains the corresponding runtimes.
+message ParticipationCatalogAssignment {
+  oneof mode {
+    CatalogHandles static_handles = 1;
+    DevelopmentCatalogAssignment dev_memory = 2;
+  }
+}
+
+message DevelopmentCatalogAssignment {
+  CatalogHandles required_handles = 1;
+  repeated DevelopmentCatalogDefinition definitions = 2;
+}
+
+// Development-only replay of a canonically admitted uncredentialed catalog.
+message DevelopmentCatalogDefinition {
+  CatalogHandle handle = 1;
+  string provider_id = 2;
+  uint32 config_format_version = 3;
+  repeated CatalogProperty execution_properties = 4;
+}
+
 // A complete reachable snapshot; partial or delta snapshots are invalid.
 message PruneCatalogsRequest {
   repeated CatalogHandle reachable_catalogs = 1;

@@ -406,6 +406,7 @@ impl FrozenAttemptTopology {
 pub(crate) struct TaskManifestBinding {
     execution: QueryExecutionId,
     topology_revision: u64,
+    catalog_management_mode: Option<novarocks_execution_contract::CatalogManagementMode>,
     eligible_backends: Box<[BackendProcessId]>,
     native_template: RequestBoundNativeTemplate,
     tasks: Box<[BoundManifestTask]>,
@@ -648,15 +649,18 @@ impl TaskManifestBinding {
     ) -> Result<Self, DistributedQueryError> {
         let RequestBoundNativeTemplate { execution, .. } = bound_template;
         let facts = ScheduleFacts::from_schedule(schedule);
+        let mode = topology.snapshot.catalog_management_mode();
         let (topology_revision, backends, eligible_backends) = topology.into_parts();
-        Self::bind_facts(
+        let mut binding = Self::bind_facts(
             bound_template,
             execution,
             facts,
             topology_revision,
             backends,
             eligible_backends,
-        )
+        )?;
+        binding.catalog_management_mode = mode;
+        Ok(binding)
     }
 
     fn bind_facts(
@@ -898,6 +902,7 @@ impl TaskManifestBinding {
         Ok(Self {
             execution: expected_execution,
             topology_revision,
+            catalog_management_mode: None,
             eligible_backends,
             native_template: bound_template,
             tasks: bound_tasks.into_boxed_slice(),
@@ -919,6 +924,25 @@ impl TaskManifestBinding {
 
     pub(crate) const fn plan(&self) -> novarocks_query_application::api::PlanSeal {
         self.native_template.template.identity.plan
+    }
+
+    pub(crate) const fn catalog_management_mode(
+        &self,
+    ) -> Option<novarocks_execution_contract::CatalogManagementMode> {
+        self.catalog_management_mode
+    }
+
+    pub(crate) fn participation_catalogs(
+        &self,
+    ) -> BTreeMap<ParticipationRef, BTreeSet<CatalogHandle>> {
+        let mut catalogs = BTreeMap::<ParticipationRef, BTreeSet<CatalogHandle>>::new();
+        for task in self.tasks() {
+            catalogs
+                .entry(task.participation())
+                .or_default()
+                .extend(task.catalog_handles().iter().cloned());
+        }
+        catalogs
     }
 
     pub(crate) const fn topology_revision(&self) -> u64 {

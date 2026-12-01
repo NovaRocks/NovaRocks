@@ -1036,6 +1036,7 @@ message TaskDomainUpdate {
 message ParticipationCatalogDomain {
   uint64 version = 1;  // nonzero, strictly monotonic
   novarocks.catalog.CatalogSet catalog_set = 2;
+  novarocks.catalog.ParticipationCatalogAssignment catalog_assignment = 3;
 }
 
 // A shared dynamic filter domain of one query context.
@@ -1124,6 +1125,7 @@ message EstablishParticipationRequest {
   QueryOptions query_options = 6;
   NativeCompatibilityId native_compatibility_id = 7;
   AdmissionTicketId admission_ticket_id = 8;
+  novarocks.catalog.ParticipationCatalogAssignment catalog_assignment = 9;
 }
 
 // Advance one shared domain of an existing query context. It cannot create

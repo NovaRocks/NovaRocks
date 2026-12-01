@@ -77,6 +77,7 @@ fn core() -> ParticipationCore {
             ticket: AdmissionTicketId::try_from_bytes([20; 16]).unwrap(),
             payload: PayloadId(30),
             semantics: EstablishSemanticFacts {
+                requires_task_catalogs: false,
                 catalog: ContentFingerprint::from_bytes([40; 16]),
                 shared_filter: ContentFingerprint::from_bytes([41; 16]),
                 query_options: ContentFingerprint::from_bytes([42; 16]),

@@ -52,6 +52,7 @@ pub struct ControlConfig {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EstablishSemanticFacts {
+    pub requires_task_catalogs: bool,
     pub catalog: ContentFingerprint,
     pub shared_filter: ContentFingerprint,
     pub query_options: ContentFingerprint,
@@ -62,6 +63,7 @@ pub struct EstablishSemanticFacts {
 impl From<EstablishSemanticIdentity> for EstablishSemanticFacts {
     fn from(identity: EstablishSemanticIdentity) -> Self {
         Self {
+            requires_task_catalogs: identity.requires_task_catalogs(),
             catalog: identity.catalog_binding(),
             shared_filter: identity.initial_runtime_filter(),
             query_options: identity.query_options(),

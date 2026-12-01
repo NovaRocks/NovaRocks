@@ -40,7 +40,12 @@ pub use novarocks_connector_contract::CatalogHandle;
 use novarocks_types::identity::BackendProcessId;
 use novarocks_types::{NativeEndpoint, UniqueId};
 
+use crate::failure::{FailureReason, domain};
 use crate::task_execution::domain::{ExchangeEdgeId, PlanNodeId};
+
+/// The exact static catalog expected by admitted work is unavailable locally.
+pub const CATALOG_NOT_AVAILABLE_REASON: FailureReason =
+    FailureReason::new(domain::NATIVE, std::num::NonZeroU16::new(9023).unwrap());
 use crate::task_execution::identity::TaskIdentity;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -688,6 +693,10 @@ impl TaskDescriptor {
 
     pub fn catalog_handles(&self) -> Option<&[CatalogHandle]> {
         self.catalog_handles.as_deref()
+    }
+
+    pub fn share_catalog_handles(&self) -> Option<Arc<[CatalogHandle]>> {
+        self.catalog_handles.clone()
     }
 
     pub const fn identity(&self) -> TaskIdentity {

@@ -2452,6 +2452,7 @@ fn control_with_pending_limit(
 fn semantics() -> novarocks_worker_protocol::control::EstablishSemanticFacts {
     use novarocks_execution_contract::{ContentFingerprint, CredentialDomainId, CredentialEpoch};
     novarocks_worker_protocol::control::EstablishSemanticFacts {
+        requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
         shared_filter: ContentFingerprint::from_bytes([2; 16]),
         query_options: ContentFingerprint::from_bytes([3; 16]),
@@ -3304,6 +3305,7 @@ fn materialize_preserves_the_complete_original_establishment_for_the_participati
         ticket,
         payload: PayloadId(901),
         semantics: novarocks_worker_protocol::control::EstablishSemanticFacts {
+            requires_task_catalogs: false,
             catalog: ContentFingerprint::from_bytes([41; 16]),
             shared_filter: ContentFingerprint::from_bytes([42; 16]),
             query_options: ContentFingerprint::from_bytes([43; 16]),

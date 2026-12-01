@@ -184,6 +184,7 @@ enum Code {
     ServerShuttingDown,
     ServerStartingUp,
     RemoteHostGone,
+    CatalogNotAvailable,
     InsufficientResources,
     ExceededTimeLimit,
 }
@@ -282,6 +283,7 @@ impl Code {
             ServerShuttingDown => (65545, "SERVER_SHUTTING_DOWN", "INTERNAL_ERROR"),
             ServerStartingUp => (65548, "SERVER_STARTING_UP", "INTERNAL_ERROR"),
             RemoteHostGone => (65558, "REMOTE_HOST_GONE", "INTERNAL_ERROR"),
+            CatalogNotAvailable => (65565, "CATALOG_NOT_AVAILABLE", "INTERNAL_ERROR"),
             InsufficientResources => (
                 131072,
                 "GENERIC_INSUFFICIENT_RESOURCES",
@@ -628,7 +630,10 @@ fn service_error(
         }
         if matches!(
             code,
-            Code::IcebergTooManyOpenPartitions | Code::TableAlreadyExists | Code::NoNodesAvailable
+            Code::IcebergTooManyOpenPartitions
+                | Code::TableAlreadyExists
+                | Code::NoNodesAvailable
+                | Code::CatalogNotAvailable
         ) || code.uses_iceberg_maintenance_detail()
             || is_legacy_interval_key_collision(input)
         {
@@ -740,7 +745,10 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
     }
     if commit_failure_code(input).is_some()
         || code.uses_iceberg_maintenance_detail()
-        || matches!(code, Code::TableAlreadyExists | Code::NoNodesAvailable)
+        || matches!(
+            code,
+            Code::TableAlreadyExists | Code::NoNodesAvailable | Code::CatalogNotAvailable
+        )
     {
         return PublicMessage::Borrowed(input.detail().as_str());
     }
@@ -767,6 +775,16 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
         return Code::NoNodesAvailable;
     }
     let fact = input.fact();
+    if fact.class() == FailureClass::Dependency
+        && fact.evidence() == FailureEvidence::Originating
+        && fact.reason() == novarocks_execution_contract::descriptor::CATALOG_NOT_AVAILABLE_REASON
+        && matches!(
+            input.site(),
+            ExecutionFailureSite::Task { .. } | ExecutionFailureSite::Operation { .. }
+        )
+    {
+        return Code::CatalogNotAvailable;
+    }
     match (fact.class(), fact.reason()) {
         (FailureClass::Data, ICEBERG_DUPLICATE_ROW_FIELD_NAME) => return Code::DuplicateColumnName,
         (FailureClass::Data, ICEBERG_TABLE_ALREADY_EXISTS)

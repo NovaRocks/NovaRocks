@@ -89,6 +89,7 @@ pub(in crate::control_runtime) fn initial_establishment()
         payload: PayloadId(1),
         elected_at: MonotonicInstant::ORIGIN,
         semantics: novarocks_worker_protocol::control::EstablishSemanticFacts {
+            requires_task_catalogs: false,
             catalog: ContentFingerprint::from_bytes([1; 16]),
             shared_filter: ContentFingerprint::from_bytes([2; 16]),
             query_options: ContentFingerprint::from_bytes([3; 16]),
@@ -1750,6 +1751,7 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
 
     assert_eq!(f.ledger.used(Dimension::PreparingBytes.id()), 23);
     let semantics = EstablishSemanticFacts {
+        requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
         shared_filter: ContentFingerprint::from_bytes([2; 16]),
         query_options: ContentFingerprint::from_bytes([3; 16]),

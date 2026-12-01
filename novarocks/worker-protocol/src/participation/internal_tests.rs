@@ -84,6 +84,7 @@ impl Model {
                     payload: PayloadId(1),
                     elected_at: at(0),
                     semantics: EstablishSemanticFacts {
+                        requires_task_catalogs: false,
                         catalog: novarocks_execution_contract::ContentFingerprint::from_bytes(
                             [1; 16],
                         ),
