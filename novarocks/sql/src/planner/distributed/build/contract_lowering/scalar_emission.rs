@@ -191,6 +191,64 @@ fn expanded_conjunction(expression: &TypedExpr, includes_not: bool) -> Option<[&
     (*op == expected).then_some([left, right])
 }
 
+fn reserve_scalar_growth<T>(
+    items: &mut Vec<T>,
+    additional: usize,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
+    if additional > items.capacity() - items.len() {
+        work.flush()?;
+        items
+            .try_reserve(additional)
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
+        work.step()?;
+    }
+    Ok(())
+}
+
+fn reserve_scalar_items<T>(
+    count: usize,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Vec<T>, CompileControlError> {
+    let mut items = Vec::new();
+    if count != 0 {
+        work.flush()?;
+        items
+            .try_reserve_exact(count)
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
+        work.step()?;
+    }
+    Ok(items)
+}
+
+fn collect_boolean_operands<'expression>(
+    root: &'expression TypedExpr,
+    connective: crate::common::BooleanOp,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Vec<&'expression TypedExpr>, CompileControlError> {
+    let mut operands = Vec::new();
+    let mut pending = Vec::new();
+    reserve_scalar_growth(&mut pending, 1, work)?;
+    pending.push(root);
+    while let Some(current) = pending.pop() {
+        match &current.kind {
+            ExprKind::BooleanConnective {
+                left, op, right, ..
+            } if *op == connective => {
+                reserve_scalar_growth(&mut pending, 2, work)?;
+                pending.push(right);
+                pending.push(left);
+            }
+            _ => {
+                reserve_scalar_growth(&mut operands, 1, work)?;
+                operands.push(current);
+            }
+        }
+        work.step()?;
+    }
+    Ok(operands)
+}
+
 pub(super) struct ScalarEmission<'emission, 'control> {
     pub(super) constant_policy: novarocks_constant_contract::ConstantValidation,
     pub(super) parameters: &'emission mut BTreeMap<SemanticParameterId, SemanticParameterValue>,
@@ -210,20 +268,8 @@ impl ScalarEmission<'_, '_> {
         connective: crate::common::BooleanOp,
         visible: &BTreeMap<ColumnId, ValueId>,
     ) -> Result<Box<[ExprId]>, ContractLoweringError> {
-        let mut operands: Vec<&TypedExpr> = Vec::new();
-        let mut pending: Vec<&TypedExpr> = vec![root];
-        while let Some(current) = pending.pop() {
-            match &current.kind {
-                ExprKind::BooleanConnective {
-                    left, op, right, ..
-                } if *op == connective => {
-                    pending.push(right);
-                    pending.push(left);
-                }
-                _ => operands.push(current),
-            }
-        }
-        let mut args = Vec::with_capacity(operands.len());
+        let operands = collect_boolean_operands(root, connective, self.work)?;
+        let mut args = reserve_scalar_items(operands.len(), self.work)?;
         for operand in operands {
             args.push(self.lower_expression(operand, visible)?);
         }
@@ -427,11 +473,12 @@ impl ScalarEmission<'_, '_> {
                     .as_deref()
                     .map(|item| self.lower_expression(item, visible))
                     .transpose()?;
-                let mut branches = Vec::with_capacity(when_then.len());
+                let mut branches = reserve_scalar_items(when_then.len(), self.work)?;
                 for (when, then) in when_then {
                     let when = self.lower_expression(when, visible)?;
                     let then = self.lower_expression(then, visible)?;
                     branches.push((when, then));
+                    self.work.step()?;
                 }
                 let else_expr = else_expr
                     .as_deref()
@@ -1676,4 +1723,119 @@ pub(super) fn freeze_semantic_parameters(
             detail: error.to_string(),
         }
     })
+}
+
+#[cfg(test)]
+mod backing_tests {
+    use super::*;
+    use crate::common::BooleanOp;
+    use novarocks_parser::ast::AstBox;
+    use novarocks_type_contract::{FunctionValueType, MAX_UNOBSERVED_COMPILE_WORK};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Trace {
+        calls: Mutex<Vec<u32>>,
+        stop_on_batch: bool,
+    }
+    impl PureCompileControl for Trace {
+        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+            assert_eq!(phase, CompilePhase::Validate);
+            let mut calls = self.calls.lock().unwrap();
+            assert!(units <= MAX_UNOBSERVED_COMPILE_WORK);
+            assert!(
+                !self.stop_on_batch || !calls.contains(&MAX_UNOBSERVED_COMPILE_WORK),
+                "callback after the original refusal"
+            );
+            calls.push(units);
+            if self.stop_on_batch && units == MAX_UNOBSERVED_COMPILE_WORK {
+                Err(CompileControlError::DeadlineExceeded)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn boolean_tree(first: u32, count: u32) -> TypedExpr {
+        let kind = if count == 1 {
+            ExprKind::ColumnRef {
+                column_id: ColumnId(first),
+                qualifier: None,
+                column: first.to_string(),
+            }
+        } else {
+            let half = count / 2;
+            ExprKind::BooleanConnective {
+                op: if first == 0 && count == 2 {
+                    BooleanOp::Or
+                } else {
+                    BooleanOp::And
+                },
+                left: AstBox::new(boolean_tree(first, half)),
+                right: AstBox::new(boolean_tree(first + half, count - half)),
+            }
+        };
+        TypedExpr {
+            kind,
+            value_type: FunctionValueType::new(DataType::Boolean, false),
+        }
+    }
+
+    #[test]
+    fn scalar_boolean_backing_keeps_mixed_operand_order_and_latches_a_late_refusal() {
+        let root = boolean_tree(0, 4096);
+        let control = Trace::default();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+        let operands = collect_boolean_operands(&root, BooleanOp::And, &mut work).unwrap();
+        work.finish().unwrap();
+        assert_eq!(operands.len(), 4095);
+        assert!(matches!(
+            operands[0].kind,
+            ExprKind::BooleanConnective {
+                op: BooleanOp::Or,
+                ..
+            }
+        ));
+        for (expected, operand) in (2..4096).zip(operands.iter().skip(1)) {
+            assert!(matches!(
+                operand.kind,
+                ExprKind::ColumnRef { column_id: ColumnId(actual), .. } if actual == expected
+            ));
+        }
+
+        let trace = control.calls.into_inner().unwrap();
+        let stop = trace
+            .iter()
+            .position(|units| *units == MAX_UNOBSERVED_COMPILE_WORK)
+            .unwrap();
+        assert!(stop > 1);
+        let refused = Trace {
+            stop_on_batch: true,
+            ..Trace::default()
+        };
+        let mut work = CompileCheckpoints::try_new(&refused, CompilePhase::Validate).unwrap();
+        assert_eq!(
+            collect_boolean_operands(&root, BooleanOp::And, &mut work).unwrap_err(),
+            CompileControlError::DeadlineExceeded
+        );
+        assert_eq!(work.finish(), Err(CompileControlError::DeadlineExceeded));
+        assert_eq!(refused.calls.into_inner().unwrap(), trace[..=stop]);
+    }
+
+    #[test]
+    fn scalar_branch_and_boolean_backing_overflow_remains_typed() {
+        let control = Trace::default();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+        assert_eq!(
+            reserve_scalar_items::<(ExprId, ExprId)>(usize::MAX, &mut work).unwrap_err(),
+            CompileControlError::ResourceExhausted
+        );
+        let mut pending = vec![0u32];
+        assert_eq!(
+            reserve_scalar_growth(&mut pending, usize::MAX, &mut work),
+            Err(CompileControlError::ResourceExhausted)
+        );
+        assert_eq!(pending, [0]);
+        assert_eq!(control.calls.into_inner().unwrap(), [0, 0, 0]);
+    }
 }
