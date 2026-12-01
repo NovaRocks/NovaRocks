@@ -21,7 +21,7 @@ use novarocks_control_runtime_core::identity::{
     Generation, InputId, ReservationId, ScopeId, ScopedWorkRef, WorkId,
 };
 use novarocks_execution_contract::{
-    AbortCause, AcquireParticipationAdmissionTicket, AdmissionTicketId, CancelReason,
+    AbortCause, AcquireParticipationAdmissionTicket, AdmissionTicketId, CancelReason, LeaseReceipt,
     LeaseSequence, LeaseValidFor, OperationOutcome, ParticipationConvergenceReceipt,
     ParticipationConvergenceState, ParticipationConvergenceVersion, ParticipationRef,
     ParticipationState, TaskConclusion, TaskIdentity, TaskOperationId, TaskOutputFacts, TaskState,
@@ -287,12 +287,20 @@ fn has_verdict(
         && reply.result == RequestResult::Outcome(outcome)
         && matches!(reply.body.as_ref(), ParticipationReplyBody::Verdict(value) if *value == reply.result))
 }
+fn initial_lease_receipt() -> LeaseReceipt {
+    LeaseReceipt::new(
+        LeaseSequence::INITIAL,
+        semantics().initial_lease_valid_for,
+        Duration::from_secs(30),
+    )
+}
 fn assert_participation_acknowledgement(
     replies: &[ParticipationRequestSettlement],
     token: InputId,
     outcome: OperationOutcome,
     state: ParticipationState,
     cause: Option<AbortCause>,
+    lease: LeaseReceipt,
 ) {
     let mut matches = replies.iter().filter(|reply| reply.request.token == token);
     let reply = matches.next().expect("the original Participation reply");
@@ -308,12 +316,8 @@ fn assert_participation_acknowledgement(
     assert_eq!(ack.termination_cause, cause);
     assert_eq!(
         ack.receipt.lease(),
-        Some(novarocks_execution_contract::LeaseReceipt::new(
-            LeaseSequence::INITIAL,
-            semantics().initial_lease_valid_for,
-            Duration::from_secs(30),
-        )),
-        "the close or expired renewal does not replace the original lease"
+        Some(lease),
+        "the acknowledgement names the exact accepted lease"
     );
 }
 fn assert_domain_reply(
@@ -1364,6 +1368,7 @@ fn current_input_time_expires_a_lease_before_a_delayed_timer_arrives() {
         OperationOutcome::LeaseExpired,
         ParticipationState::Aborting,
         Some(AbortCause::LeaseExpired),
+        initial_lease_receipt(),
     );
     assert!(
         core.handle(at(29), ParticipationInput::Tick, &mut port)
@@ -1376,9 +1381,13 @@ fn a_timely_renewal_suppresses_the_old_deadline_and_only_the_new_deadline_closes
     let mut port = Port::default();
     activate(&mut core, &mut port);
     let generation = core.generation();
+    let duration = Duration::from_secs(5);
+    let sequence = LeaseSequence::new(1);
+    let valid_for = LeaseValidFor::new(duration).unwrap();
+    let renewed_lease = LeaseReceipt::new(sequence, valid_for, duration);
     let renew = || ParticipationCommand::Renew {
-        sequence: LeaseSequence::new(1),
-        valid_for: LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
+        sequence,
+        valid_for,
     };
     let renewed = core
         .apply_fixture(at(28), rpc(operation(7), renew()), &mut port)
@@ -1389,6 +1398,7 @@ fn a_timely_renewal_suppresses_the_old_deadline_and_only_the_new_deadline_closes
         OperationOutcome::Accepted,
         ParticipationState::Active,
         None,
+        renewed_lease,
     );
     assert!(renewed.effects.is_empty());
 
@@ -1405,6 +1415,7 @@ fn a_timely_renewal_suppresses_the_old_deadline_and_only_the_new_deadline_closes
         OperationOutcome::Idempotent,
         ParticipationState::Active,
         None,
+        renewed_lease,
     );
     assert!(replay.effects.is_empty());
     assert_eq!(core.generation(), generation);
@@ -4331,6 +4342,7 @@ fn task_close_cuts_do_not_overtake_old_summaries_or_serialize_other_tasks() {
             OperationOutcome::Accepted,
             ParticipationState::Aborting,
             Some(AbortCause::QueryFailed),
+            initial_lease_receipt(),
         );
         assert!(!core.task(task(1)).unwrap().loader_exited);
         assert!(!core.task(task(1)).unwrap().actual_stopped);
@@ -4531,6 +4543,7 @@ fn an_applied_close_waits_for_core_consumption_but_not_the_failure_sources_actua
         OperationOutcome::Accepted,
         ParticipationState::Aborting,
         Some(AbortCause::QueryFailed),
+        initial_lease_receipt(),
     );
     assert!(!core.task(task(1)).unwrap().actual_stopped);
     assert!(!core.task(task(1)).unwrap().resources_converged);
