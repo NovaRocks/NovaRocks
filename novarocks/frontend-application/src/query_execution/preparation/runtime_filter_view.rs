@@ -415,6 +415,10 @@ impl RuntimeFilterDeploymentBindingFacts<'_> {
         self.binding.content_demand
     }
 
+    pub(crate) fn required_scope(self) -> bool {
+        self.binding.required_scope
+    }
+
     pub fn role(self) -> RuntimeFilterDeploymentBindingRoleFacts {
         match &self.binding.role {
             attempt_facts::AttemptRuntimeFilterBindingRoleFacts::Producer {

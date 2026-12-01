@@ -77,7 +77,7 @@ code-anchors:
 
 领域哲学：实际 debug assertions 决定开发接缝是否编入，默认开发共用主测试图与产品装配，标准 release 排除接缝；编入的能力仍须经每个实际角色启动的有限授权，准确绑定产品 owner 签发的工作身份。来源只在薄 CLI 冻结。构建事实、权限、控制结束、helper join、角色退出与资源收敛分别取证。共享测试层只提供机械能力，领域解释和生命周期仍属于原 owner。
 
-- [ADR-0290](ADR-0290-participation-observations-follow-original-close-facts.md) — Participation 本地到期与实际收敛如何由原协议事实签发，开发输出为何独立于清理（active）
+- [ADR-0291](ADR-0291-participation-observations-follow-original-close-facts.md) — Participation 本地到期与实际收敛如何由原协议事实签发，开发输出为何独立于清理（active）
 - [ADR-0204](ADR-0204-one-shot-spot-ci-and-independent-evidence.md) — 手动抢占式 CI 为何使用一次性实例与三 job，并分别记录测试、交接、算力终态与遗留资源（active）
 - [ADR-0188](ADR-0188-optional-pr-validation-and-formal-admission.md) — PR 完整反馈为何以独立非必需检查展示真实状态，并与正式准入共用执行步骤（active；仅替代 ADR-0189 的 PR 只做快速预检这一成本取舍）
 - [ADR-0189](ADR-0189-merge-queue-admission-and-current-attempt-evidence.md) — 合入队列准入为何绑定指定执行上下文、显式启用范围与当前批次证据（active；部分替代 ADR-0186；PR 只做快速预检的成本取舍由 ADR-0188 替代，正式来源、启用范围与证据规则保留）
@@ -597,6 +597,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 领域哲学：MV 领域拥有 D/L/P/C 的持久语义；provider 拥有准确物理事实、附着与提交。Frontend 拥有当前 MV refresh attempt 的准入、效果结算、query orchestration 与用户结果；StateStore 仅保存按湖上来源重建的 Accelerator，不承担 durable ledger。commit truth 使用 typed provider evidence，不从错误文本猜测，也不通过双 journal 或 aggregate facade 掩盖 owner。
 
 - [ADR-0282](ADR-0282-materialized-view-mutations-use-lake-evidence.md) — 物化视图按名取得湖上对象、固定读取版本，并由外部触发条件发布与严格恢复（active，部分替代 ADR-0268 的管理保护与 ADR-0278 的启动宽限和写者登记）
+- [ADR-0290](ADR-0290-aggregate-mv-state-precedes-result-publication.md) — 聚合 MV 的私有状态布局、先 T 后 S 发布、前段撤回核验及冷进程接续
 - [ADR-0278](ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md) — 非聚合 MV 如何按可见元组维护、建立持久删除核验义务、用同一基准严格恢复并保护名字（active；最终候选验收待独立取证）
 - [ADR-0271](ADR-0271-iceberg-change-window-facts-and-complete-enumeration.md) — Iceberg 源窗口怎样冻结增量能力、净零依据、负权重与差集体量，并由自然末批证明完整枚举（active，部分替代 ADR-0207 的准备投影词汇与空 Delta 称呼；裁决 7 的非聚合选路由 ADR-0278 部分替代）
 - [ADR-0268](ADR-0268-iceberg-mv-converges-from-the-original-commit.md) — Iceberg MV 如何以每轮 main CAS 发布、以原派发证据结算未知结果并保留精确清理与管理保护（active；部分替代 ADR-0180 第 4 条；非聚合跨进程接续妥协由 ADR-0278 部分替代）

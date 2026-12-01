@@ -157,12 +157,12 @@ JOIN ice_rest.ns_${uuid0}.customers c
 ORDER BY o.id;
 
 -- query 18
--- @expect_error=UnsupportedRepartitionShape
+-- @skip_result_check=true
 CREATE TABLE ice_rest.ns_${uuid0}.orders_extra (
   id BIGINT NOT NULL,
-  region STRING,
+  region VARCHAR,
   amount BIGINT,
-  category STRING
+  category VARCHAR
 ) WITH (format_version = 3);
 INSERT INTO ice_rest.ns_${uuid0}.orders_extra VALUES
   ROW(201, 'east', 11, 'books'),
@@ -175,9 +175,49 @@ SELECT region, COUNT(*) AS c, SUM(amount) AS s
 FROM ice_rest.ns_${uuid0}.orders_extra
 GROUP BY region;
 REFRESH MATERIALIZED VIEW unsupported_repart_mv_${uuid0};
-ALTER MATERIALIZED VIEW unsupported_repart_mv_${uuid0} SET PROPERTIES partitioning = ARRAY['truncate(region, 2)'];
 
 -- query 19
+-- @expect_error=UnsupportedRepartitionShape
+ALTER MATERIALIZED VIEW unsupported_repart_mv_${uuid0} SET PROPERTIES partitioning = ARRAY['truncate(region, 2)'];
+
+-- query 20
+-- @result_contains=MV_AGGREGATE_REPARTITION_COMMITTED
+shell: set -eu
+target='${iceberg_rest_uri}/v1/namespaces/ns_${uuid0}/tables/agg_repart_mv_${uuid0}'
+metadata="$(mktemp)"
+trap 'rm -f "$metadata"' EXIT
+curl --silent --show-error --fail "$target" > "$metadata"
+python3 - "$metadata" <<'PYTHON'
+import json
+import sys
+
+with open(sys.argv[1]) as source:
+    metadata = json.load(source)["metadata"]
+specs = {spec["spec-id"]: spec for spec in metadata["partition-specs"]}
+default = specs[metadata["default-spec-id"]]
+assert [field["transform"] for field in default["fields"]] == ["truncate[2]"], default
+assert any(
+    spec_id != default["spec-id"]
+    and [field["transform"] for field in spec["fields"]] == ["identity"]
+    for spec_id, spec in specs.items()
+), specs
+snapshots = {s["snapshot-id"]: s for s in metadata["snapshots"]}
+head = metadata["refs"]["main"]["snapshot-id"]
+assert head == metadata["current-snapshot-id"]
+append = snapshots[head]
+deleted = snapshots[append["parent-snapshot-id"]]
+previous = snapshots[deleted["parent-snapshot-id"]]
+assert append["summary"]["operation"] == "append"
+assert deleted["summary"]["operation"] == "delete"
+assert previous["summary"]["operation"] == "append"
+record = "novarocks.doc.v2.record.novarocks.mv~publication"
+assert {s["snapshot-id"] for s in metadata["snapshots"] if record in s["summary"]} == {
+    previous["snapshot-id"], append["snapshot-id"]
+}
+print("MV_AGGREGATE_REPARTITION_COMMITTED")
+PYTHON
+
+-- query 21
 -- @cleanup=true
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};

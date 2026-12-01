@@ -57,7 +57,7 @@ impl ParticipationLifecycleObserver for Ingress {
     }
 }
 
-// Design: ADR-0290 (docs/adr/ADR-0290-participation-observations-follow-original-close-facts.md)
+// Design: ADR-0291 (docs/adr/ADR-0291-participation-observations-follow-original-close-facts.md)
 pub(crate) struct ParticipationObservationOutput {
     ingress: Arc<Ingress>,
     worker: Option<thread::JoinHandle<Result<(), String>>>,

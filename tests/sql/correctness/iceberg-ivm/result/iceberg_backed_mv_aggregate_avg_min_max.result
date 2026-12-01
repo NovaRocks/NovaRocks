@@ -1,12 +1,12 @@
 -- query 4
--- legacy
+-- types	integer	bigint	bigint	double	decimal(38, 10)	bigint	bigint	varchar	varchar	timestamp(6)	timestamp(6)
 k	c_all	s_v	a_v	a_d	mn_v	mx_v	mn_s	mx_s	mn_ts	mx_ts
-1	3	30	15	150.2500000000	10	20	apple	banana	2024-01-01 00:00:00	2024-02-01 00:00:00
-2	1	5	5	50.2500000000	5	5	cherry	cherry	2024-03-15 12:00:00	2024-03-15 12:00:00
+1	3	30	15.0	150.2500000000	10	20	apple	banana	2024-01-01 00:00:00.000000	2024-02-01 00:00:00.000000
+2	1	5	5.0	50.2500000000	5	5	cherry	cherry	2024-03-15 12:00:00.000000	2024-03-15 12:00:00.000000
 
 -- query 7
--- legacy
+-- types	integer	bigint	bigint	double	decimal(38, 10)	bigint	bigint	varchar	varchar	timestamp(6)	timestamp(6)
 k	c_all	s_v	a_v	a_d	mn_v	mx_v	mn_s	mx_s	mn_ts	mx_ts
-1	4	60	20	200.4166666667	10	30	apple	date	2024-01-01 00:00:00	2024-06-01 09:00:00
-2	1	5	5	50.2500000000	5	5	cherry	cherry	2024-03-15 12:00:00	2024-03-15 12:00:00
-3	1	7	7	70.0000000000	7	7	fig	fig	2024-07-01 18:30:00	2024-07-01 18:30:00
+1	4	60	20.0	200.4166666667	10	30	apple	date	2024-01-01 00:00:00.000000	2024-06-01 09:00:00.000000
+2	1	5	5.0	50.2500000000	5	5	cherry	cherry	2024-03-15 12:00:00.000000	2024-03-15 12:00:00.000000
+3	1	7	7.0	70.0000000000	7	7	fig	fig	2024-07-01 18:30:00.000000	2024-07-01 18:30:00.000000

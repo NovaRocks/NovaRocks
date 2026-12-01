@@ -1461,7 +1461,7 @@ fn column_stats_checked(
                         field_id: Some(field_id),
                         null_count: null_counts
                             .get(&field_id)
-                            .map(|&value| i64::try_from(value).unwrap_or(i64::MAX)),
+                            .and_then(|&value| i64::try_from(value).ok()),
                         value_count: value_counts
                             .get(&field_id)
                             .map(|&value| i64::try_from(value).unwrap_or(i64::MAX)),

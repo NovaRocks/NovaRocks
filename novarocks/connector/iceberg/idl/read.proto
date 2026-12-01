@@ -209,6 +209,7 @@ message IcebergTableHandle {
   reserved "frozen_cow_source";
   map<int32, string> nominal_declarations = 18;
   optional string mutation_partition_type_json = 19;
+  optional string aggregate_state_owner_uuid = 20;
 }
 
 message TableChangesFunctionHandle {
@@ -231,6 +232,7 @@ message IcebergChangeWindowHandle {
   optional IcebergReadDomain from_read_domain = 8;
   optional IcebergReadDomain to_read_domain = 9;
   map<int32, string> nominal_declarations = 10;
+  optional string aggregate_state_owner_uuid = 11;
 }
 
 enum IcebergSystemTableType {

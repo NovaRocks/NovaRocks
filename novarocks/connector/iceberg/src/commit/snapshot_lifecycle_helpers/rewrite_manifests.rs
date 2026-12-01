@@ -163,7 +163,7 @@ pub(crate) fn group_manifests_by_spec_and_content(
 /// Drops DELETED entries (spec §5.2 Step 3). Sets remaining entries' status
 /// to EXISTING (round-tripping snapshot_id, sequence_number, file_sequence_number
 /// and all DataFile v3 row-lineage fields via ManifestWriter::add_existing_file).
-async fn merge_manifest_group(
+pub(in crate::commit) async fn merge_manifest_group(
     artifacts: &dyn ArtifactWriter,
     metadata: &crate::iceberg::spec::TableMetadata,
     parent: &Snapshot,

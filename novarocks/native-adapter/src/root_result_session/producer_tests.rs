@@ -2043,6 +2043,65 @@ async fn scalar_record(fixture: &Fixture, schema: &ScalarSchema, rows: u64) -> S
 }
 
 #[tokio::test]
+async fn read_only_delete_verification_delivers_exact_internal_receipt() {
+    use novarocks_result_contract::{DeleteVerificationCounts, InternalResultDomain};
+    let expected = DeleteVerificationCounts::try_new(7, 5, 2, u128::MAX - 7).unwrap();
+    let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
+        InternalResultDomain::DeleteVerificationV1,
+    ));
+    let (counts, fingerprint) = expected.into_wire();
+    let mut values: Vec<ArrayRef> = counts
+        .into_iter()
+        .map(|value| Arc::new(Int64Array::from(vec![value])) as ArrayRef)
+        .collect();
+    let mut builder = arrow::array::FixedSizeBinaryBuilder::with_capacity(1, 16);
+    builder.append_value(fingerprint).unwrap();
+    values.push(Arc::new(builder.finish()));
+    let slots = values
+        .iter()
+        .enumerate()
+        .map(|(ordinal, array)| {
+            let ty = array.data_type().clone();
+            ChunkSlotSchema::try_new_typed(
+                SlotId::new(ordinal as u32 + 1),
+                Arc::new(Field::new(format!("summary_{ordinal}"), ty.clone(), false)),
+                novarocks_type_contract::FunctionValueType::new(ty, false)
+                    .typed_binding()
+                    .clone(),
+                None,
+                novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            )
+            .unwrap()
+        })
+        .collect();
+    let schema = ChunkSchema::try_new_typed(
+        slots,
+        novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+    )
+    .unwrap();
+    let chunk = Chunk::try_new_with_columns(Arc::new(schema), values).unwrap();
+    let mut submitted = Some(
+        novarocks_execution::runtime::task::io::RootResultInput::new(
+            chunk,
+            input(&fixture.session).await,
+        ),
+    );
+    fixture.session.submit_input(&mut submitted).unwrap();
+    assert!(submitted.is_none());
+    fixture.session.finish_input().unwrap();
+    await_whole_exit(&fixture.session).await;
+    assert_eq!(fixture.channel.snapshot().data_positions, 1);
+    let data = read(&fixture.channel, Some(1), 0).await;
+    assert_eq!(
+        DeleteVerificationCounts::decode_receipt(body(&data)).unwrap(),
+        expected
+    );
+    drop(data);
+    assert_end(&read(&fixture.channel, Some(2), 1).await, 2, 1);
+    shutdown(&fixture.pool).await;
+}
+
+#[tokio::test]
 async fn scalar_value_is_published_once_at_sealed_end_after_empty_batches() {
     let (output, schema) = scalar(nullable_i64());
     let fixture = Fixture::new(output);

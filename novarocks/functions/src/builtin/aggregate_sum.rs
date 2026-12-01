@@ -63,7 +63,7 @@ pub(super) enum SumAccumulation {
 
 /// The selected input domain of one prepared SUM.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum SumDomain {
+pub(crate) enum SumDomain {
     /// BOOLEAN, TINYINT .. BIGINT: i128 state, BIGINT result.
     Integer,
     /// LARGEINT: i256 state, LARGEINT result.
@@ -155,7 +155,7 @@ impl From<SumNumericFailure> for KernelFailure {
 
 /// One non-NULL input or merged state contribution.
 #[derive(Clone, Copy, Debug)]
-enum Contribution {
+pub(crate) enum Contribution {
     Narrow(i128),
     Wide(i256),
     Float(f64),
@@ -169,7 +169,7 @@ fn downcast<T: 'static>(array: &dyn Array) -> Result<&T, KernelFailure> {
 }
 
 /// Read one update input value in the selected domain.
-fn read_input(
+pub(crate) fn read_input(
     domain: SumDomain,
     array: &dyn Array,
     row: usize,
@@ -473,9 +473,7 @@ impl PreparedAggregateKernel for SumKernel {
                     for state in states {
                         values.push(match state {
                             SumState::Empty => None,
-                            SumState::Narrow(sum) => {
-                                Some(i64::try_from(*sum).map_err(SumNumericFailure::BigInt)?)
-                            }
+                            SumState::Narrow(sum) => Some(finish_bigint(*sum)?),
                             _ => return Err(internal("SUM state differs from its domain")),
                         });
                         work.step()?;
@@ -488,13 +486,7 @@ impl PreparedAggregateKernel for SumKernel {
                     for state in states {
                         values.push(match state {
                             SumState::Empty => None,
-                            SumState::Wide(sum) => Some(
-                                sum.to_i128()
-                                    .ok_or_else(|| {
-                                        KernelFailure::from(SumNumericFailure::LargeInt)
-                                    })?
-                                    .to_be_bytes(),
-                            ),
+                            SumState::Wide(sum) => Some(finish_largeint(*sum)?),
                             _ => return Err(internal("SUM state differs from its domain")),
                         });
                         work.step()?;
@@ -512,18 +504,7 @@ impl PreparedAggregateKernel for SumKernel {
                     for state in states {
                         values.push(match state {
                             SumState::Empty => None,
-                            SumState::Wide(sum) => match sum
-                                .to_i128()
-                                .filter(|value| value.unsigned_abs() <= MAX_DECIMAL38 as u128)
-                            {
-                                Some(value) => Some(value),
-                                None => match policy {
-                                    DecimalOverflowPolicy::ReportError => {
-                                        return Err(SumNumericFailure::Decimal38.into());
-                                    }
-                                    DecimalOverflowPolicy::OutputNull => None,
-                                },
-                            },
+                            SumState::Wide(sum) => finish_decimal(*sum, policy)?,
                             _ => return Err(internal("SUM state differs from its domain")),
                         });
                         work.step()?;
@@ -538,6 +519,32 @@ impl PreparedAggregateKernel for SumKernel {
                 _ => Err(internal("SUM result carrier differs from its domain")),
             }
         })
+    }
+}
+
+pub(crate) fn finish_bigint(sum: i128) -> Result<i64, KernelFailure> {
+    i64::try_from(sum).map_err(|error| SumNumericFailure::BigInt(error).into())
+}
+
+pub(crate) fn finish_largeint(sum: i256) -> Result<[u8; 16], KernelFailure> {
+    sum.to_i128()
+        .map(i128::to_be_bytes)
+        .ok_or_else(|| SumNumericFailure::LargeInt.into())
+}
+
+pub(crate) fn finish_decimal(
+    sum: i256,
+    policy: DecimalOverflowPolicy,
+) -> Result<Option<i128>, KernelFailure> {
+    if let Some(value) = sum
+        .to_i128()
+        .filter(|value| value.unsigned_abs() <= MAX_DECIMAL38 as u128)
+    {
+        return Ok(Some(value));
+    }
+    match policy {
+        DecimalOverflowPolicy::ReportError => Err(SumNumericFailure::Decimal38.into()),
+        DecimalOverflowPolicy::OutputNull => Ok(None),
     }
 }
 

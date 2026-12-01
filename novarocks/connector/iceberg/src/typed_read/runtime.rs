@@ -44,9 +44,10 @@ use super::{
 
 /// A data rewrite reads storage values for its exact writer binding. Ordinary
 /// reads publish the canonical view layout for ordinary variable-width bytes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum IcebergReadProjection {
     Sql,
+    AggregateState,
     Storage,
 }
 
@@ -54,6 +55,14 @@ impl IcebergReadProjection {
     pub(crate) fn for_table(table: &IcebergTableHandle) -> Self {
         if table.is_data_rewrite_read() {
             Self::Storage
+        } else {
+            Self::for_state_owner(table.aggregate_state_owner())
+        }
+    }
+
+    pub(crate) const fn for_state_owner(owner: Option<uuid::Uuid>) -> Self {
+        if owner.is_some() {
+            Self::AggregateState
         } else {
             Self::Sql
         }
@@ -85,8 +94,12 @@ impl IcebergReadProjection {
         use arrow::datatypes::DataType;
         use novarocks_type_contract::{ValueKind, ValueLogicalType};
         let kind = match (self, domain, data_type) {
-            (Self::Sql, ValueLogicalType::Physical, DataType::Utf8) => ValueKind::String,
-            (Self::Sql, ValueLogicalType::Physical, DataType::Binary) => ValueKind::Binary,
+            (Self::Sql | Self::AggregateState, ValueLogicalType::Physical, DataType::Utf8) => {
+                ValueKind::String
+            }
+            (Self::Sql | Self::AggregateState, ValueLogicalType::Physical, DataType::Binary) => {
+                ValueKind::Binary
+            }
             _ => return data_type.clone(),
         };
         kind.ordinary_byte_execution_layout()
@@ -166,6 +179,9 @@ impl IcebergRuntimeRelation {
     pub(crate) fn read_projection(&self) -> IcebergReadProjection {
         match self {
             Self::Table(table) => IcebergReadProjection::for_table(table),
+            Self::ChangeWindow(window) => {
+                IcebergReadProjection::for_state_owner(window.aggregate_state_owner())
+            }
             _ => IcebergReadProjection::Sql,
         }
     }

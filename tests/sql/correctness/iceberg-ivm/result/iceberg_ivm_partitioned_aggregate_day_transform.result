@@ -1,23 +1,24 @@
 -- query 3
--- legacy
+-- types	date	bigint	bigint
 ts	c	s
 2026-01-10	2	30
 2026-01-11	1	5
 2026-01-12	1	15
 
 -- query 5
--- legacy
+-- types	date	bigint	bigint
 ts	c	s
 2026-01-10	2	30
 2026-01-11	1	50
 2026-01-12	1	15
 
 -- query 6
--- legacy
+-- types	date	bigint	bigint
 ts	c	s
 2026-01-10	2	30
 2026-01-11	1	50
 2026-01-12	1	15
+-- types	date	bigint	bigint
 ts	c	s
 2026-01-10	2	30
 2026-01-11	1	50

@@ -153,7 +153,7 @@ pub(crate) fn run_imv_rewrite(
         .clone();
 
     let plan_out = if content_rows {
-        super::content_apply::assemble(plan_out, &ext.snapshot, &ctx_rw)?
+        super::content_apply::assemble(plan_out, &ext.snapshot, &ctx_rw, false)?
     } else {
         plan_out
     };
@@ -435,6 +435,12 @@ fn collect_plan_column_ids(plan: &LogicalPlanNode, max_id: &mut u32) {
             }
             for column_id in &apply.uncorrelated_outer_predicate_columns {
                 collect_column_id(*column_id, max_id);
+            }
+        }
+        LogicalPlanKind::PersistentGroupingHash(hash) => {
+            collect_output_columns(&hash.output_columns, max_id);
+            for &key in &hash.key_columns {
+                collect_column_id(key, max_id);
             }
         }
         LogicalPlanKind::ContentApply(apply) => {

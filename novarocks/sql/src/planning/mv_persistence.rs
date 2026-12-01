@@ -26,11 +26,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use arrow::datatypes::DataType;
 use novarocks_functions::{
-    AggregateBindingSelection, FunctionResultType, PersistentAggregateContract,
+    AggregateBindingSelection, AggregateMaintenanceContract, FunctionArgument, FunctionResultType,
+    PersistentAggregateContract, ResolvedFunctionBinding,
 };
 use novarocks_type_contract::{
-    AggregateStateArgumentContract, CanonicalFactWriter, FunctionArgumentType, FunctionValueType,
-    ValueTypeRef,
+    AggregateStateArgumentContract, CanonicalFactWriter, DecimalOverflowPolicy,
+    FunctionArgumentType, FunctionValueType, PartitionHashAlgorithm, ValueTypeRef,
 };
 
 use crate::analysis::{
@@ -43,6 +44,11 @@ use crate::compiler::SqlMvRelationOccurrenceId;
 use crate::planner::table::{ScanSource, SqlMvReadSelection};
 use crate::planning::catalog::SqlMvViewDependency;
 use crate::planning::mv::validate_mv_union_all;
+use crate::planning::mv_aggregate_layout::{
+    AGGREGATE_UNION_BRANCH_COLUMN, SqlMvAggregateStateCall, SqlMvAggregateStateColumn,
+    SqlMvAggregateStateGroupKey, SqlMvAggregateStateRelation, SqlMvAggregateStateTableLayout,
+    aggregate_union_branch_identity,
+};
 
 /// Complete SQL-owned input for CREATE-time MV persistence mapping.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +58,7 @@ pub struct SqlMvCreatePersistenceFacts {
     aggregates: Vec<SqlMvPersistenceAggregateFacts>,
     union_branches: Vec<SqlMvPersistenceUnionBranchFacts>,
     partition_replacement_sources: Option<Vec<(SqlMvRelationOccurrenceId, Vec<bool>)>>,
+    aggregate_partition_isolation: Option<SqlMvAggregatePartitionIsolation>,
     view_dependencies: Vec<SqlMvViewDependency>,
 }
 
@@ -84,8 +91,27 @@ impl SqlMvCreatePersistenceFacts {
     pub fn union_branches(&self) -> &[SqlMvPersistenceUnionBranchFacts] {
         &self.union_branches
     }
+
+    pub fn aggregate_partition_isolation(&self) -> Option<&SqlMvAggregatePartitionIsolation> {
+        self.aggregate_partition_isolation.as_ref()
+    }
 }
 
+/// Bound group-to-source witnesses for a direct single-source aggregate.
+/// This describes the definition. The application still has to prove exact
+/// transformed partition coverage on both frozen window endpoints.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SqlMvAggregatePartitionIsolation {
+    pub occurrence_id: SqlMvRelationOccurrenceId,
+    pub fields: Vec<SqlMvAggregatePartitionField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SqlMvAggregatePartitionField {
+    pub group_ordinal: u32,
+    pub field: SqlMvPersistenceSourceFieldReference,
+    pub value_type: FunctionValueType,
+}
 /// One syntactic base-relation occurrence in left-to-right depth-first order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SqlMvPersistenceRelationOccurrenceFacts {
@@ -391,6 +417,513 @@ struct ProjectionBuilder {
     scan_occurrences: BTreeMap<*const crate::analysis::ScanRelation, SqlMvRelationOccurrenceId>,
 }
 
+pub(super) fn project_aggregate_state_table_layout(
+    query: &ResolvedQuery,
+    names: &[String],
+    overflow: DecimalOverflowPolicy,
+) -> Result<Option<SqlMvAggregateStateTableLayout>, AnalyzeError> {
+    let mut leaves = Vec::new();
+    let is_union = collect_union_leaves(query, &mut leaves)?;
+    let branches = leaves
+        .iter()
+        .filter_map(|leaf| match &leaf.body {
+            QueryBody::Select(select) if select.has_aggregation => Some(select),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let Some(select) = branches.first().copied() else {
+        return Ok(None);
+    };
+    if branches.len() != leaves.len() {
+        return Err(unsupported_private_state(
+            "aggregate state requires an aggregate on every UNION ALL branch",
+        ));
+    }
+    if branches.iter().any(|branch| branch.repeat.is_some()) {
+        return Err(unsupported_private_state(
+            "aggregate state does not support grouping sets",
+        ));
+    }
+    if branches
+        .iter()
+        .any(|branch| branch.group_by.len() != select.group_by.len())
+    {
+        return Err(unsupported_private_state(
+            "aggregate UNION ALL branches have different grouping widths",
+        ));
+    }
+    let mut binding = ProjectionBuilder {
+        occurrences: Vec::new(),
+        source_fields_by_column_id: BTreeMap::new(),
+        referenced_fields: BTreeSet::new(),
+        aggregates: Vec::new(),
+        scan_occurrences: BTreeMap::new(),
+    };
+    register_query(query, &mut binding)?;
+    let fan_in = if is_union {
+        None
+    } else {
+        AggregateFanIn::from_select(select, &binding)?
+    };
+    let visible_columns = query
+        .output_columns
+        .iter()
+        .filter(|column| !column.is_internal)
+        .zip(names)
+        .map(|(column, name)| {
+            state_column(name.clone(), column.value_type.clone()).map(|field| field.ddl)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if visible_columns.len() != names.len() {
+        return Err(AnalyzeError::internal(
+            "aggregate state definition lost visible columns",
+        ));
+    }
+    let hash = PartitionHashAlgorithm::for_grouping_keys(
+        select
+            .group_by
+            .iter()
+            .map(|group| group.value_type.data_type()),
+    );
+    if select
+        .group_by
+        .iter()
+        .any(|group| !hash.supports_partition_value_type(&group.value_type))
+    {
+        return Err(unsupported_private_state(
+            "aggregate grouping type cannot be stored or hashed",
+        ));
+    }
+    let relation_id_column = 0;
+    let group_hash_column = 1;
+    let row_count_column = 2;
+    let mut state_columns = vec![
+        state_column(
+            "_mv_relation_id".into(),
+            FunctionValueType::new(DataType::Int32, false),
+        )?,
+        state_column(
+            "_mv_group_hash".into(),
+            FunctionValueType::new(DataType::Int64, false),
+        )?,
+        state_column(
+            "_mv_group_count".into(),
+            FunctionValueType::new(DataType::Int64, false),
+        )?,
+    ];
+    let mut group_keys = Vec::with_capacity(select.group_by.len() + usize::from(is_union));
+    if is_union {
+        group_keys.push(SqlMvAggregateStateGroupKey {
+            column: state_columns.len(),
+            expression_identity: aggregate_union_branch_identity(branches.len()),
+        });
+        state_columns.push(state_column(
+            AGGREGATE_UNION_BRANCH_COLUMN.into(),
+            FunctionValueType::new(DataType::Int32, false),
+        )?);
+    }
+    for (ordinal, group) in select.group_by.iter().enumerate() {
+        let mut identity = CanonicalFactWriter::new("novarocks.sql.mv-group-expression", 1);
+        identity.sequence(branches.len());
+        let mut nullable = false;
+        for branch in &branches {
+            let branch_group = &branch.group_by[ordinal];
+            if branch_group.value_type.data_type() != group.value_type.data_type()
+                || branch_group.value_type.value_type().kind()
+                    != group.value_type.value_type().kind()
+            {
+                return Err(unsupported_private_state(
+                    "aggregate UNION ALL branches have different grouping types",
+                ));
+            }
+            nullable |= branch_group.value_type.nullable();
+            if let Some(fan_in) = &fan_in
+                && fan_in.write_group_identity(branch_group, &binding, &mut identity)?
+            {
+                continue;
+            }
+            write_group_expression_identity(branch_group, &binding, &mut identity)?;
+        }
+        group_keys.push(SqlMvAggregateStateGroupKey {
+            column: state_columns.len(),
+            expression_identity: identity.finish(),
+        });
+        let value_type = group
+            .value_type
+            .with_nullable(nullable)
+            .map_err(|error| AnalyzeError::internal(error.to_string()))?;
+        state_columns.push(state_column(format!("_mv_key_{ordinal}"), value_type)?);
+    }
+    let selected_calls = bound_maintenance_calls(select, overflow)?;
+    for branch in &branches[1..] {
+        if bound_maintenance_calls(branch, overflow)? != selected_calls {
+            return Err(unsupported_private_state(
+                "aggregate UNION ALL branches have different state contracts",
+            ));
+        }
+    }
+    let mut calls = Vec::with_capacity(selected_calls.len());
+    for (ordinal, call) in selected_calls.into_iter().enumerate() {
+        let BoundMaintenanceCall {
+            binding_signature,
+            contract,
+            sketch_accuracy,
+        } = call;
+        let first = state_columns.len();
+        for (index, component) in contract.components().iter().enumerate() {
+            state_columns.push(state_column(
+                format!("_mv_state_{ordinal}_{index}"),
+                component.value_type.clone(),
+            )?);
+        }
+        calls.push(SqlMvAggregateStateCall {
+            binding_signature,
+            ordinary: contract.ordinary().clone(),
+            columns: (first..state_columns.len()).collect(),
+            contract,
+            sketch_accuracy,
+        });
+    }
+    Ok(Some(SqlMvAggregateStateTableLayout {
+        visible_columns,
+        state_columns,
+        relation_id_column,
+        group_hash_column,
+        relations: vec![SqlMvAggregateStateRelation {
+            relation_id: 0,
+            group_keys,
+            calls,
+            row_count_column,
+        }],
+        hash,
+    }))
+}
+
+#[derive(PartialEq)]
+struct BoundMaintenanceCall {
+    binding_signature: Vec<u8>,
+    contract: AggregateMaintenanceContract,
+    sketch_accuracy: Option<crate::planning::mv_aggregate_layout::SqlMvAggregateSketchAccuracy>,
+}
+
+fn bound_maintenance_calls(
+    select: &crate::analysis::ResolvedSelect,
+    overflow: DecimalOverflowPolicy,
+) -> Result<Vec<BoundMaintenanceCall>, AnalyzeError> {
+    let mut calls = Vec::new();
+    let mut seen = BTreeSet::new();
+    for expression in select
+        .projection
+        .iter()
+        .map(|item| &item.expr)
+        .chain(select.having.iter())
+    {
+        walk_expression(expression, &mut |node| {
+            let ExprKind::AggregateCall {
+                occurrence,
+                resolved,
+                args,
+                distinct,
+                ..
+            } = &node.kind
+            else {
+                return Ok(true);
+            };
+            if !seen.insert(occurrence.identity()) {
+                return Ok(false);
+            }
+            let binding = resolved.resolved();
+            let accuracy = args
+                .get(1)
+                .and_then(|value| match &unwrap_nested(value).kind {
+                    ExprKind::Constant(constant) => Some(FunctionArgument::Value {
+                        value_type: value.value_type.clone(),
+                        constant: Some(constant.clone()),
+                    }),
+                    _ => None,
+                });
+            let contract = AggregateMaintenanceContract::for_binding(
+                binding,
+                *distinct,
+                overflow,
+                accuracy.as_ref(),
+            )
+            .map_err(|error| unsupported_private_state(error.to_string()))?;
+            let sketch_accuracy = if binding.function_id.as_str()
+                == "builtin.aggregate/approx_distinct/v1"
+            {
+                match accuracy {
+                    Some(FunctionArgument::Value { value_type, constant: Some(value) }) => Some(
+                        crate::planning::mv_aggregate_layout::SqlMvAggregateSketchAccuracy::try_new(value_type, value)
+                            .map_err(unsupported_private_state)?,
+                    ),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            calls.push(BoundMaintenanceCall {
+                binding_signature: aggregate_binding_signature(binding)?,
+                contract,
+                sketch_accuracy,
+            });
+            Ok(false)
+        })?;
+    }
+    if calls.is_empty() {
+        return Err(unsupported_private_state(
+            "aggregate state requires a bound aggregate call",
+        ));
+    }
+    Ok(calls)
+}
+
+fn state_column(
+    name: String,
+    value_type: FunctionValueType,
+) -> Result<SqlMvAggregateStateColumn, AnalyzeError> {
+    SqlMvAggregateStateColumn::new(name, value_type).map_err(unsupported_private_state)
+}
+
+fn unsupported_private_state(message: impl Into<String>) -> AnalyzeError {
+    AnalyzeError::unsupported_query_shape(message, novarocks_parser::SYNTHETIC)
+}
+
+/// A UNION ALL below one aggregate contributes to the same group across
+/// leaves. Keep each leaf's original binding without adding a branch key.
+struct AggregateFanIn<'a> {
+    outputs: &'a [crate::analysis::AnalyzedOutputField],
+    leaves: Vec<(&'a ResolvedQuery, Vec<bool>)>,
+}
+
+impl<'a> AggregateFanIn<'a> {
+    fn from_select(
+        select: &'a crate::analysis::ResolvedSelect,
+        binding: &ProjectionBuilder,
+    ) -> Result<Option<Self>, AnalyzeError> {
+        let Some(Relation::Subquery {
+            query,
+            output_columns,
+            ..
+        }) = &select.from
+        else {
+            return Ok(None);
+        };
+        if !matches!(query.body, QueryBody::SetOperation(_)) {
+            return Ok(None);
+        }
+        let mut leaves = Vec::new();
+        collect_union_leaves(query, &mut leaves)?;
+        let Some(sources) = replacement_sources(query, &leaves, binding) else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            outputs: output_columns,
+            leaves: leaves
+                .into_iter()
+                .zip(sources.into_iter().map(|(_, direct)| direct))
+                .collect(),
+        }))
+    }
+
+    fn write_group_identity(
+        &self,
+        group: &TypedExpr,
+        binding: &ProjectionBuilder,
+        identity: &mut CanonicalFactWriter,
+    ) -> Result<bool, AnalyzeError> {
+        let group = unwrap_nested(group);
+        let ExprKind::ColumnRef { column_id, .. } = &group.kind else {
+            return Ok(false);
+        };
+        let Some(ordinal) = self
+            .outputs
+            .iter()
+            .filter(|output| !output.is_internal)
+            .position(|output| output.column_id == *column_id)
+        else {
+            return Ok(false);
+        };
+        let inexact = || {
+            unsupported_private_state(
+                "aggregate UNION ALL grouping column has no exact direct source on every input",
+            )
+        };
+        let group_type = group.value_type.typed_binding().borrowed();
+        identity.value_type(group.value_type.value_type());
+        identity.u32(8);
+        identity.sequence(self.leaves.len());
+        for (leaf, direct) in &self.leaves {
+            let output = leaf
+                .output_columns
+                .iter()
+                .filter(|output| !output.is_internal)
+                .nth(ordinal)
+                .ok_or_else(inexact)?;
+            if direct.get(ordinal) != Some(&true)
+                || output.value_type.nullable() && !group.value_type.nullable()
+                || !output
+                    .value_type
+                    .typed_binding()
+                    .borrowed()
+                    .same_physical_binding_ignoring_root_nullability_observed(group_type, || {
+                        Ok::<_, AnalyzeError>(())
+                    })?
+            {
+                return Err(inexact());
+            }
+            let field = column_lineage(output.column_id, binding)?
+                .fields
+                .first()
+                .ok_or_else(inexact)?;
+            identity.value_type(output.value_type.value_type());
+            write_group_source_identity(field, identity);
+        }
+        Ok(true)
+    }
+}
+
+fn write_group_source_identity(field: &FieldUse, identity: &mut CanonicalFactWriter) {
+    identity.u32(1);
+    identity.u32(field.occurrence_id.get());
+    identity.sequence(field.path.fields.len());
+    for coordinate in &field.path.fields {
+        identity.u32(coordinate.ordinal);
+        identity.text(&coordinate.name);
+    }
+}
+
+#[recursive::recursive]
+fn write_group_expression_identity(
+    expression: &TypedExpr,
+    binding: &ProjectionBuilder,
+    identity: &mut CanonicalFactWriter,
+) -> Result<(), AnalyzeError> {
+    let expression = unwrap_nested(expression);
+    identity.value_type(expression.value_type.value_type());
+    match &expression.kind {
+        ExprKind::ColumnRef { column_id, .. } => {
+            let lineage = column_lineage(*column_id, binding)?;
+            if !lineage.passthrough || lineage.fields.len() != 1 {
+                return Err(unsupported_private_state(
+                    "aggregate grouping column has no exact source lineage",
+                ));
+            }
+            let field = lineage.fields.first().expect("checked one lineage path");
+            write_group_source_identity(field, identity);
+        }
+        ExprKind::FunctionCall {
+            binding: function,
+            args,
+            distinct,
+            ..
+        } => {
+            identity.u32(2);
+            identity.text(function.resolved().function_id.as_str());
+            identity.text(function.resolved().selected.overload.as_str());
+            identity.boolean(*distinct);
+            identity.sequence(args.len());
+            for arg in args {
+                write_group_expression_identity(arg, binding, identity)?;
+            }
+        }
+        ExprKind::Cast {
+            expr,
+            cast_mode,
+            decimal_overflow_policy,
+            ..
+        } => {
+            identity.u32(3);
+            identity.u32(match cast_mode {
+                None => 0,
+                Some(novarocks_type_contract::TrinoCastMode::Explicit) => 1,
+                Some(novarocks_type_contract::TrinoCastMode::Try) => 2,
+                Some(novarocks_type_contract::TrinoCastMode::Implicit) => 3,
+                Some(novarocks_type_contract::TrinoCastMode::StoreAssignment) => 4,
+            });
+            identity.boolean(*decimal_overflow_policy == DecimalOverflowPolicy::ReportError);
+            write_group_expression_identity(expr, binding, identity)?;
+        }
+        ExprKind::Literal(value) => {
+            identity.u32(4);
+            write_group_literal(value, identity);
+        }
+        ExprKind::BooleanConnective { left, right, op } => {
+            identity.u32(5);
+            identity.text(op.sql());
+            write_group_expression_identity(left, binding, identity)?;
+            write_group_expression_identity(right, binding, identity)?;
+        }
+        ExprKind::IsNull { expr, negated } => {
+            identity.u32(6);
+            identity.boolean(*negated);
+            write_group_expression_identity(expr, binding, identity)?;
+        }
+        ExprKind::Case {
+            operand,
+            when_then,
+            else_expr,
+            ieee_float_equality,
+        } => {
+            identity.u32(7);
+            identity.boolean(*ieee_float_equality);
+            identity.boolean(operand.is_some());
+            if let Some(operand) = operand {
+                write_group_expression_identity(operand, binding, identity)?;
+            }
+            identity.sequence(when_then.len());
+            for (when, then) in when_then {
+                write_group_expression_identity(when, binding, identity)?;
+                write_group_expression_identity(then, binding, identity)?;
+            }
+            identity.boolean(else_expr.is_some());
+            if let Some(else_expr) = else_expr {
+                write_group_expression_identity(else_expr, binding, identity)?;
+            }
+        }
+        _ => {
+            return Err(unsupported_private_state(
+                "aggregate grouping expression has no persisted identity",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn write_group_literal(value: &LiteralValue, identity: &mut CanonicalFactWriter) {
+    match value {
+        LiteralValue::Null => identity.u32(0),
+        LiteralValue::Bool(value) => {
+            identity.u32(1);
+            identity.boolean(*value);
+        }
+        LiteralValue::Int(value) => {
+            identity.u32(2);
+            identity.i64(*value);
+        }
+        LiteralValue::LargeInt(value) => {
+            identity.u32(3);
+            identity.bytes(&value.to_be_bytes());
+        }
+        LiteralValue::Float(value) => {
+            identity.u32(4);
+            identity.u64(value.to_bits());
+        }
+        LiteralValue::Decimal(value) => {
+            identity.u32(5);
+            identity.text(value);
+        }
+        LiteralValue::String(value) => {
+            identity.u32(6);
+            identity.text(value);
+        }
+        LiteralValue::Binary(value) => {
+            identity.u32(7);
+            identity.bytes(value);
+        }
+    }
+}
+
 pub(super) fn project_create_persistence_facts(
     query: &ResolvedQuery,
     names: &[String],
@@ -515,14 +1048,79 @@ pub(super) fn project_create_persistence_facts(
     };
 
     let partition_replacement_sources = replacement_sources(query, &output_leaves, &builder);
+    let aggregate_partition_isolation = aggregate_partition_isolation(query, &builder)?;
     Ok(SqlMvCreatePersistenceFacts {
         relation_occurrences: builder.occurrences,
         outputs,
         aggregates: builder.aggregates,
         union_branches,
         partition_replacement_sources,
+        aggregate_partition_isolation,
         view_dependencies: view_dependencies.to_vec(),
     })
+}
+
+fn aggregate_partition_isolation(
+    query: &ResolvedQuery,
+    builder: &ProjectionBuilder,
+) -> Result<Option<SqlMvAggregatePartitionIsolation>, AnalyzeError> {
+    let QueryBody::Select(select) = &query.body else {
+        return Ok(None);
+    };
+    let Some(Relation::Scan(scan)) = &select.from else {
+        return Ok(None);
+    };
+    if !select.has_aggregation
+        || select.group_by.is_empty()
+        || select.repeat.is_some()
+        || select.distinct
+        || select.having.is_some()
+        || !select.apply_specs.is_empty()
+        || !select.predicate_apply_specs.is_empty()
+        || !query.local_cte_ids.is_empty()
+        || query.limit.is_some()
+        || query.offset.is_some()
+    {
+        return Ok(None);
+    }
+    let occurrence_id = *builder
+        .scan_occurrences
+        .get(&(scan as *const _))
+        .ok_or_else(|| {
+            AnalyzeError::internal("aggregate partition proof lost its exact scan occurrence")
+        })?;
+    let mut fields = Vec::new();
+    for (ordinal, group) in select.group_by.iter().enumerate() {
+        let ExprKind::ColumnRef { column_id, .. } = &unwrap_nested(group).kind else {
+            continue;
+        };
+        let lineage = column_lineage(*column_id, builder)?;
+        let Some(field) = lineage.fields.first() else {
+            continue;
+        };
+        let [root] = field.path.fields.as_slice() else {
+            continue;
+        };
+        if !lineage.passthrough || lineage.fields.len() != 1 || field.occurrence_id != occurrence_id
+        {
+            continue;
+        }
+        fields.push(SqlMvAggregatePartitionField {
+            group_ordinal: u32_from_usize("MV aggregate grouping ordinal", ordinal)?,
+            field: SqlMvPersistenceSourceFieldReference {
+                occurrence_id,
+                field_ordinal: root.ordinal,
+                field_name: root.name.clone(),
+            },
+            value_type: group.value_type.clone(),
+        });
+    }
+    Ok(
+        (!fields.is_empty()).then_some(SqlMvAggregatePartitionIsolation {
+            occurrence_id,
+            fields,
+        }),
+    )
 }
 
 fn replacement_sources(
@@ -1307,48 +1905,6 @@ fn collect_aggregates(
                 "MV aggregate has no selected scalar result",
             ));
         };
-        let logical_arguments = binding
-            .selected
-            .argument_types
-            .get(..binding.logical_argument_count)
-            .ok_or_else(|| {
-                AnalyzeError::internal("MV aggregate logical argument count is invalid")
-            })?;
-        let mut writer = CanonicalFactWriter::new("novarocks.sql.mv-aggregate-binding", 1);
-        writer.text(binding.function_id.as_str());
-        writer.text(binding.selected.overload.as_str());
-        writer.sequence(logical_arguments.len());
-        for argument in logical_arguments {
-            match argument {
-                FunctionArgumentType::Value(value) => {
-                    writer.u32(1);
-                    writer.value_type(value.value_type());
-                }
-                FunctionArgumentType::CandidateGroup { .. } => {
-                    return Err(AnalyzeError::internal(
-                        "MV aggregate selected a grouped IN argument",
-                    ));
-                }
-                FunctionArgumentType::Lambda {
-                    parameter_types,
-                    result_type,
-                } => {
-                    writer.u32(2);
-                    writer.sequence(parameter_types.len());
-                    for parameter in parameter_types.iter() {
-                        writer.value_type(parameter.value_type());
-                    }
-                    writer.value_type(result_type.value_type());
-                }
-            }
-        }
-        writer.value_type(result_type.value_type());
-        writer.u32(match selection.state_argument_contract {
-            AggregateStateArgumentContract::ExactSignature => 1,
-            AggregateStateArgumentContract::ValueRootNullabilityIndependent => 2,
-        });
-        writer.value_type(selection.intermediate_type.value_type());
-        writer.text(selection.state_format.as_str());
         let aggregate_ordinal = u32_from_usize("MV aggregate ordinal", builder.aggregates.len())?;
         let source_fields = root_source_fields(&expression_source_field_set(node, builder)?);
         builder.aggregates.push(SqlMvPersistenceAggregateFacts {
@@ -1361,11 +1917,64 @@ fn collect_aggregates(
             logical_argument_count: binding.logical_argument_count,
             result_type: result_type.clone(),
             selection: selection.clone(),
-            canonical_bytes: writer.finish(),
+            canonical_bytes: aggregate_binding_signature(binding)?,
             source_fields,
         });
         Ok(true)
     })
+}
+
+fn aggregate_binding_signature(binding: &ResolvedFunctionBinding) -> Result<Vec<u8>, AnalyzeError> {
+    let selection =
+        binding.selected.aggregate.as_ref().ok_or_else(|| {
+            AnalyzeError::internal("MV aggregate has no selected intermediate state")
+        })?;
+    let FunctionResultType::Scalar(result_type) = &binding.selected.result_type else {
+        return Err(AnalyzeError::internal(
+            "MV aggregate has no selected scalar result",
+        ));
+    };
+    let logical_arguments = binding
+        .selected
+        .argument_types
+        .get(..binding.logical_argument_count)
+        .ok_or_else(|| AnalyzeError::internal("MV aggregate logical argument count is invalid"))?;
+    let mut writer = CanonicalFactWriter::new("novarocks.sql.mv-aggregate-binding", 1);
+    writer.text(binding.function_id.as_str());
+    writer.text(binding.selected.overload.as_str());
+    writer.sequence(logical_arguments.len());
+    for argument in logical_arguments {
+        match argument {
+            FunctionArgumentType::Value(value) => {
+                writer.u32(1);
+                writer.value_type(value.value_type());
+            }
+            FunctionArgumentType::CandidateGroup { .. } => {
+                return Err(AnalyzeError::internal(
+                    "MV aggregate selected a grouped IN argument",
+                ));
+            }
+            FunctionArgumentType::Lambda {
+                parameter_types,
+                result_type,
+            } => {
+                writer.u32(2);
+                writer.sequence(parameter_types.len());
+                for parameter in parameter_types.iter() {
+                    writer.value_type(parameter.value_type());
+                }
+                writer.value_type(result_type.value_type());
+            }
+        }
+    }
+    writer.value_type(result_type.value_type());
+    writer.u32(match selection.state_argument_contract {
+        AggregateStateArgumentContract::ExactSignature => 1,
+        AggregateStateArgumentContract::ValueRootNullabilityIndependent => 2,
+    });
+    writer.value_type(selection.intermediate_type.value_type());
+    writer.text(selection.state_format.as_str());
+    Ok(writer.finish())
 }
 
 fn walk_expression<'a, E>(
@@ -1582,6 +2191,73 @@ mod tests {
         let sources = nullable.partition_replacement_sources().unwrap();
         assert_eq!(sources[0].1, [true]);
         assert_eq!(sources[1].1, [true]);
+    }
+
+    #[test]
+    fn aggregate_state_table_keeps_unprojected_keys_and_exact_call_lanes() {
+        use novarocks_functions::AggregateMaintenanceEncoding;
+        let input = input("SELECT count(*) AS n, sum(amount) AS total FROM t GROUP BY id");
+        let layout = input
+            .aggregate_state_table_layout(DecimalOverflowPolicy::ReportError)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            layout
+                .visible_columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .collect::<Vec<_>>(),
+            ["n", "total"]
+        );
+        let [relation] = layout.relations.as_slice() else {
+            panic!("expected one aggregate state relation");
+        };
+        assert_eq!(relation.group_keys.len(), 1);
+        assert_eq!(
+            layout.state_columns[relation.group_keys[0].column].ddl.name,
+            "_mv_key_0"
+        );
+        let [count, sum] = relation.calls.as_slice() else {
+            panic!("expected COUNT and SUM state contracts");
+        };
+        let facts = input.create_persistence_facts().unwrap();
+        assert_eq!(
+            count.binding_signature,
+            facts.aggregates()[0].canonical_bytes()
+        );
+        assert_eq!(
+            sum.binding_signature,
+            facts.aggregates()[1].canonical_bytes()
+        );
+        assert_eq!(
+            sum.contract.components()[0].encoding,
+            AggregateMaintenanceEncoding::WideSumI128V1
+        );
+        assert_eq!(
+            layout.state_columns[sum.columns[0]].value_type.data_type(),
+            &DataType::FixedSizeBinary(16)
+        );
+        let witness = facts.aggregate_partition_isolation().unwrap();
+        assert_eq!(witness.fields.len(), 1);
+        assert_eq!(witness.fields[0].group_ordinal, 0);
+        assert_eq!(witness.fields[0].field.field_name(), "id");
+        assert!(facts.partition_replacement_sources().is_none());
+    }
+
+    #[test]
+    fn aggregate_group_isolation_cannot_use_a_projected_measure_or_a_computed_key() {
+        let different_key = facts("SELECT count(id) AS n FROM t GROUP BY amount");
+        let witness = different_key.aggregate_partition_isolation().unwrap();
+        assert_eq!(witness.fields.len(), 1);
+        assert_eq!(witness.fields[0].field.field_name(), "amount");
+        let computed = facts("SELECT count(*) AS n FROM t GROUP BY id + 1");
+        assert!(computed.aggregate_partition_isolation().is_none());
+        let global = input("SELECT count(*) AS n FROM t")
+            .aggregate_state_table_layout(DecimalOverflowPolicy::ReportError)
+            .unwrap()
+            .unwrap();
+        assert!(global.relations[0].group_keys.is_empty());
+        assert_eq!(global.hash, PartitionHashAlgorithm::NativeExchangeV1);
     }
 
     fn refs(output: &SqlMvPersistenceOutputFacts) -> Vec<(u32, u32, &str)> {
@@ -1826,6 +2502,40 @@ mod tests {
                 .map(|field| (field.occurrence_id().get(), field.field_name()))
                 .collect::<Vec<_>>(),
             vec![(0, "amount"), (1, "amount")]
+        );
+    }
+
+    #[test]
+    fn aggregate_state_fan_in_keys_store_ordered_direct_fields_and_union_nullability() {
+        let layout =
+            |sql| input(sql).aggregate_state_table_layout(DecimalOverflowPolicy::ReportError);
+        let first = layout(
+            "SELECT k, count(*) AS n FROM (SELECT id AS k FROM east UNION ALL SELECT amount AS k FROM west) u GROUP BY k",
+        )
+        .unwrap()
+        .unwrap();
+        let swapped = layout(
+            "SELECT k, count(*) AS n FROM (SELECT amount AS k FROM east UNION ALL SELECT id AS k FROM west) u GROUP BY k",
+        )
+        .unwrap()
+        .unwrap();
+        let [relation] = first.relations.as_slice() else {
+            panic!("the outer aggregate has one state relation");
+        };
+        let [key] = relation.group_keys.as_slice() else {
+            panic!("the outer aggregate has one grouping key");
+        };
+        assert_eq!(first.state_columns[key.column].ddl.name, "_mv_key_0");
+        assert!(first.state_columns[key.column].value_type.nullable());
+        assert_ne!(
+            key.expression_identity,
+            swapped.relations[0].group_keys[0].expression_identity
+        );
+        assert!(
+            layout(
+                "SELECT k, count(*) AS n FROM (SELECT id AS k FROM east UNION ALL SELECT amount + 1 AS k FROM west) u GROUP BY k"
+            )
+            .is_err()
         );
     }
 

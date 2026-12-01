@@ -482,7 +482,15 @@ pub(crate) struct RepeatOp {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct PersistentGroupingHashOp {
+    pub(crate) key_columns: Box<[crate::column_id::ColumnId]>,
+    pub(crate) output_columns: Vec<OutputColumn>,
+    pub(crate) algorithm: novarocks_type_contract::PartitionHashAlgorithm,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct ContentApplyOp {
+    pub(crate) verify_only: bool,
     pub(crate) route_keys: Box<[u32]>,
     pub(crate) demand_keys: Box<[u32]>,
     pub(crate) output_columns: Vec<OutputColumn>,
@@ -688,6 +696,7 @@ pub(crate) enum Operator {
     )]
     LogicalChangeEventExpand(ChangeEventExpandOp),
     LogicalContentApply(ContentApplyOp),
+    LogicalPersistentGroupingHash(PersistentGroupingHashOp),
     LogicalCTEAnchor(CTEAnchorOp),
     LogicalCTEProduce(CTEProduceOp),
     LogicalCTEConsume(CTEConsumeOp),
@@ -717,6 +726,7 @@ pub(crate) enum Operator {
     PhysicalRepeat(RepeatOp),
     PhysicalChangeEventExpand(ChangeEventExpandOp),
     PhysicalContentApply(ContentApplyOp),
+    PhysicalPersistentGroupingHash(PersistentGroupingHashOp),
     PhysicalUnion(UnionOp),
     PhysicalIntersect(IntersectOp),
     PhysicalExcept(ExceptOp),
@@ -750,6 +760,7 @@ impl Operator {
                 | Operator::LogicalRepeat(_)
                 | Operator::LogicalChangeEventExpand(_)
                 | Operator::LogicalContentApply(_)
+                | Operator::LogicalPersistentGroupingHash(_)
                 | Operator::LogicalCTEAnchor(_)
                 | Operator::LogicalCTEProduce(_)
                 | Operator::LogicalCTEConsume(_)

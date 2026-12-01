@@ -399,6 +399,25 @@ impl IcebergTypedBoundary {
                         ConnectorReadRelationVersion::SnapshotId(requested),
                         P::SnapshotTo(projected),
                     ) => requested == projected && metadata.snapshot_by_id(requested).is_some(),
+                    (ConnectorReadRelationVersion::SnapshotId(requested), P::Current)
+                        if metadata.current_snapshot_id() == Some(requested)
+                            && metadata.snapshot_by_id(requested).is_some_and(|snapshot| {
+                                snapshot.schema_id() == Some(metadata.current_schema_id())
+                            }) =>
+                    {
+                        // The MV has frozen its original private T observation at its
+                        // observed head. Use the exact schema author used at open.
+                        crate::document_storage::keyed::aggregate_state::read_storage_owner(
+                            metadata,
+                        )?
+                        .is_some()
+                            && {
+                                let schema = crate::change_planning::resolved_window_schema(
+                                    metadata, requested,
+                                )?;
+                                schema.as_ref() == metadata.current_schema().as_ref()
+                            }
+                    }
                     _ => false,
                 } || info.schema_id != metadata.current_schema_id()
                 {
@@ -3797,6 +3816,9 @@ fn pinned_table_handle_with_schema_and_domain(
         storage_properties: reader_visible_storage_properties(metadata.properties()),
         pinned_data_files,
     })?
+    .with_aggregate_state_owner(
+        crate::document_storage::keyed::aggregate_state::read_storage_owner(metadata)?,
+    )?
     .with_mutation_partition_type(mutation_partition_type)?
     .with_scalar_integer_domains(crate::scalar_integer_domain::of_schema(
         &schema,
@@ -3950,6 +3972,9 @@ fn change_window_handle_with_frozen_schema(
             .map_err(corrupt)?,
         partition_spec_jsons,
     })?
+    .with_aggregate_state_owner(
+        crate::document_storage::keyed::aggregate_state::read_storage_owner(metadata)?,
+    )?
     .with_nominal_declarations(
         crate::schema_mapping::nominal_declaration::restrict_to_schema(
             &to_schema,
@@ -3962,6 +3987,7 @@ fn same_source_table(actual: &IcebergTableHandle, expected: &IcebergTableHandle)
     actual.schema_table_name() == expected.schema_table_name()
         && actual.snapshot_id() == expected.snapshot_id()
         && actual.read_domain() == expected.read_domain()
+        && actual.aggregate_state_owner() == expected.aggregate_state_owner()
         && actual.exact_source_slice() == expected.exact_source_slice()
 }
 
@@ -6543,6 +6569,10 @@ mod prepared_source_relation_tests {
             ))])
             .build()
             .unwrap();
+        metadata_for_schema(schema)
+    }
+
+    fn metadata_for_schema(schema: Schema) -> TableMetadata {
         let mut builder = crate::iceberg::spec::TableMetadataBuilder::new(
             schema,
             PartitionSpec::unpartition_spec(),
@@ -6584,7 +6614,17 @@ mod prepared_source_relation_tests {
         inventory_fixture_with_metadata(serde_json::to_value(metadata()).unwrap())
     }
 
-    fn inventory_fixture_with_metadata(mut value: serde_json::Value) -> InventoryFixture {
+    fn inventory_fixture_with_metadata(value: serde_json::Value) -> InventoryFixture {
+        inventory_fixture_with_observed_projection(
+            value,
+            crate::metadata::TableMetadataProjection::SnapshotTo(42),
+        )
+    }
+
+    fn inventory_fixture_with_observed_projection(
+        mut value: serde_json::Value,
+        projection: crate::metadata::TableMetadataProjection,
+    ) -> InventoryFixture {
         let executor = tokio::runtime::Runtime::new().unwrap();
         let warehouse = tempfile::tempdir().unwrap();
         let configuration = crate::catalog_config::parse_catalog_configuration(
@@ -6670,7 +6710,7 @@ mod prepared_source_relation_tests {
                     table_name: "t".into(),
                     metadata_table_type: None,
                     snapshots: crate::catalog::SnapshotLoading::All,
-                    projection: crate::metadata::TableMetadataProjection::SnapshotTo(42),
+                    projection,
                 },
                 creation,
             )
@@ -7011,6 +7051,154 @@ mod prepared_source_relation_tests {
     }
 
     #[test]
+    fn held_current_observation_pins_only_the_exact_private_state_head() {
+        use crate::iceberg::spec::{SnapshotReference, SnapshotRetention};
+        use crate::typed_read::IcebergRuntimeRelation;
+        use arrow::datatypes::DataType;
+        use novarocks_spi::connector::read_stack::adapter::ProviderReadMetadata;
+        use novarocks_spi::connector::read_stack::{
+            ConnectorReadOriginalTableObservation, ConnectorReadRelationPreparationKind as K,
+            ConnectorReadRelationPreparationRequest as R,
+        };
+
+        let schema = Schema::builder()
+            .with_fields([NestedField::required(
+                1,
+                "state",
+                Type::Primitive(PrimitiveType::Fixed(32)),
+            )
+            .into()])
+            .build()
+            .unwrap();
+        let public = metadata_for_schema(schema)
+            .into_builder(None)
+            .upgrade_format_version(FormatVersion::V3)
+            .unwrap()
+            .set_ref(
+                "main",
+                SnapshotReference::new(42, SnapshotRetention::branch(None, None, None)),
+            )
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata;
+        let owner = uuid::Uuid::from_u128(17);
+        let owner_object =
+            ConnectorTableObjectId::try_new(bytes::Bytes::from(owner.to_string())).unwrap();
+        let properties = crate::document_storage::keyed::write::create_properties(
+            &novarocks_spi::connector::aggregate_state_create_documents(&owner_object).unwrap(),
+        )
+        .unwrap();
+        let private = public
+            .clone()
+            .into_builder(None)
+            .set_properties(properties)
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata;
+        let mut private_value = serde_json::to_value(&private).unwrap();
+        for snapshot in private_value["snapshots"].as_array_mut().unwrap() {
+            snapshot["schema-id"] = serde_json::json!(0);
+        }
+        let mut missing_written_schema = serde_json::to_value(&private).unwrap();
+        for snapshot in missing_written_schema["snapshots"].as_array_mut().unwrap() {
+            snapshot.as_object_mut().unwrap().remove("schema-id");
+        }
+        let mut drifted = private_value.clone();
+        let mut evolved = drifted["schemas"][0].clone();
+        evolved["schema-id"] = serde_json::json!(1);
+        evolved["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": 2,
+                "name": "added",
+                "required": false,
+                "type": "long"
+            }));
+        drifted["schemas"].as_array_mut().unwrap().push(evolved);
+        drifted["current-schema-id"] = serde_json::json!(1);
+        drifted["last-column-id"] = serde_json::json!(2);
+
+        let session =
+            ConnectorSession::try_new("q", "u", "UTC", "en_US", std::time::SystemTime::UNIX_EPOCH)
+                .unwrap();
+        for (metadata, requested, accepted) in [
+            (private_value.clone(), 42, true),
+            (private_value, 41, false),
+            (serde_json::to_value(public).unwrap(), 42, false),
+            (drifted, 42, false),
+            (missing_written_schema, 42, false),
+        ] {
+            // The fixture has no catalog entry for a second observation.
+            let (executor, _warehouse, boundary, source) =
+                inventory_fixture_with_observed_projection(
+                    metadata,
+                    crate::metadata::TableMetadataProjection::Current,
+                );
+            let observed = &source.to_metadata;
+            let name = source.request.name();
+            let request = R::new(
+                name.clone(),
+                K::Table {
+                    version: ConnectorReadRelationVersion::SnapshotId(requested),
+                    reference: None,
+                },
+            )
+            .with_original_table(ConnectorReadOriginalTableObservation {
+                table: observed.table.clone(),
+                source: observed.source_read_facts().unwrap().clone(),
+            });
+            let read = boundary.for_request(boundary.prepared_source_request_context().unwrap());
+            let result = executor.block_on(read.prepare_relation(&session, &request));
+            if !accepted {
+                assert_eq!(
+                    result.err().unwrap().message(),
+                    "statement read differs from its original snapshot or schema",
+                );
+                assert!(read.load_pinned_relation(name).is_err());
+                continue;
+            }
+            let (relation, _) = read
+                .create_prepared_relation(result.unwrap().unwrap())
+                .unwrap()
+                .unwrap()
+                .into_parts();
+            let IcebergRuntimeRelation::Table(table) = relation else {
+                panic!("original private state read must prepare a table");
+            };
+            assert_eq!(table.snapshot_id(), Some(42));
+            assert_eq!(table.aggregate_state_owner(), Some(owner));
+            assert_eq!(
+                read.load_pinned_relation(name).unwrap().table.metadata(),
+                source.access.metadata(),
+            );
+            let columns =
+                change_window_columns(source.access.metadata().current_schema(), false).unwrap();
+            let columns = columns.iter().collect::<Vec<_>>();
+            let mut reserve = |_layout| Ok(());
+            let mut work = |_work| Ok(());
+            let mut creation =
+                novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+                    novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+                    &mut reserve,
+                    &mut work,
+                );
+            let projection = crate::typed_read::codec::public_read_schema(
+                &IcebergRuntimeRelation::Table(table),
+                &columns,
+                &mut creation,
+            )
+            .unwrap();
+            assert_eq!(
+                projection.schema().fields()[0].data_type(),
+                &DataType::FixedSizeBinary(32),
+            );
+        }
+    }
+
+    #[test]
     fn prepared_inventory_checks_all_occurrence_projections_before_refusal() {
         let (_executor, _warehouse, boundary, source) = inventory_fixture();
         install_inventory(&boundary, &source);
@@ -7143,6 +7331,171 @@ mod prepared_source_relation_tests {
                 source_data_file_bytes: 128,
             },
         }
+    }
+
+    #[test]
+    fn private_state_reads_keep_fixed_for_current_historical_and_signed_endpoints() {
+        use crate::iceberg::spec::{SnapshotReference, SnapshotRetention};
+        use crate::typed_read::IcebergRuntimeRelation;
+        use crate::typed_read::runtime::IcebergReadProjection;
+        use arrow::datatypes::DataType;
+
+        let schema = Schema::builder()
+            .with_fields([
+                NestedField::required(1, "wide", Type::Primitive(PrimitiveType::Fixed(32))).into(),
+                NestedField::required(2, "label", Type::Primitive(PrimitiveType::String)).into(),
+                NestedField::optional(3, "blob", Type::Primitive(PrimitiveType::Binary)).into(),
+                NestedField::optional(
+                    4,
+                    "nested",
+                    Type::Struct(StructType::new(vec![
+                        NestedField::required(
+                            5,
+                            "child",
+                            Type::Primitive(PrimitiveType::Fixed(16)),
+                        )
+                        .into(),
+                    ])),
+                )
+                .into(),
+            ])
+            .build()
+            .unwrap();
+        let public = metadata_for_schema(schema)
+            .into_builder(None)
+            .upgrade_format_version(FormatVersion::V3)
+            .unwrap()
+            .set_ref(
+                "main",
+                SnapshotReference::new(42, SnapshotRetention::branch(None, None, None)),
+            )
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata;
+        let owner = uuid::Uuid::from_u128(17);
+        let owner_object = novarocks_spi::connector::ConnectorTableObjectId::try_new(
+            bytes::Bytes::from(owner.to_string()),
+        )
+        .unwrap();
+        let properties = crate::document_storage::keyed::write::create_properties(
+            &novarocks_spi::connector::aggregate_state_create_documents(&owner_object).unwrap(),
+        )
+        .unwrap();
+        let private = public
+            .clone()
+            .into_builder(None)
+            .set_properties(properties)
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata;
+        let ordinary_name = SchemaTableName::try_new("db", "ordinary").unwrap();
+        let reserved_name = novarocks_spi::connector::aggregate_state_table_name(
+            novarocks_spi::connector::ConnectorMutationOperationId::new(),
+        );
+        let reserved_name = SchemaTableName::try_new("db", &reserved_name).unwrap();
+        let public_table = table_handle_for_version(
+            &reserved_name,
+            &public,
+            ConnectorReadRelationVersion::Current,
+            None,
+        )
+        .unwrap();
+        assert_eq!(public_table.aggregate_state_owner(), None);
+        let current = table_handle_for_version(
+            &ordinary_name,
+            &private,
+            ConnectorReadRelationVersion::Current,
+            None,
+        )
+        .unwrap();
+        assert_eq!(current.snapshot_id(), Some(42));
+        assert_eq!(current.aggregate_state_owner(), Some(owner));
+        let relations = frozen_prepared_source_relations(
+            &ordinary_name,
+            &private,
+            ConnectorReadSourceSelection::ChangeWindow(ConnectorReadChangeWindow::new(41, 42)),
+            private.current_schema().clone(),
+            private.current_schema_id(),
+            Some(&append_window_facts()),
+        )
+        .unwrap();
+        assert_eq!(relations.from.as_ref().unwrap().snapshot_id(), Some(41));
+        let delta = relations.delta.unwrap();
+        assert_eq!(delta.aggregate_state_owner(), Some(owner));
+        let mut no_owner = relations.to.to_proto();
+        no_owner.aggregate_state_owner_uuid = None;
+        assert!(!same_source_table(
+            &IcebergTableHandle::from_proto(&no_owner).unwrap(),
+            &relations.to
+        ));
+        let columns = change_window_columns(private.current_schema(), false).unwrap();
+        let columns = columns.iter().collect::<Vec<_>>();
+        let mut reserve = |_layout| Ok(());
+        let mut work = |_work| Ok(());
+        let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+            novarocks_type_contract::ValueTypeStorageLifetime::pure(),
+            &mut reserve,
+            &mut work,
+        );
+        let expected = crate::schema_mapping::catalog_value::table_read_projection(
+            &Default::default(),
+            private.current_schema(),
+            &[],
+            None,
+            IcebergReadProjection::AggregateState,
+            &mut creation,
+        )
+        .unwrap();
+        for relation in [
+            IcebergRuntimeRelation::Table(
+                IcebergTableHandle::from_proto(&current.to_proto()).unwrap(),
+            ),
+            IcebergRuntimeRelation::Table(
+                IcebergTableHandle::from_proto(&relations.from.unwrap().to_proto()).unwrap(),
+            ),
+            IcebergRuntimeRelation::Table(
+                IcebergTableHandle::from_proto(&relations.to.to_proto()).unwrap(),
+            ),
+            IcebergRuntimeRelation::ChangeWindow(
+                IcebergChangeWindowHandle::from_proto(&delta.to_proto()).unwrap(),
+            ),
+        ] {
+            let output =
+                crate::typed_read::codec::public_read_schema(&relation, &columns, &mut creation)
+                    .unwrap();
+            for (field, declared) in output
+                .schema()
+                .fields()
+                .iter()
+                .zip(expected.schema().fields())
+            {
+                assert_eq!(field.data_type(), declared.data_type());
+                assert_eq!(field.is_nullable(), declared.is_nullable());
+            }
+            let fields = output.schema().fields();
+            assert_eq!(fields[0].data_type(), &DataType::FixedSizeBinary(32));
+            assert_eq!(fields[1].data_type(), &DataType::Utf8View);
+            assert_eq!(fields[2].data_type(), &DataType::BinaryView);
+            let DataType::Struct(nested) = fields[3].data_type() else {
+                panic!("expected nested state")
+            };
+            assert_eq!(nested[0].data_type(), &DataType::FixedSizeBinary(16));
+        }
+        let ordinary = crate::typed_read::codec::public_read_schema(
+            &IcebergRuntimeRelation::Table(public_table),
+            &columns,
+            &mut creation,
+        )
+        .unwrap();
+        assert_eq!(
+            ordinary.schema().fields()[0].data_type(),
+            &DataType::BinaryView
+        );
+        let mut malformed = delta.to_proto();
+        malformed.aggregate_state_owner_uuid = Some("foreign".into());
+        assert!(IcebergChangeWindowHandle::from_proto(&malformed).is_err());
     }
 
     #[test]

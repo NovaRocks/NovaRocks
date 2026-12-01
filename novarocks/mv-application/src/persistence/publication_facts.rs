@@ -113,6 +113,7 @@ pub fn freeze_keyed_publication_document(
         interpretation_revision: source.interpretation_revision,
         inputs: inputs.inputs.clone(),
         logical_result_rows,
+        state_snapshot: None,
     })
 }
 

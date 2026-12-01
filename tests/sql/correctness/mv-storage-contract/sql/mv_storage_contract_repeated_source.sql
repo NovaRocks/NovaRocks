@@ -71,11 +71,12 @@ FROM moves out JOIN moves inb ON out.account = inb.peer
 GROUP BY out.account;
 
 -- query 8
--- The view is real: both mentions of `moves` are recorded and it is listed.
+-- The view is listed as manageable with private aggregate state. The
+-- refresh and row checks below exercise both occurrences of `moves`.
 -- @skip_result_check=true
 -- @result_rows_where=name=move_balance
 -- @result_rows_count=1
--- @result_rows_expect=manageability=READ_ONLY
+-- @result_rows_expect=manageability=MANAGEABLE
 USE ice_rest.ns_${uuid0};
 SELECT name, manageability FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'move_balance';
 

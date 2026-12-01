@@ -320,6 +320,7 @@ pub(crate) fn observe_mv_binding(
             occurrences,
             outputs,
             dependencies,
+            aggregate_state: None,
         },
         revisions,
         direct_output_sources,

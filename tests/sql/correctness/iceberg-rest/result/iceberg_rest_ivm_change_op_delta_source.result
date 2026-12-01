@@ -5,7 +5,7 @@ id	amount
 2	40
 
 -- query 4
--- legacy
+-- types	varchar	bigint
 customer	total_amount
 Alice	100
 Bob	40
@@ -17,13 +17,13 @@ id	customer	amount
 2	Bob	40
 
 -- query 8
--- legacy
+-- types	integer	bigint
 id	amount
 1	80
 2	40
 
 -- query 9
--- legacy
+-- types	varchar	bigint
 customer	total_amount
 Alice	80
 Bob	40
@@ -34,11 +34,11 @@ id	customer	amount
 2	Bob	40
 
 -- query 13
--- legacy
+-- types	integer	bigint
 id	amount
 2	40
 
 -- query 14
--- legacy
+-- types	varchar	bigint
 customer	total_amount
 Bob	40

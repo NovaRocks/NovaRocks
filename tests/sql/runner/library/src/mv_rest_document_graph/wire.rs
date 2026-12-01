@@ -497,10 +497,37 @@ pub(super) struct DataVersionFormat {
     pub version: u16,
     pub maximum: u16,
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PublicationLayout {
+    Ordinary,
+    AggregateState,
+}
+
 pub(super) struct Binding<'a> {
     pub formats: Vec<DataVersionFormat>,
     pub occurrences: Vec<Occurrence<'a>>,
     pub outputs: Vec<BoundOutput<'a>>,
+    pub aggregate_state: Option<AggregateBinding>,
+}
+
+impl Binding<'_> {
+    pub fn format_version(&self) -> u32 {
+        if self.aggregate_state.is_some() { 3 } else { 2 }
+    }
+
+    pub fn publication_layout(&self) -> PublicationLayout {
+        if self.aggregate_state.is_some() {
+            PublicationLayout::AggregateState
+        } else {
+            PublicationLayout::Ordinary
+        }
+    }
+}
+
+pub(super) struct AggregateBinding {
+    pub storage_uuid: String,
+    pub layout_revision: String,
+    layout_digest: [u8; 32],
 }
 
 pub(super) struct Occurrence<'a> {
@@ -534,8 +561,22 @@ fn required<'a>(fields: &[(u32, Field<'a>)], number: u32) -> Result<&'a [u8]> {
 }
 
 pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
-    let fields = proto(raw, &[(1, 0), (3, 2), (4, 2), (5, 2), (6, 2)], &[3, 4, 5])?;
-    version(&fields, 2, "binding")?;
+    let fields = proto(
+        raw,
+        &[(1, 0), (3, 2), (4, 2), (5, 2), (6, 2), (7, 2)],
+        &[3, 4, 5],
+    )?;
+    let aggregate_state = match fields.first() {
+        Some((1, Field::Int(2))) => {
+            ensure!(
+                !fields.iter().any(|(tag, _)| *tag == 7),
+                "B2 cannot bind a private aggregate state table"
+            );
+            None
+        }
+        Some((1, Field::Int(3))) => Some(aggregate_binding(required(&fields, 7)?)?),
+        _ => bail!("unknown binding document format"),
+    };
     let mut formats = Vec::new();
     let mut occurrence_ids = BTreeSet::new();
     let mut occurrences = Vec::new();
@@ -631,7 +672,92 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
         formats,
         occurrences,
         outputs,
+        aggregate_state,
     })
+}
+
+fn aggregate_binding(raw: &[u8]) -> Result<AggregateBinding> {
+    let fields = proto(raw, &[(1, 2), (2, 2), (3, 2), (4, 2)], &[])?;
+    let table = std::str::from_utf8(required(&fields, 1)?)?;
+    let child = table
+        .strip_prefix("__novarocks_mv_state_")
+        .context("B3 has no generated private T name")?;
+    ensure!(
+        child.len() == 32
+            && child
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "B3 has a malformed private T name"
+    );
+    let state: [u8; 16] = required(&fields, 2)?.try_into()?;
+    let storage: [u8; 16] = required(&fields, 3)?.try_into()?;
+    ensure!(
+        state != [0; 16] && storage != [0; 16] && state != storage,
+        "B3 must identify distinct T and S objects"
+    );
+    let layout = proto(required(&fields, 4)?, &[(1, 2), (2, 2)], &[])?;
+    let layout_revision: [u8; 32] = required(&layout, 1)?.try_into()?;
+    let layout_digest: [u8; 32] = required(&layout, 2)?.try_into()?;
+    ensure!(
+        layout_revision != [0; 32] && layout_digest != [0; 32],
+        "B3 layout must have an exact revision and digest"
+    );
+    let uuid = hex(&storage);
+    let storage_uuid = format!(
+        "{}-{}-{}-{}-{}",
+        &uuid[..8],
+        &uuid[8..12],
+        &uuid[12..16],
+        &uuid[16..20],
+        &uuid[20..]
+    );
+    Ok(AggregateBinding {
+        storage_uuid,
+        layout_revision: hex(&layout_revision),
+        layout_digest,
+    })
+}
+
+pub(super) fn aggregate_layout(document: &Document, binding: &AggregateBinding) -> Result<()> {
+    const OWNER: &str = "novarocks.mv.aggregate-state";
+    ensure!(
+        document.owner == OWNER
+            && document.name == "layout"
+            && document.format.owner == OWNER
+            && document.format.name == "layout"
+            && document.format.version == 1
+            && document.refs.is_empty(),
+        "B3 references a different aggregate layout document identity"
+    );
+    let digest: [u8; 32] = Sha256::digest(&document.content).into();
+    ensure!(
+        digest == binding.layout_digest,
+        "B3 aggregate layout digest differs from its version bytes"
+    );
+    let layout = proto(
+        &document.content,
+        &[(1, 0), (2, 2), (3, 0), (4, 0), (5, 2)],
+        &[5],
+    )?;
+    version(&layout, 1, "aggregate state layout")?;
+    let hash = proto(required(&layout, 2)?, &[(1, 0), (2, 2), (3, 0)], &[])?;
+    ensure!(
+        matches!(hash.as_slice(), [(1, Field::Int(1 | 2)), (2, Field::Bytes(seed)), (3, Field::Int(1))]
+        if *seed == 0xcbf2_9ce4_8422_2325_u64.to_be_bytes()),
+        "unknown aggregate state layout hash"
+    );
+    ensure!(
+        matches!(layout.get(2..4), Some([(3, Field::Int(rel)), (4, Field::Int(group))])
+        if rel != group && [*rel, *group].iter().all(|id| *id > 0 && *id <= u64::from(u32::MAX) && *id % 2 == 0)),
+        "aggregate state layout lacks distinct positive relation/hash field IDs"
+    );
+    ensure!(
+        layout
+            .iter()
+            .any(|(tag, value)| *tag == 5 && value.bytes().is_ok_and(|raw| !raw.is_empty())),
+        "aggregate state layout lacks a relation"
+    );
+    Ok(())
 }
 
 fn data_version_format(raw: &[u8]) -> Result<DataVersionFormat> {
@@ -768,7 +894,10 @@ pub(super) fn mapping<'a>(
     }
     Ok(columns)
 }
-pub(super) fn interpretation_definition(raw: &[u8]) -> Result<String> {
+pub(super) fn interpretation_definition(
+    raw: &[u8],
+    state: Option<&AggregateBinding>,
+) -> Result<String> {
     let fields = proto(
         raw,
         &[
@@ -794,6 +923,34 @@ pub(super) fn interpretation_definition(raw: &[u8]) -> Result<String> {
         revision.len() == 32,
         "interpretation definition revision is not identity"
     );
+    if let Some(state) = state {
+        ensure!(
+            fields.iter().all(|(tag, _)| !(5..=7).contains(tag)),
+            "B3 has a legacy S interpretation with retained aggregate state"
+        );
+        let target = proto(
+            required(&fields, 9)?,
+            &[(1, 2), (2, 2), (3, 2), (4, 2), (5, 2)],
+            &[4, 5],
+        )?;
+        ensure!(
+            required(&target, 1)? == state.storage_uuid.as_bytes(),
+            "B3 interpretation names a different S object"
+        );
+        let mut target_fields = target.iter().filter(|(tag, _)| *tag == 4).peekable();
+        ensure!(
+            target_fields.peek().is_some(),
+            "B3 interpretation has no S output fields"
+        );
+        for (_, value) in target_fields {
+            let field = proto(
+                value.bytes()?,
+                &[(1, 0), (2, 2), (3, 2), (4, 2), (5, 0)],
+                &[],
+            )?;
+            version(&field, 1, "aggregate result physical field kind")?;
+        }
+    }
     Ok(hex(revision))
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1072,12 +1229,26 @@ pub(super) fn assert_decimal_mapping(
 #[derive(Debug)]
 pub(super) struct Publication {
     pub id: [u8; 16],
+    pub state_snapshot: Option<i64>,
     pub rows: Option<u64>,
     pub watermarks: Vec<Vec<u8>>,
 }
-pub(super) fn publication(raw: &[u8], formats: &[DataVersionFormat]) -> Result<Publication> {
+pub(super) fn publication(
+    raw: &[u8],
+    formats: &[DataVersionFormat],
+    layout: PublicationLayout,
+) -> Result<Publication> {
     let mut c = Cursor::new(raw);
-    ensure!(c.byte()? == 1, "unknown compact publication layout");
+    let state_snapshot = match (c.byte()?, layout) {
+        (1, PublicationLayout::Ordinary) => None,
+        (2, PublicationLayout::AggregateState) => {
+            let snapshot = i64::from_be_bytes(c.take(8)?.try_into()?);
+            ensure!(snapshot > 0, "P2 has no exact private state snapshot ID");
+            Some(snapshot)
+        }
+        (1 | 2, _) => bail!("publication layout does not match its referenced binding format"),
+        _ => bail!("unknown compact publication layout"),
+    };
     let id = c.take(16)?.try_into()?;
     let frozen = i64::from_be_bytes(c.take(8)?.try_into()?);
     ensure!(frozen >= 0, "negative publication time");
@@ -1094,7 +1265,7 @@ pub(super) fn publication(raw: &[u8], formats: &[DataVersionFormat]) -> Result<P
     for format in formats {
         let n = c.u16()?;
         ensure!(
-            n <= format.maximum && n <= 256,
+            n > 0 && n <= format.maximum && n <= 256,
             "publication value exceeds declared maximum"
         );
         watermarks.push(c.take(usize::from(n))?.to_vec());
@@ -1102,6 +1273,7 @@ pub(super) fn publication(raw: &[u8], formats: &[DataVersionFormat]) -> Result<P
     c.done()?;
     Ok(Publication {
         id,
+        state_snapshot,
         rows,
         watermarks,
     })

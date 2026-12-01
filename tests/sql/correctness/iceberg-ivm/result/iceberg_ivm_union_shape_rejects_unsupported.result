@@ -3,3 +3,9 @@
 __branch_id__	region
 1	seed
 1	seed
+
+-- query 11
+-- types	varchar	bigint
+region	__branch_id__
+seed	1
+seed	1

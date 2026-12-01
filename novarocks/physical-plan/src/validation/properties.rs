@@ -1986,7 +1986,7 @@ fn derive_node_output_properties_from(
             }
             return Ok(Some(expected));
         }
-        NodeKind::WriteLayoutKey { .. } => {
+        NodeKind::WriteLayoutKey { .. } | NodeKind::PersistentGroupingHash { .. } => {
             let Some(child) = node
                 .inputs
                 .first()
@@ -1997,7 +1997,7 @@ fn derive_node_output_properties_from(
             if target.actual(node, child) != child {
                 errors.push(ValidationError::new(
                     path,
-                    "write layout key must preserve child row properties",
+                    "appending a partition key must preserve child row properties",
                 ));
             }
             return Ok(Some(child.clone()));

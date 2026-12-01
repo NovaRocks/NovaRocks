@@ -140,12 +140,31 @@ impl ManagedMvRestFixture {
         catalog: &str,
         rest_uri: &str,
     ) -> Result<ScenarioLaunchConfig> {
+        self.static_launch_with_s3(
+            snapshot_path,
+            catalog,
+            rest_uri,
+            self.object_store_endpoint(),
+        )
+    }
+
+    pub(super) fn object_store_endpoint(&self) -> &str {
+        &self.rest.endpoints().minio_endpoint
+    }
+
+    pub(super) fn static_launch_with_s3(
+        &self,
+        snapshot_path: &Path,
+        catalog: &str,
+        rest_uri: &str,
+        object_store_endpoint: &str,
+    ) -> Result<ScenarioLaunchConfig> {
         let endpoints = self.rest.endpoints();
         let catalog = preconfigured_rest_catalog(
             catalog,
             rest_uri,
             &endpoints.rest_warehouse,
-            &endpoints.minio_endpoint,
+            object_store_endpoint,
             (CREDENTIAL_NAME, CREDENTIAL_GENERATION),
             BTreeMap::new(),
         )?;
@@ -214,6 +233,16 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
             .as_ref()
             .context("managed MV fixture has no request recorder")?
             .requests()
+    }
+
+    pub(super) fn recorded_forwarding(
+        &self,
+    ) -> Result<Vec<novarocks_cluster_harness::recording_rest_catalog::RecordedRestForwarding>>
+    {
+        self.recording
+            .as_ref()
+            .context("managed MV fixture has no request recorder")?
+            .forwarding_observations()
     }
 
     pub(super) fn create_catalog_sql(&self) -> &str {
@@ -467,28 +496,6 @@ pub(super) fn mv_public_error(
     };
     Ok(error)
 }
-pub(super) fn mv_properties(result: &StatementResult) -> Result<Vec<(String, Option<String>)>> {
-    anyhow::ensure!(
-        result.is_result_set()
-            && result.columns.len() == 2
-            && result
-                .columns
-                .iter()
-                .all(|column| column.type_signature.raw_type == "varchar"),
-        "MV procedure did not retain its two declared text columns: {result:?}"
-    );
-    result
-        .rows
-        .iter()
-        .map(|row| match row.as_slice() {
-            [TrinoValue::Text(key), TrinoValue::Text(value)] => {
-                Ok((key.clone(), Some(value.clone())))
-            }
-            [TrinoValue::Text(key), TrinoValue::Null] => Ok((key.clone(), None)),
-            row => bail!("MV property procedure changed its Text/nullable Text row: {row:?}"),
-        })
-        .collect()
-}
 pub(super) fn mv_rows(result: &StatementResult) -> Result<Vec<(i32, i64)>> {
     anyhow::ensure!(
         result.is_result_set() && result.columns.len() == 2,
@@ -535,18 +542,6 @@ pub(super) fn property<'a>(rows: &'a [(String, Option<String>)], name: &str) -> 
         .and_then(|(_, value)| value.as_deref())
         .filter(|value| !value.is_empty())
         .with_context(|| format!("managed MV status is missing {name}: {rows:?}"))
-}
-
-pub(super) fn require_property(
-    rows: &[(String, Option<String>)],
-    name: &str,
-    expected: &str,
-) -> Result<()> {
-    let actual = property(rows, name)?;
-    if actual != expected {
-        bail!("managed MV {name} is {actual:?}, expected {expected:?}: {rows:?}");
-    }
-    Ok(())
 }
 
 pub(super) fn wait_for_status_phase(

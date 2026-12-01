@@ -43,18 +43,36 @@ impl std::fmt::Debug for ExchangeBinding {
 /// Per-node exchange bindings keyed by plan node_id. Exec-level; built in
 /// `runtime::task` from the validated `TaskInstanceSpec`.
 #[derive(Clone, Debug, Default)]
-pub struct ExchangeBindings(BTreeMap<i32, ExchangeBinding>);
+pub struct ExchangeBindings {
+    bindings: BTreeMap<i32, ExchangeBinding>,
+    summary_rosters: BTreeMap<i32, Arc<[novarocks_execution_contract::ExchangeSource]>>,
+}
 
 impl ExchangeBindings {
     pub fn insert(&mut self, node_id: i32, binding: ExchangeBinding) {
-        self.0.insert(node_id, binding);
+        self.bindings.insert(node_id, binding);
     }
     pub fn get(&self, node_id: i32) -> Option<ExchangeBinding> {
-        self.0.get(&node_id).cloned()
+        self.bindings.get(&node_id).cloned()
     }
     /// Every bound receiver node id, ascending.
     pub fn node_ids(&self) -> impl Iterator<Item = i32> + '_ {
-        self.0.keys().copied()
+        self.bindings.keys().copied()
+    }
+
+    pub(crate) fn set_summary_roster(
+        &mut self,
+        node_id: i32,
+        roster: Arc<[novarocks_execution_contract::ExchangeSource]>,
+    ) {
+        self.summary_rosters.insert(node_id, roster);
+    }
+
+    pub(crate) fn summary_roster(
+        &self,
+        node_id: i32,
+    ) -> Option<Arc<[novarocks_execution_contract::ExchangeSource]>> {
+        self.summary_rosters.get(&node_id).cloned()
     }
 }
 

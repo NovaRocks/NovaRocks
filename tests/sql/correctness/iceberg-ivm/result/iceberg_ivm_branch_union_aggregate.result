@@ -1,20 +1,20 @@
 -- query 3
--- legacy
+-- types	varchar	bigint	bigint
 region	c	s
 k1	1	10
 k1	1	100
 k2	1	5
 k3	1	7
 
--- query 6
--- legacy
+-- query 7
+-- types	varchar	bigint	bigint
 region	c	s
 k1	1	10
 k2	1	5
 k3	1	7
 
--- query 9
--- legacy
+-- query 11
+-- types	varchar	bigint	bigint
 region	c	s
 k1	2	60
 k2	1	5

@@ -18,15 +18,10 @@
 -- @order_sensitive=true
 -- @tags=mv,iceberg,rest,minio,storage-contract,cold-restart
 -- Test Objective:
--- Two published views, and a startup that only discovers one of them.
---
--- The one it found installs. The one it missed is absent -- and absent is all
--- it is: nothing drops it to make the inventory self-consistent, and its
--- published result stays in the lake untouched. When a later startup sees the
--- whole namespace, the late view installs beside the first, which is not
--- rolled back to make room for it.
---
--- An incomplete listing is a fact about the listing, not about the views.
+-- Publish two views and restart. Exercise discovery on the statement that
+-- explicitly requests a catalog inventory. Its namespace listing fails, and
+-- the following named lookup still serves the previously published result.
+-- After another restart, a healthy inventory finds both views.
 
 -- query 1
 -- @skip_result_check=true
@@ -77,21 +72,21 @@ USE ice_rest.ns_${uuid0};
 SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 12
--- Restart with a listing that does not name everything in the namespace.
--- @publication_catalog_fault=namespace-list,incomplete-discovery
+-- The replacement FE starts without discovering materialized views.
 -- @restart_fe_after_step=true
 -- @skip_result_check=true
 SELECT 1;
 
 -- query 13
--- One view is missing from the inventory. Nothing dropped it.
--- @skip_result_check=true
--- @result_not_contains=a_mv
-USE ice_rest.ns_${uuid0};
-SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
+-- The catalog-wide inventory actually requests the namespace listing.
+-- @publication_catalog_fault=namespace-list,incomplete-discovery
+-- @expect_trino_error=REMOTE_TASK_ERROR,INTERNAL_ERROR
+-- @expect_error=[query.execution.dependency] pure compilation failed in its source domain
+SELECT name FROM system.runtime.materialized_view_states
+WHERE catalog_name = 'ice_rest';
 
 -- query 14
--- Its published result is still exactly what it published.
+-- The exact named lookup still serves the previously published result.
 -- @retry_count=40
 -- @retry_interval_ms=250
 SELECT region, total
@@ -99,15 +94,13 @@ FROM ice_rest.ns_${uuid0}.a_total
 ORDER BY region;
 
 -- query 15
--- A complete listing installs the late view beside the first.
+-- Repeat the ordinary restart before requesting a healthy inventory.
 -- @restart_fe_after_step=true
 -- @skip_result_check=true
 SELECT 1;
 
 -- query 16
--- Both views come back to the inventory. Rediscovery runs behind catalog
--- admission rather than inside it, so this waits for it rather than assuming
--- it finished before the connection did.
+-- The requested inventory reads both views from the healthy catalog.
 -- @retry_count=40
 -- @retry_interval_ms=250
 -- @skip_result_check=true
@@ -117,9 +110,7 @@ USE ice_rest.ns_${uuid0};
 SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 17
--- Its management is closed behind the restart barrier, not lost: the
--- declaration below retires it, which is the same route any restarted target
--- takes.
+-- Point management status comes from the exact named publication after restart.
 -- @skip_result_check=true
 SELECT data_eligibility, unsettled_effects FROM system.runtime.materialized_view_states
 WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'a_total';
@@ -130,14 +121,16 @@ FROM ice_rest.ns_${uuid0}.z_count
 ORDER BY region;
 
 -- query 19
--- @mv_resume_management=a_total,catalog=ice_rest,database=ns_${uuid0}
+-- @mv_rest_document_graph=ns_${uuid0}.a_total,publications=1,slot-changes=0,full-refreshes=1
+-- @expect_update_count=0
 -- @skip_result_check=true
-SELECT 1;
+REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.a_total;
 
 -- query 20
--- @mv_resume_management=z_count,catalog=ice_rest,database=ns_${uuid0}
+-- @mv_rest_document_graph=ns_${uuid0}.z_count,publications=1,slot-changes=0,full-refreshes=1
+-- @expect_update_count=0
 -- @skip_result_check=true
-SELECT 1;
+REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.z_count;
 
 -- query 21
 -- @skip_result_check=true

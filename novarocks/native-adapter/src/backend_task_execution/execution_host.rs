@@ -194,13 +194,14 @@ pub trait TaskParticipationFacts: Send + Sync {
     ///
     /// The filter participant is the participation's, but a status version and
     /// a retained payload are a task's, so one task has to carry the participation's
-    /// terminal feedback to the frontend. The first submitted task of a participation
-    /// that installed a participant takes the role and keeps it; later ones are
-    /// told `false`. A query with no filter participant on this backend also
+    /// terminal feedback to the frontend. A required scope selects the original
+    /// installed producer task. Ordinary feedback uses the first submitted task
+    /// of the participation. A query with no filter participant on this backend
     /// answers `false`, which is the ordinary case and not a failure.
     fn bind_runtime_filter_feedback(
         &self,
         execution: QueryExecutionId,
+        task_key: UniqueId,
         carrier: TaskIdentity,
         producer: novarocks_worker::TaskDynamicFilterWriter,
     ) -> bool;
@@ -1957,6 +1958,7 @@ impl TaskExecutionHost for NativeTaskExecutionHost {
         // after the drivers begin.
         if self.participation_facts.bind_runtime_filter_feedback(
             execution,
+            task_key,
             identity,
             runtime.dynamic_filters.writer(),
         ) {
@@ -3964,6 +3966,7 @@ pub(crate) mod tests {
         fn bind_runtime_filter_feedback(
             &self,
             _execution: QueryExecutionId,
+            _task_key: UniqueId,
             carrier: TaskIdentity,
             _producer: novarocks_worker::TaskDynamicFilterWriter,
         ) -> bool {
@@ -10643,11 +10646,12 @@ pub(crate) mod tests {
             fn bind_runtime_filter_feedback(
                 &self,
                 execution: QueryExecutionId,
+                task_key: UniqueId,
                 carrier: TaskIdentity,
                 producer: novarocks_worker::TaskDynamicFilterWriter,
             ) -> bool {
                 self.0
-                    .bind_runtime_filter_feedback(execution, carrier, producer)
+                    .bind_runtime_filter_feedback(execution, task_key, carrier, producer)
             }
 
             fn deliver_task_dynamic_filter(
@@ -11189,11 +11193,12 @@ pub(crate) mod tests {
             fn bind_runtime_filter_feedback(
                 &self,
                 execution: QueryExecutionId,
+                task_key: UniqueId,
                 carrier: TaskIdentity,
                 producer: novarocks_worker::TaskDynamicFilterWriter,
             ) -> bool {
                 self.stub
-                    .bind_runtime_filter_feedback(execution, carrier, producer)
+                    .bind_runtime_filter_feedback(execution, task_key, carrier, producer)
             }
 
             fn deliver_task_dynamic_filter(

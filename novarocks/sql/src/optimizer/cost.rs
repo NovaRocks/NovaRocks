@@ -226,6 +226,8 @@ pub(crate) fn compute_cost(
         | Operator::PhysicalChangeEventExpand(_)
         | Operator::LogicalContentApply(_)
         | Operator::PhysicalContentApply(_)
+        | Operator::LogicalPersistentGroupingHash(_)
+        | Operator::PhysicalPersistentGroupingHash(_)
         | Operator::PhysicalUnion(_)
         | Operator::PhysicalIntersect(_)
         | Operator::PhysicalExcept(_)

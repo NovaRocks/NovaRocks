@@ -643,6 +643,10 @@ pub(crate) fn derive_statistics(
                 }
             }
 
+            Operator::LogicalPersistentGroupingHash(_)
+            | Operator::PhysicalPersistentGroupingHash(_) => {
+                child_statistics(memo, &expr.children, 0)
+            }
             Operator::LogicalContentApply(_) | Operator::PhysicalContentApply(_) => {
                 let weighted = child_statistics(memo, &expr.children, 0);
                 Statistics {
@@ -2704,6 +2708,8 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
             .collect(),
         Operator::PhysicalHashAggregate(a) => a.output_columns.clone(),
         Operator::PhysicalChangeEventExpand(e) => e.output_columns.clone(),
+        Operator::LogicalPersistentGroupingHash(op)
+        | Operator::PhysicalPersistentGroupingHash(op) => op.output_columns.clone(),
         Operator::LogicalContentApply(op) | Operator::PhysicalContentApply(op) => {
             op.output_columns.clone()
         }

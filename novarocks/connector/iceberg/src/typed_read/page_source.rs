@@ -850,7 +850,7 @@ impl IcebergReadRelation {
         partition_spec_id: i32,
     ) -> Result<Self, ConnectorError> {
         Ok(Self {
-            read_projection: IcebergReadProjection::Sql,
+            read_projection: IcebergReadProjection::for_state_owner(handle.aggregate_state_owner()),
             nominals: Arc::new(handle.nominal_declarations().clone()),
             table_schema: Arc::new(handle.parse_table_schema()?),
             partition_spec: handle.parse_partition_spec(partition_spec_id)?,

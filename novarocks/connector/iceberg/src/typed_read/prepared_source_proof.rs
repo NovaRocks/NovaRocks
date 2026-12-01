@@ -236,6 +236,13 @@ fn validate_read_interpretation(
     query: &Schema,
     control: &dyn ConnectorOperationControl,
 ) -> Result<(), ConnectorError> {
+    use crate::document_storage::keyed::aggregate_state::read_storage_owner;
+
+    if read_storage_owner(frozen)? != read_storage_owner(observed)? {
+        return Err(corrupt(
+            "Iceberg prepared aggregate state ownership changed",
+        ));
+    }
     // These are the existing declaration authors. Restrict the result to the
     // already-selected query schema; new lawful fields are not equality keys.
     let check = |_: crate::scalar_integer_domain::CheckPoint| control.check_active();

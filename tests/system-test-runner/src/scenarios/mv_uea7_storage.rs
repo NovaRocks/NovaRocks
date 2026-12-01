@@ -16,16 +16,18 @@
 // under the License.
 
 use super::mv_recovery::control_plan::{self, FeLaunchIntent};
+use super::mv_recovery::private_aggregate::{publication_points, state_binding, summary};
 use super::mv_uea7::{
-    ManagedMvRestFixture, assert_rows, execute, full_refresh_orders, property,
-    require_preconfigured_catalog, require_property, require_three_backends,
-    select_catalog_and_namespace, status, wait_for_status_phase,
+    ManagedMvRestFixture, assert_rows, execute, full_refresh_orders, require_preconfigured_catalog,
+    require_three_backends, select_catalog_and_namespace,
 };
-use super::mv_uea7::{mv_properties, mv_public_error, mv_text_lines};
-use crate::actors::sql::SqlSession;
+use super::mv_uea7::{mv_public_error, mv_text_lines};
+use super::mv_uea7_documents::load_metadata;
+use crate::actors::sql::{SqlSession, StatementFailure};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
+use novarocks_cluster_harness::recording_rest_catalog::RestTransportFailure;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
 use serde_json::Value;
 use std::fs;
@@ -33,6 +35,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[path = "mv_uea7_storage/persistent_hash.rs"]
+mod persistent_hash;
 
 const CATALOG: &str = "uea7_mv_storage";
 const NAMESPACE: &str = "ns";
@@ -125,7 +130,7 @@ impl Scenario for MvStorageContract {
             "create managed MV namespace",
             &format!("CREATE SCHEMA {CATALOG}.{NAMESPACE}"),
         )?;
-        execute(
+        if let Err(original_failure) = execute(
             context,
             &mut conn,
             "create row-lineage source table",
@@ -133,7 +138,19 @@ impl Scenario for MvStorageContract {
                 "CREATE TABLE {CATALOG}.{NAMESPACE}.orders (k1 INT, v2 BIGINT) \
                  WITH (format_version = 3)"
             ),
-        )?;
+        ) {
+            let unknown = original_failure
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<StatementFailure>())
+                .and_then(|failure| mv_public_error(failure).ok())
+                .is_some_and(|error| error.message.contains("[CommitUnknown]"));
+            return match self.observe_source_create_failure(context, &rest_uri, unknown) {
+                Ok(()) => Err(original_failure),
+                Err(diagnostic) => Err(original_failure.context(format!(
+                    "could not retain source CREATE fixture observation: {diagnostic:#}"
+                ))),
+            };
+        }
         execute(
             context,
             &mut conn,
@@ -152,10 +169,12 @@ impl Scenario for MvStorageContract {
             "create document-managed Iceberg MV without publishing",
             "CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, SUM(v2) AS total FROM orders GROUP BY k1",
         )?;
-        context.action(
-            "verify CREATE wrote table-level D/L/M/B and configuration without a snapshot or P",
-        );
-        let created = load_graph(context, &rest_uri, 0)?;
+        let created = load_metadata(context, &rest_uri, NAMESPACE, VIEW)?;
+        let (state_name, state_uuid) = state_binding(&created)?;
+        let state = load_metadata(context, &rest_uri, NAMESPACE, &state_name)?;
+        ensure!(state["table-uuid"].as_str() == Some(state_uuid.as_str()));
+        ensure!(created["snapshots"].as_array().is_some_and(Vec::is_empty));
+        ensure!(state["snapshots"].as_array().is_some_and(Vec::is_empty));
 
         let first_commits_before = self.recorded_table_commits()?;
         execute(
@@ -164,20 +183,13 @@ impl Scenario for MvStorageContract {
             "publish the first exact MV output",
             "REFRESH MATERIALIZED VIEW orders_mv",
         )?;
-        context.action("verify the first P binds its exact snapshot and table-level D/L/M/B");
-        let first = load_graph(context, &rest_uri, 2)?;
-        assert_full_refresh_pair(&created, &first, 2)?;
-        ensure!(
-            self.recorded_table_commits()? == first_commits_before + 1,
-            "first FULL must publish both snapshots in one REST table commit"
-        );
-        ensure!(
-            first.definition == created.definition
-                && first.interpretation == created.interpretation
-                && first.mapping == created.mapping
-                && first.binding == created.binding,
-            "the first publication changed the CREATE D/L/M/B revisions"
-        );
+        let first = load_metadata(context, &rest_uri, NAMESPACE, VIEW)?;
+        let state_first = load_metadata(context, &rest_uri, NAMESPACE, &state_name)?;
+        let source_first = load_metadata(context, &rest_uri, NAMESPACE, "orders")?;
+        assert_aggregate_publication(&first, &state_first, &source_first, &state_uuid)?;
+        assert_aggregate_full_result(&created, &first)?;
+        ensure!(state_binding(&first)? == (state_name.clone(), state_uuid.clone()));
+        ensure!(self.recorded_table_commits()? == first_commits_before + 1);
         assert_rows(
             context,
             &mut conn,
@@ -212,70 +224,31 @@ impl Scenario for MvStorageContract {
             .restart_fe_until(deadline)
             .context("restart FE after the first MV publication")?;
         let mut conn = connect(context)?;
-        let closed = wait_for_status_phase(
-            context,
-            &mut conn,
-            CATALOG,
-            VIEW,
-            "AWAITING_EFFECT_SETTLEMENT",
-            "wait for read-only management after FE restart",
-        )?;
-        require_property(&closed, "UnsettledEffects", "1")?;
         assert_rows(
             context,
             &mut conn,
             &format!("SELECT k1, total FROM {CATALOG}.{NAMESPACE}.{VIEW} ORDER BY k1"),
             &[(1, 98_000), (2, 100_000)],
-            "read the lake publication on the restarted FE",
+            "read the exact last publication on the restarted FE",
         )?;
-        let after_restart = load_graph(context, &rest_uri, 2)?;
-        ensure!(
-            after_restart == first,
-            "FE restart changed the exact D/L/P attachment graph"
-        );
+        ensure!(first == load_metadata(context, &rest_uri, NAMESPACE, VIEW)?);
+        ensure!(state_first == load_metadata(context, &rest_uri, NAMESPACE, &state_name)?);
         select_catalog_and_namespace(context, &mut conn, CATALOG)?;
-        context.action("verify refresh remains closed until an operator declaration");
-        let error = match conn.execute("REFRESH MATERIALIZED VIEW orders_mv") {
-            Err(error) => error,
-            Ok(_) => bail!(
-                "restarted FE refreshed the MV before management readmission; {}",
-                context.diagnostics()
-            ),
-        };
-        let public_error = mv_public_error(&error)?;
-        ensure!(
-            public_error
-                .message
-                .contains("MV target requires a successful fresh Current observation"),
-            "closed MV refresh returned an unrelated error {error}; {}",
-            context.diagnostics()
-        );
-
-        let closed = status(context, &mut conn, CATALOG, VIEW)?;
-        require_property(&closed, "Phase", "AWAITING_EFFECT_SETTLEMENT")?;
-        let challenge = property(&closed, "Challenge")?;
-        let previous_incarnation = property(&closed, "UnsettledEffect1Incarnation")?;
-        context.action("readmit management through the public operator procedure");
-        let resumed: Vec<(String, Option<String>)> = mv_properties(&conn
-            .execute(format!(
-                "CALL novarocks_mv_resume_management('{CATALOG}', '{NAMESPACE}', '{VIEW}', \
-                 '{challenge}', '{previous_incarnation}', 'uea7-system-runner', \
-                 'the system scenario replaced the declared frontend process before this statement')"
-            ))
-            .context("resume managed MV after FE restart")?)?;
-        require_property(&resumed, "SettledEffects", "1")?;
+        let deprecated = conn.execute(format!(
+            "CALL novarocks_mv_resume_management('{CATALOG}', '{NAMESPACE}', '{VIEW}', 'x', 'y', 'runner', 'retired')"
+        )).expect_err("the retired operator action must be refused");
+        let _ = mv_public_error(&deprecated)?;
         execute(
             context,
             &mut conn,
-            "insert source changes after management readmission",
+            "insert source changes after process replacement",
             "INSERT INTO orders VALUES (1, 5), (2, 7)",
         )?;
-        let before_full = load_graph(context, &rest_uri, 3)?;
         let commits_before = self.recorded_table_commits()?;
         full_refresh_orders(
             context,
             &mut conn,
-            "publish a second exact MV output through FULL refresh",
+            "replace the result through an exact full refresh",
         )?;
         assert_rows(
             context,
@@ -284,29 +257,115 @@ impl Scenario for MvStorageContract {
             &[(1, 98_005), (2, 100_007)],
             "read the second publication directly",
         )?;
-        context.action("verify FULL added an exact delete and append in one REST commit");
-        let second = load_graph(context, &rest_uri, 5)?;
-        assert_full_refresh_pair(&before_full, &second, 2)?;
+        let second = load_metadata(context, &rest_uri, NAMESPACE, VIEW)?;
+        let state_second = load_metadata(context, &rest_uri, NAMESPACE, &state_name)?;
+        let source_second = load_metadata(context, &rest_uri, NAMESPACE, "orders")?;
+        assert_aggregate_publication(&second, &state_second, &source_second, &state_uuid)?;
+        assert_aggregate_full_result(&first, &second)?;
+        ensure!(self.recorded_table_commits()? == commits_before + 1);
+        ensure!(state_binding(&second)? == (state_name.clone(), state_uuid));
+        ensure!(state_first["current-snapshot-id"] != state_second["current-snapshot-id"]);
+        let forbidden = conn
+            .execute(format!("DROP TABLE {CATALOG}.{NAMESPACE}.{state_name}"))
+            .expect_err("ordinary SQL must refuse private state DROP");
+        let _ = mv_public_error(&forbidden)?;
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(context.remaining("remove the isolated state table externally")?)
+            .build()?;
+        client
+            .delete(format!(
+                "{}/v1/namespaces/{NAMESPACE}/tables/{state_name}",
+                rest_uri.trim_end_matches('/')
+            ))
+            .send()?
+            .error_for_status()?;
+        let missing = conn
+            .execute("REFRESH MATERIALIZED VIEW orders_mv")
+            .expect_err("normal REFRESH must refuse missing private state");
+        let _ = mv_public_error(&missing)?;
+        ensure!(second == load_metadata(context, &rest_uri, NAMESPACE, VIEW)?);
+        let state_url = format!(
+            "{}/v1/namespaces/{NAMESPACE}/tables/{state_name}",
+            rest_uri.trim_end_matches('/')
+        );
+        let state_schema = state_second["schemas"]
+            .as_array()
+            .context("private T has no schemas")?
+            .iter()
+            .find(|schema| schema["schema-id"] == state_second["current-schema-id"])
+            .context("private T has no current schema")?;
+        let owner_slot = "novarocks.doc.v2.slot.novarocks.mv.aggregate-state~owner";
+        let claimed_owner = state_second["properties"][owner_slot]
+            .as_str()
+            .context("private T lacks its original owner slot")?;
+        client
+            .post(format!(
+                "{}/v1/namespaces/{NAMESPACE}/tables",
+                rest_uri.trim_end_matches('/')
+            ))
+            .json(
+                &serde_json::json!({"name":state_name, "schema":state_schema, "properties":{
+                    "format-version":"3", (owner_slot):claimed_owner,
+                }}),
+            )
+            .send()?
+            .error_for_status()?;
+        let foreign = load_metadata(context, &rest_uri, NAMESPACE, &state_name)?;
         ensure!(
-            self.recorded_table_commits()? == commits_before + 1,
-            "FULL dispatched more or less than one target REST commit"
+            foreign["table-uuid"] != state_second["table-uuid"]
+                && foreign["properties"][owner_slot].as_str() == Some(claimed_owner)
+        );
+        let wrong_object = conn
+            .execute("REFRESH MATERIALIZED VIEW orders_mv")
+            .expect_err("normal REFRESH must refuse a different T at the bound name");
+        let _ = mv_public_error(&wrong_object)?;
+        ensure!(second == load_metadata(context, &rest_uri, NAMESPACE, VIEW)?);
+        ensure!(foreign == load_metadata(context, &rest_uri, NAMESPACE, &state_name)?);
+        execute(
+            context,
+            &mut conn,
+            "rebuild an aggregate whose private table is gone",
+            "ALTER MATERIALIZED VIEW orders_mv EXECUTE rebuild",
+        )?;
+        let rebuilt = load_metadata(context, &rest_uri, NAMESPACE, VIEW)?;
+        let (rebuilt_state, rebuilt_uuid) = state_binding(&rebuilt)?;
+        ensure!(rebuilt_state != state_name && rebuilt["table-uuid"] == second["table-uuid"]);
+        let rebuilt_t = load_metadata(context, &rest_uri, NAMESPACE, &rebuilt_state)?;
+        assert_aggregate_publication(&rebuilt, &rebuilt_t, &source_second, &rebuilt_uuid)?;
+        assert_rows(
+            context,
+            &mut conn,
+            "SELECT k1, total FROM orders_mv ORDER BY k1",
+            &[(1, 98_005), (2, 100_007)],
+            "verify the new private binding's visible result",
+        )?;
+        execute(
+            context,
+            &mut conn,
+            "drop the public aggregate MV",
+            "DROP MATERIALIZED VIEW orders_mv",
+        )?;
+        ensure!(
+            load_metadata(context, &rest_uri, NAMESPACE, &rebuilt_state).is_err(),
+            "the exact owned state table survived DROP"
         );
         ensure!(
-            second.definition == first.definition
-                && second.interpretation == first.interpretation
-                && second.mapping == first.mapping
-                && second.binding == first.binding,
-            "FULL refresh changed the stable D/L/M/B revisions"
+            foreign == load_metadata(context, &rest_uri, NAMESPACE, &state_name)?,
+            "REFRESH, rebuild or DROP changed a same-name foreign state object"
         );
-        ensure!(
-            second.publications[0] == first.publications[0]
-                && second.publications.last().map(|(_, revision)| revision)
-                    != first.publications.last().map(|(_, revision)| revision),
-            "FULL refresh did not retain the original exact P and add a distinct P"
-        );
-        context.action(
-            "proved CREATE, exact publications, restart reads, readmission and FULL refresh",
-        );
+        client.delete(state_url).send()?.error_for_status()?;
+        verify_empty_aggregate_results(context, &mut conn)?;
+        verify_aggregate_partition_isolation(context, &mut conn)?;
+        let fixture = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?;
+        persistent_hash::verify(
+            context,
+            &mut conn,
+            fixture.as_ref().context("managed MV fixture is missing")?,
+        )?;
         Ok(())
     }
 
@@ -323,7 +382,144 @@ impl Scenario for MvStorageContract {
     }
 }
 
+fn verify_aggregate_partition_isolation(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+) -> Result<()> {
+    for sql in [
+        "CREATE TABLE partition_orders (region VARCHAR, store VARCHAR, amount BIGINT) WITH (format_version=3, partitioning=ARRAY['region'])",
+        "INSERT INTO partition_orders SELECT 'east', 'shared', mod(n, 8191) FROM TABLE(sequence(1, 196608)) AS cold(n)",
+        "INSERT INTO partition_orders VALUES ('west', 'shared', 14)",
+        "CREATE MATERIALIZED VIEW isolated_groups AS SELECT region, store, COUNT(*) AS n, SUM(amount) AS total FROM partition_orders GROUP BY region, store",
+        "CREATE MATERIALIZED VIEW crossing_groups AS SELECT store, COUNT(*) AS n, SUM(amount) AS total FROM partition_orders GROUP BY store",
+        "REFRESH MATERIALIZED VIEW isolated_groups",
+        "REFRESH MATERIALIZED VIEW crossing_groups",
+        "DELETE FROM partition_orders WHERE region = 'west'",
+    ] {
+        execute(
+            context,
+            conn,
+            "prepare an exact identity partition replacement and its cross-partition control",
+            sql,
+        )?;
+    }
+    let isolation =
+        mv_text_lines(&conn.execute("EXPLAIN REFRESH MATERIALIZED VIEW isolated_groups")?)?;
+    let crossing =
+        mv_text_lines(&conn.execute("EXPLAIN REFRESH MATERIALIZED VIEW crossing_groups")?)?;
+    fs::write(
+        context
+            .scenario_root()
+            .join("aggregate-partition-isolation.json"),
+        serde_json::to_vec_pretty(
+            &serde_json::json!({ "isolated": isolation, "crossing": crossing }),
+        )?,
+    )?;
+    ensure!(
+        isolation
+            .iter()
+            .any(|(line,)| line == "MV refresh: PartitionReplace"),
+        "isolated group replacement was not selected: {isolation:?}"
+    );
+    ensure!(
+        crossing
+            .iter()
+            .all(|(line,)| line != "MV refresh: PartitionReplace"),
+        "cross-partition groups were admitted for exact replacement: {crossing:?}"
+    );
+    for sql in [
+        "REFRESH MATERIALIZED VIEW isolated_groups",
+        "REFRESH MATERIALIZED VIEW crossing_groups",
+    ] {
+        execute(context, conn, "refresh the complete visible group bag", sql)?;
+    }
+    conn.execute("SET SESSION enable_materialized_view_rewrite = false")?;
+    ensure!(conn.execute("SELECT * FROM isolated_groups ORDER BY region, store")?.rows == conn.execute(
+        "SELECT region, store, COUNT(*), SUM(amount) FROM partition_orders GROUP BY region, store ORDER BY region, store")?.rows);
+    ensure!(conn.execute("SELECT * FROM crossing_groups ORDER BY store")?.rows == conn.execute(
+        "SELECT store, COUNT(*), SUM(amount) FROM partition_orders GROUP BY store ORDER BY store")?.rows);
+    for sql in [
+        "DROP MATERIALIZED VIEW isolated_groups",
+        "DROP MATERIALIZED VIEW crossing_groups",
+        "DROP TABLE partition_orders",
+    ] {
+        execute(context, conn, "drop the partition replacement fixture", sql)?;
+    }
+    Ok(())
+}
+
+fn verify_empty_aggregate_results(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+) -> Result<()> {
+    use crate::actors::sql::TrinoValue;
+    for sql in [
+        "CREATE TABLE empty_orders (k BIGINT) WITH (format_version=3)",
+        "CREATE MATERIALIZED VIEW empty_groups AS SELECT k, COUNT(*) AS n FROM empty_orders GROUP BY k",
+        "CREATE MATERIALIZED VIEW empty_total AS SELECT COUNT(*) AS n FROM empty_orders",
+        "REFRESH MATERIALIZED VIEW empty_groups",
+        "REFRESH MATERIALIZED VIEW empty_total",
+    ] {
+        execute(
+            context,
+            conn,
+            "publish a previously empty aggregate source",
+            sql,
+        )?;
+    }
+    ensure!(conn.execute("SELECT * FROM empty_groups")?.rows.is_empty());
+    ensure!(conn.execute("SELECT * FROM empty_total")?.rows == [vec![TrinoValue::Integer(0)]]);
+    for sql in [
+        "INSERT INTO empty_orders VALUES (7)",
+        "REFRESH MATERIALIZED VIEW empty_groups",
+        "REFRESH MATERIALIZED VIEW empty_total",
+    ] {
+        execute(context, conn, "advance a formerly empty source", sql)?;
+    }
+    ensure!(
+        conn.execute("SELECT * FROM empty_groups")?.rows
+            == [vec![TrinoValue::Integer(7), TrinoValue::Integer(1)]]
+    );
+    ensure!(conn.execute("SELECT * FROM empty_total")?.rows == [vec![TrinoValue::Integer(1)]]);
+    for sql in [
+        "DROP MATERIALIZED VIEW empty_groups",
+        "DROP MATERIALIZED VIEW empty_total",
+        "DROP TABLE empty_orders",
+    ] {
+        execute(context, conn, "remove the empty-source fixture", sql)?;
+    }
+    Ok(())
+}
+
 impl MvStorageContract {
+    fn observe_source_create_failure(
+        &self,
+        context: &ScenarioContext,
+        rest: &str,
+        commit_unknown: bool,
+    ) -> Result<()> {
+        let forwarding = self
+            .fixture
+            .lock()
+            .ok()
+            .and_then(|fixture| fixture.as_ref()?.recorded_forwarding().ok());
+        let lookup = if commit_unknown {
+            observe_original_orders(context, rest)
+        } else {
+            serde_json::json!({"state": "not_requested"})
+        };
+        fs::write(
+            context
+                .scenario_root()
+                .join("source-create-rest-failure.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "rest_forwarding": forwarding,
+                "original_table_lookup": lookup,
+            }))?,
+        )?;
+        Ok(())
+    }
+
     fn recorded_table_commits(&self) -> Result<usize> {
         let fixture = self
             .fixture
@@ -340,6 +536,36 @@ impl MvStorageContract {
                 r.method == "POST" && r.path_and_query.split('?').next() == Some(target.as_str())
             })
             .count())
+    }
+}
+
+/// Observe the exact owned table at one point in time. A missing response or
+/// a 404 cannot resolve an in-flight CREATE, and no original mutation is retried.
+fn observe_original_orders(context: &ScenarioContext, rest: &str) -> Value {
+    let Ok(remaining) = context.remaining("observe the exact original CREATE target") else {
+        return serde_json::json!({"state": "out_of_time"});
+    };
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(remaining.min(Duration::from_secs(3)))
+        .build();
+    let Ok(client) = client else {
+        return serde_json::json!({"state": "client_unavailable"});
+    };
+    let started = Instant::now();
+    let response = client
+        .get(format!(
+            "{}/v1/namespaces/{NAMESPACE}/tables/orders",
+            rest.trim_end_matches('/')
+        ))
+        .send();
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    match response {
+        Ok(response) => serde_json::json!({"state": "observed_status",
+            "status": response.status().as_u16(), "elapsed_ms": elapsed_ms}),
+        Err(error) => serde_json::json!({"state": "transport_failure",
+            "failure": RestTransportFailure::classify(&error), "elapsed_ms": elapsed_ms}),
     }
 }
 
@@ -421,125 +647,51 @@ fn require_rewrite(context: &mut ScenarioContext, conn: &mut SqlSession) -> Resu
     Ok(())
 }
 
-#[derive(Debug, PartialEq)]
-struct DocumentGraph {
-    table_uuid: String,
-    definition: Value,
-    interpretation: Value,
-    mapping: String,
-    binding: String,
-    publications: Vec<(i64, Value)>,
-    snapshots: Vec<Value>,
-    current: Option<i64>,
-    next_row_id: u64,
-    logical_rows: Option<u64>,
-}
-
-fn load_graph(context: &ScenarioContext, rest_uri: &str, expected: usize) -> Result<DocumentGraph> {
-    use super::mv_uea7_documents::{load_metadata, wire::Graph};
-    use sha2::{Digest, Sha256};
-    let metadata = load_metadata(context, rest_uri, NAMESPACE, VIEW)?;
-    let graph = Graph::from_metadata(&metadata)?;
-    ensure!(
-        graph.snapshots.len() == expected,
-        "expected {expected} MV snapshots, observed {}",
-        graph.snapshots.len()
-    );
-    ensure!(
-        graph.diagnostics.is_empty(),
-        "MV storage contract history is not interpretable: {:?}",
-        graph.diagnostics
-    );
-    let publications = graph
-        .snapshots
-        .iter()
-        .filter_map(|(id, record)| record.as_ref().map(|record| (*id, record)))
-        .map(|(id, record)| {
-            let revision: String = Sha256::digest(record.frame.as_bytes())
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-            (id, Value::String(revision))
-        })
-        .collect::<Vec<_>>();
-    ensure!(
-        graph.current == publications.last().map(|(id, _)| *id),
-        "current snapshot does not carry the latest P record"
-    );
-    let logical_rows = graph
-        .snapshots
-        .iter()
-        .find(|(id, _)| Some(*id) == graph.current)
-        .and_then(|(_, record)| record.as_ref())
-        .map(|record| graph.record_logical_rows(record))
-        .transpose()?
-        .flatten();
-    let mut snapshots = metadata["snapshots"]
-        .as_array()
-        .context("managed MV metadata has no snapshots")?
-        .clone();
-    snapshots.sort_by_key(|snapshot| snapshot["sequence-number"].as_i64());
-    Ok(DocumentGraph {
-        table_uuid: metadata["table-uuid"]
-            .as_str()
-            .context("MV metadata has no table UUID")?
-            .to_owned(),
-        definition: Value::String(graph.definition),
-        interpretation: Value::String(graph.interpretation),
-        mapping: graph.mapping,
-        binding: graph.binding,
-        publications,
-        current: graph.current,
-        next_row_id: metadata["next-row-id"]
-            .as_u64()
-            .context("row-lineage MV metadata has no next row ID")?,
-        logical_rows,
-        snapshots,
-    })
-}
-
-fn assert_full_refresh_pair(
-    before: &DocumentGraph,
-    after: &DocumentGraph,
-    rows: u64,
+fn assert_aggregate_publication(
+    result: &Value,
+    state: &Value,
+    source: &Value,
+    state_uuid: &str,
 ) -> Result<()> {
-    let retained = before.snapshots.len();
+    let s = result["current-snapshot-id"]
+        .as_i64()
+        .context("missing result head")?;
+    let t = state["current-snapshot-id"]
+        .as_i64()
+        .context("missing state head")?;
+    let w = source["current-snapshot-id"]
+        .as_i64()
+        .context("missing source head")?;
+    let (private, input) = publication_points(summary(result, s)?)?;
+    ensure!((private, input) == (t, w) && state["table-uuid"].as_str() == Some(state_uuid));
     ensure!(
-        after.snapshots.len() == retained + 2 && after.snapshots.starts_with(&before.snapshots),
-        "FULL did not retain the original snapshots and add exactly two more"
-    );
-    let delete = &after.snapshots[retained];
-    let append = &after.snapshots[retained + 1];
-    ensure!(
-        before.table_uuid == after.table_uuid && append["snapshot-id"].as_i64() == after.current,
-        "FULL did not advance main on the original table"
-    );
-    assert_full_refresh_snapshots(&after.table_uuid, before.current, delete, append)?;
-    let append_summary = &append["summary"];
-    let session = append_summary[WRITE_SESSION_MARKER].as_str();
-    ensure!(
-        after
-            .snapshots
-            .iter()
-            .filter(|s| s["summary"][WRITE_SESSION_MARKER].as_str() == session)
-            .count()
-            == 1
-            && before.publications.len() + 1 == after.publications.len()
-            && after.publications.starts_with(&before.publications),
-        "FULL did not add one exact document publication and one uniquely marked append"
-    );
-    ensure!(
-        append_summary["total-records"]
-            .as_str()
-            .and_then(|s| s.parse::<u64>().ok())
-            == Some(rows)
-            && after.logical_rows == Some(rows)
-            && append["first-row-id"].as_u64() == Some(before.next_row_id)
-            && append["added-rows"].as_u64() == Some(rows)
-            && before.next_row_id.checked_add(rows) == Some(after.next_row_id),
-        "FULL append did not project the exact logical and physical row totals and lineage"
+        summary(state, t)?["novarocks.doc.v2.record.novarocks.mv.aggregate-state~aggregate-state"]
+            .is_string()
     );
     Ok(())
+}
+
+fn assert_aggregate_full_result(before: &Value, after: &Value) -> Result<()> {
+    let snapshots = after["snapshots"]
+        .as_array()
+        .context("missing result history")?;
+    let prior = before["current-snapshot-id"].as_i64().filter(|id| *id > 0);
+    let head = after["current-snapshot-id"]
+        .as_i64()
+        .context("missing result head")?;
+    let append = snapshots
+        .iter()
+        .find(|s| s["snapshot-id"].as_i64() == Some(head))
+        .context("missing result append snapshot")?;
+    let delete = snapshots
+        .iter()
+        .find(|s| s["snapshot-id"] == append["parent-snapshot-id"])
+        .context("missing paired result delete snapshot")?;
+    let uuid = before["table-uuid"]
+        .as_str()
+        .context("missing result UUID")?;
+    ensure!(after["table-uuid"].as_str() == Some(uuid));
+    assert_full_refresh_snapshots(uuid, prior, delete, append)
 }
 
 pub(super) fn assert_full_refresh_snapshots(

@@ -90,7 +90,7 @@ struct RetainedRepartitionTarget {
     schema_validation: MvSchemaValidationObservation,
 }
 
-struct PreparedManagedRepartitionTransition {
+pub(super) struct PreparedManagedRepartitionTransition {
     replacement: novarocks_spi::connector::ConnectorManagedPartitionSpecReplacement,
     preview: novarocks_spi::connector::ConnectorManagedPartitionSpecPreview,
 }

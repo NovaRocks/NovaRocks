@@ -96,6 +96,7 @@ pub(crate) enum WriteSessionCommitProtocol {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MvRefreshMode {
     Full,
+    AggregateState,
     PartitionReplace,
     Repartition,
     Incremental,
@@ -113,6 +114,8 @@ pub(crate) struct MvRefreshDependencies {
 
 pub(crate) const MV_MAIN_ADVANCED: &str =
     "Materialized view storage table changed during incremental refresh";
+pub(crate) const AGGREGATE_STATE_MAIN_ADVANCED: &str =
+    "Materialized view aggregate state main changed during refresh";
 
 impl WriteSessionCommitProtocol {
     pub(crate) const fn operation(self) -> CommitOperation {
@@ -262,6 +265,10 @@ impl CommitProtocol {
                 mode: MvRefreshMode::PartitionReplace,
                 ..
             } => Some("Materialized view storage table changed during partition replacement"),
+            Self::MvRefresh {
+                mode: MvRefreshMode::AggregateState,
+                ..
+            } => Some(AGGREGATE_STATE_MAIN_ADVANCED),
             Self::MvRefresh {
                 mode: MvRefreshMode::Repartition,
                 ..

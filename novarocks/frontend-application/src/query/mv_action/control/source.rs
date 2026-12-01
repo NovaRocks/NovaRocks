@@ -89,6 +89,7 @@ pub(super) struct ControlSource {
     capture: Arc<CurrentMetadataCapture>,
     current: CurrentProjectionCapture,
     call: CatalogCall,
+    state_drop: CatalogCall,
     finite: OnceLock<ConnectorRequestContext>,
     business_refusal: OnceLock<novarocks_workload_control::WorkError>,
 }
@@ -109,6 +110,8 @@ struct Body {
     management_terminal: Option<Result<(), MvProviderFailure>>,
     keyed_request: Option<KeyedDocumentObservationRequest>,
     operation: Option<ConnectorCatalogMutationOperation>,
+    aggregate_state:
+        Option<novarocks_mv_application::persistence::aggregate_state::AggregateStateBinding>,
     drop_readiness: Option<MvKeyedDropReadiness>,
     delete_guard: Option<MvKeyedProjectionDeleteGuard>,
     finalization_failure: Option<MvProviderFailure>,
@@ -244,6 +247,7 @@ impl ControlSource {
                 management_terminal: None,
                 keyed_request: None,
                 operation: None,
+                aggregate_state: None,
                 drop_readiness: None,
                 delete_guard: None,
                 finalization_failure: None,
@@ -270,6 +274,7 @@ impl ControlSource {
             capture: crate::mv::domain::staged_create::new_current_metadata_capture(),
             current: CurrentProjectionCapture::new(),
             call: CatalogCall::new(),
+            state_drop: CatalogCall::new(),
             finite: OnceLock::new(),
             business_refusal: OnceLock::new(),
         }))
@@ -375,7 +380,10 @@ impl ControlSource {
                     self.target.namespace(),
                     self.target.name(),
                 )
-                .map_err(invalid)
+                .map_err(invalid)?;
+                self.drop_aggregate_state(&mut body)
+                    .await
+                    .map_err(necessary)
             }
             Phase::Project => {
                 let context = self
@@ -424,6 +432,131 @@ impl ControlSource {
                     .map_err(projection_failure);
                 result.map_err(necessary)
             }
+        }
+    }
+
+    async fn drop_aggregate_state(&self, body: &mut Body) -> Result<(), MvProviderFailure> {
+        use novarocks_spi::connector::{
+            ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
+            ConnectorDropTableDataDisposition, ConnectorErrorKind, ConnectorManagedDropFence,
+            ConnectorTableObjectBindingFailure, ConnectorTableObjectId, DropPolicy,
+            KeyedDocumentReadError, aggregate_state_storage_owner,
+        };
+
+        let Some(state) = &body.aggregate_state else {
+            return Ok(());
+        };
+        let storage = body.binding.as_ref().expect("exact original S binding");
+        let table = state.state_table(&storage.metadata.identity);
+        let object_id =
+            ConnectorTableObjectId::try_new(bytes::Bytes::from(state.table_uuid.to_string()))
+                .map_err(connector)?;
+        let documents = body
+            .documents
+            .as_ref()
+            .expect("original DROP document lease");
+        let context = body.context.clone().after_external_effect();
+        let request = crate::mv::domain::staged_create::keyed_request(
+            documents,
+            table.clone(),
+            object_id.clone(),
+            context.clone(),
+        );
+        let view = match documents.observe_keyed_documents_async(request).await {
+            Ok(view) => view,
+            Err(KeyedDocumentReadError::Invalid(error))
+                if error.kind() == ConnectorErrorKind::NotFound
+                    || error.table_object_binding_failure()
+                        == Some(ConnectorTableObjectBindingFailure::Replaced) =>
+            {
+                return Ok(());
+            }
+            Err(error) => return Err(projection_failure(
+                novarocks_mv_application::persistence::documents::MvDocumentError::KeyedStorage(
+                    error,
+                )
+                .into(),
+            )),
+        };
+        let owner = aggregate_state_storage_owner(&view.slots).map_err(connector)?;
+        if !owner.as_ref().is_some_and(|owner| {
+            state.matches_state_table(
+                &storage.metadata.identity,
+                &view.table,
+                &view.object_id,
+                owner,
+            )
+        }) {
+            return Err(invalid(
+                "MV DROP could not prove private aggregate state ownership",
+            ));
+        }
+        let operation_id = ConnectorMutationOperationId::new();
+        let admission = documents
+            .admit_management(
+                ConnectorDocumentManagementAdmissionRequest::try_new(
+                    documents.owner().clone(),
+                    documents.catalog_handle().clone(),
+                    operation_id,
+                    table.clone(),
+                    Some(object_id),
+                    ConnectorDocumentManagementOperation::Drop,
+                    context.clone(),
+                )
+                .map_err(connector)?,
+            )
+            .map_err(connector)?;
+        let lease = body
+            .planning
+            .as_ref()
+            .expect("original DROP planning pin")
+            .derive_mutation_lease()
+            .map_err(connector)?;
+        self.state_drop.start(
+            lease,
+            operation_id,
+            ConnectorCatalogMutationOperation::DropTable {
+                table,
+                policy: DropPolicy::NoOpIfMissing,
+                data_disposition: ConnectorDropTableDataDisposition::Purge,
+                managed: Some(ConnectorManagedDropFence {
+                    admission,
+                    expected_metadata: view.metadata_version,
+                }),
+            },
+            context,
+        );
+        std::future::poll_fn(|cx| {
+            self.state_drop.poll_progress(cx);
+            let state = self
+                .state_drop
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if !state.exited {
+                return Poll::Pending;
+            }
+            Poll::Ready(state.result.as_ref().expect("finished state DROP").clone())
+        })
+        .await
+        .map_err(connector)?;
+        match self.state_drop.receiving.observation().validated_outcome() {
+            Some(Ok(ExternalMutationOutcome::KnownCommitted {
+                finalization: ExternalMutationFinalization::Complete,
+                ..
+            })) => Ok(()),
+            Some(Ok(
+                ExternalMutationOutcome::KnownUncommitted { failure, .. }
+                | ExternalMutationOutcome::CommitUnknown { failure, .. }
+                | ExternalMutationOutcome::KnownCommitted {
+                    finalization: ExternalMutationFinalization::Failed(failure),
+                    ..
+                },
+            )) => Err(mutation(failure.clone())),
+            Some(Err(error)) => Err(connector(error.clone())),
+            None => Err(invalid(
+                "private aggregate state DROP has no terminal receipt",
+            )),
         }
     }
     pub(super) fn take_drop_readiness(&self) -> Result<MvKeyedDropReadiness, MvProviderFailure> {
@@ -482,12 +615,16 @@ impl ControlSource {
         let _ = self.capture.poll_progress(cx);
         let _ = self.current.poll_progress(cx);
         self.call.poll_progress(cx);
+        self.state_drop.poll_progress(cx);
     }
     pub(super) fn applied(&self) -> bool {
         effect(&self.call.receiving) == Some(StatementExternalEffectDisposition::KnownCommitted)
     }
     pub(super) fn external_effect_disposition(&self) -> Option<StatementExternalEffectDisposition> {
-        effect(&self.call.receiving)
+        StatementExternalEffectDisposition::combine(
+            effect(&self.call.receiving),
+            effect(&self.state_drop.receiving),
+        )
     }
     pub(super) fn poll_publication(
         &self,
@@ -614,15 +751,11 @@ impl ControlSource {
         foreign.normal = true;
     }
     pub(super) fn local_health_failure(&self) -> Option<StatementNativeHealthFailure> {
-        let busy = self
-            .call
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .busy;
         if self.poisoned.load(Ordering::Acquire)
-            || busy
-            || self.call.receiving.foreign_exit_unproven()
+            || [&self.call, &self.state_drop].into_iter().any(|call| {
+                call.state.lock().unwrap_or_else(|p| p.into_inner()).busy
+                    || call.receiving.foreign_exit_unproven()
+            })
         {
             return Some(self.health.clone());
         }
@@ -649,17 +782,12 @@ impl ControlSource {
         {
             return Poll::Pending;
         }
-        if self.call.started() {
-            if !self
-                .call
-                .state
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .exited
-            {
+        let calls = [&self.call, &self.state_drop];
+        for call in calls.into_iter().filter(|call| call.started()) {
+            if !call.state.lock().unwrap_or_else(|p| p.into_inner()).exited {
                 return Poll::Pending;
             }
-            let observation = self.call.receiving.observation();
+            let observation = call.receiving.observation();
             if observation.dispatched() && !observation.provider_exited() {
                 return Poll::Pending;
             }
@@ -667,23 +795,24 @@ impl ControlSource {
         // All physical children have exited. Logical inventory still needs
         // this Source/lease and is observed separately below.
         self.physical_closed.store(true, Ordering::Release);
-        let o = self.call.receiving.observation();
-        if !self.call.started() || !o.dispatched() {
-            return Poll::Ready(Ok(()));
+        for call in calls.into_iter().filter(|call| call.started()) {
+            let o = call.receiving.observation();
+            if o.dispatched()
+                && !matches!(
+                    o.validated_outcome(),
+                    Some(Ok(ExternalMutationOutcome::KnownCommitted {
+                        cleanup: ExternalMutationFinalization::Complete,
+                        ..
+                    } | ExternalMutationOutcome::KnownUncommitted {
+                        cleanup: ExternalMutationFinalization::Complete,
+                        ..
+                    }))
+                )
+            {
+                return Poll::Pending;
+            }
         }
-        match o.validated_outcome() {
-            Some(Ok(
-                ExternalMutationOutcome::KnownCommitted {
-                    cleanup: ExternalMutationFinalization::Complete,
-                    ..
-                }
-                | ExternalMutationOutcome::KnownUncommitted {
-                    cleanup: ExternalMutationFinalization::Complete,
-                    ..
-                },
-            )) => Poll::Ready(Ok(())),
-            _ => Poll::Pending,
-        }
+        Poll::Ready(Ok(()))
     }
 }
 fn effect(

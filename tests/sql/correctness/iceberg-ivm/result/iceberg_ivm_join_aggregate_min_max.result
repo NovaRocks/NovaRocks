@@ -1,5 +1,5 @@
 -- query 3
--- legacy
+-- types	varchar	bigint	bigint	bigint
 user_region	mn	mx	c
 east	25	75	2
 south	99	99	1
@@ -13,7 +13,7 @@ south	99	99	1
 west	40	60	2
 
 -- query 6
--- legacy
+-- types	varchar	bigint	bigint	bigint
 user_region	mn	mx	c
 east	75	75	1
 south	99	99	1

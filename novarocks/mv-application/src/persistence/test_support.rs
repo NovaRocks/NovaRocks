@@ -174,6 +174,7 @@ fn sample_binding() -> BindingDocument {
             ],
         }],
         dependencies: Vec::new(),
+        aggregate_state: None,
     }
 }
 
@@ -728,6 +729,7 @@ pub fn union_all_keyed_projection_fixture(
             })
             .collect(),
         dependencies: Vec::new(),
+        aggregate_state: None,
     };
     let output_ids = binding
         .outputs

@@ -17,7 +17,9 @@
 
 use std::collections::BTreeSet;
 
-use super::super::catalog::{FIRST_SLOTLESS_PROJECTION_SCHEMA, schema_catalog};
+use super::super::catalog::{
+    AGGREGATE_LAYOUT_PROJECTION_SCHEMA, FIRST_SLOTLESS_PROJECTION_SCHEMA, schema_catalog,
+};
 use super::super::key::{
     MvKeyKind, decode_key, dependency_by_downstream_key, dependency_by_upstream_key,
     projection_by_id_key, sequence_key, target_lookup_key,
@@ -193,7 +195,7 @@ fn schema_catalog_contains_exactly_four_current_accelerator_subjects() {
         assert_eq!(
             catalog.latest(subject).unwrap().id(),
             if subject == "mv.accelerator_projection" {
-                FIRST_SLOTLESS_PROJECTION_SCHEMA
+                AGGREGATE_LAYOUT_PROJECTION_SCHEMA
             } else {
                 3
             }
@@ -203,7 +205,15 @@ fn schema_catalog_contains_exactly_four_current_accelerator_subjects() {
         catalog.entry("mv.accelerator_projection", 3).unwrap().id(),
         3
     );
-    for version in [3, 4, 5, 6, 7, FIRST_SLOTLESS_PROJECTION_SCHEMA] {
+    for version in [
+        3,
+        4,
+        5,
+        6,
+        7,
+        FIRST_SLOTLESS_PROJECTION_SCHEMA,
+        AGGREGATE_LAYOUT_PROJECTION_SCHEMA,
+    ] {
         let entry = catalog.entry("mv.accelerator_projection", version).unwrap();
         let json: serde_json::Value = serde_json::from_str(entry.raw_schema()).unwrap();
         let fields = json["fields"].as_array().unwrap();
@@ -234,6 +244,40 @@ fn canonical_root_rejects_tampered_output_payload_and_missing_document() {
     dto.configuration.clear();
     let value = encode_record(MvRecordKind::Projection, Uuid::now_v7(), &dto).unwrap();
     assert!(decode_keyed_projection(&key, &value).is_err());
+}
+
+#[test]
+fn projection_rejects_an_unbound_or_malformed_aggregate_layout() {
+    use crate::persistence::{
+        aggregate_state::{AggregateStateHash, AggregateStateLayout, AggregateStateRelation},
+        codec::encode_aggregate_state_layout,
+    };
+    let expected = projection();
+    let key = projection_by_id_key(expected.mv_id).unwrap();
+    let mut dto = projection_dto(&expected);
+    let layout = AggregateStateLayout {
+        hash: AggregateStateHash::NativeExchangeV1,
+        relation_id_field: 1,
+        group_hash_field: 2,
+        relations: vec![AggregateStateRelation {
+            relation_id: 1,
+            group_keys: vec![],
+            calls: vec![],
+            row_count_field: 3,
+        }],
+    };
+    dto.aggregate_layout = Some(serde_bytes::ByteBuf::from(
+        encode_aggregate_state_layout(&layout).unwrap().into_bytes(),
+    ));
+    let row = encode_record(MvRecordKind::Projection, Uuid::now_v7(), &dto).unwrap();
+    assert_eq!(
+        decode_keyed_projection(&key, &row).unwrap_err(),
+        "nonaggregate keyed MV cache carries an aggregate state layout"
+    );
+    dto.aggregate_layout = Some(serde_bytes::ByteBuf::from(vec![0]));
+    let row = encode_record(MvRecordKind::Projection, Uuid::now_v7(), &dto).unwrap();
+    let error = decode_record::<super::StoredMvProjectionAvro>(&key, &row).unwrap_err();
+    assert!(error.contains("field number zero is invalid"));
 }
 
 #[test]
@@ -359,7 +403,7 @@ fn projection_preserves_history_and_decodes_retired_row_identity() {
             .data_eligibility(),
         Some(MvCurrentDataEligibility::NeverPublished),
     );
-    for version in [5, 6, 7] {
+    for version in [5, 6, 7, FIRST_SLOTLESS_PROJECTION_SCHEMA] {
         let schema = schema_catalog()
             .unwrap()
             .entry("mv.accelerator_projection", version)
@@ -369,24 +413,27 @@ fn projection_preserves_history_and_decodes_retired_row_identity() {
             unreachable!()
         };
         fields.retain(|(name, _)| {
-            (version >= 7 || name != "data_eligibility")
+            name != "aggregate_layout"
+                && (version >= 7 || name != "data_eligibility")
                 && (version >= 6 || name != "never_published")
         });
-        let (_, apache_avro::types::Value::Record(source)) = fields
-            .iter_mut()
-            .find(|(name, _)| name == "source_revision")
-            .unwrap()
-        else {
-            unreachable!()
-        };
-        source.push((
-            "deployment_owner".into(),
-            apache_avro::types::Value::String("old-owner".into()),
-        ));
-        source.push((
-            "process_incarnation".into(),
-            apache_avro::types::Value::String("old-process".into()),
-        ));
+        if version < FIRST_SLOTLESS_PROJECTION_SCHEMA {
+            let (_, apache_avro::types::Value::Record(source)) = fields
+                .iter_mut()
+                .find(|(name, _)| name == "source_revision")
+                .unwrap()
+            else {
+                unreachable!()
+            };
+            source.push((
+                "deployment_owner".into(),
+                apache_avro::types::Value::String("old-owner".into()),
+            ));
+            source.push((
+                "process_incarnation".into(),
+                apache_avro::types::Value::String("old-process".into()),
+            ));
+        }
         let payload =
             apache_avro::to_avro_datum(schema.schema(), apache_avro::types::Value::Record(fields))
                 .unwrap();
@@ -399,6 +446,13 @@ fn projection_preserves_history_and_decodes_retired_row_identity() {
         envelope.extend_from_slice(&(payload.len() as u32).to_be_bytes());
         envelope.extend_from_slice(&payload);
         let legacy = Value::try_from(Bytes::from(envelope)).unwrap();
+        if version == FIRST_SLOTLESS_PROJECTION_SCHEMA {
+            assert_eq!(
+                decode_keyed_projection(&key, &legacy).unwrap().value,
+                original
+            );
+            continue;
+        }
         let ProjectionRow::Retired { mv_id, source } =
             super::decode_projection_row(&key, &legacy).unwrap().value
         else {

@@ -24,7 +24,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use toml::Value;
 
 const ARTIFACT_SCHEMA_VERSION: u8 = 1;
@@ -56,6 +56,7 @@ pub struct EffectiveLaunchConfigEvidence {
     artifact_bytes: Vec<u8>,
     artifact_sha256: String,
     semantics_sha256: String,
+    runtime_dir: PathBuf,
 }
 
 impl EffectiveLaunchConfigEvidence {
@@ -69,6 +70,10 @@ impl EffectiveLaunchConfigEvidence {
 
     pub fn semantics_sha256(&self) -> &str {
         &self.semantics_sha256
+    }
+
+    pub fn runtime_dir(&self) -> &Path {
+        &self.runtime_dir
     }
 }
 
@@ -271,6 +276,7 @@ pub(crate) fn build_effective_launch_config_evidence(
         artifact_bytes,
         artifact_sha256,
         semantics_sha256,
+        runtime_dir: input.runtime_dir.to_path_buf(),
     })
 }
 

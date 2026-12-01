@@ -25,7 +25,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::catalog_application::query_catalog::QueryCatalogService;
 use crate::mv::domain::analysis::refresh_property::{
-    RefreshFragmentProperty, TargetIdentity, derive_fragment_property, derive_imv_refresh_contract,
+    RefreshFragmentProperty, TargetIdentity, derive_fragment_property,
 };
 use crate::mv::domain::analysis::{
     MvAnalysis, canonicalize_iceberg_mv_select_query, output_column_to_table_column,
@@ -40,9 +40,7 @@ use crate::mv::domain::application::{
 use crate::mv::domain::lifecycle::RefreshPlan;
 use crate::mv::domain::model::{MvStorageEngine, RefreshMode};
 use crate::mv::domain::readiness::MvReadinessPort;
-use crate::mv::domain::refresh::apply_key::ApplyKeyContract;
 use crate::mv::domain::refresh::capabilities::{RefreshCapabilities, RefreshIdentity};
-use crate::mv::domain::refresh::contract::ImvRefreshContract;
 use crate::mv::domain::refresh::definition::{
     mv_definition_fingerprint, read_stored_mv_query, stored_mv_identity,
 };
@@ -66,9 +64,7 @@ use crate::mv::domain::refresh::strategy::{
     should_use_join_delta_append_only_fast_path,
 };
 use crate::mv::domain::refresh::target::{IcebergMvTarget, resolve_refresh_target};
-use crate::mv::domain::refresh::target_apply::{
-    branch_id_table_column, ensure_base_source_contract,
-};
+use crate::mv::domain::refresh::target_apply::ensure_base_source_contract;
 use crate::mv::domain::refresh::target_binding::MvTargetBinding;
 use crate::mv::domain::schema_validation::{
     validate_branch_id_field, validate_join_schema_contract, validate_schema_contract,
@@ -83,17 +79,12 @@ use novarocks_mv_application::persistence::dependency::CreateMvDependencyRequest
 use novarocks_mv_application::persistence::exact_revision::restore_exact_query_revision;
 use novarocks_mv_application::persistence::keyed_documents::StoredKeyedMvProjection;
 use novarocks_mv_application::persistence::schema as mv_schema;
-use novarocks_mv_application::persistence::schema::{
-    APPLY_KEY_FIELD_ID_PROPERTY, APPLY_KEY_SOURCE_PROPERTY,
-};
 #[cfg(test)]
 use novarocks_mv_application::product::{MvIncrementalJoinMode, MvIncrementalWriteMode};
 use novarocks_parser::{Span, ast};
 use novarocks_spi::connector::MvStorageObservationPort;
 use novarocks_spi::connector::{
-    CONNECTOR_MV_APPLY_KEY_COLUMN_PROPERTY as APPLY_KEY_COLUMN_PROPERTY,
-    CONNECTOR_MV_HIDDEN_COLUMNS_PROPERTY as HIDDEN_COLUMNS_PROPERTY, ConnectorControlRegistry,
-    ConnectorProviderBindingKey, ConnectorTableObjectId, DdlPropertyValue,
+    ConnectorControlRegistry, ConnectorProviderBindingKey, ConnectorTableObjectId, DdlPropertyValue,
 };
 #[cfg(test)]
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
@@ -102,15 +93,13 @@ use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
 use novarocks_sql::planning::mv::MV_GROUP_ROW_ID_APPLY_KEY_COLUMN_NAME as GROUP_ROW_ID_APPLY_KEY_COLUMN_NAME;
 use novarocks_sql::planning::mv::SqlMvTarget as MvTarget;
 use novarocks_sql::planning::mv::UnionBranchKind;
-use novarocks_sql::planning::mv::{
-    MV_BRANCH_ID_COLUMN_NAME as BRANCH_ID_COLUMN_NAME, SqlMvAggregateLayoutScope,
-    SqlMvApplyKeySourceFacts, extract_join_aliases, mv_apply_key_source_from_column_name,
-};
 #[cfg(test)]
 use novarocks_sql::planning::mv::{
     MV_HIDDEN_APPLY_KEY_COLUMN_NAME as HIDDEN_APPLY_KEY_COLUMN_NAME,
     MV_JOIN_APPLY_KEY_COLUMN_NAME as JOIN_APPLY_KEY_COLUMN_NAME,
+    mv_apply_key_source_from_column_name,
 };
+use novarocks_sql::planning::mv::{SqlMvApplyKeySourceFacts, extract_join_aliases};
 use novarocks_sql::semantic::TableColumnDef;
 use novarocks_types::naming::TableIdentity;
 
@@ -251,7 +240,6 @@ pub(crate) struct MvStagedStorage {
 
 pub(crate) struct IcebergMvCreatePlan {
     pub(crate) target: IcebergMvTarget,
-    pub(crate) apply_key_column_name: Option<&'static str>,
     pub(crate) property: RefreshFragmentProperty,
     pub(crate) base_refs: Vec<TableIdentity>,
     pub(crate) dependencies: Vec<CreateMvDependencyRequest>,
@@ -259,29 +247,21 @@ pub(crate) struct IcebergMvCreatePlan {
     /// with the analysis so the document build cannot re-derive a different
     /// projection of the same query.
     pub(crate) create_persistence_facts: novarocks_sql::planning::mv::SqlMvCreatePersistenceFacts,
-    /// Present exactly when the target carries a UNION branch discriminator.
-    pub(crate) branch_id_column_name: Option<String>,
     pub(crate) source_field_observations:
         Vec<novarocks_mv_application::persistence::aggregate_bindings::MvCreateRelationObservation>,
     pub(crate) binding_document:
         novarocks_mv_application::persistence::codec::keyed::BindingDocument,
     pub(crate) created_at_ms: i64,
-    /// Runtime state layout frozen during the same CREATE analysis as the
-    /// physical request. Stateless shapes use the validated empty layout so
-    /// D/L construction never invents an alternate aggregate carrier.
-    pub(crate) aggregate_runtime_layout:
-        novarocks_types::mv_aggregate_layout::MvAggregateRuntimeLayout,
+    pub(crate) aggregate_state_layout:
+        Option<novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout>,
     pub(crate) columns: Vec<TableColumnDef>,
     pub(crate) storage: MvStagedStorage,
-    pub(crate) application_properties: Vec<(String, String)>,
 }
 impl IcebergMvCreatePlan {
     pub(crate) fn stateless_output_declarations(
         &self,
-    ) -> Option<&[novarocks_sql::planning::mv::SqlMvPersistenceOutputFacts]> {
-        self.apply_key_column_name
-            .is_none()
-            .then(|| self.create_persistence_facts.outputs())
+    ) -> &[novarocks_sql::planning::mv::SqlMvPersistenceOutputFacts] {
+        self.create_persistence_facts.outputs()
     }
 
     pub(crate) fn validate_staged_columns(
@@ -303,13 +283,11 @@ impl IcebergMvCreatePlan {
             {
                 return Err(invalid("MV staged target declaration changed"));
             }
-            if let Some(outputs) = outputs
-                && !outputs.get(ordinal).is_some_and(|output| {
-                    output.output_ordinal() as usize == ordinal
-                        && output.name() == field.name()
-                        && output.nullable() == field.nullable()
-                })
-            {
+            if !outputs.get(ordinal).is_some_and(|output| {
+                output.output_ordinal() as usize == ordinal
+                    && output.name() == field.name()
+                    && output.nullable() == field.nullable()
+            }) {
                 return Err(invalid("MV analyzed output declaration changed"));
             }
         }
@@ -357,9 +335,7 @@ fn now_ms() -> i64 {
 
 pub(crate) struct MvCreateShape {
     pub(crate) target: IcebergMvTarget,
-    pub(crate) canonical_select_query: ast::Query,
     pub(crate) analysis: MvAnalysis,
-    pub(crate) refresh_contract: ImvRefreshContract,
     pub(crate) created_at_ms: i64,
     pub(crate) resolved_dependencies:
         crate::mv::domain::dependency_resolver::ResolvedCreateMvDependencies,
@@ -367,11 +343,8 @@ pub(crate) struct MvCreateShape {
 
 pub(crate) fn prepare_mv_create_shape(
     target: IcebergMvTarget,
-    canonical_select_query: ast::Query,
     analysis: MvAnalysis,
-    completion_control: &novarocks_sql::compiler::SqlCompileControl,
 ) -> Result<MvCreateShape, novarocks_sql::compiler::SqlCompileError> {
-    let refresh_contract = derive_imv_refresh_contract(&analysis, completion_control)?;
     let created_at_ms = now_ms();
     let resolved_dependencies =
         crate::mv::domain::dependency_resolver::resolve_create_mv_dependencies(
@@ -380,9 +353,7 @@ pub(crate) fn prepare_mv_create_shape(
         )?;
     Ok(MvCreateShape {
         target,
-        canonical_select_query,
         analysis,
-        refresh_contract,
         created_at_ms,
         resolved_dependencies,
     })
@@ -392,7 +363,9 @@ pub(crate) fn prepare_mv_create_properties(
     shape: &MvCreateShape,
     control: &novarocks_sql::compiler::SqlCompileControl,
 ) -> Result<RefreshFragmentProperty, novarocks_sql::compiler::SqlCompileError> {
-    derive_fragment_property(&shape.analysis, control)
+    let property = derive_fragment_property(&shape.analysis, control)?;
+    property.validate_stateless_create_contract(control)?;
+    Ok(property)
 }
 
 pub(crate) fn finish_mv_create_preparation(
@@ -408,13 +381,21 @@ pub(crate) fn finish_mv_create_preparation(
 ) -> Result<Arc<IcebergMvCreatePlan>, novarocks_sql::compiler::SqlCompileError> {
     let MvCreateShape {
         target,
-        canonical_select_query,
         analysis,
-        refresh_contract,
         created_at_ms,
         resolved_dependencies,
     } = shape;
-    let aggregate = is_aggregate_identity(&property.identity);
+    // The normal MV definition analyzer freezes these SQL semantics.
+    let overflow = novarocks_sql::sql_mode::SqlMode::default().decimal_overflow_policy();
+    let aggregate_state_layout = analysis
+        .refresh_input
+        .aggregate_state_table_layout(overflow)?;
+    let aggregate = aggregate_state_layout.is_some();
+    if !aggregate && is_aggregate_identity(&property.identity) {
+        return Err("Iceberg aggregate MV requires a private state table layout"
+            .to_owned()
+            .into());
+    }
     for base_ref in &resolved_dependencies.base_refs {
         ensure_base_source_contract(
             observed_base(&base_field_observations, base_ref)?,
@@ -450,71 +431,14 @@ pub(crate) fn finish_mv_create_preparation(
             ("partitioned composed aggregate Iceberg MV is not supported".to_string()).into(),
         );
     }
-    let apply_key_column_name = aggregate.then_some(refresh_contract.apply_key.column_name);
-    let needs_branch = identity_needs_branch_id_column(&property.identity);
-    if let Some(name) = apply_key_column_name
-        && analysis
+    let columns = match &aggregate_state_layout {
+        Some(layout) => layout.visible_columns.clone(),
+        None => analysis
             .output_columns
             .iter()
-            .any(|column| column.name.eq_ignore_ascii_case(name))
-    {
-        return Err(format!(
-            "Iceberg MV output column name {name} is reserved for internal apply key"
-        )
-        .into());
-    }
-    if needs_branch
-        && analysis
-            .output_columns
-            .iter()
-            .any(|column| column.name.eq_ignore_ascii_case(BRANCH_ID_COLUMN_NAME))
-    {
-        return Err(format!(
-            "Iceberg MV output column name {BRANCH_ID_COLUMN_NAME} is reserved for internal branch id"
-        ).into());
-    }
-    let mut columns =
-        create_target_columns_from_property(&property, &canonical_select_query, &analysis)?;
-    let branch_id_column_name = needs_branch.then(|| {
-        columns.push(branch_id_table_column());
-        BRANCH_ID_COLUMN_NAME.to_string()
-    });
-    let aggregate_state_hidden_columns = aggregate_state_hidden_columns_from_property(
-        &property,
-        &canonical_select_query,
-        &analysis,
-    )?;
-    let aggregate_runtime_layout =
-        representative_aggregate_layout(&property, &canonical_select_query, &analysis)?
-            .map(|layout| layout.runtime_layout().clone())
-            .unwrap_or_else(stateless_mv_runtime_layout);
-    let mut application_properties = Vec::new();
-    if let Some(name) = apply_key_column_name {
-        let field_id = columns
-            .iter()
-            .position(|column| column.name.eq_ignore_ascii_case(name))
-            .and_then(|idx| i32::try_from(idx + 1).ok())
-            .ok_or_else(|| {
-                format!("Iceberg aggregate MV target is missing apply-key column {name}")
-            })?;
-        application_properties.extend([
-            (APPLY_KEY_COLUMN_PROPERTY.to_string(), name.to_string()),
-            (
-                APPLY_KEY_SOURCE_PROPERTY.to_string(),
-                create_apply_key_source_property(&refresh_contract.apply_key).to_string(),
-            ),
-            (
-                APPLY_KEY_FIELD_ID_PROPERTY.to_string(),
-                field_id.to_string(),
-            ),
-        ]);
-    }
-    if !aggregate_state_hidden_columns.is_empty() {
-        application_properties.push((
-            HIDDEN_COLUMNS_PROPERTY.to_string(),
-            aggregate_state_hidden_columns.join(","),
-        ));
-    }
+            .map(output_column_to_table_column)
+            .collect::<Result<Vec<_>, _>>()?,
+    };
     let storage = MvStagedStorage {
         binding: stmt.storage.binding.clone(),
         visible_partition_sources: analysis
@@ -526,18 +450,15 @@ pub(crate) fn finish_mv_create_preparation(
     };
     Ok(Arc::new(IcebergMvCreatePlan {
         target,
-        apply_key_column_name,
         property,
         base_refs: resolved_dependencies.base_refs,
         dependencies: resolved_dependencies.dependencies,
         create_persistence_facts,
-        branch_id_column_name,
         source_field_observations,
         binding_document,
         columns,
-        aggregate_runtime_layout,
+        aggregate_state_layout,
         storage,
-        application_properties,
         created_at_ms,
     }))
 }
@@ -593,17 +514,32 @@ pub(crate) fn build_create_documents_for_prepared_target(
             prepared.created_at_ms
         )
     })?;
+    if prepared.aggregate_state_layout.is_some() {
+        use novarocks_mv_application::persistence::create_documents::{
+            MvPrivateAggregateCreateDocumentFacts, build_mv_create_private_aggregate_documents,
+        };
+        return build_mv_create_private_aggregate_documents(
+            MvPrivateAggregateCreateDocumentFacts {
+                created_at_ms,
+                query_definition: seed.definition.query_definition.clone(),
+                sql_facts: &prepared.create_persistence_facts,
+                prepared_target,
+                configuration: create_configuration_document(&seed.refresh)?,
+            },
+        );
+    }
+    let runtime_layout = stateless_mv_runtime_layout();
     novarocks_mv_application::persistence::create_documents::build_mv_create_documents(
         novarocks_mv_application::persistence::create_documents::MvCreateDocumentFacts {
             created_at_ms,
             query_definition: seed.definition.query_definition.clone(),
             sql_facts: &prepared.create_persistence_facts,
-            runtime_layout: &prepared.aggregate_runtime_layout,
+            runtime_layout: &runtime_layout,
             source_observations: &prepared.source_field_observations,
             prepared_target,
             target_identity: &prepared.property.identity,
-            apply_key_column_name: prepared.apply_key_column_name,
-            branch_column_name: prepared.branch_id_column_name.as_deref(),
+            apply_key_column_name: None,
+            branch_column_name: None,
             configuration: create_configuration_document(&seed.refresh)?,
         },
     )
@@ -719,83 +655,10 @@ pub(crate) fn union_branch_inner_apply_key(
 /// ALL) keep the analyzed visible output columns verbatim; aggregate identities
 /// derive their physical (state-shaped) layout from the representative
 /// aggregate sub-query.
-fn create_target_columns_from_property(
-    property: &RefreshFragmentProperty,
-    canonical_query: &ast::Query,
-    analysis: &MvAnalysis,
-) -> Result<Vec<TableColumnDef>, String> {
-    match representative_aggregate_layout(property, canonical_query, analysis)? {
-        None => analysis
-            .output_columns
-            .iter()
-            .map(output_column_to_table_column)
-            .collect::<Result<Vec<_>, _>>(),
-        Some(layout) => iceberg_aggregate_target_columns_from_layout(&layout),
-    }
-}
-
-/// Hidden aggregate-state column names for a new Iceberg MV (empty for
-/// non-aggregate identities), driven by the synthesized identity.
-fn aggregate_state_hidden_columns_from_property(
-    property: &RefreshFragmentProperty,
-    canonical_query: &ast::Query,
-    analysis: &MvAnalysis,
-) -> Result<Vec<String>, String> {
-    let Some(layout) = representative_aggregate_layout(property, canonical_query, analysis)? else {
-        return Ok(Vec::new());
-    };
-    Ok(layout
-        .runtime_layout()
-        .state_columns()
-        .iter()
-        .map(|column| column.name().to_string())
-        .collect())
-}
-
-/// The aggregate physical layout used for target-schema generation, or `None`
-/// when the property's identity carries no aggregate state (projection/filter,
-/// join, or their UNION ALL).
-///
-/// For a non-branch aggregate (`GroupRowId`) the layout is built from the whole
-/// query. For a branch-union aggregate (`BranchScoped(GroupRowId)`) it is built
-/// from the *first* branch — matching the legacy single-representative target
-/// layout. The first branch may itself be a simple aggregate, an aggregate over
-/// a join, or a fan-in aggregate; the FROM-agnostic `extract_aggregate_sql_calls`
-/// extractor yields the right aggregate-call surface in every case.
-fn representative_aggregate_layout(
-    property: &RefreshFragmentProperty,
-    canonical_query: &ast::Query,
-    analysis: &MvAnalysis,
-) -> Result<
-    Option<novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregatePhysicalLayout>,
-    String,
-> {
-    match inner_row_identity(&property.identity) {
-        TargetIdentity::BaseRowId | TargetIdentity::JoinRowKey(_, _) => Ok(None),
-        TargetIdentity::GroupRowId(_) => {
-            let scope = if matches!(property.identity, TargetIdentity::BranchScoped(_)) {
-                SqlMvAggregateLayoutScope::FirstUnionBranch
-            } else {
-                SqlMvAggregateLayoutScope::WholeQuery
-            };
-            let facts = analysis
-                .refresh_input
-                .aggregate_layout_facts(canonical_query, scope)?;
-            novarocks_sql::planning::mv_aggregate_layout::build_sql_mv_aggregate_physical_layout(
-                &facts,
-            )
-            .map(Some)
-        }
-        // `inner_row_identity` already peeled the branch wrapper; a nested
-        // `BranchScoped` cannot occur (construction flattens it).
-        TargetIdentity::BranchScoped(_) => Err(
-            "Iceberg MV target layout internal error: unflattened branch-scoped identity"
-                .to_string(),
-        ),
-    }
-}
-
-fn create_apply_key_source_property(apply_key: &ApplyKeyContract) -> &'static str {
+#[cfg(test)]
+fn create_apply_key_source_property(
+    apply_key: &crate::mv::domain::refresh::apply_key::ApplyKeyContract,
+) -> &'static str {
     mv_apply_key_source_from_column_name(apply_key.column_name)
         .expect("known Iceberg MV apply-key column")
         .table_property_value()
@@ -837,11 +700,6 @@ fn is_aggregate_identity(identity: &TargetIdentity) -> bool {
     matches!(inner_row_identity(identity), TargetIdentity::GroupRowId(_))
 }
 
-/// Only aggregate UNION branches carry a stored discriminator.
-fn identity_needs_branch_id_column(identity: &TargetIdentity) -> bool {
-    matches!(identity, TargetIdentity::BranchScoped(_)) && is_aggregate_identity(identity)
-}
-
 fn base_snapshot_status_for_refresh(
     base: &RefreshBaseRelationOccurrence,
     previous_snapshot_id: Option<i64>,
@@ -855,19 +713,6 @@ fn base_snapshot_status_for_refresh(
         previous_snapshot_id,
         current_snapshot_id_before_pin,
     )
-}
-
-fn iceberg_aggregate_target_columns_from_layout(
-    layout: &novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregatePhysicalLayout,
-) -> Result<Vec<TableColumnDef>, String> {
-    novarocks_sql::planning::mv_aggregate_layout::validate_unique_aggregate_physical_column_names(
-        layout.physical_columns(),
-    )?;
-    Ok(layout
-        .physical_columns()
-        .iter()
-        .map(|column| column.column().clone())
-        .collect())
 }
 
 /// Whether an aggregate query's FROM clause is a fan-in UNION ALL subquery.
@@ -1308,26 +1153,6 @@ mod tests {
         assert!(err.contains("UnsupportedRepartitionShape"));
         assert!(err.contains("BranchScoped"));
         assert!(err.contains("aggregate_state=true"));
-    }
-
-    #[test]
-    fn only_aggregate_union_keeps_branch_discriminator() {
-        use crate::mv::domain::analysis::refresh_property::TargetIdentity;
-
-        let base_row = TargetIdentity::BaseRowId;
-        let join_row = TargetIdentity::JoinRowKey(
-            Box::new(TargetIdentity::BaseRowId),
-            Box::new(TargetIdentity::BaseRowId),
-        );
-        let group_row = TargetIdentity::GroupRowId(vec!["region".to_string()]);
-        let union_proj = TargetIdentity::BranchScoped(Box::new(TargetIdentity::BaseRowId));
-        let union_agg = TargetIdentity::BranchScoped(Box::new(group_row.clone()));
-
-        assert!(!identity_needs_branch_id_column(&base_row));
-        assert!(!identity_needs_branch_id_column(&join_row));
-        assert!(!identity_needs_branch_id_column(&group_row));
-        assert!(!identity_needs_branch_id_column(&union_proj));
-        assert!(identity_needs_branch_id_column(&union_agg));
     }
 
     #[test]
@@ -2168,15 +1993,6 @@ mod join_delta_append_only_fast_path_tests {
     fn parse_query(sql: &str) -> ast::Query {
         novarocks_parser::parser::parse_query(sql).expect("parse")
     }
-}
-
-#[derive(Clone, Copy)]
-#[allow(
-    dead_code,
-    reason = "Retained for staged materialized-view integration and recovery wiring."
-)]
-struct RewriteMergeRefreshOptions {
-    apply_key: ApplyKeyContract,
 }
 
 pub(crate) fn validate_drop_readiness(

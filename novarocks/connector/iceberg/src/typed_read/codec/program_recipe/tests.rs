@@ -1367,6 +1367,7 @@ fn published_schema_carries_ids_defaults_and_nested_domains_and_passes_the_pure_
             &schema,
             &[],
             None,
+            crate::typed_read::runtime::IcebergReadProjection::Sql,
             creation,
         )
     })

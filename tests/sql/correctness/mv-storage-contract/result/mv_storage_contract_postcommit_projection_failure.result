@@ -1,5 +1,5 @@
 -- query 9
--- legacy
+-- types	varchar	bigint
 region	total
 east	30
 west	7

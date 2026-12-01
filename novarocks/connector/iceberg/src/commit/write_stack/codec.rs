@@ -698,6 +698,7 @@ impl IcebergWriteValueCodec {
                     )
                 })?
                 .to_vec(),
+            aggregate_state_sort_fields: recipe.aggregate_state_sort_fields().to_vec(),
         })
     }
 
@@ -737,6 +738,7 @@ impl IcebergWriteValueCodec {
                     copy_value_strings(&recipe.partition_column_names, context)?,
                     copy_value_strings(&recipe.transform_exprs, context)?,
                     recipe.row_lineage,
+                    copy_value_slice(&recipe.aggregate_state_sort_fields, context)?,
                 );
                 observe_value_opaque(context, || {
                     IcebergDataBranchRecipe::try_new(
@@ -746,6 +748,7 @@ impl IcebergWriteValueCodec {
                         arguments.3,
                         arguments.4,
                     )
+                    .and_then(|recipe| recipe.with_aggregate_state_sort_fields(arguments.5))
                     .map(|recipe| recipe.with_write_input_identity(write_input_identity))
                 })?
             }

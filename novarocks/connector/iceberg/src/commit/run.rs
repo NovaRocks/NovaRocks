@@ -234,7 +234,7 @@ mod keyed_publication_trace_tests {
 
     #[derive(Debug)]
     struct RecordingCatalog {
-        inner: Arc<dyn Catalog>,
+        inner: Option<Arc<dyn Catalog>>,
         commits: Mutex<Vec<RecordedCommit>>,
         raw_updates: Mutex<Vec<Vec<TableUpdate>>>,
         next_error: Arc<Mutex<Option<crate::iceberg::ErrorKind>>>,
@@ -242,6 +242,10 @@ mod keyed_publication_trace_tests {
 
     impl RecordingCatalog {
         fn new(inner: Arc<dyn Catalog>) -> Arc<Self> {
+            Self::for_transport(Some(inner))
+        }
+
+        fn for_transport(inner: Option<Arc<dyn Catalog>>) -> Arc<Self> {
             Arc::new(Self {
                 inner,
                 commits: Mutex::new(Vec::new()),
@@ -308,7 +312,11 @@ mod keyed_publication_trace_tests {
 
     impl RecordingCatalog {
         async fn load_table(&self, table: &TableIdent) -> crate::iceberg::Result<Table> {
-            self.inner.load_table(table).await
+            self.inner
+                .as_ref()
+                .expect("local catalog")
+                .load_table(table)
+                .await
         }
     }
 
@@ -550,6 +558,12 @@ mod keyed_publication_trace_tests {
     fn document_storage_lease(
         fixture: &Fixture,
     ) -> novarocks_spi::connector::ConnectorDocumentStorage {
+        document_control_planning_pin(fixture)
+            .derive_document_storage_lease()
+            .expect("document storage lease")
+    }
+
+    fn document_control_planning_pin(fixture: &Fixture) -> ConnectorControlPlanningPin {
         let descriptor = fixture.provider.descriptor().clone();
         let incarnation = fixture.provider.incarnation();
         let storage = Arc::new(crate::document_storage::IcebergDocumentStorage::new(
@@ -557,11 +571,19 @@ mod keyed_publication_trace_tests {
             incarnation,
             Arc::clone(fixture.provider.runtime()),
         ));
+        let management: Arc<dyn ConnectorDocumentStorageManagement> =
+            if fixture.catalog.inner.is_some() {
+                Arc::new(HadoopDocumentTestCapability {
+                    storage: storage.clone(),
+                })
+            } else {
+                storage.clone()
+            };
         let document_storage = ConnectorDocumentStorageBinding::try_new(
             descriptor.clone(),
             incarnation,
-            Some(storage.clone()),
-            Some(Arc::new(HadoopDocumentTestCapability { storage })),
+            Some(storage),
+            Some(management),
         )
         .expect("document storage binding");
         let capability = Arc::new(fixture.provider.clone());
@@ -592,8 +614,6 @@ mod keyed_publication_trace_tests {
         .and_then(|binding| binding.try_with_document_storage(Some(document_storage)))
         .expect("control binding");
         ConnectorControlPlanningPin::new(Arc::new(binding), || {})
-            .derive_document_storage_lease()
-            .expect("document storage lease")
     }
 
     fn data_input() -> ConnectorWriteInputRequest {

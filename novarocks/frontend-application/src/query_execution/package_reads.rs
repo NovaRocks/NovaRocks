@@ -42,7 +42,7 @@ use novarocks_connector_contract::{
 };
 use novarocks_physical_plan::{
     Fragment, NodeKind, PhysicalNode, PhysicalPlan, ProviderReadOccurrenceId, Relation,
-    RuntimeFilterApplyPoint, RuntimeFilterId, ValueId,
+    RuntimeFilterId, ValueId,
 };
 use novarocks_spi::connector::read_stack::ConnectorReadColumnHandle;
 use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
@@ -408,7 +408,7 @@ fn scan_dynamic_filters(
         for consumer in &filter.consumers {
             if consumer.endpoint.fragment != fragment.id()
                 || consumer.endpoint.node != node.id
-                || consumer.apply_point != RuntimeFilterApplyPoint::ScanSource
+                || !consumer.constrains_provider_scan_value()
             {
                 continue;
             }

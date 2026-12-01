@@ -448,7 +448,9 @@ impl MvCommandOriginal {
                                 .map_err(service)?;
                             return Ok(StatementActionValue::Local(local));
                         }
-                        MvCommandRequest::Refresh { .. } if self.refresh_proved_no_change => {
+                        MvCommandRequest::Refresh { .. }
+                            if self.refresh_proved_no_change && !self.performed_publication =>
+                        {
                             StatementCommandCompletion::new(0)
                         }
                         MvCommandRequest::Refresh { .. } => StatementCommandCompletion::no_count(),

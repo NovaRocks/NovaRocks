@@ -1,0 +1,22 @@
+-- query 3
+-- types	varchar	bigint
+region	c
+NULL	2
+cold	4096
+east	2
+west	1
+
+-- query 5
+-- types	varchar	bigint
+region	c
+NULL	2
+cold	4096
+east	2
+west	1
+
+-- query 7
+-- types	varchar	bigint
+region	c
+NULL	1
+cold	4096
+east	2

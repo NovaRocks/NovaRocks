@@ -28,6 +28,11 @@ const SPARSE_RANK_MASK: u32 = (1 << SPARSE_RANK_BITS) - 1;
 const MAGIC: [u8; 3] = [b'N', b'H', 2];
 const HEADER_LEN: usize = MAGIC.len() + 3;
 
+enum DecodedRegisters<'a> {
+    Sparse(&'a [[u8; 4]]),
+    Dense(&'a [u8]),
+}
+
 enum Registers<A: ScalarStateAllocator> {
     Sparse(ScalarVec<u32, A>),
     Dense(ScalarVec<u8, A>),
@@ -119,33 +124,10 @@ impl<A: ScalarStateAllocator> Sketch<A> {
     }
 
     pub(super) fn estimate(&self, work: &mut ScalarWork<'_, '_>) -> Result<i64, KernelFailure> {
-        let registers = match &self.registers {
-            Registers::Sparse(entries) => {
-                let count = 1 << SPARSE_PRECISION;
-                return Ok(linear_count(count, count - entries.len()));
-            }
-            Registers::Dense(registers) => registers,
-        };
-        let mut zero_buckets = 0;
-        let mut harmonic = 0.0;
-        for register in registers {
-            work.step()?;
-            zero_buckets += usize::from(*register == 0);
-            harmonic += 1.0 / ((1_u64 << *register) as f64);
+        match &self.registers {
+            Registers::Sparse(entries) => Ok(estimate_sparse(entries.len())),
+            Registers::Dense(values) => estimate_dense(self.precision, values, work),
         }
-        let buckets = register_count(self.precision);
-        let m = buckets as f64;
-        if zero_buckets as f64 > 0.4 * m {
-            return Ok(linear_count(buckets, zero_buckets));
-        }
-        let alpha = match self.precision {
-            4 => 0.673,
-            5 => 0.697,
-            6 => 0.709,
-            _ => 0.7213 / (1.0 + 1.079 / m),
-        };
-        let raw = alpha * m * m / harmonic;
-        Ok(correct_bias(self.precision, raw).round() as i64)
     }
 
     pub(super) fn encode(
@@ -194,74 +176,146 @@ impl<A: ScalarStateAllocator> Sketch<A> {
         recipe: &[u8],
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), KernelFailure> {
-        let Some((header, rest)) = bytes.split_at_checked(HEADER_LEN) else {
-            return Err(invalid("approx_distinct state header is missing"));
-        };
-        if header[..MAGIC.len()] != MAGIC
-            || header[MAGIC.len()] != self.precision
-            || header[MAGIC.len() + 1] != arity
-        {
-            return Err(invalid(
-                "approx_distinct state has a different format, precision or overload",
-            ));
-        }
-        let Some((encoded_recipe, payload)) = rest.split_at_checked(recipe.len()) else {
-            return Err(invalid("approx_distinct state hash recipe is missing"));
-        };
-        for (actual, expected) in encoded_recipe.chunks(256).zip(recipe.chunks(256)) {
-            work.step()?;
-            if actual != expected {
-                return Err(invalid("approx_distinct state has a different hash recipe"));
-            }
-        }
-        match header[MAGIC.len() + 2] {
-            0 if payload.len() <= sparse_capacity(self.precision) * size_of::<u32>()
-                && payload.len().is_multiple_of(size_of::<u32>()) =>
-            {
-                let mut previous = None;
-                let (words, _) = payload.as_chunks::<{ size_of::<u32>() }>();
+        match decode_registers(bytes, arity, self.precision, recipe, work)? {
+            DecodedRegisters::Sparse(words) => {
                 for word in words {
-                    work.step()?;
-                    let entry = u32::from_le_bytes(*word);
-                    let bucket = entry >> SPARSE_RANK_BITS;
-                    let rank = entry & SPARSE_RANK_MASK;
-                    if previous.is_some_and(|last| last >= bucket)
-                        || !(1..=(u64::BITS - SPARSE_PRECISION + 1)).contains(&rank)
-                    {
-                        return Err(invalid("approx_distinct sparse state is not canonical"));
-                    }
-                    self.add_entry(entry, work)?;
-                    previous = Some(bucket);
+                    self.add_entry(u32::from_le_bytes(*word), work)?;
                 }
             }
-            1 if payload.len() == register_count(self.precision) => {
-                let max_rank = u64::BITS - u32::from(self.precision) + 1;
-                let mut has_value = false;
-                for value in payload {
-                    work.step()?;
-                    if u32::from(*value) > max_rank {
-                        return Err(invalid("approx_distinct dense state rank is invalid"));
-                    }
-                    has_value |= *value != 0;
-                }
-                if !has_value {
-                    return Err(invalid(
-                        "approx_distinct empty state requires sparse representation",
-                    ));
-                }
-                for (state, value) in self.promote(work)?.iter_mut().zip(payload) {
+            DecodedRegisters::Dense(values) => {
+                for (state, value) in self.promote(work)?.iter_mut().zip(values) {
                     work.step()?;
                     *state = (*state).max(*value);
                 }
             }
-            _ => {
-                return Err(invalid(
-                    "approx_distinct state has an invalid representation",
-                ));
-            }
         }
         Ok(())
     }
+}
+
+/// Finalize an already encoded sketch through the ordinary estimator without
+/// allocating register backing for each output row.
+pub(super) fn estimate_encoded(
+    bytes: &[u8],
+    arity: u8,
+    precision: u8,
+    recipe: &[u8],
+    work: &mut ScalarWork<'_, '_>,
+) -> Result<i64, KernelFailure> {
+    match decode_registers(bytes, arity, precision, recipe, work)? {
+        DecodedRegisters::Sparse(entries) => Ok(estimate_sparse(entries.len())),
+        DecodedRegisters::Dense(values) => estimate_dense(precision, values, work),
+    }
+}
+
+fn decode_registers<'a>(
+    bytes: &'a [u8],
+    arity: u8,
+    precision: u8,
+    recipe: &[u8],
+    work: &mut ScalarWork<'_, '_>,
+) -> Result<DecodedRegisters<'a>, KernelFailure> {
+    let Some((header, rest)) = bytes.split_at_checked(HEADER_LEN) else {
+        return Err(invalid("approx_distinct state header is missing"));
+    };
+    if header[..MAGIC.len()] != MAGIC
+        || header[MAGIC.len()] != precision
+        || header[MAGIC.len() + 1] != arity
+    {
+        return Err(invalid(
+            "approx_distinct state has a different format, precision or overload",
+        ));
+    }
+    let Some((encoded_recipe, payload)) = rest.split_at_checked(recipe.len()) else {
+        return Err(invalid("approx_distinct state hash recipe is missing"));
+    };
+    for (actual, expected) in encoded_recipe.chunks(256).zip(recipe.chunks(256)) {
+        work.step()?;
+        if actual != expected {
+            return Err(invalid("approx_distinct state has a different hash recipe"));
+        }
+    }
+    match header[MAGIC.len() + 2] {
+        0 if payload.len() <= sparse_capacity(precision) * size_of::<u32>()
+            && payload.len().is_multiple_of(size_of::<u32>()) =>
+        {
+            let (words, _) = payload.as_chunks::<{ size_of::<u32>() }>();
+            let mut previous = None;
+            for word in words {
+                work.step()?;
+                let entry = u32::from_le_bytes(*word);
+                let bucket = entry >> SPARSE_RANK_BITS;
+                let rank = entry & SPARSE_RANK_MASK;
+                if previous.is_some_and(|last| last >= bucket)
+                    || !(1..=(u64::BITS - SPARSE_PRECISION + 1)).contains(&rank)
+                {
+                    return Err(invalid("approx_distinct sparse state is not canonical"));
+                }
+                previous = Some(bucket);
+            }
+            Ok(DecodedRegisters::Sparse(words))
+        }
+        1 if payload.len() == register_count(precision) => {
+            let max_rank = u64::BITS - u32::from(precision) + 1;
+            let mut has_value = false;
+            for value in payload {
+                work.step()?;
+                if u32::from(*value) > max_rank {
+                    return Err(invalid("approx_distinct dense state rank is invalid"));
+                }
+                has_value |= *value != 0;
+            }
+            if !has_value {
+                return Err(invalid(
+                    "approx_distinct empty state requires sparse representation",
+                ));
+            }
+            Ok(DecodedRegisters::Dense(payload))
+        }
+        _ => Err(invalid(
+            "approx_distinct state has an invalid representation",
+        )),
+    }
+}
+
+fn estimate_sparse(entries: usize) -> i64 {
+    let count = 1 << SPARSE_PRECISION;
+    linear_count(count, count - entries)
+}
+
+fn estimate_dense(
+    precision: u8,
+    registers: &[u8],
+    work: &mut ScalarWork<'_, '_>,
+) -> Result<i64, KernelFailure> {
+    let mut zero_buckets = 0;
+    let mut harmonic = 0.0;
+    for register in registers {
+        work.step()?;
+        zero_buckets += usize::from(*register == 0);
+        harmonic += 1.0 / ((1_u64 << *register) as f64);
+    }
+    let buckets = register_count(precision);
+    let m = buckets as f64;
+    if zero_buckets as f64 > 0.4 * m {
+        return Ok(linear_count(buckets, zero_buckets));
+    }
+    let alpha = match precision {
+        4 => 0.673,
+        5 => 0.697,
+        6 => 0.709,
+        _ => 0.7213 / (1.0 + 1.079 / m),
+    };
+    let raw = alpha * m * m / harmonic;
+    Ok(correct_bias(precision, raw).round() as i64)
+}
+
+pub(super) fn maximum_encoded_bytes(precision: u8, recipe_len: usize) -> Option<usize> {
+    if !(4..=16).contains(&precision) {
+        return None;
+    }
+    let data_extent = register_count(precision).max(sparse_capacity(precision) * size_of::<u32>());
+    HEADER_LEN.checked_add(recipe_len)?.checked_add(data_extent)
 }
 
 fn register_count(precision: u8) -> usize {

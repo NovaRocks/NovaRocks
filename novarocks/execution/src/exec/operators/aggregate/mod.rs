@@ -16,7 +16,10 @@
 // under the License.
 //! Compiled aggregate runtime-filter boundaries and publication geometry.
 
+#[cfg(test)]
+mod mv_numeric;
 pub(crate) mod native_runtime_filter;
+pub(crate) mod persistent_group_hash;
 pub(crate) mod topn_boundary;
 
 pub(crate) const AGGREGATE_TOPN_PUBLISH_ROWS: usize = 4096;

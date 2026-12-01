@@ -3209,7 +3209,7 @@ fn prepare_selected(
         )
         | CheckedCallPreparationFailure::Preparation(
             crate::CheckedOwnerFailure::UnconvertedOwner,
-        ) => unreachable!("pure preparation never enters a staged checked adapter"),
+        ) => unreachable!("pure validation cannot refuse an absent construction creator"),
     })
 }
 
@@ -3237,12 +3237,16 @@ fn prepare_selected_with_creation<H>(
         // Use the same complete selected-signature author as frozen metadata
         // consumers. Owner refinement below still validates its own facts.
         work.flush()?;
+        let requires_checked = binding.resolver.requires_checked_preparation();
         let checked = match creation.as_mut() {
             Some(scope) => Some(catalog.check_call_effect_input_with_creator_in(
                 input,
                 &mut **scope,
                 control,
             )?),
+            None if requires_checked => {
+                Some(catalog.check_call_effect_input_without_creator(input, control)?)
+            }
             None => {
                 catalog
                     .validate_frozen_selection(
@@ -3258,6 +3262,12 @@ fn prepare_selected_with_creation<H>(
         };
         work.flush()?;
         let declaration = lookup_installed_overload(binding, &selected.overload, &mut work)?;
+        if requires_checked && declaration.checked_installation().is_none() {
+            return Err(FunctionSpecializationFailure::MissingPureImplementation(
+                selected.overload.clone(),
+            )
+            .into());
+        }
         let attachment = declaration.attachment;
         let index = declaration.implementation_index;
         let accepts = attachment.implementations[index]
