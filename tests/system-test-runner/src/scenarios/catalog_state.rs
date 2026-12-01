@@ -1,5 +1,5 @@
+use super::connector::connector_control_plan::{self, Owner, READER, Spec};
 use super::connector::{observed_reader_catalog_versions, wait_for_backend_logs};
-use super::connector_control_plan::{self, Owner, READER, Spec};
 use super::mv_uea7::{assert_rows, mv_public_error};
 use crate::actors::sql::{self, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioHeavyReason, ScenarioLaunchConfig};
