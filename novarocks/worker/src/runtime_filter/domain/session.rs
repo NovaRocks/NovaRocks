@@ -2186,7 +2186,7 @@ mod tests {
         };
         let bundle = artifact::decode_artifact_bundle(
             delivery.payload(),
-            delivery.schema_digest(),
+            &delivery.schema_digest(),
             artifact::ArtifactDecodeExpectation {
                 profile: &profile,
                 schema,
@@ -2525,7 +2525,7 @@ mod tests {
             assert_eq!(
                 artifact::decode_unavailable(
                     delivery.payload(),
-                    delivery.schema_digest(),
+                    &delivery.schema_digest(),
                     &profile,
                     artifact::max_encoded_len_for_artifact_budget(128).unwrap(),
                 )
