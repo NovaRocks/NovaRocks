@@ -185,6 +185,8 @@ impl PureFunctionMetadataOwner for MapProjectionOwner {
 }
 
 impl FunctionEffectOwner for MapProjectionOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -222,6 +224,8 @@ impl FunctionEffectOwner for MapProjectionOwner {
 }
 
 impl PureScalarImplementation for MapProjectionOwner {
+    crate::register_checked_pure_preparation!(scalar, "map-projection-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

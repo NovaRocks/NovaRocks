@@ -439,3 +439,22 @@ fn approx_distinct_sketch_accounts_sparse_and_dense_coexistence_and_refunds() {
     drop(allocator);
     assert_eq!(host.0.lock().unwrap().live, 0);
 }
+
+#[test]
+fn approx_distinct_static_profile_and_preparation_keep_null_and_boolean_routes() {
+    let control = crate::binding_test_control();
+    for (carrier, expected) in [
+        (DataType::Null, ApproxProfile::Unknown),
+        (DataType::Boolean, ApproxProfile::Boolean),
+    ] {
+        let value = FunctionValueType::new(carrier, true);
+        let mut work =
+            CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization).unwrap();
+        assert!(ApproxProfile::admits(&value, &mut work).unwrap());
+        assert_eq!(
+            ApproxProfile::prepare(&value, &mut work).unwrap(),
+            Some(expected)
+        );
+        work.finish().unwrap();
+    }
+}

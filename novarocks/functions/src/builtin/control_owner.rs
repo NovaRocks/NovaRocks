@@ -192,6 +192,8 @@ impl PureFunctionMetadataOwner for ControlOwner {
     }
 }
 impl FunctionEffectOwner for ControlOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
     fn declaration(
         &self,

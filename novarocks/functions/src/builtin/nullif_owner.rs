@@ -162,6 +162,8 @@ impl PureFunctionMetadataOwner for NullifOwner {
 }
 
 impl FunctionEffectOwner for NullifOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(

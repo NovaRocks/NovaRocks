@@ -57,6 +57,18 @@ pub struct HigherOrderPreparationOptions {
     pub capture_types: Box<[FunctionValueType]>,
 }
 
+pub type CheckedHigherOrderPreparation<O> = for<'a, 'b> fn(
+    &O,
+    CallEffectInput<'a>,
+    &crate::CheckedCallEffectInput<'b>,
+    Arc<HigherOrderCallContract>,
+    Arc<LambdaBodyContract>,
+    &dyn PureCompileControl,
+) -> Result<
+    Arc<dyn PreparedHigherOrderKernel>,
+    crate::CheckedOwnerFailure<KernelFailure>,
+>;
+
 pub trait PureHigherOrderImplementation:
     FunctionBindingResolver + FunctionEffectOwner<Error = FunctionBindingError>
 {
@@ -67,6 +79,17 @@ pub trait PureHigherOrderImplementation:
         body: Arc<LambdaBodyContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure>;
+    /// Registered production entry point for this exact overload.
+    fn checked_higher_order_preparation(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::CheckedPureRoute<CheckedHigherOrderPreparation<Self>>>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     fn prepare_higher_order_checked(
         &self,
         _input: CallEffectInput<'_>,

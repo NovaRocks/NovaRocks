@@ -1493,8 +1493,14 @@ fn render_edge(
     edge: &Edge,
     lines: &mut ExplainRenderOutput,
 ) -> Result<(), SqlCompileError> {
+    use novarocks_physical_plan::CteDeliveryMode;
+    let mode = match (context.level, edge.kind.cte_delivery_mode()) {
+        (ExplainLevel::Contract, Some(CteDeliveryMode::Coupled)) => " delivery=coupled",
+        (ExplainLevel::Contract, Some(CteDeliveryMode::Retained)) => " delivery=retained",
+        _ => "",
+    };
     lines.push(format_args!(
-        "  edge{} kind={} source={{fragment=f{}, projection=[{}], distribution={}, multiplicity={}}} destination={{fragment=f{}, node=n{}, mapping=[{}], distribution={}, multiplicity={}}}",
+        "  edge{} kind={}{mode} source={{fragment=f{}, projection=[{}], distribution={}, multiplicity={}}} destination={{fragment=f{}, node=n{}, mapping=[{}], distribution={}, multiplicity={}}}",
         edge.id.get(),
         edge_kind(edge.kind),
         edge.source.fragment.get(),
@@ -1527,7 +1533,7 @@ fn render_edge(
 fn edge_kind(kind: novarocks_physical_plan::EdgeKind) -> &'static str {
     match kind {
         novarocks_physical_plan::EdgeKind::Stream => "stream",
-        novarocks_physical_plan::EdgeKind::CteMulticast => "cte-multicast",
+        novarocks_physical_plan::EdgeKind::CteMulticast(_) => "cte-multicast",
         novarocks_physical_plan::EdgeKind::ChangeStreamRouter => "change-stream-router",
     }
 }
@@ -5477,39 +5483,46 @@ mod tests {
     }
 
     #[test]
-    fn cyclic_cte_is_refused_before_query_or_explain_completion() {
-        // Both join inputs share one producer. The probe cannot drain until
-        // the build completes, but its backpressure can stop that producer.
-        // EXPLAIN must retain the same planning capability refusal as Query.
+    fn cyclic_cte_has_the_same_delivery_in_query_and_explain() {
+        use novarocks_physical_plan::CteDeliveryMode;
+
         let sql = "with c(x) as (values (1), (2)) select a.x from c a join c b on a.x = b.x";
+        let mut modes_from_query = None;
         for intent in [
             SqlCompileIntent::Query,
             SqlCompileIntent::Explain {
-                level: ExplainLevel::Verbose,
+                level: ExplainLevel::Contract,
                 analyze: false,
             },
         ] {
-            let error = match request(sql, intent, 49).try_into_completion() {
-                Ok(_) => panic!("the shared join inputs need decoupled retained output"),
-                Err(error) => error,
-            };
-            let SqlCompileError::CompilationSource(source) = error else {
-                panic!("the data wait cycle must keep its nominal SQL source: {error}");
-            };
-            assert!(
-                source
-                    .downcast_ref::<crate::compiler::StructuralWaitCycle>()
-                    .is_some()
-            );
-            let fact = novarocks_failure_contract::FailureProjection::failure_fact(&source);
-            assert_eq!(
-                fact.class(),
-                novarocks_failure_contract::FailureClass::Unsupported
-            );
-            assert_eq!(
-                fact.reason(),
-                novarocks_failure_contract::sql_reason::STRUCTURAL_WAIT_CYCLE
-            );
+            let is_explain = matches!(&intent, SqlCompileIntent::Explain { .. });
+            let completed = completed_sql(sql, intent, 49);
+            let modes: Vec<_> = completed
+                .plan()
+                .edges()
+                .values()
+                .filter_map(|edge| edge.kind.cte_delivery_mode().map(|mode| (edge.id, mode)))
+                .collect();
+            if is_explain {
+                assert_eq!(modes_from_query.as_ref(), Some(&modes));
+                let rendered = completed.render_explain_lines().unwrap().join("\n");
+                for mode in ["coupled", "retained"] {
+                    assert!(rendered.contains(&format!("kind=cte-multicast delivery={mode}")));
+                }
+            } else {
+                assert_eq!(modes.len(), 2);
+                assert!(
+                    modes
+                        .iter()
+                        .any(|(_, mode)| *mode == CteDeliveryMode::Retained)
+                );
+                assert!(
+                    modes
+                        .iter()
+                        .any(|(_, mode)| *mode == CteDeliveryMode::Coupled)
+                );
+                modes_from_query = Some(modes);
+            }
         }
     }
 
@@ -5542,7 +5555,7 @@ mod tests {
                 let cte_edges = plan
                     .edges()
                     .values()
-                    .filter(|edge| edge.kind == novarocks_physical_plan::EdgeKind::CteMulticast)
+                    .filter(|edge| edge.kind.cte_delivery_mode().is_some())
                     .collect::<Vec<_>>();
                 assert_eq!(
                     cte_edges.len(),

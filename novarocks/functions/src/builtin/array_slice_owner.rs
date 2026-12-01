@@ -175,6 +175,8 @@ impl PureFunctionMetadataOwner for ArraySliceOwner {
 }
 
 impl FunctionEffectOwner for ArraySliceOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -212,6 +214,8 @@ impl FunctionEffectOwner for ArraySliceOwner {
 }
 
 impl PureScalarImplementation for ArraySliceOwner {
+    crate::register_checked_pure_preparation!(scalar, "array-slice-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

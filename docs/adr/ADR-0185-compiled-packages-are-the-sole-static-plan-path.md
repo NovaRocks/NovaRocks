@@ -9,6 +9,10 @@ partially-supersedes:
   - id: ADR-0124
     scope: "Compatibility material additionally includes the sole compiled-package interpreter and its exact sealed pure catalogue digest; exact-island admission, ingress ownership and no negotiation remain active"
     link: "ADR-0124-native-compatibility-islands-and-ingress-admission.md"
+partially-superseded-by:
+  - id: ADR-0285
+    scope: "Production pure function installation evidence, exact overload admission and compatibility material"
+    link: "ADR-0285-checked-function-installations-own-execution-admission.md"
 date: 2026-10-19
 provenance:
   - "discussion: 2026-10-19 sole compiled-package composition, phased capability restoration and complete final verification"

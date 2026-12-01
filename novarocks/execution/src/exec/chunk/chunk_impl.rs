@@ -879,6 +879,79 @@ impl Chunk {
         Ok(result)
     }
 
+    /// Share only the selected occurrences of an admitted typed batch. The
+    /// caller creates the replacement containers under its Work delivery.
+    /// Reading existing arrays preserves their encoding, validation and exact
+    /// physical aliasing without retaining the original RecordBatch.
+    pub(crate) fn try_retained_projection(
+        &self,
+        ordinals: &[usize],
+        mut checkpoint: impl FnMut() -> crate::runtime::task::ExecutionResult<()>,
+    ) -> crate::runtime::task::ExecutionResult<Self> {
+        use super::construction_failure::{SchemaContractSite, schema_contract};
+
+        checkpoint()?;
+        if !self.chunk_schema.is_typed() {
+            return Err(schema_contract(
+                SchemaContractSite::Projection,
+                "retained output requires an admitted typed source",
+            )
+            .into());
+        }
+        if !ordinals.is_empty()
+            && ordinals.len() == self.columns().len()
+            && ordinals.iter().copied().eq(0..ordinals.len())
+        {
+            return Ok(self.clone());
+        }
+
+        let mut slots = Vec::with_capacity(ordinals.len());
+        let mut columns = Vec::with_capacity(ordinals.len());
+        for &ordinal in ordinals {
+            checkpoint()?;
+            let slot = self.chunk_schema.slots().get(ordinal).ok_or_else(|| {
+                schema_contract(
+                    SchemaContractSite::Projection,
+                    format_args!("retained output occurrence {ordinal} is outside its source"),
+                )
+            })?;
+            slots.push(slot.clone());
+            columns.push(self.columns()[ordinal].clone());
+        }
+        let schema = ChunkSchema::try_new_typed_observed::<crate::runtime::task::ExecutionFailure>(
+            slots,
+            ValueTypeStorageLifetime::pure(),
+            |_| Ok(()),
+            |_| checkpoint(),
+        )?;
+        let batch = build_record_batch(schema.arrow_schema_ref(), columns, self.len())?;
+        let (accounting, connector_output_memory, connector_source_holds, array_type_storage) =
+            if ordinals.is_empty() {
+                (None, None, None, ValueTypeStorageLifetime::pure())
+            } else {
+                (
+                    self.accounting.clone(),
+                    self.connector_output_memory.clone(),
+                    self.connector_source_holds.clone(),
+                    self.array_type_storage.clone(),
+                )
+            };
+        Ok(Self {
+            batch: Arc::new(batch),
+            chunk_schema: Arc::new(schema),
+            // An installed source charge which cannot be split must outlive
+            // any selected array. Excluded arrays and the original column
+            // container are independent of that charge and are not kept.
+            accounting,
+            connector_output_memory,
+            connector_source_holds,
+            array_type_storage,
+            construction_storage: ValueTypeStorageLifetime::pure(),
+            position_shard_source: None,
+            output_column_metadata: None,
+        })
+    }
+
     /// Retain only independently created array/type structures in this owned
     /// chunk. The immutable schema retains its own separate finite lifetime.
     pub(crate) fn retaining_array_type_storage_observed<E: From<LayoutResourceError>>(

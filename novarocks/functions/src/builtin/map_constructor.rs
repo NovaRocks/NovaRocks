@@ -47,6 +47,8 @@ use crate::{
     selected_copy::{CopyIndexView, preflight_original_take},
 };
 
+pub(super) const KEY_RELATION: KeyRelation = KeyRelation::Identical;
+
 #[derive(Clone, Debug)]
 // Design: ADR-0255 (docs/adr/ADR-0255-collection-calls-and-relational-sequence.md)
 pub(super) struct Recipe {
@@ -63,19 +65,18 @@ impl Recipe {
         let key = target
             .child_at(0)
             .ok_or_else(|| invalid("map result lacks its frozen key declaration"))?;
-        let keys =
-            PreparedKeyOperations::prepare_observed(&key, KeyRelation::Identical, &mut |units| {
-                for _ in 0..units {
-                    observe()?;
-                }
-                Ok::<_, KernelFailure>(())
-            })
-            .map_err(|error| match error {
-                KeyPreparationFailure::Caller(error) => error,
-                KeyPreparationFailure::Unsupported(_) => {
-                    invalid("map has no installed identity for its frozen key")
-                }
-            })?;
+        let keys = PreparedKeyOperations::prepare_observed(&key, KEY_RELATION, &mut |units| {
+            for _ in 0..units {
+                observe()?;
+            }
+            Ok::<_, KernelFailure>(())
+        })
+        .map_err(|error| match error {
+            KeyPreparationFailure::Caller(error) => error,
+            KeyPreparationFailure::Unsupported(_) => {
+                invalid("map has no installed identity for its frozen key")
+            }
+        })?;
         let recipe = Self { keys };
         let arguments = &contract.selected().argument_types;
         if !matches!(arguments.len(), 0 | 2) {

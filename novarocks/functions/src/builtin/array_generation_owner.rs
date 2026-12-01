@@ -618,6 +618,8 @@ fn effect_error(error: FunctionBindingError) -> FunctionEffectOwnerError<Functio
 }
 
 impl FunctionEffectOwner for Owner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -657,6 +659,8 @@ impl FunctionEffectOwner for Owner {
 }
 
 impl PureScalarImplementation for Owner {
+    crate::register_checked_pure_preparation!(scalar, "array-generation-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

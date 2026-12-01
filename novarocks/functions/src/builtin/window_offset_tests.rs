@@ -1928,15 +1928,17 @@ fn admit_offset_profile(
     fixture: &Fixture,
     control: &dyn PureCompileControl,
 ) -> Result<(), FunctionBindingError> {
-    let declaration = fixture
-        .catalog
-        .pure_overload_declaration_observed(
+    let catalog = crate::testkit::shared_installed_builtin_owner_catalogue();
+    let declaration = catalog
+        .installed_overload_observed(
             &fixture.function,
             FunctionKind::Window,
             &fixture.selected.overload,
             &CompileControl::default(),
         )
         .unwrap();
+    let (installed, _) = declaration.checked_installation().unwrap();
+    assert_eq!(installed.implementation.abi, PureKernelAbi::WindowV1);
     declaration.admit_selected_lifecycle_observed(
         &fixture.selected,
         fixture.arguments.len(),
@@ -2116,6 +2118,51 @@ fn lead_lag_static_default_admission_requires_common_supported_type() {
             }
         }
     }
+}
+
+#[test]
+fn lead_lag_partial_profile_checks_the_known_default_independently_of_the_offset() {
+    let value = FunctionValueType::new(DataType::Int64, false);
+    let fixture = default_fixture(
+        "lag",
+        value.clone(),
+        FunctionValueType::new(DataType::Utf8, true),
+        DecimalOverflowPolicy::ReportError,
+    );
+    let control = CompileControl::default();
+    let catalog = crate::testkit::shared_installed_builtin_owner_catalogue();
+    let entry = catalog
+        .installed_overload_observed(
+            &fixture.function,
+            FunctionKind::Window,
+            &fixture.selected.overload,
+            &control,
+        )
+        .unwrap();
+    let admit = |selected: &FunctionBindingSelection, unresolved| {
+        entry.admit_selected_partial_lifecycle_observed(
+            selected,
+            3,
+            PureCallLifecycle::Window,
+            &|ordinal| ordinal == unresolved,
+            &control,
+        )
+    };
+    assert!(matches!(
+        admit(&fixture.selected, 1),
+        Err(FunctionBindingError::UnavailableImplementation(overload))
+            if overload == fixture.selected.overload
+    ));
+    admit(&fixture.selected, 0).unwrap();
+    admit(&fixture.selected, 2).unwrap();
+
+    let compatible = default_fixture(
+        "lag",
+        value.clone(),
+        value,
+        DecimalOverflowPolicy::ReportError,
+    );
+    admit(&compatible.selected, 1).unwrap();
 }
 
 #[test]

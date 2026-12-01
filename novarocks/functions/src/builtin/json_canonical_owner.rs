@@ -203,6 +203,8 @@ impl PureFunctionMetadataOwner for JsonCanonicalOwner {
 }
 
 impl FunctionEffectOwner for JsonCanonicalOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -240,6 +242,8 @@ impl FunctionEffectOwner for JsonCanonicalOwner {
 }
 
 impl PureInvocationScalarImplementation for JsonCanonicalOwner {
+    crate::register_checked_pure_preparation!(invocation_scalar, "json-canonical-profile-v1");
+
     fn prepare_invocation_scalar(
         &self,
         input: CallEffectInput<'_>,

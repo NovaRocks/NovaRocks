@@ -57,6 +57,7 @@ use crate::{
             logical_change_summary::SummarySourceFactory,
             result_sink::{ResultSinkBuffer, ResultSinkFactory},
         },
+        pipeline::builder::IndependentSinkPipeline,
         pipeline::executor::{
             PreparedPipelineExecution, prepare_compiled_program_with_sink_materializer,
         },
@@ -64,10 +65,7 @@ use crate::{
     runtime::{
         ExecutionRuntime, ExecutionRuntimeConfig,
         runtime_state::RuntimeState,
-        task::{
-            io::NoopTaskEventSink,
-            sink::{IndependentSummaryPipeline, MaterializedCompiledSink},
-        },
+        task::{io::NoopTaskEventSink, sink::MaterializedCompiledSink},
     },
 };
 
@@ -560,7 +558,8 @@ fn prepare(state: RuntimeState) -> (PreparedPipelineExecution, Outputs) {
                         SummaryKind::WriteCounts => &outputs.counts,
                         SummaryKind::DeleteVerification => &outputs.verification,
                     };
-                    IndependentSummaryPipeline {
+                    IndependentSinkPipeline {
+                        dop: std::num::NonZeroUsize::MIN,
                         source: Box::new(
                             SummarySourceFactory::new(
                                 states.get(branch.kind()).unwrap().clone(),
@@ -574,7 +573,7 @@ fn prepare(state: RuntimeState) -> (PreparedPipelineExecution, Outputs) {
                 .collect();
             Ok(MaterializedCompiledSink {
                 root: Box::new(router),
-                summaries,
+                independent: summaries,
             })
         },
         Default::default(),

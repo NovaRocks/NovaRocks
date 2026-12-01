@@ -331,29 +331,16 @@ pub(super) fn register(
         .map_err(super::catalogue::public_signature_error)?;
         let owner = Arc::new(CollectionLambdaOwner {
             signature,
-            implementations: prepare
-                .map(|_| signature.implementation())
-                .transpose()?
-                .into_iter()
-                .collect(),
+            implementations: Box::new([signature.implementation()?]),
             declaration,
             prepare,
         });
-        let definition = if prepare.is_some() {
+        let definition =
             FunctionDefinition::try_new_pure_higher_order(name, FunctionVisibility::Public, owner)
                 .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
-                subject: "builtin collection lambda pure owner",
-                value: error.to_string().into(),
-            })?
-        } else {
-            FunctionDefinition::bound_with_owner(
-                name,
-                FunctionVisibility::Public,
-                owner.declaration.clone(),
-                FunctionBindingResolverOwner::collection_lambda(owner),
-                None,
-            )?
-        };
+                    subject: "builtin collection lambda pure owner",
+                    value: error.to_string().into(),
+                })?;
         builder.register(definition)?;
     }
     Ok(())
@@ -864,6 +851,8 @@ impl PureFunctionMetadataOwner for CollectionLambdaOwner {
 }
 
 impl FunctionEffectOwner for CollectionLambdaOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -902,6 +891,20 @@ impl FunctionEffectOwner for CollectionLambdaOwner {
 }
 
 impl PureHigherOrderImplementation for CollectionLambdaOwner {
+    fn checked_higher_order_preparation(
+        &self,
+        overload: &FunctionOverloadId,
+    ) -> Option<crate::CheckedPureRoute<crate::CheckedHigherOrderPreparation<Self>>> {
+        if !self.signature.owns_overload(overload) {
+            return None;
+        }
+        self.prepare?;
+        Some(crate::CheckedPureRoute::new(
+            "collection-lambda-profile-v1",
+            Self::prepare_higher_order_checked,
+        ))
+    }
+
     fn prepare_higher_order(
         &self,
         input: CallEffectInput<'_>,

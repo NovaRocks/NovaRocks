@@ -211,6 +211,8 @@ impl PureFunctionMetadataOwner for StringCaseOwner {
 }
 
 impl FunctionEffectOwner for StringCaseOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -248,6 +250,8 @@ impl FunctionEffectOwner for StringCaseOwner {
 }
 
 impl PureScalarImplementation for StringCaseOwner {
+    crate::register_checked_pure_preparation!(scalar, "string-case-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

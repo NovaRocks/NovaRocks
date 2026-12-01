@@ -423,6 +423,8 @@ pub(crate) fn describe_prepared_query(
             )?;
         }
     }
+    let function_catalog =
+        function_catalog.snapshot_for_description(description.parameter_backings(control)?);
     let mut factory = crate::column_id::ColumnRefFactory::new();
     factory.prepared_description = Some(Box::new(description));
     let (resolved, _, mut factory) =
@@ -431,7 +433,7 @@ pub(crate) fn describe_prepared_query(
             catalog,
             current_database,
             factory,
-            function_catalog,
+            function_catalog.as_ref(),
             sql_semantics,
             constant_policy,
             control,

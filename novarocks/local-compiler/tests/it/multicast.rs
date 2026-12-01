@@ -22,11 +22,11 @@ use novarocks_expression::testkit::HarnessControl;
 use novarocks_local_compiler::FragmentCompileError;
 use novarocks_local_program::{
     BindingRequirement, CompiledExchangeRouting, DataStreamPartitionType, ProgramNodeKind,
-    StaticSinkProgram, StaticStreamRouting,
+    StaticMulticastInput, StaticSinkProgram, StaticStreamRouting,
 };
 use novarocks_physical_plan::{
-    CutImport, CutValue, DeliveryRequirement, Distribution, EdgeId, EdgeKind, EdgePartitioning,
-    ExchangePayloadContract, Fragment, FragmentBuilder, FragmentCuts, FragmentId,
+    CteDeliveryMode, CutImport, CutValue, DeliveryRequirement, Distribution, EdgeId, EdgeKind,
+    EdgePartitioning, ExchangePayloadContract, Fragment, FragmentBuilder, FragmentCuts, FragmentId,
     FragmentOutputPort, FragmentPackage, FragmentPackageError, FragmentPackageInput, FragmentSink,
     FrozenFragmentPruning, HashDefinition, HashPartitionScheme, InboundFragmentCut, NodeId,
     OutboundFragmentCut, PartitionCountDomain, PartitionCountParameter, PlanVersionId, ResultField,
@@ -122,7 +122,7 @@ fn producer_input_with_hash(
             .collect();
         OutboundFragmentCut {
             edge: EdgeId::new(edge),
-            kind: EdgeKind::CteMulticast,
+            kind: EdgeKind::CteMulticast(CteDeliveryMode::Coupled),
             destination_fragment: FragmentId::new(consumer),
             destination_node: RECEIVER,
             projection,
@@ -303,7 +303,7 @@ fn multicast_lowers_exact_branch_order_shared_aliases_and_hash_key_sources() {
             ordinal
         );
     }
-    let Some(StaticSinkProgram::MultiCastDataStream { branches }) = graph.sink() else {
+    let Some(StaticSinkProgram::MultiCastDataStream { branches, .. }) = graph.sink() else {
         panic!("expected multicast sink");
     };
     let expected = [
@@ -346,6 +346,136 @@ fn multicast_lowers_exact_branch_order_shared_aliases_and_hash_key_sources() {
             .ordinal,
         0
     );
+}
+
+#[test]
+fn multicast_retained_aliases_use_a_narrow_union_and_keep_explicit_empty_projection() {
+    let mut input = producer_input();
+    for ordinal in [1, 2] {
+        input.cuts.outbound[ordinal].kind = EdgeKind::CteMulticast(CteDeliveryMode::Retained);
+    }
+    let package = Arc::new(FragmentPackage::try_new(input, ADMISSION, &HarnessControl).unwrap());
+    let program = compile(&numeric_catalogue(), package, &HarnessControl).unwrap();
+    let graph = program.graph();
+    let slots = graph.nodes()[graph.root().index()].output_layout().slots();
+    let Some(StaticSinkProgram::MultiCastDataStream {
+        branches,
+        retained: Some(retained),
+    }) = graph.sink()
+    else {
+        panic!("expected retained multicast input");
+    };
+    assert_eq!(retained.root_ordinals(), &[1]);
+    assert_eq!(retained.layout().slots(), &[slots[1]]);
+    assert_eq!(
+        branches
+            .iter()
+            .map(|branch| branch.multicast().unwrap().edge().get())
+            .collect::<Vec<_>>(),
+        [10, 3, 8, 6],
+    );
+    assert!(matches!(
+        branches[1].multicast().unwrap().input(),
+        StaticMulticastInput::Coupled
+    ));
+    let StaticMulticastInput::Retained { output_sources } =
+        branches[2].multicast().unwrap().input()
+    else {
+        panic!("retained repeated projection");
+    };
+    assert_eq!(output_sources.as_ref(), &[slots[1]; 3]);
+    assert_eq!(
+        branches[2].output_columns(),
+        &[slots[1], slots[2], slots[3]]
+    );
+    assert!(matches!(branches[3].multicast().unwrap().input(),
+            StaticMulticastInput::Retained { output_sources } if output_sources.is_empty()));
+    assert!(branches[3].output_columns().is_empty());
+}
+
+#[test]
+fn multicast_compiles_retained_partition_keys_against_actual_compact_ordinals() {
+    let mut input = producer_input();
+    let cut = &mut input.cuts.outbound[0];
+    let algorithm = PartitionHashAlgorithm::NativeExchangeV1;
+    let b = cut.projection[0].clone();
+    let import = cut.destination_imports[0].clone();
+    cut.kind = EdgeKind::CteMulticast(CteDeliveryMode::Retained);
+    cut.partitioning.source = hash(Box::from([b.value]), algorithm);
+    cut.partitioning.destination = hash(Box::from([import.destination]), algorithm);
+    cut.projection = Box::from([b]);
+    cut.destination_imports = Box::from([import]);
+
+    let consumer = Arc::new(
+        FragmentPackage::try_new(consumer_input(cut), ADMISSION, &HarnessControl).unwrap(),
+    );
+    let producer = Arc::new(FragmentPackage::try_new(input, ADMISSION, &HarnessControl).unwrap());
+    let functions = numeric_catalogue();
+    let program = compile(&functions, producer, &HarnessControl).unwrap();
+    let graph = program.graph();
+    let Some(StaticSinkProgram::MultiCastDataStream {
+        branches,
+        retained: Some(retained),
+    }) = graph.sink()
+    else {
+        panic!("expected retained multicast input");
+    };
+    assert_eq!(retained.root_ordinals(), &[1]);
+    let key = branches[1].partition_exprs()[0];
+    let unit = program.unit(key.unit).unwrap();
+    assert_eq!(
+        unit.input(unit.root(key.root).unwrap().use_id)
+            .unwrap()
+            .ordinal,
+        0
+    );
+    assert_eq!(branches[1].output_columns(), retained.layout().slots());
+
+    let program = compile(&functions, consumer, &HarnessControl).unwrap();
+    let receiver = &program.exchange_inputs()[&program.graph().root()];
+    assert_eq!(
+        receiver.hash_partition_slots.as_ref(),
+        receiver.wire_layout.slots()
+    );
+}
+
+#[test]
+fn multicast_retained_union_distinguishes_empty_input_from_full_root() {
+    for (retained_edges, expected, removes_aliases) in [
+        (&[1][..], &[][..], false),
+        (&[0, 2][..], &[0, 1][..], false),
+        (&[0, 2][..], &[0, 1][..], true),
+    ] {
+        let mut input = producer_input();
+        for &edge in retained_edges {
+            input.cuts.outbound[edge].kind = EdgeKind::CteMulticast(CteDeliveryMode::Retained);
+        }
+        if removes_aliases {
+            for (edge, width) in [(2, 1), (3, 2)] {
+                let cut = &mut input.cuts.outbound[edge];
+                cut.projection = cut.projection[..width].into();
+                cut.destination_imports = cut.destination_imports[..width].into();
+            }
+        }
+        let package =
+            Arc::new(FragmentPackage::try_new(input, ADMISSION, &HarnessControl).unwrap());
+        let program = compile(&numeric_catalogue(), package, &HarnessControl).unwrap();
+        let graph = program.graph();
+        let Some(StaticSinkProgram::MultiCastDataStream {
+            retained: Some(retained),
+            ..
+        }) = graph.sink()
+        else {
+            panic!("expected retained multicast input");
+        };
+        assert_eq!(retained.root_ordinals(), expected);
+        assert_eq!(retained.layout().slots().len(), expected.len());
+        assert!(retained.layout().is_typed());
+        if removes_aliases {
+            let root = graph.nodes()[graph.root().index()].output_layout();
+            assert!(Arc::ptr_eq(retained.layout().schema(), root.schema()));
+        }
+    }
 }
 
 #[test]
@@ -415,7 +545,8 @@ fn multicast_preserves_the_frozen_map_hash_on_both_ends() {
     let functions = numeric_catalogue();
     let producer_package = FragmentPackage::try_new(input, ADMISSION, &HarnessControl).unwrap();
     let producer = compile(&functions, Arc::new(producer_package), &HarnessControl).unwrap();
-    let Some(StaticSinkProgram::MultiCastDataStream { branches }) = producer.graph().sink() else {
+    let Some(StaticSinkProgram::MultiCastDataStream { branches, .. }) = producer.graph().sink()
+    else {
         panic!("expected multicast sink");
     };
     assert_eq!(

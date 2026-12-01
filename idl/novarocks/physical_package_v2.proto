@@ -1215,6 +1215,11 @@ enum EdgeKind {
   EDGE_KIND_CTE_MULTICAST = 2;
   EDGE_KIND_CHANGE_STREAM_ROUTER = 3;
 }
+enum CteDeliveryMode {
+  CTE_DELIVERY_MODE_UNSPECIFIED = 0;
+  CTE_DELIVERY_MODE_COUPLED = 1;
+  CTE_DELIVERY_MODE_RETAINED = 2;
+}
 message EdgePartitioning {
   Distribution source = 1;
   RowMultiplicity source_multiplicity = 2;
@@ -1283,6 +1288,7 @@ message InboundFragmentCut {
   }
   DeliveryRequirement delivery = 12;
   FragmentOutputPort source_port = 13;
+  optional CteDeliveryMode cte_delivery_mode = 17;
 }
 message OutboundFragmentCut {
   reserved 12;
@@ -1306,6 +1312,7 @@ message OutboundFragmentCut {
   // The destination ExchangeSource node of this edge: the sender's routing
   // address. Symmetric with InboundFragmentCut.destination_node_id.
   optional uint32 destination_node_id = 9;
+  optional CteDeliveryMode cte_delivery_mode = 17;
 }
 
 // Runtime-filter remote endpoints are immutable contract facts, not remote

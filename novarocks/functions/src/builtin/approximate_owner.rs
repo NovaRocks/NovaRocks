@@ -16,8 +16,13 @@
 // under the License.
 
 use super::{
-    approx_distinct_kernel::{ApproxDistinctKernel, ApproxProfile},
-    approx_histogram_kernel::ApproxHistogramKernel,
+    approx_distinct_kernel::{
+        ApproxDistinctKernel, ApproxProfile, BOOLEAN_STATE_FORMAT, HASH_STATE_FORMAT,
+        UNKNOWN_STATE_FORMAT, precision_for_phase,
+    },
+    approx_histogram_kernel::{
+        ApproxHistogramKernel, FREQUENCY_STATE_FORMAT, PERCENTILE_STATE_FORMAT,
+    },
     binding_control,
 };
 use crate::aggregate_types::{AggregateTypeArguments, AggregateTypeRecipe};
@@ -447,10 +452,10 @@ fn catalogue_error(error: impl std::fmt::Display) -> FunctionCatalogError {
 pub(super) fn definitions() -> Result<[FunctionDefinition; 3], FunctionCatalogError> {
     Ok([
         definition(Family::Distinct, ApproxDistinctKernel::prepare)?,
-        definition(Family::Percentile, |contract, _| {
+        definition(Family::Percentile, |contract, _, _| {
             ApproxHistogramKernel::percentile(contract)
         })?,
-        definition(Family::Frequency, |contract, _| {
+        definition(Family::Frequency, |contract, _, _| {
             ApproxHistogramKernel::frequency(contract)
         })?,
     ])
@@ -515,8 +520,11 @@ fn definition<K: PreparedAggregateKernel>(
     .map_err(catalogue_error)
 }
 
-type PrepareKernel<K> =
-    fn(Arc<AggregateCallContract>, FunctionBindingRequest<'_>) -> Result<K, KernelFailure>;
+type PrepareKernel<K> = fn(
+    Arc<AggregateCallContract>,
+    FunctionBindingRequest<'_>,
+    &mut CompileCheckpoints<'_>,
+) -> Result<K, KernelFailure>;
 
 struct ApproximateOwner<K> {
     binding: Arc<ApproximateBinding>,
@@ -737,22 +745,48 @@ impl<K: Send + Sync> ApproximateOwner<K> {
         })
     }
 
-    fn validate_profile(
+    fn installed_profile(&self, overload_id: &FunctionOverloadId) -> Option<&'static Overload> {
+        let family = self.binding.family;
+        family.overloads().iter().find(|overload| {
+            overload.installed && overload.matches_identity(family, overload_id.as_str())
+        })
+    }
+
+    fn admit_known_profile(
         &self,
         selected: &FunctionBindingSelection,
-        logical_count: usize,
+        logical_argument_count: usize,
+        hash_input_unresolved: bool,
+        control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
-        let installed = self
-            .implementations
-            .iter()
-            .any(|item| item.overload == selected.overload);
-        if !installed || selected.argument_types.len() != logical_count {
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
+        self.validate_profile_shape(selected, logical_argument_count)?;
+        let supported = if self.binding.family == Family::Distinct && !hash_input_unresolved {
+            let Some(FunctionArgumentType::Value(value)) = selected.argument_types.first() else {
+                return Err(FunctionBindingError::InvalidBinding(
+                    "approx_distinct requires its original Value argument".into(),
+                ));
+            };
+            ApproxProfile::admits(value, &mut work)?
+        } else {
+            true
+        };
+        work.finish()?;
+        if !supported {
             return Err(FunctionBindingError::UnavailableImplementation(
                 selected.overload.clone(),
             ));
         }
-        if self.binding.family == Family::Distinct
-            && !matches!(selected.argument_types.first(), Some(FunctionArgumentType::Value(value)) if ApproxProfile::prepare(value).is_some())
+        Ok(())
+    }
+
+    fn validate_profile_shape(
+        &self,
+        selected: &FunctionBindingSelection,
+        logical_count: usize,
+    ) -> Result<(), FunctionBindingError> {
+        if self.installed_profile(&selected.overload).is_none()
+            || selected.argument_types.len() != logical_count
         {
             return Err(FunctionBindingError::UnavailableImplementation(
                 selected.overload.clone(),
@@ -791,14 +825,65 @@ impl<K: Send + Sync> PureFunctionMetadataOwner for ApproximateOwner<K> {
     fn implementation_declarations(&self) -> &[PureImplementationDeclaration] {
         &self.implementations
     }
+    fn admit_selected_modifiers_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        lifecycle: PureCallLifecycle,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
+        if let PureCallLifecycle::AggregateModifiers { distinct, ordered } = lifecycle
+            && (ordered || (distinct && self.binding.family != Family::Distinct))
+        {
+            return Err(FunctionBindingError::UnavailableImplementation(
+                selected.overload.clone(),
+            ));
+        }
+        Ok(())
+    }
+
     fn admit_selected_profile_observed(
         &self,
         selected: &FunctionBindingSelection,
         logical_argument_count: usize,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
-        control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
-        self.validate_profile(selected, logical_argument_count)
+        self.admit_known_profile(selected, logical_argument_count, false, control)
+    }
+
+    fn admit_partially_known_profile_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        logical_argument_count: usize,
+        _lifecycle: PureCallLifecycle,
+        is_unresolved: &dyn Fn(usize) -> bool,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        self.admit_known_profile(selected, logical_argument_count, is_unresolved(0), control)
+    }
+
+    fn admit_prepared_aggregate_observed(
+        &self,
+        input: CallEffectInput<'_>,
+        contract: &AggregateCallContract,
+        lifecycle: PureCallLifecycle,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        self.admit_selected_modifiers_observed(input.selected, lifecycle, control)?;
+        self.admit_selected_profile_observed(
+            input.selected,
+            input.request.logical_argument_count,
+            control,
+        )?;
+        if self.binding.family == Family::Distinct {
+            precision_for_phase(input.request, contract.phase())
+                .map_err(|message| FunctionBindingError::InvalidBinding(message.into()))?;
+        } else if !ApproxHistogramKernel::supports_phase(contract.phase()) {
+            return Err(FunctionBindingError::InvalidBinding(
+                "approximate histogram requires its installed Single phase".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -819,6 +904,8 @@ impl<K: Send + Sync> ApproximateOwner<K> {
     }
 }
 impl<K: Send + Sync> FunctionEffectOwner for ApproximateOwner<K> {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
     fn declaration(
         &self,
@@ -854,6 +941,30 @@ impl<K: Send + Sync> FunctionEffectOwner for ApproximateOwner<K> {
     }
 }
 impl<K: PreparedAggregateKernel> PureAggregateImplementation for ApproximateOwner<K> {
+    crate::register_checked_pure_preparation!(aggregate, "approximate-aggregate-profile-v1");
+
+    fn installed_state_format(
+        &self,
+        overload: &FunctionOverloadId,
+    ) -> Option<AggregateStateFormatIdentity> {
+        let profile = self.installed_profile(overload)?;
+        let family = self.binding.family;
+        let state = match family {
+            Family::Distinct => match profile.inputs.first()? {
+                Input::Unknown => UNKNOWN_STATE_FORMAT,
+                Input::Boolean => BOOLEAN_STATE_FORMAT,
+                Input::AnyHash => HASH_STATE_FORMAT,
+                _ => return None,
+            },
+            Family::Percentile => PERCENTILE_STATE_FORMAT,
+            Family::Frequency => FREQUENCY_STATE_FORMAT,
+        };
+        AggregateStateFormatIdentity::try_from_boxed(
+            format!("novarocks/{}/{state}", family.name()).into_boxed_str(),
+        )
+        .ok()
+    }
+
     type Kernel = K;
     fn prepare_aggregate(
         &self,
@@ -940,7 +1051,7 @@ impl<K: Send + Sync> ApproximateOwner<K> {
                     "approximate aggregate preparation differs from its exact checked call",
                 ));
             }
-            self.validate_profile(input.selected, input.request.logical_argument_count)
+            self.validate_profile_shape(input.selected, input.request.logical_argument_count)
                 .map_err(|_| invalid("approximate aggregate preparation requires its installed unordered profile"))?;
             if !contract.order_keys().is_empty() {
                 return Err(invalid(
@@ -979,7 +1090,7 @@ impl<K: Send + Sync> ApproximateOwner<K> {
                 }
             }
             work.flush().map_err(compile_failure)?;
-            let prepared = Arc::new((self.prepare)(contract, input.request)?);
+            let prepared = Arc::new((self.prepare)(contract, input.request, &mut work)?);
             work.flush().map_err(compile_failure)?;
             Ok(prepared)
         })();

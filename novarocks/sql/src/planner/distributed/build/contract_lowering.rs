@@ -536,6 +536,7 @@ struct ContractLoweringVisitor<'a> {
     dop_domain: PipelineDopDomain,
     provider_reads: Option<FinalizedProviderReadSet>,
     cte_producers: BTreeMap<CteId, CteProducer>,
+    cte_estimates: BTreeMap<FragmentId, super::wait_graph::ProducerEstimate>,
     annotated_nodes: BTreeSet<(FragmentId, NodeId)>,
     /// What each value is already called, so a column keeps one name.
     annotated_values: BTreeMap<(FragmentId, ValueId), String>,
@@ -1598,36 +1599,52 @@ fn resolve_runtime_filter_activations(
 ) -> Result<(), ContractLoweringError> {
     let control = crate::compiler::SqlCompileControl::unbounded();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate)?;
-    let result = resolve_runtime_filter_activations_observed(filters, fragments, edges, &mut work);
+    let result = resolve_waits_observed(
+        filters,
+        fragments,
+        &mut edges.clone(),
+        &BTreeMap::new(),
+        &mut work,
+    )
+    .map(|_| ());
     work.finish_result(result, ContractLoweringError::Control)
 }
 
-/// Resolve optional filter waits and mandatory input order in one graph before
-/// a completed plan can escape. A required data cycle needs decoupled retained
-/// output; treating it as a slow source would deadlock bounded receivers.
-fn resolve_runtime_filter_activations_observed(
+/// Freeze optional filter activation and exact CTE delivery together before
+/// publishing the completed edges.
+fn resolve_waits_observed(
     filters: &mut [RuntimeFilter],
     fragments: &BTreeMap<FragmentId, Fragment>,
-    edges: &BTreeMap<EdgeId, Edge>,
+    edges: &mut BTreeMap<EdgeId, Edge>,
+    estimates: &BTreeMap<FragmentId, super::wait_graph::ProducerEstimate>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<(), ContractLoweringError> {
+) -> Result<Vec<PlanAnnotation>, ContractLoweringError> {
     let mut graph =
         super::wait_graph::WaitGraph::build_observed(fragments, edges, filters.iter(), work)
             .map_err(wait_graph_error)?;
-    let resolution = graph.resolve_observed(work).map_err(wait_graph_error)?;
-    if !resolution.is_acyclic() {
-        let witness = resolution
-            .data_cycles
-            .first()
-            .expect("a cyclic resolution retains its witness");
+    let mut choices = super::wait_graph::RetainedCteChoices::new(fragments, edges, estimates);
+    let resolution = graph
+        .resolve_cte_waits_observed(work, |witness, candidates, work| {
+            choices.select(witness, candidates, work)
+        })
+        .map_err(wait_graph_error)?;
+    if let Some(witness) = &resolution.remaining_cycle {
         return Err(ContractLoweringError::UnsupportedWaitCycle(
             crate::compiler::StructuralWaitCycle::new(
                 novarocks_failure_contract::BoundedDetail::truncating_display(format_args!(
-                    "structural wait cycle requires decoupled retained output (B4): {witness:?}"
+                    "structural wait cycle has no eligible retained CTE edge: {witness:?}"
                 ))
                 .into_string(),
             ),
         ));
+    }
+    let annotations = choices
+        .annotations(&resolution.retained, work)
+        .map_err(wait_graph_error)?;
+    for edge in resolution.retained.keys() {
+        work.step()?;
+        edges.get_mut(edge).expect("selected original edge").kind =
+            EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Retained);
     }
     let mut filter_indices = BTreeMap::new();
     for (ordinal, filter) in filters.iter().enumerate() {
@@ -1643,7 +1660,7 @@ fn resolve_runtime_filter_activations_observed(
             };
     }
     work.flush()?;
-    Ok(())
+    Ok(annotations)
 }
 
 impl<'a> ContractLoweringVisitor<'a> {
@@ -1723,6 +1740,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             dop_domain,
             provider_reads,
             cte_producers: BTreeMap::new(),
+            cte_estimates: BTreeMap::new(),
             annotated_nodes: BTreeSet::new(),
             annotated_values: BTreeMap::new(),
             runtime_filter_builds: BTreeMap::new(),
@@ -2257,7 +2275,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     | Distribution::BucketShuffle { .. } => {
                         input.1.insert(edge.source.fragment);
                     }
-                    Distribution::RoundRobin if edge.kind == EdgeKind::CteMulticast => {
+                    Distribution::RoundRobin if edge.kind.cte_delivery_mode().is_some() => {
                         input.1.insert(edge.source.fragment);
                     }
                     _ => {}
@@ -2454,6 +2472,10 @@ impl<'a> ContractLoweringVisitor<'a> {
             for filter in self.materialize_runtime_filters(&authored_fragments)? {
                 self.plan_builder.add_runtime_filter(filter)?;
             }
+            for edge in std::mem::take(&mut self.edges).into_values() {
+                self.work.step()?;
+                self.plan_builder.add_edge(edge)?;
+            }
             for fragment in authored_fragments.into_values() {
                 self.work.step()?;
                 self.plan_builder.add_fragment(fragment)?;
@@ -2512,13 +2534,29 @@ impl<'a> ContractLoweringVisitor<'a> {
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
-        resolve_runtime_filter_activations_observed(
+        for annotation in resolve_waits_observed(
             &mut filters,
             fragments,
-            &self.edges,
+            &mut self.edges,
+            &self.cte_estimates,
             &mut self.work,
-        )?;
+        )? {
+            self.plan_builder.add_annotation(annotation);
+        }
         Ok(filters)
+    }
+
+    fn record_edge(&mut self, edge: Edge) -> Result<(), ContractLoweringError> {
+        let id = edge.id;
+        match self.edges.entry(id) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(edge);
+                Ok(())
+            }
+            std::collections::btree_map::Entry::Occupied(_) => {
+                Err(novarocks_physical_plan::BuildError::DuplicateEdge(id).into())
+            }
+        }
     }
 
     fn relational_delivery(&self) -> novarocks_physical_plan::DeliveryRequirement {
@@ -3130,6 +3168,14 @@ impl<'a> ContractLoweringVisitor<'a> {
                 actual: producer_root.output.len(),
             });
         }
+        self.cte_estimates.insert(
+            producer_fragment,
+            super::wait_graph::ProducerEstimate::from_plan(
+                &produce_plan.children[0],
+                &mut self.work,
+            )
+            .map_err(wait_graph_error)?,
+        );
         let mut outputs = BTreeMap::new();
         for (column, value) in produce.output_columns.iter().zip(&producer_root.output) {
             if outputs
@@ -3305,7 +3351,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             role: novarocks_physical_plan::OutputRole::Relational,
             delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
             id: edge,
-            kind: EdgeKind::CteMulticast,
+            kind: EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Coupled),
             source: EdgeSource {
                 port: novarocks_physical_plan::FragmentOutputPort::Root,
                 fragment: producer_fragment,
@@ -3318,8 +3364,8 @@ impl<'a> ContractLoweringVisitor<'a> {
             },
             partitioning,
         };
-        self.plan_builder.add_edge(edge_contract.clone())?;
-        self.edges.insert(edge, edge_contract);
+        self.record_edge(edge_contract)?;
+
         self.cte_producers
             .get_mut(&consume.cte_id)
             .expect("the CTE producer stays active through body lowering")
@@ -3958,8 +4004,8 @@ impl<'a> ContractLoweringVisitor<'a> {
             partitioning,
         };
         self.work.flush()?;
-        self.plan_builder.add_edge(edge_contract.clone())?;
-        self.edges.insert(edge, edge_contract);
+        self.record_edge(edge_contract)?;
+
         self.complete_fragment(
             projected.fragment,
             layout_node,
@@ -4770,8 +4816,8 @@ impl<'a> ContractLoweringVisitor<'a> {
             },
         };
         self.work.flush()?;
-        self.plan_builder.add_edge(edge_contract.clone())?;
-        self.edges.insert(edge, edge_contract);
+        self.record_edge(edge_contract)?;
+
         Ok(LoweredNode {
             fragment,
             node: receiver,
@@ -5087,9 +5133,9 @@ impl<'a> ContractLoweringVisitor<'a> {
                 partitioning,
             };
             self.work.flush()?;
-            self.plan_builder.add_edge(edge_contract.clone())?;
+            self.record_edge(edge_contract)?;
             self.work.flush()?;
-            self.edges.insert(edge, edge_contract);
+
             self.work.step()?;
             router_routes.push(ContractChangeStreamRoute {
                 route_id: route.route_id,
@@ -5286,8 +5332,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             },
         };
         self.work.flush()?;
-        self.plan_builder.add_edge(edge.clone())?;
-        self.edges.insert(edge.id, edge);
+        self.record_edge(edge)?;
         self.work.step()?;
         let columns = match (summary.kind(), imported.as_slice()) {
             (novarocks_physical_plan::SummaryKind::WriteCounts, &[insert, replace, delete]) => {
@@ -5411,9 +5456,9 @@ impl<'a> ContractLoweringVisitor<'a> {
                 },
             };
             self.work.flush()?;
-            self.plan_builder.add_edge(edge_contract.clone())?;
+            self.record_edge(edge_contract)?;
             self.work.flush()?;
-            self.edges.insert(edge, edge_contract);
+
             self.work.step()?;
             exchange_nodes.push(exchange);
             exchange_outputs.push(imported.into_boxed_slice());
@@ -6001,8 +6046,8 @@ impl<'a> ContractLoweringVisitor<'a> {
             },
             partitioning,
         };
-        self.plan_builder.add_edge(edge_contract.clone())?;
-        self.edges.insert(edge, edge_contract);
+        self.record_edge(edge_contract)?;
+
         self.complete_fragment(source.fragment, source.node, FragmentSink::Stream { edge })?;
         let lowered = LoweredNode {
             fragment: destination,
@@ -14129,7 +14174,15 @@ impl From<novarocks_functions::FunctionBindingError> for ContractLoweringError {
 }
 impl From<super::package_semantics::PackageSemanticsError> for ContractLoweringError {
     fn from(error: super::package_semantics::PackageSemanticsError) -> Self {
+        use super::package_semantics::PackageSemanticsError;
+        use novarocks_functions::{FunctionBindingError, FunctionSpecializationFailure};
         match error {
+            PackageSemanticsError::FunctionSource(
+                FunctionSpecializationFailure::MissingPureImplementation(overload),
+            ) => Self::from(FunctionBindingError::UnavailableImplementation(overload)),
+            PackageSemanticsError::FunctionSource(FunctionSpecializationFailure::Binding(
+                error @ FunctionBindingError::UnavailableImplementation(_),
+            )) => Self::from(error),
             super::package_semantics::PackageSemanticsError::Control(cause) => Self::Control(cause),
             super::package_semantics::PackageSemanticsError::ConstantSource(cause) => {
                 Self::from(cause)

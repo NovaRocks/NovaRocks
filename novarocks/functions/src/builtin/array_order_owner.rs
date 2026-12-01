@@ -34,14 +34,14 @@ use crate::AggregateStateAllocator;
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::kernel_control::{compile_failure, invalid};
 use crate::{
-    CallEffectInput, CheckedCallEffectInput, CheckedOwnerFailure, FunctionArgument,
-    FunctionBindingCreationFailure, FunctionBindingDeclaration, FunctionBindingError,
-    FunctionBindingRequest, FunctionBindingResolver, FunctionBindingSelection,
-    FunctionCatalogError, FunctionDefinition, FunctionEffectOwner, FunctionEffectOwnerError,
-    FunctionFailureBehavior, FunctionId, FunctionIntrinsicRowError, FunctionKind,
-    FunctionOverloadId, FunctionVisibility, FunctionVolatility, HigherOrderBindingShape,
-    HigherOrderCallContract, KernelEvaluationControl, KernelFailure, LambdaBodyContract,
-    PreparedHigherOrderKernel, PreparedScalarKernel, PureFunctionMetadataOwner,
+    CallEffectInput, CheckedCallEffectInput, CheckedHigherOrderPreparation, CheckedOwnerFailure,
+    CheckedPureRoute, FunctionArgument, FunctionBindingCreationFailure, FunctionBindingDeclaration,
+    FunctionBindingError, FunctionBindingRequest, FunctionBindingResolver,
+    FunctionBindingSelection, FunctionCatalogError, FunctionDefinition, FunctionEffectOwner,
+    FunctionEffectOwnerError, FunctionFailureBehavior, FunctionId, FunctionIntrinsicRowError,
+    FunctionKind, FunctionOverloadId, FunctionVisibility, FunctionVolatility,
+    HigherOrderBindingShape, HigherOrderCallContract, KernelEvaluationControl, KernelFailure,
+    LambdaBodyContract, PreparedHigherOrderKernel, PreparedScalarKernel, PureFunctionMetadataOwner,
     PureHigherOrderImplementation, PureImplementationDeclaration, PureImplementationId,
     PureKernelAbi, PureScalarImplementation, ScalarCallContract, ScalarCallInput,
     ScalarKernelInstance, SelectedValues,
@@ -77,14 +77,6 @@ pub(super) fn definition(
         prepare_comparator,
     )?);
     let definition = match owner.comparator {
-        Some(comparator) if owner.prepare_comparator.is_none() => {
-            FunctionDefinition::try_new_pure_scalar_with_declared_only(
-                name,
-                FunctionVisibility::Public,
-                owner,
-                &[comparator.overload()],
-            )
-        }
         Some(_) => FunctionDefinition::try_new_pure_scalar_higher_order(
             name,
             FunctionVisibility::Public,
@@ -151,9 +143,9 @@ impl ArrayOrderOwner {
                 abi: PureKernelAbi::ScalarV1,
             })
             .collect();
-        if let Some(comparator) = comparator
-            && prepare_comparator.is_some()
-        {
+        // The comparator declaration is part of ARRAY_SORT even if this
+        // process fails to attach its actual preparation callback.
+        if let Some(comparator) = comparator {
             implementations.push(comparator.implementation()?);
         }
         Ok(Self {
@@ -296,6 +288,8 @@ impl PureFunctionMetadataOwner for ArrayOrderOwner {
 }
 
 impl FunctionEffectOwner for ArrayOrderOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -345,6 +339,18 @@ impl FunctionEffectOwner for ArrayOrderOwner {
 }
 
 impl PureHigherOrderImplementation for ArrayOrderOwner {
+    fn checked_higher_order_preparation(
+        &self,
+        overload: &FunctionOverloadId,
+    ) -> Option<CheckedPureRoute<CheckedHigherOrderPreparation<Self>>> {
+        self.comparator_at(overload)?;
+        self.prepare_comparator?;
+        Some(CheckedPureRoute::new(
+            "array-sort-comparator-profile-v1",
+            Self::prepare_higher_order_checked,
+        ))
+    }
+
     fn prepare_higher_order(
         &self,
         input: CallEffectInput<'_>,
@@ -394,6 +400,8 @@ impl PureHigherOrderImplementation for ArrayOrderOwner {
 }
 
 impl PureScalarImplementation for ArrayOrderOwner {
+    crate::register_checked_pure_preparation!(scalar, "array-order-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

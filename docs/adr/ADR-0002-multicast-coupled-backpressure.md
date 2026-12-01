@@ -5,6 +5,7 @@ domain: [runtime-filter, exchange]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by: [ADR-0286]
 date: 2026-07-24
 provenance:
   - "PR: https://github.com/NovaRocks/NovaRocks/pull/726"

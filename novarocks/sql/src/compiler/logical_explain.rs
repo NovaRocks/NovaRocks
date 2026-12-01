@@ -149,6 +149,7 @@ impl SqlLogicalExplainCatalog {
         self.control.check()?;
         let facts = self.catalog.fact_catalog(facts)?;
         let snapshot = SqlPlannerTableSnapshot::new(&facts);
+        let functions = functions.snapshot_with_execution(std::sync::Arc::clone(&sealed_functions));
         let make_request = |pass: &TableSequencePass| {
             let query = Box::new(self.catalog.query().clone());
             let input = if self.root_session_admitted {
@@ -162,7 +163,7 @@ impl SqlLogicalExplainCatalog {
                 self.session.clone(),
                 environment,
                 &snapshot,
-                functions,
+                functions.as_ref(),
                 std::sync::Arc::clone(&sealed_functions),
                 None,
                 policy,

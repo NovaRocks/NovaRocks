@@ -239,6 +239,8 @@ impl PureFunctionMetadataOwner for StringMeasureOwner {
 }
 
 impl FunctionEffectOwner for StringMeasureOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -276,6 +278,8 @@ impl FunctionEffectOwner for StringMeasureOwner {
 }
 
 impl PureScalarImplementation for StringMeasureOwner {
+    crate::register_checked_pure_preparation!(scalar, "string-measure-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

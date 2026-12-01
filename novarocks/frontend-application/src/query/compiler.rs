@@ -327,7 +327,10 @@ impl FrontendQueryCompiler {
     pub(super) fn description_functions(
         &self,
     ) -> Arc<dyn novarocks_sql::compiler::SqlFunctionCatalog> {
-        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(self.functions.as_ref())
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot_with_execution(
+            self.functions.as_ref(),
+            Arc::clone(&self.sealed_functions),
+        )
     }
 
     pub(super) fn describe_catalog_qualifications(

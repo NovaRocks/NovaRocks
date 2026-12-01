@@ -88,9 +88,9 @@ impl StaticPlanInterpreter {
 
 /// Explicit compatibility epoch for an execution-contract change that cannot
 /// be represented by the descriptor or the closed carrier manifest.
-/// Plan revision 53 adds definition-owned SQL/JSON path requests and guarded
-/// uses. The exact package revision and descriptor already isolate these
-/// shapes from revision-52 peers.
+/// Plan revision 53 freezes CTE multicast delivery modes. Revision 54 adds
+/// definition-owned SQL/JSON path requests and guarded uses. The exact package
+/// revision and descriptor isolate these shapes from earlier peers.
 /// Epoch 19 freezes ordinary byte views through scan, execution, online
 /// Exchange and Root. An epoch-18 worker cannot publish these exact layouts.
 /// Epoch 18 combines explicit cast contexts, guarded TRY, typed row failures,

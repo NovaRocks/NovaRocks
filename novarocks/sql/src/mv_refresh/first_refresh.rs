@@ -490,7 +490,9 @@ pub fn analyze_join_first_refresh_connector_write(
     // Generated bindings and logical reentry retain the same request scope.
     // The immutable snapshot governs generated calls and logical reentry.
     context.control.check()?;
-    let scoped_functions = context.functions.snapshot_for_scalar_presence();
+    let scoped_functions = context
+        .functions
+        .snapshot_with_execution(Arc::clone(&context.sealed_functions));
     let functions: &dyn crate::compiler::SqlFunctionCatalog = scoped_functions.as_ref();
     let request = plain_join_first_refresh_logical_request(
         query,

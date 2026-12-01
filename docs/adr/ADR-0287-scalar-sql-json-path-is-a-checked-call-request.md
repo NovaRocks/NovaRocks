@@ -1,5 +1,5 @@
 ---
-id: ADR-0285
+id: ADR-0287
 title: "Scalar SQL/JSON path is a checked call request"
 domain: [sql-compiler, sql-language]
 status: active

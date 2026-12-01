@@ -1,14 +1,14 @@
 -- query 2
--- legacy
+-- types	bigint	bigint	bigint	bigint
 y	v	y	v
 2001	10	2002	20
 
 -- query 3
--- legacy
+-- types	bigint	bigint	bigint	bigint	bigint	bigint
 y	y	y	v	v	v
 2001	2002	2003	10	20	30
 
 -- query 4
--- legacy
+-- types	bigint	bigint	bigint	bigint
 gy	sv	gy	sv
 2001	10	2002	20

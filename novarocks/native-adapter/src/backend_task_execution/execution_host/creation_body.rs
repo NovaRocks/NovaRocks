@@ -22,7 +22,7 @@ use super::*;
 use arrow::array::{ArrayRef, Int64Array};
 use arrow::datatypes::{DataType, Field};
 use novarocks_expression_contract::{ExprKind, RootOrdinal, RootScope};
-use novarocks_functions::{ConstantValidation, ConstantPool};
+use novarocks_functions::{ConstantPool, ConstantValidation};
 use novarocks_physical_plan::*;
 use novarocks_proto_models::physical_package_v2 as wire;
 use novarocks_type_contract::{
@@ -232,11 +232,9 @@ fn finish(
         &Control,
     )
     .unwrap();
-    let encoded = novarocks_plan_codec::physical_package_v2::encode_fragment_package(
-        &package,
-        &Control,
-    )
-    .unwrap();
+    let encoded =
+        novarocks_plan_codec::physical_package_v2::encode_fragment_package(&package, &Control)
+            .unwrap();
     Body {
         frozen: proto::FrozenFragment {
             package: encoded.encode_to_vec().into(),
@@ -359,7 +357,7 @@ impl Body {
                 };
                 OutboundFragmentCut {
                     edge,
-                    kind: EdgeKind::CteMulticast,
+                    kind: EdgeKind::CteMulticast(CteDeliveryMode::Coupled),
                     destination_fragment: FragmentId::new(fragment),
                     destination_node: NodeId::new(11),
                     projection: Box::from([projected.clone()]),

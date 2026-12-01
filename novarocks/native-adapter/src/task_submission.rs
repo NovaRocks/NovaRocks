@@ -66,7 +66,7 @@ pub(crate) fn compiled_task_sink_assignment_with_multicast_edges(
             "compiled split sinks are not executable yet",
         ));
     }
-    if let StaticSinkProgram::MultiCastDataStream { branches } = sink {
+    if let StaticSinkProgram::MultiCastDataStream { branches, .. } = sink {
         if multicast_edges.is_empty() || multicast_edges.len() != branches.len() {
             return Err(error(
                 path,
@@ -82,7 +82,9 @@ pub(crate) fn compiled_task_sink_assignment_with_multicast_edges(
                     "multicast physical edge cannot be represented in the task topology",
                 )
             })?;
-            if sink_edge_ids.get(index).copied() != Some(expected.get()) {
+            if branches[index].multicast().map(|branch| branch.edge()) != Some(expected)
+                || sink_edge_ids.get(index).copied() != Some(expected.get())
+            {
                 return Err(error(
                     task_sink_edge_ids_path().index(index),
                     ProtocolErrorKind::InconsistentFields,
@@ -645,7 +647,7 @@ mod tests {
             vec![],
         )
         .unwrap();
-        let branch = |slot| {
+        let branch = |slot, edge| {
             StaticStreamBranch::try_new(
                 node.get(),
                 partitioning,
@@ -660,8 +662,13 @@ mod tests {
                 },
             )
             .unwrap()
+            .with_multicast(
+                ExchangeEdgeId::new(edge).unwrap(),
+                novarocks_local_program::StaticMulticastInput::Coupled,
+            )
         };
-        let sink = StaticSinkProgram::try_multicast(vec![branch(1), branch(0)], &[]).unwrap();
+        let sink =
+            StaticSinkProgram::try_multicast(vec![branch(1, 10), branch(0, 3)], None, &[]).unwrap();
         let edges = [9, 2].map(EdgeId::new);
         let assignment = compiled_task_sink_assignment_with_multicast_edges(
             &sink,

@@ -194,6 +194,8 @@ impl PureFunctionMetadataOwner for NegationOwner {
 }
 
 impl FunctionEffectOwner for NegationOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
@@ -231,6 +233,8 @@ impl FunctionEffectOwner for NegationOwner {
 }
 
 impl PureScalarImplementation for NegationOwner {
+    crate::register_checked_pure_preparation!(scalar, "negation-profile-v1");
+
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,

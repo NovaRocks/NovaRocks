@@ -163,6 +163,15 @@ impl CallEffectInput<'_> {
     }
 }
 
+pub type CheckedEffectRefinement<O, E> =
+    for<'a, 'b> fn(
+        &O,
+        CallEffectInput<'a>,
+        &crate::CheckedCallEffectInput<'b>,
+        &dyn PureCompileControl,
+    )
+        -> Result<CallEffects, crate::CheckedOwnerFailure<FunctionEffectOwnerError<E>>>;
+
 /// Required operations of the exact installed immutable implementation owner.
 /// A refiner validates the already-selected signature, never reselects it, and
 /// uses only exact constants/types/policies/frozen environment. It proves the
@@ -198,6 +207,14 @@ pub trait FunctionEffectOwner: Send + Sync {
         input: CallEffectInput<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<CallEffects, FunctionEffectOwnerError<Self::Error>>;
+    /// Original checked effect refinement registered for production.
+    fn checked_effect_refinement(&self) -> Option<CheckedEffectRefinement<Self, Self::Error>>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     /// Internal staged sibling. A checked loan does not authorize a pure
     /// fallback or replace the actual owner's refinement facts.
     fn validate_and_refine_checked(

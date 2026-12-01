@@ -270,6 +270,17 @@ pub trait WindowKernelPartition: Send {
     fn retained_bytes(&self) -> usize;
 }
 
+pub type CheckedWindowPreparation<O> = for<'a, 'b> fn(
+    &O,
+    CallEffectInput<'a>,
+    &crate::CheckedCallEffectInput<'b>,
+    Arc<WindowCallContract>,
+    &dyn PureCompileControl,
+) -> Result<
+    Arc<dyn PreparedWindowKernel>,
+    crate::CheckedOwnerFailure<KernelFailure>,
+>;
+
 pub trait PureWindowImplementation:
     FunctionBindingResolver + FunctionEffectOwner<Error = FunctionBindingError>
 {
@@ -279,6 +290,17 @@ pub trait PureWindowImplementation:
         contract: Arc<WindowCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedWindowKernel>, KernelFailure>;
+    /// Registered production entry point for this exact overload.
+    fn checked_window_preparation(
+        &self,
+        _overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::CheckedPureRoute<CheckedWindowPreparation<Self>>>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     fn prepare_window_checked(
         &self,
         _input: CallEffectInput<'_>,
@@ -303,6 +325,21 @@ pub trait PureAggregateWindowImplementation: PureAggregateImplementation {
         control: &dyn PureCompileControl,
     ) -> Result<Arc<Self::Kernel>, KernelFailure> {
         self.prepare_aggregate(input, contract, control)
+    }
+
+    /// The original window use can share the checked aggregate preparation.
+    fn checked_aggregate_window_preparation(
+        &self,
+        overload: &crate::FunctionOverloadId,
+    ) -> Option<crate::CheckedPureRoute<crate::CheckedAggregatePreparation<Self, Self::Kernel>>>
+    where
+        Self: Sized,
+    {
+        self.checked_aggregate_preparation(overload).map(|route| {
+            let prepare: crate::CheckedAggregatePreparation<Self, Self::Kernel> =
+                Self::prepare_aggregate_for_window_checked;
+            crate::CheckedPureRoute::new(route.support_version(), prepare)
+        })
     }
 
     /// Preserve the same use-point distinction under checked binding authorship.
@@ -525,6 +562,7 @@ fn specialize_aggregate_window_once<O: PureAggregateWindowImplementation + ?Size
     specialize_aggregate_window_once_core(owner, input, options, control, |options| {
         specialize_aggregate_once(
             (owner, O::prepare_aggregate_for_window),
+            true,
             input,
             selected,
             frozen,
@@ -557,6 +595,7 @@ pub(crate) fn specialize_aggregate_window_once_checked<
             arguments,
             options,
             control,
+            true,
             |contract| {
                 owner.prepare_aggregate_for_window_checked(input, checked, contract, control)
             },

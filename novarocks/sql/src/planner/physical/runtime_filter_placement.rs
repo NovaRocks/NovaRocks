@@ -2490,6 +2490,7 @@ mod tests {
             max_value: 0.0,
             nulls_fraction: 0.0,
             average_row_size,
+            reported_width_source: None,
             ndv: None,
             confidence: PlannerConfidence::Estimated,
         }

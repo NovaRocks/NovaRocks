@@ -1515,9 +1515,9 @@ fn window_occurrences_wide_complete_source_types_sample_actual_comparison_quantu
 }
 
 fn analyze_window_admission_sql(sql: &str) -> Result<(), crate::analyze_error::AnalyzeError> {
-    let functions = build_builtin_engine_function_catalog()
-        .unwrap()
-        .snapshot_for_scalar_presence();
+    let functions = crate::functions::builtin_sql_function_catalog().snapshot_with_execution(
+        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+    );
     let tables = crate::catalog::memory::PlannerMemoryCatalog::default();
     let query = &novarocks_parser::parser::parse_query(sql).unwrap();
     crate::analyzer::analyze_with_function_catalog(
