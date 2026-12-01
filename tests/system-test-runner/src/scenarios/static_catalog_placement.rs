@@ -39,18 +39,23 @@ impl Scenario for StaticCatalogPlacement {
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
         let a = new_catalog(root, "cfg_a", "warehouse-a")?;
         let b = new_catalog(root, "cfg_b", "warehouse-b")?;
+        let shared = new_catalog(root, "cfg_shared", "warehouse-b")?;
         let wrong_a = new_catalog(root, "cfg_a", "wrong-warehouse-a")?;
         let missing = new_catalog(root, "cfg_absent", "warehouse-a")?;
         let fe = PreparedRoleCatalogDirectory::prepare(
             &root.join("catalogs-fe"),
-            &[a.clone(), b.clone(), missing],
+            &[a.clone(), b.clone(), shared.clone(), missing],
         )?;
         let mut launch = ScenarioLaunchConfig::default();
         launch.config_overlay.fe = Some(fe.overlay()?);
         launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
-        for (index, catalogs) in [vec![a], vec![wrong_a, b.clone()], vec![b]]
-            .into_iter()
-            .enumerate()
+        for (index, catalogs) in [
+            vec![a, shared.clone()],
+            vec![wrong_a, b.clone(), shared],
+            vec![b],
+        ]
+        .into_iter()
+        .enumerate()
         {
             let be = PreparedRoleCatalogDirectory::prepare(
                 &root.join(format!("catalogs-be-{index}")),
@@ -89,16 +94,21 @@ impl Scenario for StaticCatalogPlacement {
         )?;
         assert_rows(
             &mut session,
-            "SELECT id FROM (SELECT id FROM cfg_a.ns.source UNION ALL SELECT id FROM cfg_b.ns.source) t ORDER BY id",
+            "SELECT id FROM (SELECT id FROM cfg_a.ns.source UNION ALL SELECT id FROM cfg_shared.ns.source) t ORDER BY id",
             &[1, 2, 3, 4],
+        )?;
+        assert_rows(
+            &mut session,
+            "SELECT a.id * 10 + b.id AS value FROM cfg_a.ns.source a FULL OUTER JOIN cfg_b.ns.source b ON a.id + 2 = b.id ORDER BY value",
+            &[13, 24],
         )?;
         session.execute(
             "CREATE TABLE cfg_a.ns.target (id BIGINT, part BIGINT) WITH (partitioning = ARRAY['part'])",
         )?;
         session.execute("INSERT INTO cfg_a.ns.target VALUES (9, 9)")?;
-        session.execute("INSERT INTO cfg_a.ns.target SELECT id, part FROM cfg_b.ns.source")?;
+        session.execute("INSERT INTO cfg_a.ns.target SELECT id, part FROM cfg_shared.ns.source")?;
         session.execute(
-            "INSERT INTO cfg_a.ns.target SELECT id, part FROM cfg_b.ns.source WHERE id < 0",
+            "INSERT INTO cfg_a.ns.target SELECT id, part FROM cfg_shared.ns.source WHERE id < 0",
         )?;
         assert_rows(
             &mut session,
@@ -107,21 +117,34 @@ impl Scenario for StaticCatalogPlacement {
         )?;
 
         let before = context.handle().launched_backend_topology()?;
-        let denied = session
-            .execute("SELECT id FROM cfg_absent.ns.source ORDER BY id")
-            .expect_err("the FE-only catalog has no eligible data backend");
-        let StatementFailure::Trino(error) = denied else {
-            anyhow::bail!("expected a public catalog placement rejection: {denied:?}");
-        };
-        ensure!(
-            error.error_name == "NO_NODES_AVAILABLE"
-                && error.error_code == 65541
-                && error.message.contains("cfg_absent")
-                && before
-                    .iter()
-                    .all(|be| error.message.contains(&be.process_id)),
-            "catalog placement did not identify the unmatched catalog and exact processes: {error:?}"
-        );
+        for (query, catalogs) in [
+            (
+                "SELECT id FROM cfg_absent.ns.source ORDER BY id",
+                &["cfg_absent"][..],
+            ),
+            (
+                "SELECT id FROM (SELECT id FROM cfg_a.ns.source UNION ALL SELECT id FROM cfg_b.ns.source) t ORDER BY id",
+                &["cfg_a", "cfg_b"][..],
+            ),
+        ] {
+            let denied = session
+                .execute(query)
+                .expect_err("the fragment has no backend matching all its catalogs");
+            let StatementFailure::Trino(error) = denied else {
+                anyhow::bail!("expected a public catalog placement rejection: {denied:?}");
+            };
+            ensure!(
+                error.error_name == "NO_NODES_AVAILABLE"
+                    && error.error_code == 65541
+                    && catalogs
+                        .iter()
+                        .all(|catalog| error.message.contains(*catalog))
+                    && before
+                        .iter()
+                        .all(|be| error.message.contains(&be.process_id)),
+                "catalog placement did not identify the unmatched catalogs and exact processes: {error:?}"
+            );
+        }
         let after = context.handle().launched_backend_topology()?;
         ensure!(
             dispatches(&before) == dispatches(&after),
