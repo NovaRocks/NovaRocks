@@ -111,8 +111,9 @@ impl Scenario for RoleLocalRestIdentity {
         let output = session
             .execute("INSERT INTO role_authority.role_identity.data VALUES (7), (11), (19)")?;
         sql::expect_update_count(&output, 3)?;
+        context.action("wrote three rows through the role-local REST catalog");
         let rows = sql::integer_column(
-            &session.execute("SELECT id FROM role_authority.role_identity.data ORDER BY id")?,
+            &session.execute("SELECT v FROM role_authority.role_identity.data ORDER BY v")?,
         )?;
         ensure!(
             rows == [7, 11, 19],
