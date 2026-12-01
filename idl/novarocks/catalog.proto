@@ -19,6 +19,18 @@ syntax = "proto3";
 
 package novarocks.catalog;
 
+enum CatalogManagementMode {
+  CATALOG_MANAGEMENT_MODE_UNSPECIFIED = 0;
+  CATALOG_MANAGEMENT_MODE_STATIC = 1;
+  CATALOG_MANAGEMENT_MODE_DEV_MEMORY = 2;
+}
+
+message CatalogManifestCommitment {
+  CatalogManagementMode mode = 1;
+  // SHA-256 of the canonical, ordered manifest stream.
+  bytes root = 2;
+}
+
 // Immutable catalog content identity. The version is exactly 32 bytes at
 // validated ingress and never carries a Frontend process generation.
 message CatalogHandle {

@@ -216,6 +216,8 @@ message BackendProcessDescriptor {
   BoundedRootSupport bounded_root_support = 7;
   // Mandatory independent lifecycle/control endpoint, even without root support.
   QueryControlEndpoint control_endpoint = 8;
+  // Required for the local compatibility island. Older other islands may omit it.
+  novarocks.catalog.CatalogManifestCommitment catalog_manifest = 9;
 }
 
 message AnnounceBackendRequest {
