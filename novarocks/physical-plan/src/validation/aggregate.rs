@@ -1680,6 +1680,24 @@ fn trace_topn_reduction_inputs(
                 if !trace_budget.charge(mapped.len().saturating_add(1)) {
                     dead_end!();
                 }
+                if traced.key_contract_pending || traced.row_unique_pending {
+                    // Distinct aliases or UNION positions can map to the
+                    // same output. Equal widths and forward membership do
+                    // not cover a grouping key omitted by this mapping.
+                    for (_, output) in group_by {
+                        let mut covered = false;
+                        for key in &expected_ordering {
+                            trace_budget.visit()?;
+                            if key.value == *output {
+                                covered = true;
+                                break;
+                            }
+                        }
+                        if !covered {
+                            return Ok(false);
+                        }
+                    }
+                }
                 push_trace(
                     &mut pending,
                     TopNTraceStep::Visit(

@@ -531,6 +531,160 @@ fn add_fixture_rows_topn(
     node
 }
 
+fn add_fixture_complete_grouping(
+    builder: &mut FragmentBuilder,
+    input: NodeId,
+    keys: &[ValueId],
+) -> NodeId {
+    let node = builder.reserve_node_id().unwrap();
+    let group_by = keys
+        .iter()
+        .map(|&key| {
+            let definition = builder
+                .define(node, ty(DataType::Int64, false), ExprKind::input(key))
+                .unwrap();
+            let root = builder.root_definition(
+                node,
+                definition,
+                novarocks_type_contract::EvaluationDemand::Value,
+                crate::RootScope::Port(0),
+            );
+            (root, key)
+        })
+        .collect();
+    builder
+        .insert_node_unchecked(PhysicalNode {
+            expressions: None,
+            id: node,
+            inputs: Box::from([input]),
+            required_inputs: Box::from([singleton()]),
+            output_properties: singleton(),
+            output: OutputPort {
+                node,
+                columns: keys.into(),
+            },
+            kind: NodeKind::Aggregate {
+                group_by,
+                calls: Box::default(),
+                grouping: crate::AggregateGrouping::Complete,
+            },
+        })
+        .unwrap();
+    node
+}
+
+fn topn_grouped_rows_through_aliases(duplicate: bool) -> Result<PhysicalPlan, ValidationErrors> {
+    let mut builder = FragmentBuilder::new(FragmentId::new(916));
+    let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let values = builder.reserve_node_id().unwrap();
+    let value_type = ty(DataType::Int64, false);
+    let keys = [0, 1].map(|output_ordinal| {
+        builder
+            .add_value(
+                value_type.clone(),
+                ValueOrigin::NodeOutput {
+                    node: values,
+                    output_ordinal,
+                },
+            )
+            .unwrap()
+    });
+    // These (g0, g1) groups are distinct. When both aliases project g0, a
+    // limit of two can retain only (1, 1) and discard the group (2, 2).
+    let rows = [[1, 1], [1, 2], [2, 1]]
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|value| {
+                    let definition = builder
+                        .define(
+                            values,
+                            value_type.clone(),
+                            constants.i64(value, &value_type),
+                        )
+                        .unwrap();
+                    builder.root_definition(
+                        values,
+                        definition,
+                        novarocks_type_contract::EvaluationDemand::Value,
+                        crate::RootScope::AllPorts,
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    builder.add_values(values, rows, Box::from(keys)).unwrap();
+    let complete = add_fixture_complete_grouping(&mut builder, values, &keys);
+    let project = builder.reserve_node_id().unwrap();
+    let projections = [keys[0], keys[usize::from(!duplicate)]].map(|input| {
+        let definition = builder
+            .define(project, value_type.clone(), ExprKind::input(input))
+            .unwrap();
+        let root = builder.root_definition(
+            project,
+            definition,
+            novarocks_type_contract::EvaluationDemand::Value,
+            crate::RootScope::Port(0),
+        );
+        let output = builder
+            .add_value(
+                value_type.clone(),
+                ValueOrigin::Expr {
+                    node: project,
+                    root,
+                },
+            )
+            .unwrap();
+        (root, output)
+    });
+    let aliases = projections.map(|(_, output)| output);
+    builder
+        .add_project(
+            project,
+            complete,
+            Box::from(projections),
+            Box::from(aliases),
+        )
+        .unwrap();
+    let sequence = TopNSequenceId::new(916);
+    let partial = add_fixture_rows_topn(
+        &mut builder,
+        project,
+        &aliases,
+        2,
+        TopNPhase::Partial { sequence },
+    );
+    let complete = add_fixture_complete_grouping(&mut builder, partial, &aliases);
+    let final_node = add_fixture_rows_topn(
+        &mut builder,
+        complete,
+        &aliases,
+        2,
+        TopNPhase::Final { sequence },
+    );
+    let fragment = builder.finish_fixture_definition(
+        final_node,
+        FragmentSink::Noop,
+        dop(),
+        crate::StagePlacementPolicy::Singleton,
+    )?;
+    let mut plan = PlanBuilder::new(version());
+    plan.add_fragment(fragment).unwrap();
+    crate::tests::constant_fixture::publish_plan(plan, &constants)
+}
+
+#[test]
+fn topn_grouped_rows_requires_every_complete_key_after_project_aliases() {
+    let exact = topn_grouped_rows_through_aliases(false).unwrap();
+    crate::validate_plan(&exact).unwrap();
+    let missing = topn_grouped_rows_through_aliases(true).unwrap_err();
+    assert_eq!(missing.errors().len(), 1, "{missing}");
+    assert_eq!(
+        missing.errors()[0].message(),
+        "TopN partial paths do not reduce exactly into their matching final"
+    );
+}
+
 #[derive(Clone, Copy)]
 enum TopNFixtureMappings {
     Identical,
