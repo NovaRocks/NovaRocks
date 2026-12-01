@@ -26,11 +26,33 @@
 
 use std::collections::BTreeSet;
 
-use novarocks_execution_contract::ExchangeEdgeId;
+use novarocks_execution_contract::{CatalogManagementMode, ExchangeEdgeId};
 use novarocks_physical_plan::PlanVersionId;
 use novarocks_spi::connector::CatalogHandle;
 
-use super::NativeScanWork;
+use super::{LiveBackendTarget, NativeScanWork};
+
+/// Read-only catalog availability from the same retained topology as the
+/// eligible process identities, with the role-local catalog source mode.
+#[derive(Clone, Copy, Debug)]
+pub struct CatalogPlacementFacts<'a> {
+    mode: CatalogManagementMode,
+    targets: &'a [LiveBackendTarget],
+}
+
+impl<'a> CatalogPlacementFacts<'a> {
+    pub fn new(mode: CatalogManagementMode, targets: &'a [LiveBackendTarget]) -> Self {
+        Self { mode, targets }
+    }
+
+    pub(crate) const fn mode(self) -> CatalogManagementMode {
+        self.mode
+    }
+
+    pub(crate) const fn targets(self) -> &'a [LiveBackendTarget] {
+        self.targets
+    }
+}
 
 /// Which plan a scan belongs to.
 ///

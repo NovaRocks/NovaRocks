@@ -39,7 +39,7 @@ use novarocks_types::identity::{BackendProcessId, QueryExecutionId};
 pub use novarocks_workload_control::CancellationView;
 use novarocks_workload_control::WorkId;
 
-use super::ExecutionSchedulingFacts;
+use super::{CatalogPlacementFacts, ExecutionSchedulingFacts};
 use super::{QueryExecutionError, QueryExecutionErrorKind, StatementNativeHealthFailure};
 use crate::admitted_query_context::QueryResultCapacityBinding;
 use crate::coordination::{
@@ -322,6 +322,12 @@ pub trait DormantNativeAttemptOwner: fmt::Debug + Send + 'static {
     /// this view, so activation cannot substitute a later snapshot while
     /// keeping the already-issued schedule.
     fn eligible_backends(&self) -> &[BackendProcessId];
+
+    /// Catalog availability from the same snapshot as `eligible_backends`.
+    /// Absence retains the predecessor and protocol-fixture scheduling policy.
+    fn catalog_placement(&self) -> Option<CatalogPlacementFacts<'_>> {
+        None
+    }
 
     /// Install the exact successor manifest's complete dependency union before
     /// Query Application may issue any replacement qualification RPC. The

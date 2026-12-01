@@ -179,6 +179,7 @@ enum Code {
     GenericInternal,
     PageTransportError,
     PageTransportTimeout,
+    NoNodesAvailable,
     RemoteTaskError,
     ServerShuttingDown,
     ServerStartingUp,
@@ -276,6 +277,7 @@ impl Code {
             GenericInternal => (65536, "GENERIC_INTERNAL_ERROR", "INTERNAL_ERROR"),
             PageTransportError => (65539, "PAGE_TRANSPORT_ERROR", "INTERNAL_ERROR"),
             PageTransportTimeout => (65540, "PAGE_TRANSPORT_TIMEOUT", "INTERNAL_ERROR"),
+            NoNodesAvailable => (65541, "NO_NODES_AVAILABLE", "INTERNAL_ERROR"),
             RemoteTaskError => (65542, "REMOTE_TASK_ERROR", "INTERNAL_ERROR"),
             ServerShuttingDown => (65545, "SERVER_SHUTTING_DOWN", "INTERNAL_ERROR"),
             ServerStartingUp => (65548, "SERVER_STARTING_UP", "INTERNAL_ERROR"),
@@ -624,9 +626,10 @@ fn service_error(
             let public = error.diagnostic_with_execution_detail(&message, effect);
             return project_public_diagnostic(query_id, code, &public, None);
         }
-        if code == Code::IcebergTooManyOpenPartitions
-            || code == Code::TableAlreadyExists
-            || code.uses_iceberg_maintenance_detail()
+        if matches!(
+            code,
+            Code::IcebergTooManyOpenPartitions | Code::TableAlreadyExists | Code::NoNodesAvailable
+        ) || code.uses_iceberg_maintenance_detail()
             || is_legacy_interval_key_collision(input)
         {
             let effect = StatementExternalEffectDisposition::combine(
@@ -737,7 +740,7 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
     }
     if commit_failure_code(input).is_some()
         || code.uses_iceberg_maintenance_detail()
-        || code == Code::TableAlreadyExists
+        || matches!(code, Code::TableAlreadyExists | Code::NoNodesAvailable)
     {
         return PublicMessage::Borrowed(input.detail().as_str());
     }
@@ -759,6 +762,9 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     }
     if input.row_match_violation_message().is_some() {
         return Code::MergeTargetRowMultipleMatches;
+    }
+    if input.is_no_nodes_available() {
+        return Code::NoNodesAvailable;
     }
     let fact = input.fact();
     match (fact.class(), fact.reason()) {

@@ -22,28 +22,57 @@ use std::fmt;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
-use novarocks_execution_contract::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
+use novarocks_coordination_contract::{
+    ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
+};
+use novarocks_execution_contract::{
+    CatalogManagementMode, ExchangeEdgeId, ParticipationRef, SafeDetail, TaskIdentity,
+    failure::FailureProjection,
+};
+use novarocks_spi::connector::CatalogHandle;
 use novarocks_types::identity::{
     BackendProcessId, FrontendProcessId, QueryExecutionId, StageId, TaskId,
 };
 
 use crate::api::{
-    ExecutionSchedulingFacts, NativeScanWork, PlanScanIdentity, RuntimeSplitPlacement,
-    ScanSchedulingFacts, SchedulingStreamKind,
+    CatalogPlacementFacts, ExecutionSchedulingFacts, NativeScanWork, PlanScanIdentity,
+    QueryExecutionError, QueryExecutionErrorKind, RuntimeSplitPlacement, ScanSchedulingFacts,
+    SchedulingStreamKind,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct AttemptScheduleError(Arc<str>);
+pub(crate) enum AttemptScheduleError {
+    Invalid(Arc<str>),
+    NoNodesAvailable(SafeDetail),
+}
 
 impl AttemptScheduleError {
     fn new(message: impl Into<Arc<str>>) -> Self {
-        Self(message.into())
+        Self::Invalid(message.into())
+    }
+
+    pub(crate) fn into_query_error(self) -> QueryExecutionError {
+        match self {
+            Self::Invalid(message) => {
+                QueryExecutionError::new(QueryExecutionErrorKind::Failed, message)
+            }
+            Self::NoNodesAvailable(detail) => {
+                QueryExecutionError::from_execution(ExecutionFailureInput::new(
+                    QueryFailureReason::NoNodesAvailable.failure_fact(),
+                    detail,
+                    ExecutionFailureSite::Coordinator,
+                ))
+            }
+        }
     }
 }
 
 impl fmt::Display for AttemptScheduleError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
+        formatter.write_str(match self {
+            Self::Invalid(message) => message,
+            Self::NoNodesAvailable(detail) => detail.as_str(),
+        })
     }
 }
 
@@ -255,6 +284,7 @@ impl AttemptSchedule {
     }
 }
 
+#[cfg(any(test, novarocks_dev_controls))]
 pub(crate) fn build_attempt_schedule(
     execution: QueryExecutionId,
     frontend_process_id: FrontendProcessId,
@@ -262,7 +292,26 @@ pub(crate) fn build_attempt_schedule(
     plan: &ExecutionSchedulingFacts,
     #[cfg(novarocks_dev_controls)] preferred_process: Result<Option<BackendProcessId>, String>,
 ) -> Result<AttemptSchedule, AttemptScheduleError> {
-    if eligible_backends.is_empty() {
+    build_attempt_schedule_with_catalogs(
+        execution,
+        frontend_process_id,
+        eligible_backends,
+        plan,
+        None,
+        #[cfg(novarocks_dev_controls)]
+        preferred_process,
+    )
+}
+
+pub(crate) fn build_attempt_schedule_with_catalogs(
+    execution: QueryExecutionId,
+    frontend_process_id: FrontendProcessId,
+    eligible_backends: &[BackendProcessId],
+    plan: &ExecutionSchedulingFacts,
+    catalog_placement: Option<CatalogPlacementFacts<'_>>,
+    #[cfg(novarocks_dev_controls)] preferred_process: Result<Option<BackendProcessId>, String>,
+) -> Result<AttemptSchedule, AttemptScheduleError> {
+    if eligible_backends.is_empty() && catalog_placement.is_none() {
         return Err(AttemptScheduleError::new(
             "attempt scheduling requires at least one eligible backend",
         ));
@@ -351,8 +400,38 @@ pub(crate) fn build_attempt_schedule(
             "scheduling execution anchor must declare singleton placement",
         ));
     }
-    let backend_count = backends.len();
-    let mut counts = BTreeMap::<u32, usize>::new();
+    let manifests = catalog_placement.map(|catalogs| {
+        let manifests = catalogs
+            .targets()
+            .iter()
+            .filter_map(|target| {
+                let descriptor = target.descriptor();
+                let commitment = descriptor.catalog_manifest()?;
+                if commitment.mode() != catalogs.mode() {
+                    return None;
+                }
+                Some((descriptor.process_id(), target.catalog_manifest()?))
+            })
+            .collect::<BTreeMap<_, _>>();
+        (catalogs.mode(), manifests)
+    });
+    let preferred = if backends.is_empty() {
+        None
+    } else {
+        Some(backends[(execution.query_id().low() as usize) % backends.len()])
+    };
+    #[cfg(novarocks_dev_controls)]
+    let preferred = match preferred_process.map_err(AttemptScheduleError::new)? {
+        Some(process) if backends.binary_search(&process).is_ok() => Some(process),
+        Some(_) => {
+            return Err(AttemptScheduleError::new(
+                "the exact controlled placement process is absent from the retained eligible set",
+            ));
+        }
+        None => preferred,
+    };
+
+    let mut placements = BTreeMap::<u32, Vec<BackendProcessId>>::new();
     for &fragment_id in &plan.topological_fragment_order {
         let fragment = fragments_by_id[&fragment_id];
         if gathers.contains(&fragment_id) && fragment.placement != StagePlacementPolicy::Singleton {
@@ -360,6 +439,30 @@ pub(crate) fn build_attempt_schedule(
                 "gather input conflicts with the declared stage placement",
             ));
         }
+        let compatible = manifests.as_ref().map(|(mode, manifests)| {
+            backends
+                .iter()
+                .copied()
+                .filter(|process| {
+                    manifests.get(process).is_some_and(|manifest| {
+                        *mode == CatalogManagementMode::DevMemory
+                            || fragment
+                                .required_catalogs
+                                .iter()
+                                .all(|handle| manifest.contains(handle))
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        let candidates = compatible.as_deref().unwrap_or(backends.as_slice());
+        for scan in &fragment.scans {
+            if scan.scan.fragment_id() != fragment_id {
+                return Err(AttemptScheduleError::new(
+                    "scan work belongs to a different fragment",
+                ));
+            }
+        }
+        let candidate_count = candidates.len();
         let count = match &fragment.placement {
             StagePlacementPolicy::Singleton => 1,
             StagePlacementPolicy::ScanWork => {
@@ -368,11 +471,12 @@ pub(crate) fn build_attempt_schedule(
                         "scan-work placement requires a declared scan",
                     ));
                 }
-                scan_fragment_parallelism(&fragment.scans, backend_count)
+                scan_fragment_parallelism(&fragment.scans, candidate_count)
             }
-            StagePlacementPolicy::Spread { max_instances } => {
-                max_instances.map_or(backend_count, |cap| backend_count.min(cap.get() as usize))
-            }
+            StagePlacementPolicy::Spread { max_instances } => max_instances
+                .map_or(candidate_count, |cap| {
+                    candidate_count.min(cap.get() as usize)
+                }),
             StagePlacementPolicy::FollowSources { sources } => {
                 if sources.is_empty() || sources.windows(2).any(|pair| pair[0] >= pair[1]) {
                     return Err(AttemptScheduleError::new(
@@ -390,48 +494,49 @@ pub(crate) fn build_attempt_schedule(
                             "placement source is not an actual predecessor",
                         ));
                     }
-                    let source_width = counts.get(&source).ok_or_else(|| {
+                    let placement = placements.get(&source).ok_or_else(|| {
                         AttemptScheduleError::new("placement source has not been scheduled")
                     })?;
-                    width = width.max(*source_width);
+                    width = width.max(placement.len());
                 }
                 width
             }
         };
-        for scan in &fragment.scans {
-            if scan.scan.fragment_id() != fragment_id {
-                return Err(AttemptScheduleError::new(
-                    "scan work belongs to a different fragment",
-                ));
-            }
+        if candidate_count == 0 || count > candidate_count {
+            let detail = SafeDetail::truncating_display(CatalogPlacementShortage {
+                fragment_id,
+                width: count.max(1),
+                requirements: &fragment.required_catalogs,
+                backends: &backends,
+                candidates,
+            });
+            return Err(AttemptScheduleError::NoNodesAvailable(detail));
         }
-        counts.insert(fragment_id, count);
+        let first = if count > 1 && count == candidate_count {
+            0
+        } else {
+            let preferred = preferred.expect("a nonempty candidate set comes from live backends");
+            candidates.partition_point(|candidate| *candidate < preferred)
+        };
+        let selected = (0..count)
+            .map(|offset| candidates[(first + offset) % candidate_count])
+            .collect();
+        placements.insert(fragment_id, selected);
     }
 
-    let preferred = (execution.query_id().low() as usize) % backend_count;
-    #[cfg(novarocks_dev_controls)]
-    let preferred = match preferred_process.map_err(AttemptScheduleError::new)? { Some(process) => backends.iter().position(|backend| *backend == process).ok_or_else(|| AttemptScheduleError::new("the exact controlled placement process is absent from the retained eligible set"))?, None => preferred };
     let mut next_stage = 1_u32;
     let mut next_task = 1_u32;
     let mut participations = BTreeSet::new();
-    let mut scheduled = Vec::with_capacity(counts.len());
-    for (&fragment_id, &count) in &counts {
+    let mut scheduled = Vec::with_capacity(placements.len());
+    for (fragment_id, placement) in placements {
         let stage_id = StageId::new(next_stage)
             .map_err(|error| AttemptScheduleError::new(error.to_string()))?;
         next_stage = next_stage
             .checked_add(1)
             .ok_or_else(|| AttemptScheduleError::new("attempt stage id space exhausted"))?;
         let fragment = fragments_by_id[&fragment_id];
-        let mut tasks = Vec::with_capacity(count);
-        for instance_index in 0..count {
-            let live_index = if count == 1 {
-                preferred
-            } else if count == backend_count {
-                instance_index
-            } else {
-                (preferred + instance_index) % backend_count
-            };
-            let backend = backends[live_index];
+        let mut tasks = Vec::with_capacity(placement.len());
+        for (instance_index, backend) in placement.into_iter().enumerate() {
             let task_id = TaskId::new(next_task)
                 .map_err(|error| AttemptScheduleError::new(error.to_string()))?;
             next_task = next_task
@@ -471,6 +576,44 @@ pub(crate) fn build_attempt_schedule(
             .into_boxed_slice(),
         root,
     })
+}
+
+struct CatalogPlacementShortage<'a> {
+    fragment_id: u32,
+    width: usize,
+    requirements: &'a BTreeSet<CatalogHandle>,
+    backends: &'a [BackendProcessId],
+    candidates: &'a [BackendProcessId],
+}
+
+impl fmt::Display for CatalogPlacementShortage<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "Fragment {} requires {} backend(s), but {} match its catalog placement. Required catalogs: [",
+            self.fragment_id,
+            self.width,
+            self.candidates.len(),
+        )?;
+        for (index, catalog) in self.requirements.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str(", ")?;
+            }
+            write!(formatter, "{:?}", catalog.catalog_name().as_str())?;
+        }
+        formatter.write_str("]. Excluded backend processes: [")?;
+        let excluded = self
+            .backends
+            .iter()
+            .filter(|process| self.candidates.binary_search(process).is_err());
+        for (index, process) in excluded.enumerate() {
+            if index > 0 {
+                formatter.write_str(", ")?;
+            }
+            write!(formatter, "{process}")?;
+        }
+        formatter.write_str("]")
+    }
 }
 
 /// Explicit finite protocol placements, without applying the production planner's
@@ -563,7 +706,7 @@ fn scan_fragment_parallelism(scans: &[ScanSchedulingFacts], backend_count: usize
             NativeScanWork::FrozenUnits { count } => parallelism = parallelism.max(count.get()),
         }
     }
-    parallelism.clamp(1, backend_count)
+    parallelism.min(backend_count)
 }
 
 fn assign_scan_work(
