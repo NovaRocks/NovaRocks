@@ -39,6 +39,9 @@ use novarocks_spi::connector::{
 };
 use novarocks_types::QueryExecutionId;
 
+mod dev_memory;
+pub use dev_memory::{DevMemoryCatalogDefinitions, DevMemoryCatalogSetError};
+
 /// Immutable role-local definitions used by both membership and Task admission.
 pub struct StaticCatalogDefinitions<T> {
     by_name: BTreeMap<ConnectorInstanceId, (CatalogVersion, T)>,
