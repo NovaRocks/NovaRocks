@@ -201,7 +201,7 @@ use novarocks_task_codec::operation::{
     encode_covered_status_event, encode_operation_outcome, encode_participation_ack,
 };
 use novarocks_task_codec::operation::{
-    ESTABLISH_CATALOG_DOMAIN_TAG, ESTABLISH_FILTER_DOMAIN_TAG, ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+    ESTABLISH_FILTER_DOMAIN_TAG, ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
 };
 use novarocks_types::identity::{FrontendProcessId, QueryExecutionId, StageId, TaskId};
 use novarocks_types::{AttemptId, QueryId};
@@ -378,8 +378,9 @@ fn an_establish_encodes_the_query_options_owned_by_its_intent() {
         participation(backend),
         AdmissionTicketId::try_from_bytes([0x54; 16]).expect("the ticket is nonzero"),
         Arc::new(WireContent::new(
-            ESTABLISH_CATALOG_DOMAIN_TAG,
-            catalog::CatalogSet::default(),
+            novarocks_task_codec::domain::MANAGED_CATALOG_DOMAIN_TAG,
+            novarocks_proto_codec::catalog::ParticipationCatalogAssignment::Static(Vec::new())
+                .into_proto(),
         )),
         Arc::new(WireContent::new(
             ESTABLISH_FILTER_DOMAIN_TAG,

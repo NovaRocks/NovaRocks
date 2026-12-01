@@ -55,7 +55,6 @@ use novarocks_workload_control::{
 
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_attempt_protocol::config::TaskUpdateRetryPolicy;
-use novarocks_catalog_application::CatalogAttachmentRepository;
 use novarocks_native_trust::{NativeProcessIdentity, NativeTrust};
 use novarocks_spi::connector::ConnectorControlRoleBindingFactory;
 use novarocks_state_store_api::{StateStore, StateStoreProviderId};
@@ -66,7 +65,6 @@ use novarocks_state_store_runtime::{
 use novarocks_types::{FrontendProcessId, NativeCompatibilityId, QueryProcessNamespace};
 
 use crate::catalog_application::MvCatalogReferenceReader;
-use crate::catalog_controller::{CatalogProjectionConfig, FrontendCatalogController};
 use crate::catalog_prune::{CatalogPruneConfig, FrontendCatalogPruneService};
 use crate::control_runtime::{
     FrontendAttemptRuntime, FrontendControlRuntime, FrontendControlRuntimeConfig,
@@ -138,7 +136,6 @@ pub enum FrontendApplicationErrorKind {
     MvServiceOpen,
     StatisticsApplicationServiceOpen,
     CatalogApplicationServiceOpen,
-    CatalogControllerOpen,
     ConnectorControlHost,
     ClusterBackendOpen,
     CoordinatorOpen,
@@ -756,7 +753,6 @@ impl FrontendExecutionRuntimeOwner {
 pub(crate) struct FrontendCatalogRoleRuntime {
     connector_control: Arc<ConnectorControlHost>,
     application: Arc<CatalogApplicationService>,
-    controller: Option<Arc<FrontendCatalogController>>,
     prune: Option<Arc<FrontendCatalogPruneService>>,
 }
 
@@ -768,7 +764,6 @@ impl FrontendCatalogRoleRuntime {
         Self {
             connector_control,
             application,
-            controller: None,
             prune: None,
         }
     }
@@ -792,51 +787,15 @@ impl FrontendCatalogRoleRuntime {
     }
 
     pub(crate) async fn shutdown_until(&mut self, deadline: Instant) -> Result<(), String> {
-        let had_catalog_controller = self.controller.is_some();
-        let catalog_controller_error = match self.controller.as_ref() {
-            Some(controller) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    Some(
-                        "frontend cleanup deadline elapsed before catalog controller shutdown"
-                            .to_string(),
-                    )
-                } else {
-                    tokio::time::timeout(remaining, controller.shutdown())
-                        .await
-                        .map_err(|_| {
-                            "frontend cleanup deadline elapsed shutting down catalog controller"
-                                .to_string()
-                        })
-                        .and_then(|result| result)
-                        .err()
-                }
-            }
-            None => None,
-        };
-        if had_catalog_controller && catalog_controller_error.is_none() {
-            self.controller.take();
-        }
-        // The controller owns the durable desired-state projection. The prune
-        // worker is best effort and may be asleep between rounds, so it must
-        // not consume the whole shared cleanup deadline before the controller
-        // gets a chance to stop and unpublish that projection.
         if let Some(prune) = self.prune.take() {
             prune
                 .shutdown(deadline.saturating_duration_since(Instant::now()))
                 .await;
         }
-        if let Some(error) = catalog_controller_error {
-            Err(format!("shutdown catalog controller failed: {error}"))
-        } else {
-            Ok(())
-        }
+        Ok(())
     }
 
     pub(crate) fn request_stop_for_process_exit(&self) {
-        if let Some(controller) = self.controller.as_ref() {
-            controller.request_stop_for_process_exit();
-        }
         if let Some(prune) = self.prune.as_ref() {
             prune.request_stop_for_process_exit();
         }
@@ -851,7 +810,6 @@ struct FrontendStartupInput {
     connector_control: Arc<ConnectorControlHost>,
     catalog_source_input: CatalogDesiredStateSourceInput,
     catalog_materialization: CatalogMaterializationConfig,
-    catalog_projection: CatalogProjectionConfig,
     catalog_prune: CatalogPruneConfig,
 }
 
@@ -1107,7 +1065,6 @@ pub struct FrontendExecutionConfig {
     /// Connector split enumeration's bounded, server-owned initial feedback
     /// wait. This is frozen at startup and deliberately has no SQL override.
     connector_split_initial_dynamic_filter_wait_cap: Duration,
-    catalog_projection: CatalogProjectionConfig,
     catalog_materialization: CatalogMaterializationConfig,
     catalog_prune: CatalogPruneConfig,
     /// The deployment's catalog desired-state authority, selected and validated
@@ -1170,7 +1127,6 @@ impl FrontendExecutionConfig {
             result_profile: logical_runtime.result_profile,
             connector_split_initial_dynamic_filter_wait_cap:
                 DEFAULT_CONNECTOR_SPLIT_INITIAL_DYNAMIC_FILTER_WAIT_CAP,
-            catalog_projection: CatalogProjectionConfig::default(),
             catalog_materialization: CatalogMaterializationConfig::default(),
             catalog_prune: CatalogPruneConfig::try_new(
                 Duration::from_secs(30),
@@ -1457,10 +1413,8 @@ impl FrontendApplicationHost {
         native_trust: Arc<NativeTrust>,
         native_transport: FrontendNativeTransport,
     ) -> Result<Self, FrontendApplicationError> {
-        let durable_families = [
-            novarocks_mv_application::state_family::MV_ACCELERATOR_STATE_FAMILY,
-            novarocks_catalog_application::CATALOG_DESIRED_STATE_FAMILY,
-        ];
+        let durable_families =
+            [novarocks_mv_application::state_family::MV_ACCELERATOR_STATE_FAMILY];
         validate_persistent_state_families(&durable_families).map_err(|error| {
             FrontendApplicationError::new(
                 FrontendApplicationErrorKind::StateFamilyRegistration,
@@ -1468,13 +1422,7 @@ impl FrontendApplicationHost {
             )
         })?;
 
-        // The selected catalog desired-state source mode is decided here, ahead
-        // of every startup side effect: nothing is open yet, no StateStore host
-        // exists, no controller is running, so a mode this build implements no
-        // authority for fails with nothing to unwind. Doing this later would
-        // mean either a partially opened frontend to clean up or — worse — a
-        // path that quietly serves an unimplemented mode from the dynamic
-        // StateStore authority.
+        // Prepare the catalog source before startup opens role resources.
         let catalog_source_input = execution.catalog_desired_state_source().clone();
         let catalog_source_mode = catalog_source_input.mode();
         if let Err(error) = catalog_source_mode.require_implemented() {
@@ -1567,7 +1515,6 @@ impl FrontendApplicationHost {
                 connector_control,
                 catalog_source_input,
                 catalog_materialization: execution.catalog_materialization,
-                catalog_projection: execution.catalog_projection.clone(),
                 catalog_prune: execution.catalog_prune.clone(),
             }),
             query_runtime: FrontendQueryRuntimeConfig {
@@ -1603,7 +1550,6 @@ impl FrontendApplicationHost {
             connector_control,
             catalog_source_input,
             catalog_materialization,
-            catalog_projection,
             catalog_prune,
         } = self.startup.take().ok_or_else(|| {
             FrontendApplicationError::server("frontend bootstrap was already started")
@@ -1670,42 +1616,8 @@ impl FrontendApplicationHost {
         if let Err(error) = host.open_configured().await {
             return Err(host.cleanup_open_error(error).await);
         }
-        let attachments = if catalog_source_mode == CatalogDesiredStateSourceMode::DynamicStateStore
-        {
-            let store = match host.state_store() {
-                Some(store) => store,
-                None => {
-                    return Err(host
-                        .cleanup_open_error(FrontendApplicationError::new(
-                            FrontendApplicationErrorKind::CatalogApplicationServiceOpen,
-                            "the dynamic StateStore catalog source requires a configured Frontend StateStore",
-                        ))
-                        .await);
-                }
-            };
-            let policy = host.run_policy();
-            let context = match host.catalog_bootstrap_read_execution() {
-                Ok(context) => context,
-                Err(error) => return Err(host.cleanup_open_error(error).await),
-            };
-            match host
-                .drive_catalog_bootstrap(async {
-                    let transaction = novarocks_state_store_api::StateStoreReadExecution::read_transaction_context(&context)?;
-                    CatalogAttachmentRepository::open_in(store, policy, &transaction)
-                        .await
-                        .map_err(novarocks_failure_contract::SharedFailureCause::new)
-                })
-                .await
-            {
-                Ok(repository) => Some(repository),
-                Err(error) => return Err(host.cleanup_open_error(error).await),
-            }
-        } else {
-            None
-        };
         let catalog_source = match CatalogDesiredStateSource::from_input(
             catalog_source_input,
-            attachments,
             host.frontend_process_id(),
         ) {
             Ok(source) => source,
@@ -1737,101 +1649,37 @@ impl FrontendApplicationHost {
             connector_control,
             catalog_application,
         ));
-        if catalog_source_mode == CatalogDesiredStateSourceMode::DynamicStateStore {
-            let store = host
-                .state_store()
-                .expect("dynamic catalog source required a StateStore above");
-            let binding = host
-                .state_store_original_binding()
-                .expect("dynamic store has original binding");
-            let controller = match FrontendCatalogController::new_with_original(
-                store,
-                Arc::clone(&host.catalog_role_runtime().application),
-                catalog_projection.clone(),
-                host.workload_root_admission(),
-                binding,
-            ) {
-                Ok(controller) => controller,
-                Err(error) => {
-                    return Err(host
-                        .cleanup_open_error(FrontendApplicationError::new(
-                            FrontendApplicationErrorKind::CatalogControllerOpen,
-                            error,
-                        ))
-                        .await);
-                }
-            };
-            host.catalog_role_runtime_mut().controller = Some(controller.clone());
-            let context = match host.catalog_bootstrap_read_execution() {
-                Ok(context) => context,
-                Err(error) => return Err(host.cleanup_open_error(error).await),
-            };
-            if let Err(error) = host
-                .drive_catalog_bootstrap(async {
-                    controller
-                        .bootstrap_in(&context)
-                        .await
-                        .map_err(novarocks_failure_contract::SharedFailureCause::new)
-                })
-                .await
-            {
-                return Err(host.cleanup_open_error(error).await);
+        let source_mode = match catalog_source_mode {
+            CatalogDesiredStateSourceMode::StaticFile => FrontendCatalogSourceMode::StaticFile,
+            CatalogDesiredStateSourceMode::DevMemory => FrontendCatalogSourceMode::DevMemory,
+        };
+        let projection = Arc::clone(&host.catalog_role_runtime().application);
+        match projection.reconcile_snapshot(8).await {
+            Ok((snapshot, counts)) => {
+                host.serving_lifecycle.publish_catalog_bootstrap(
+                    source_mode,
+                    true,
+                    Some(
+                        FrontendCatalogSnapshotIdentity::try_new(
+                            snapshot.identity().catalog_count(),
+                            snapshot.identity().short_digest(),
+                        )
+                        .expect("catalog snapshot identity has a fixed short digest"),
+                    ),
+                    FrontendCatalogCounts {
+                        desired: snapshot.identity().catalog_count(),
+                        ready: counts.ready,
+                        unavailable: counts.unavailable,
+                    },
+                );
             }
-            let counts = host.catalog_role_runtime().application.projection_counts();
-            host.serving_lifecycle.publish_catalog_bootstrap(
-                FrontendCatalogSourceMode::DynamicStateStore,
-                true,
-                None,
-                FrontendCatalogCounts {
-                    desired: counts.ready + counts.unavailable,
-                    ready: counts.ready,
-                    unavailable: counts.unavailable,
-                },
-            );
-            // Background rounds start only after the real workload Ready cut.
-            if let Err(error) = host.close_catalog_bootstrap().await {
-                return Err(host.cleanup_open_error(error).await);
-            }
-        } else {
-            let source_mode = match catalog_source_mode {
-                CatalogDesiredStateSourceMode::StaticFile => FrontendCatalogSourceMode::StaticFile,
-                CatalogDesiredStateSourceMode::DevMemory => FrontendCatalogSourceMode::DevMemory,
-                _ => unreachable!("startup validated the catalog desired-state source"),
-            };
-            let projection = Arc::clone(&host.catalog_role_runtime().application);
-            match projection
-                .reconcile_snapshot_with_page_size(
-                    catalog_projection.page_size,
-                    catalog_projection.worker_count,
-                )
-                .await
-            {
-                Ok((snapshot, counts)) => {
-                    host.serving_lifecycle.publish_catalog_bootstrap(
-                        source_mode,
-                        true,
-                        Some(
-                            FrontendCatalogSnapshotIdentity::try_new(
-                                snapshot.identity().catalog_count(),
-                                snapshot.identity().short_digest(),
-                            )
-                            .expect("catalog snapshot identity has a fixed short digest"),
-                        ),
-                        FrontendCatalogCounts {
-                            desired: snapshot.identity().catalog_count(),
-                            ready: counts.ready,
-                            unavailable: counts.unavailable,
-                        },
-                    );
-                }
-                Err(error) => {
-                    return Err(host
-                        .cleanup_open_error(FrontendApplicationError::new(
-                            FrontendApplicationErrorKind::CatalogApplicationServiceOpen,
-                            error,
-                        ))
-                        .await);
-                }
+            Err(error) => {
+                return Err(host
+                    .cleanup_open_error(FrontendApplicationError::new(
+                        FrontendApplicationErrorKind::CatalogApplicationServiceOpen,
+                        error,
+                    ))
+                    .await);
             }
         }
         match ClusterBackendService::open(
@@ -2120,19 +1968,6 @@ impl FrontendApplicationHost {
     /// Publish serving readiness only after the role has finished mandatory startup.
     pub(crate) fn mark_ready(&self) -> Result<(), FrontendApplicationError> {
         self.mark_workload_ready()?;
-        if let Some(controller) = self
-            .catalog_role_runtime
-            .as_ref()
-            .and_then(|role| role.controller.as_ref())
-        {
-            controller.start().map_err(|error| {
-                self.execution_runtime_owner.close_admission();
-                FrontendApplicationError::new(
-                    FrontendApplicationErrorKind::CatalogControllerOpen,
-                    error,
-                )
-            })?;
-        }
         if let Err(error) = self.serving_lifecycle.mark_ready() {
             self.execution_runtime_owner.close_admission();
             return Err(FrontendApplicationError::server(format!(
@@ -2476,62 +2311,6 @@ impl FrontendApplicationHost {
         self.execution_runtime_owner.abandon_for_process_exit();
     }
 
-    fn catalog_bootstrap_read_execution(
-        &mut self,
-    ) -> Result<
-        crate::state_store::execution::StateStoreOriginalReadExecution,
-        FrontendApplicationError,
-    > {
-        let executor = self.execution_runtime_owner.query_blocking_executor();
-        let ready = self
-            .state_store_host
-            .as_ref()
-            .ok_or_else(|| FrontendApplicationError::server("catalog startup has no StateStore"))?;
-        self.state_store_opening
-            .as_mut()
-            .ok_or_else(|| {
-                FrontendApplicationError::server("catalog startup has no original receiver")
-            })?
-            .bootstrap_read_execution(ready, &executor)
-            .map_err(FrontendApplicationError::original_state_store)
-    }
-    async fn drive_catalog_bootstrap<T>(
-        &mut self,
-        future: impl std::future::Future<
-            Output = Result<T, novarocks_failure_contract::SharedFailureCause>,
-        >,
-    ) -> Result<T, FrontendApplicationError> {
-        let opening = self.state_store_opening.as_mut().ok_or_else(|| {
-            FrontendApplicationError::server("catalog startup original receiver is unavailable")
-        })?;
-        tokio::pin!(future);
-        std::future::poll_fn(|cx| {
-            // F may register a new phase during this turn; always poll the
-            // original inventory again before returning Pending or its value.
-            if let Err(cause) = opening.poll_bootstrap_read(cx) {
-                return std::task::Poll::Ready(Err(
-                    FrontendApplicationError::original_state_store(cause),
-                ));
-            }
-            let result = future.as_mut().poll(cx);
-            if let Err(cause) = opening.poll_bootstrap_read(cx) {
-                return std::task::Poll::Ready(Err(
-                    FrontendApplicationError::original_state_store(cause),
-                ));
-            }
-            result.map(|value| value.map_err(FrontendApplicationError::original_state_store))
-        })
-        .await
-    }
-    async fn close_catalog_bootstrap(&mut self) -> Result<(), FrontendApplicationError> {
-        let opening = self.state_store_opening.as_mut().ok_or_else(|| {
-            FrontendApplicationError::server("catalog startup original receiver is unavailable")
-        })?;
-        std::future::poll_fn(|cx| opening.poll_bootstrap_read_closed(cx))
-            .await
-            .map_err(FrontendApplicationError::original_state_store)
-    }
-
     async fn open_configured(&mut self) -> Result<(), FrontendApplicationError> {
         let Some(opening) = self.state_store_opening.as_mut() else {
             return Ok(());
@@ -2607,21 +2386,6 @@ impl FrontendApplicationHost {
             runtime.close_registration();
         }
         let mut primary_error: Option<String> = None;
-        // Stop and physically settle the current Management round before WC
-        // drain waits for that same Root. Keep both receivers on timeout.
-        if let Some(controller) = self
-            .catalog_role_runtime
-            .as_ref()
-            .and_then(|role| role.controller.as_ref())
-        {
-            trace_shutdown_stage("catalog_controller_join_started");
-            tokio::time::timeout_at(deadline.into(), controller.shutdown())
-                .await
-                .map_err(|_| {
-                    "frontend deadline elapsed joining catalog controller".to_string()
-                })??;
-            trace_shutdown_stage("catalog_controller_joined");
-        }
         trace_shutdown_stage("workload_join_started");
         let shutdown = self.execution_runtime_owner.drain_workload_until(deadline);
         let execution_result = shutdown.await;
@@ -3245,8 +3009,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn host_bootstraps_and_stops_catalog_projection_with_state_store() {
-        let state_store = test_state_store_input("catalog-controller-host-test");
+    async fn host_bootstraps_a_role_catalog_with_optional_state_store() {
+        let state_store = test_state_store_input("role-catalog-host-test");
         let registry = test_state_store_registry();
         let backend = crate::topology::ClusterBackendOpenConfig::new(
             novarocks_types::ClusterRole::Fe,
@@ -3277,7 +3041,7 @@ mod tests {
             FrontendNativeTransport::plaintext(),
         )
         .await
-        .expect("host opens with the catalog controller");
+        .expect("host opens with a role-local catalog projection");
         let instance_id =
             novarocks_spi::connector::ConnectorInstanceId::parse("warehouse").expect("instance id");
         assert!(matches!(

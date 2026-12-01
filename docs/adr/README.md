@@ -175,6 +175,7 @@ code-anchors:
 
 领域哲学：SPI 只承载 NovaRocks 产品架构明确支持的可替换 provider 契约，不吸收所有跨 crate API。系统定义契约语义，provider 与 consumer 共同依赖统一 SPI，host 负责选择、装配与生命周期；domain API、consumer port、transport 和实现策略保持各自 owner。稳定性由原子演进、conformance 与真实分布式验证保证，不靠兼容 bridge 或 service locator。
 
+- [ADR-0285](ADR-0285-install-catalogs-and-credentials-per-native-role.md) — 每个角色如何配置 REST credential 接收端、scope 与本地续期（active，部分替代 ADR-0125/0151/0175/0201）
 - [ADR-0278](ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md) — Iceberg MV 如何复用精确源窗口和目标 main 条件，承接可见元组维护、退役与严格重放（active；最终候选验收待独立取证）
 - [ADR-0271](ADR-0271-iceberg-change-window-facts-and-complete-enumeration.md) — Iceberg 源窗口怎样冻结增量能力、净零依据、负权重与差集体量，并由自然末批证明完整枚举（active，部分替代 ADR-0207 的准备投影词汇与空 Delta 称呼；裁决 7 的非聚合选路由 ADR-0278 部分替代）
 - [ADR-0268](ADR-0268-iceberg-mv-converges-from-the-original-commit.md) — Iceberg MV 如何以每轮 main CAS 发布、以原派发证据结算未知结果并保留精确清理与管理保护（active；部分替代 ADR-0180 第 4 条；非聚合跨进程接续妥协由 ADR-0278 部分替代）
@@ -492,6 +493,7 @@ announce/heartbeat/compatibility observation，并从中派生可调度 topology
 `BackendTopologyPort`，不保留 metadata bridge、global registry、seed 或 durable membership fallback；多 FE
 fencing/takeover 仍须单独裁决。
 
+- [ADR-0285](ADR-0285-install-catalogs-and-credentials-per-native-role.md) — 已认证 BE 如何交换不可变 catalog 清单，并按 fragment 需求获得放置资格（active）
 - ADR-0106 — Native wire 分层、terminal content identity 与 Backend RF correctness owner（active）
 - ADR-0112 — native FE/BE role launch、management surface 与 ephemeral backend membership 为何保持同一启动路径（active）
 - [ADR-0111](ADR-0111-backend-self-registration-and-pre-ready-replanning.md) — Backend 为何以自注册、精确 heartbeat 与 pre-ready 完整重规划取代 durable membership（active；ControlReady 前整体重规划/变更执行重试由 ADR-0198 部分替代，外部成员管理、自注册、精确 heartbeat 与进程身份保留）
@@ -516,12 +518,13 @@ generation；`Absent`（未知）与 `Unavailable`（本机未物化）永远分
 admission 一律 fail closed，不存在内存 fallback 或 legacy 双写。跨 family 的同事务约束不可用：被读的一侧若是
 可清除的加速态，那个「保证」会在缓存被清空时静默消失。
 
+- [ADR-0285](ADR-0285-install-catalogs-and-credentials-per-native-role.md) — 生产角色本地文件与开发 FE 内存如何提供准确目录（active，替代 ADR-0115）
 - [ADR-0226](ADR-0226-engine-metadata-through-typed-system-relations.md) — 引擎元数据为何通过原语句的类型化批快照进入独立系统关系，名称、只读、Provider与真实退出为何各守原所有者（active；旧 SHOW 保留条款由 ADR-0232 部分替代，类型化系统关系与真实退出保留，验证范围独立核对）
-- ADR-0115 — catalog 期望态为何收敛为单一 typed 快照 + 三个互斥 source mode（active；其继承自 ADR-0066 的 durable change-hint 机制已由 ADR-0143 换成进程内唤醒 + 周期 sweep，快照与重读裁决不变）
 - ADR-0116 — `DROP CATALOG` 的 MV 引用检查为何降级为 best-effort 运维保护（active；裁决第 4 条点名的 `resolve_commit` 已由 ADR-0143 换成 attempt 观察，未知即三态的语义不变）
 
 历史：
 
+- ADR-0115 — catalog 期望态为何收敛为单一 typed 快照与原互斥来源（superseded → [ADR-0285](ADR-0285-install-catalogs-and-credentials-per-native-role.md)）
 - ADR-0066 — 外部 catalog attachment 为何由 StateStore 单一持久化、各 FE 只派生只读投影（superseded → ADR-0115）
 
 ### frontend-state-families
@@ -718,6 +721,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 各 owner 的 resolved typed input；domain crate 不重复解析 TOML，也不接收完整根配置。不存在进程级 `config()` 单例，
 debug/test 开关归启动进程环境。跨域 wire section 不因名字相似而整体归某一 kernel crate，Core 不拥有 application schema。
 
+- [ADR-0285](ADR-0285-install-catalogs-and-credentials-per-native-role.md) — 角色目录如何建立静态定义、独立材料、开发模式及滚动换代（active）
 - ADR-0087 — 进程 data runtime 为何由 Server 创建并经 role-local adapter 注入 FE/BE（active）
 - [ADR-0282](ADR-0282-role-local-trino-properties-preparation.md) — Trino Properties 为何按角色准备、按实际绑定与文件启用识别，并由能力 owner 投影保护及脱敏事实（active）
 - ADR-0107 — TOML startup secret 为何由 Server exact resolve，并向 provider 投影 direct credential（active；Trino Properties 语法见 ADR-0282）
@@ -745,6 +749,7 @@ statement family。边界层只能传递或编码 owner 的事实，测试只能
 
 领域哲学：输入版本与 recipe 由 `versions.json` 唯一声明；普通入口直接消费已有环境，只有实际需要且缺失的输入由同一 builder 创建。数据集消费保持 check-only；运行 owner、准确资源身份和真实退出独立保留。
 
+- [ADR-0285](ADR-0285-install-catalogs-and-credentials-per-native-role.md) — 共享 fixture 如何生成独立角色文件及保留静态真实 listing 证明（active，部分替代 ADR-0283）
 - [ADR-0283](ADR-0283-bind-test-catalogs-before-fe-startup.md) — 测试 catalog 为何在 FE 启动前绑定，schema scope 如何决定清理，以及动态 REST 覆盖何时可退役（active；补充 ADR-0191）
 - [ADR-0155](ADR-0155-fixture-provisioning-and-offline-verification.md) — fixture 输入为何由 `versions.json` 唯一声明，普通入口不检查，缺失时由同一 builder 创建（active）
 - [ADR-0231](ADR-0231-reference-inputs-declared-once-and-bound-per-run.md) — 参照构件为何统一声明、仅在创建时核对、由运行入口按最终选择冻结引用并记录来源（active）

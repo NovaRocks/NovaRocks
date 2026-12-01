@@ -88,8 +88,7 @@ use crate::{
         RUNTIME_FILTER_TERMINAL_CAPTURE_STAGE, capture_runtime_filter_terminal_profile_contribution,
     },
     task_shared_facts::{
-        catalog_bindings, credential_material, query_options, runtime_filter_install,
-        sealed_runtime_filter_evidence,
+        credential_material, query_options, runtime_filter_install, sealed_runtime_filter_evidence,
     },
 };
 use novarocks_worker::RuntimeFilterContractError;
@@ -725,7 +724,8 @@ impl NativeParticipationHost {
         }
 
         match catalogs {
-            CatalogInstallation::Legacy(catalogs) => {
+            #[cfg(test)]
+            CatalogInstallation::Fixture(catalogs) => {
                 self.install_catalogs(execution_id, catalogs, installed, stopped)?
             }
             CatalogInstallation::Static(_) => self.publish_catalog_lease_metrics(),
@@ -1198,7 +1198,11 @@ impl ParticipationHost for NativeParticipationHost {
             .unwrap_or_else(|error| error.into_inner())
             .get(request.participation())
             .is_some_and(|installed| !installed.instance_owned && installed.is_released());
-        let projected = catalog_bindings(request.catalog_binding().as_ref()).and_then(|_| {
+        let projected = CatalogInstallation::decode(
+            request.catalog_binding().as_ref(),
+            self.catalog_management_mode,
+        )
+        .and_then(|_| {
             runtime_filter_install(request.initial_runtime_filter().as_ref())?;
             query_options(request.query_options().as_ref())?;
             credential_material(request.initial_credential())?;

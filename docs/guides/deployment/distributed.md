@@ -214,10 +214,7 @@ affected process. Credentials never enter native fragments or FE-to-BE transport
 
 FE 节点启动 `server.grpc_port` 接收 BE coordinator report 和 authenticated backend
 announce，并启动独立 `server.http_port` 暴露 FE-scoped metrics 和 lifecycle observation。
-Native listener 不承载 management HTTP。FE 的 catalog source 必须显式选择；StaticFile 可配合
-可丢弃的本地 SQLite Accelerator carrier，DynamicStateStore 则使用 StateStore 作为 catalog
-authority。无论哪种 mode，StateStore 都不持久化 backend membership：BE 由外部 orchestrator
-创建，并向 FE self-register。
+FE 与 BE 从各自的部署目录预检 catalog 定义和本机材料。BE 由外部 orchestrator 创建，并向 FE self-register。FE 重启时由仍在运行的 BE 重新宣告，FE 通过精确心跳与清单验证恢复放置资格。
 
 示例 `fe.toml`：
 
@@ -229,9 +226,9 @@ provider = "sqlite"
 cluster_id = "production-cluster"
 path = "meta/fe-state-store.sqlite"
 
-[catalog_source]
-# This distributed example creates catalogs through SQL.
-mode = "dynamic-state-store"
+[catalog]
+management = "static"
+config_dir = "catalog"
 
 [server]
 host = "0.0.0.0"
@@ -258,12 +255,6 @@ trino_client_timeout_ms = 300000
 trino_query_max_length = 1000000
 user = "root"
 
-[connector.object_store]
-endpoint = "http://10.0.0.20:9000"
-access_key_id = "${ENV:AWS_S3_ACCESS_KEY_ID}"
-access_key_secret = "${ENV:AWS_S3_SECRET_ACCESS_KEY}"
-enable_path_style_access = true
-
 [cluster]
 role = "fe"
 heartbeat_interval_ms = 1000
@@ -278,12 +269,7 @@ FE 的 `[runtime.native_ingress]` 设置本角色 Native report listener 的 asy
 Task ordinary/control 的运行与等待资格仍属于 BE listener，不是 FE 的整集群查询配额。
 提高消息上限不会自动增加原 transport 队列、BE Task 准备或结果窗口的实际资源容量。
 
-`[catalog_source]` 是 catalog desired-state 的唯一 authority。上例的 `dynamic-state-store`
-使 `[state_store]` 成为该 authority 的 durable carrier；StaticFile deployment 仍可配置 SQLite
-作为可重建 Accelerator carrier，但必须只从 static snapshot 读取 catalog truth。membership 只是
-可重建的内存投影：FE 重启后由仍在运行的 BE renew announce 重建。不得添加第二套 metadata store、seed
-或内存 fallback。持久用户表属于 external Iceberg 或 Paimon catalog；Iceberg 当前支持
-native 读写，Paimon 保留 catalog 配置与投影，目录和读取操作已暂停。`[connector.object_store]` 只提供 connector execution 的进程本地凭据。
+匹配的 catalog 定义和通过认证及清单验证的实际 BE 一起决定片段放置。SQLite 继续保管 FE 本地应用状态。为每个角色安装实际使用的 Iceberg 定义和本机授权，见[角色本地 catalog 部署](catalogs.md)。Iceberg 支持持久表读写。Paimon 保留 catalog 配置及投影，目录和读取能力暂停。
 
 启动 FE：
 

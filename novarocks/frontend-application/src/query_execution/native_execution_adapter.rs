@@ -2450,9 +2450,11 @@ impl ProductionManifestAttemptProjection {
         .with_credential_leases(credential_leases);
         // The frozen writer handle must resolve against the same generation
         // as its original session, including writes with no provider reads.
-        let catalog_mode = manifest.catalog_management_mode();
+        let catalog_mode = manifest
+            .catalog_management_mode()
+            .ok_or_else(|| projection_message("native placement has no catalog management mode"))?;
         let options = match (catalog_mode, write_session.as_ref()) {
-            (Some(novarocks_execution_contract::CatalogManagementMode::Static), _) => options,
+            (novarocks_execution_contract::CatalogManagementMode::Static, _) => options,
             (_, Some(session)) => {
                 let catalogs = crate::query_execution::artifact::merge_write_session_catalog(
                     options.catalog_set(),
@@ -2464,7 +2466,7 @@ impl ProductionManifestAttemptProjection {
             (_, None) => options,
         };
         let mut task_prepared = ready
-            .prepare_task_execution(options, catalog_mode)
+            .prepare_task_execution(options, Some(catalog_mode))
             .map_err(projection_failure)?;
         let submission = encode_native_submission(
             &task_prepared
@@ -2500,22 +2502,14 @@ impl ProductionManifestAttemptProjection {
         }
         let query_options = *task_prepared.init_options().query_options().as_proto();
         let leases = task_prepared.init_options().credential_leases();
-        let establish = match catalog_mode {
-            Some(mode) => AttemptEstablishFacts::freeze_managed(
-                mode,
-                manifest.participation_catalogs(),
-                task_prepared.catalog_set(),
-                runtime_filters,
-                query_options,
-                leases.leases().iter().map(|lease| lease.descriptor()),
-            ),
-            None => AttemptEstablishFacts::freeze(
-                task_prepared.catalog_set().as_proto().clone(),
-                runtime_filters,
-                query_options,
-                leases,
-            ),
-        }
+        let establish = AttemptEstablishFacts::freeze_managed(
+            catalog_mode,
+            manifest.participation_catalogs(),
+            task_prepared.catalog_set(),
+            runtime_filters,
+            query_options,
+            leases.leases().iter().map(|lease| lease.descriptor()),
+        )
         .map_err(|error| projection_message(error.to_string()))?;
         // Preserve the original capability beyond projection. Its planning
         // route and material remain attached to this exact attempt until the

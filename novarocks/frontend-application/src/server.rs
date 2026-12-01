@@ -1558,11 +1558,9 @@ mod tests {
         }
     }
 
-    /// CP-2 cutover gate: the StateStore attachment is the only catalog
-    /// authority the production composition installs, and Core reaches it only
-    /// through the frontend application port.
+    #[cfg(novarocks_dev_controls)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cp2_production_composition_owns_catalog_ddl_through_the_state_store_attachment() {
+    async fn development_catalog_ddl_uses_the_same_role_source_without_attachment_writes() {
         let state_store = test_state_store_input("cp2-cutover");
         let registry = test_state_store_registry();
         let mut host_receiving_9 = None;
@@ -1576,7 +1574,7 @@ mod tests {
                 builtin_function_catalog(),
                 crate::application::test_constant_policy(),
             )
-            .with_catalog_desired_state_source(CatalogDesiredStateSourceInput::DynamicStateStore)
+            .with_catalog_desired_state_source(CatalogDesiredStateSourceInput::DevMemory)
             .with_session_property_registry_for_test(Arc::new(
                 novarocks_query_application::sql::session::registry::SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(
                     novarocks_query_application::sql::session::registry::EmptyCatalogPropertyDeclarationFactory::new(
@@ -1621,17 +1619,13 @@ mod tests {
             novarocks_spi::connector::ConnectorInstanceId::parse("warehouse").expect("instance ID");
 
         let result = session
-            .execute_statement(r#"CREATE CATALOG warehouse USING iceberg"#)
+            .execute_statement(
+                "CREATE CATALOG warehouse USING iceberg WITH (warehouse = 'file:///catalog-test')",
+            )
             .await
-            .expect("CREATE CATALOG commits a durable StateStore attachment");
+            .expect("CREATE CATALOG publishes the development definition");
         settle_governed_completion(result);
-        let created = attachments
-            .get(&instance_id)
-            .await
-            .expect("read attachment")
-            .expect("CREATE CATALOG must commit to the StateStore attachment keyspace");
-        assert_eq!(created.attachment.provider_id.as_str(), "iceberg");
-        assert_eq!(created.attachment.display_name, "warehouse");
+        assert!(attachments.get(&instance_id).await.unwrap().is_none());
         assert!(matches!(
             products.catalog_application.admit_catalog(&instance_id),
             CatalogAdmission::Ready(_)
@@ -1654,7 +1648,7 @@ mod tests {
                 .unwrap(),
             )
         };
-        // Header admission observes the committed attachment without inventing
+        // Header admission observes the development catalog without inventing
         // a namespace capability for this catalog-only control fixture.
         let error = session_factory
             .open_statement_session(property_probe())
@@ -1683,7 +1677,7 @@ mod tests {
         let result = session
             .execute_statement("DROP CATALOG warehouse")
             .await
-            .expect("DROP CATALOG deletes the durable StateStore attachment");
+            .expect("DROP CATALOG retires the development catalog");
         settle_governed_completion(result);
         assert!(
             attachments
@@ -1691,7 +1685,7 @@ mod tests {
                 .await
                 .expect("read attachment")
                 .is_none(),
-            "DROP CATALOG must remove the durable attachment"
+            "development DROP CATALOG must leave no StateStore attachment"
         );
         assert!(matches!(
             products.catalog_application.admit_catalog(&instance_id),
@@ -1717,15 +1711,14 @@ mod tests {
             "sql.admit.session_catalog_not_found"
         );
 
-        // The staged Trino entrance uses the same registered frontend session
-        // and the same publication owner as the still-active legacy entrance.
+        // Both statement entrypoints use the same immutable role mode.
         let typed_request = || test_statement_request(&products.query_control, "cp2-cutover");
         let session = session_factory
             .open_frontend_statement_session(typed_request())
             .expect("open typed statement session");
         let rejected = session
             .execute_trino_one_statement(Arc::from(
-                "CREATE CATALOG warehouse USING iceberg; SELECT 1",
+                "CREATE CATALOG warehouse USING iceberg WITH (warehouse = 'file:///catalog-test'); SELECT 1",
             ))
             .await;
         let Err(error) = rejected else {
@@ -1743,16 +1736,17 @@ mod tests {
             .open_frontend_statement_session(typed_request())
             .expect("open typed statement session");
         let created = session
-            .execute_trino_one_statement(Arc::from("CREATE CATALOG warehouse USING iceberg"))
+            .execute_trino_one_statement(Arc::from(
+                "CREATE CATALOG warehouse USING iceberg WITH (warehouse = 'file:///catalog-test')",
+            ))
             .await
             .expect("typed CREATE CATALOG admission");
         settle_governed_completion(created);
-        let attachment = attachments
-            .get(&instance_id)
-            .await
-            .unwrap()
-            .expect("typed CREATE CATALOG published the original attachment");
-        assert_eq!(attachment.attachment.provider_id.as_str(), "iceberg");
+        assert!(attachments.get(&instance_id).await.unwrap().is_none());
+        assert!(matches!(
+            products.catalog_application.admit_catalog(&instance_id),
+            CatalogAdmission::Ready(_)
+        ));
         session.close();
         drop(session);
 

@@ -40,17 +40,19 @@ use novarocks_spi::connector::{
 };
 
 use novarocks_proto_codec::lifecycle::encode_credential_lease_descriptor;
+#[cfg(test)]
 use novarocks_proto_models::catalog::CatalogSet;
 use novarocks_proto_models::novarocks::{QueryOptions, RuntimeFilterContribution};
 use novarocks_task_codec::domain::{MANAGED_CATALOG_DOMAIN_TAG, WireContent, WireCredential};
 use novarocks_task_codec::operation::{
-    ESTABLISH_CATALOG_DOMAIN_TAG, ESTABLISH_FILTER_DOMAIN_TAG, ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+    ESTABLISH_FILTER_DOMAIN_TAG, ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
 };
 use novarocks_types::identity::BackendProcessId;
 
 use crate::query_execution::artifact::FragmentId;
 
 use crate::query_execution::artifact::{TaskManifestBinding, ValidatedNativeSubmission};
+#[cfg(test)]
 use crate::query_execution::lifecycle_plan::QueryCredentialLeases;
 use crate::task_execution::error::TaskExecutionError;
 use crate::task_execution::graph::{TaskPlanFacts, TaskPlanSource};
@@ -211,7 +213,8 @@ struct CatalogEstablishBinding {
 }
 
 enum CatalogEstablishFacts {
-    Legacy(CatalogEstablishBinding),
+    #[cfg(test)]
+    Fixture(CatalogEstablishBinding),
     Managed(BTreeMap<ParticipationRef, CatalogEstablishBinding>),
 }
 
@@ -235,16 +238,26 @@ impl AttemptEstablishFacts {
     /// attempt with no vended credential carries an empty table rather than a
     /// missing one, because the backend installs what it is given and an
     /// absent domain would be a different statement.
+    #[cfg(test)]
     pub fn freeze(
         catalog_set: CatalogSet,
         filters: impl IntoIterator<Item = (BackendProcessId, RuntimeFilterContribution)>,
         query_options: QueryOptions,
         leases: &QueryCredentialLeases,
     ) -> Result<Self, TaskExecutionError> {
-        let catalog = Arc::new(WireContent::new(ESTABLISH_CATALOG_DOMAIN_TAG, catalog_set));
+        let handles = novarocks_proto_codec::catalog::CatalogSet::parse(catalog_set)
+            .and_then(|set| set.catalogs())
+            .map_err(|error| TaskExecutionError::Schedule(error.to_string()))?
+            .into_iter()
+            .map(|definition| definition.handle().clone())
+            .collect();
+        let catalog = Arc::new(WireContent::new(
+            MANAGED_CATALOG_DOMAIN_TAG,
+            ParticipationCatalogAssignment::Static(handles).into_proto(),
+        ));
         let credential = freeze_credential(leases.leases().iter().map(|lease| lease.descriptor()))?;
         Ok(Self::new(
-            CatalogEstablishFacts::Legacy(CatalogEstablishBinding {
+            CatalogEstablishFacts::Fixture(CatalogEstablishBinding {
                 catalog,
                 credential,
             }),
@@ -384,7 +397,8 @@ impl ParticipationEstablishSource for AttemptEstablishFacts {
             ))
         })?;
         let binding = match &self.catalogs {
-            CatalogEstablishFacts::Legacy(binding) => binding,
+            #[cfg(test)]
+            CatalogEstablishFacts::Fixture(binding) => binding,
             CatalogEstablishFacts::Managed(bindings) => {
                 bindings.get(&participation).ok_or_else(|| {
                     TaskExecutionError::Schedule(format!(

@@ -91,8 +91,9 @@ impl RootWireFixture {
             participation,
             ticket.ticket_id(),
             Arc::new(WireContent::new(
-                ESTABLISH_CATALOG_DOMAIN_TAG,
-                catalog::CatalogSet::default(),
+                novarocks_task_codec::domain::MANAGED_CATALOG_DOMAIN_TAG,
+                novarocks_proto_codec::catalog::ParticipationCatalogAssignment::Static(Vec::new())
+                    .into_proto(),
             )),
             Arc::new(WireContent::new(
                 ESTABLISH_FILTER_DOMAIN_TAG,

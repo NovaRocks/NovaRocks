@@ -27,8 +27,6 @@ mod control_host;
 pub mod desired_state;
 mod generation;
 mod service;
-pub mod static_file;
-
 pub use application::{
     CatalogAdmission, CatalogApplicationError, CatalogApplicationErrorKind, CatalogApplicationPort,
     CatalogConfigurationAdmission, CatalogConfigurationObservation, CatalogCreateCommand,
@@ -46,8 +44,8 @@ pub use control_host::{ConnectorControlHost, ConnectorControlRetirement, Connect
 pub use desired_state::{
     CatalogDesiredStateEntry, CatalogDesiredStateSnapshot, CatalogDesiredStateSnapshotIdentity,
     CatalogDesiredStateSource, CatalogDesiredStateSourceInput, CatalogDesiredStateSourceMode,
-    CatalogLogicalConfig, CatalogSourceEntryIdentity, CatalogSqlMutationAdmission,
-    DevMemoryCatalogEntry, DevMemoryCatalogSource, PreparedDevMemoryCatalog,
+    CatalogLogicalConfig, CatalogSourceEntryIdentity, DevMemoryCatalogEntry,
+    DevMemoryCatalogSource, PreparedDevMemoryCatalog,
 };
 pub use generation::{
     CatalogGenerationError, CatalogGenerationOwner, CatalogGenerationPin, PreparedCatalogGeneration,
@@ -55,7 +53,6 @@ pub use generation::{
 pub use service::{
     CatalogApplicationService, CatalogMaterializationConfig, CatalogProjectionCounts,
 };
-pub use static_file::load_static_file_snapshot;
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod test_support;

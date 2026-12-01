@@ -1658,8 +1658,7 @@ mod tests {
                                         participation: Some(encode_participation_ref(
                                             participation(process),
                                         )),
-                                        catalog_set: Some(catalog::CatalogSet::default()),
-                                        catalog_assignment: None,
+                                        catalog_assignment: Some(novarocks_proto_codec::catalog::ParticipationCatalogAssignment::Static(Vec::new()).into_proto()),
                                         initial_runtime_filter: Some(
                                             novarocks::RuntimeFilterContribution::default(),
                                         ),

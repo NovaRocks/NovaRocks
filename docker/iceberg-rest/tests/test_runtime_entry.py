@@ -118,14 +118,20 @@ class RendererTests(RendererCase):
         manifest = json.loads((output / "manifest.json").read_text())
         self.assertNotIn("minio", manifest)
         self.assertEqual(manifest["storage_owner"], snapshot["storage_owner"])
-        names = []
         for role in ("fe", "be"):
-            source = tomllib.loads((output / (role + ".toml")).read_text())["connector"]["credentials"][0]
-            self.assertEqual(source["kind"], "aliyun-ecs-ram-role")
-            self.assertEqual(source["scope_prefixes"], ["s3://test-bucket/fixture/"])
-            self.assertNotIn("access_key_id", source)
-            names.append(source["name"])
-        self.assertEqual(names, ["iceberg-oss-metadata", "iceberg-oss-data"])
+            config_path = output / publication.role_config_path(role)
+            config = tomllib.loads(config_path.read_text())
+            self.assertEqual(config["catalog"], {"management": "static"})
+            self.assertNotIn("connector", config)
+            extensions = config_path.parent / "novarocks/catalog-extensions"
+            facts = (extensions / "ice_rest.properties").read_text()
+            self.assertIn("s3.credential-source=aliyun-ecs-ram-role\n", facts)
+            self.assertIn("s3.role-name=test-role\n", facts)
+            self.assertIn("s3.metadata.scope-prefixes-file=storage-scope.json\n", facts)
+            self.assertIn("s3.data.scope-prefixes-file=storage-scope.json\n", facts)
+            self.assertEqual(json.loads((extensions / "storage-scope.json").read_text()),
+                             ["s3://test-bucket/fixture/"])
+            self.assertNotIn("s3.aws-access-key", (config_path.parent / "catalog/ice_rest.properties").read_text())
         values = tomllib.loads((output / "sql-test.toml").read_text())["env"]
         self.assertNotIn("oss_ak", values)
         self.assertEqual(values["oss_path_style"], "false")
@@ -135,9 +141,8 @@ class RendererTests(RendererCase):
         self.assertNotIn("access-key-id", spark)
 
     def publication_hashes(self, directory):
-        names = list(runtime.ENTRY_FILES)
-        if (directory / publication.LEGACY_CATALOG_SQL).is_file():
-            names.append(publication.LEGACY_CATALOG_SQL)
+        metadata = runtime.read_json(directory / "entry.json")
+        names = publication.files_for_renderer(metadata.get("renderer_revision", 0))
         return {name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
                 for name in names}
 
@@ -158,7 +163,15 @@ class RendererTests(RendererCase):
         self.assertEqual(env['NOVA_FIXTURE_MACHINE_GENERATION'], self.snapshot['generation'])
         self.assertEqual(env['AWS_S3_ACCESS_KEY_ID'], self.snapshot['credentials']['access_key'])
         self.assertEqual(env['NOVAROCKS_PAIMON_DOCKER_NETWORK'], self.snapshot['network'])
-        fe = tomllib.loads((directory / 'fe.toml').read_text())
+        fe_path = directory / publication.role_config_path("fe")
+        fe = tomllib.loads(fe_path.read_text())
+        self.assertEqual(env["NOVAROCKS_FE_CONFIG"], str(fe_path))
+        self.assertEqual(env["NOVAROCKS_BE_CONFIG"], str(directory / publication.role_config_path("be")))
+        self.assertEqual(fe["catalog"], {"management": "static"})
+        properties = (fe_path.parent / "catalog/ice_rest.properties").read_text()
+        self.assertIn("iceberg.rest-catalog.uri=" + env["NOVAROCKS_ICEBERG_REST_URI"], properties)
+        self.assertIn("s3.aws-access-key=${ENV:AWS_S3_ACCESS_KEY_ID}\n", properties)
+        self.assertNotIn(self.snapshot["credentials"]["secret_key"], properties)
         self.assertEqual(fe['state_store']['path'], str(self.entry / 'frontend-state.sqlite'))
         cluster = tomllib.loads((directory / 'sql-test.toml').read_text())['cluster']
         self.assertEqual(cluster, {
@@ -167,15 +180,22 @@ class RendererTests(RendererCase):
             'user': 'root',
         })
         self.assertEqual(env['NOVA_ENV_TRINO_PORT'], cluster['trino_port'])
-        for name in runtime.ENTRY_FILES:
+        for name in publication.files_for_renderer(first["renderer_revision"]):
             self.assertTrue((directory / name).is_file(), name)
             self.assertNotIn('.prepare-', (directory / name).read_text())
+
+    @staticmethod
+    def flatten_role_configs(directory):
+        for role in ("fe", "be"):
+            path = directory / publication.role_config_path(role)
+            (directory / f"{role}.toml").write_text(path.read_text())
 
     def test_retired_exchange_keys_get_new_publication_without_rewriting_old_configs(self):
         render_current = entry.render_role_configs
 
         def render_legacy(staging, *args, **kwargs):
             render_current(staging, *args, **kwargs)
+            self.flatten_role_configs(staging)
             (staging / publication.LEGACY_CATALOG_SQL).write_text("-- Original catalog fixture\n")
             for role in ('fe', 'be'):
                 path = staging / f'{role}.toml'
@@ -196,7 +216,7 @@ class RendererTests(RendererCase):
             {name: (original / name).read_bytes() for name in names})
         for role in ('fe', 'be'):
             old_runtime = tomllib.loads((original / f'{role}.toml').read_text())['runtime']
-            new_runtime = tomllib.loads((current / f'{role}.toml').read_text())['runtime']
+            new_runtime = tomllib.loads((current / publication.role_config_path(role)).read_text())['runtime']
             self.assertEqual(old_runtime.pop('exchange_wait_ms'), 300000)
             self.assertEqual(old_runtime.pop('exchange_io_threads'), 1)
             self.assertNotIn('exchange_wait_ms', new_runtime)
@@ -208,6 +228,7 @@ class RendererTests(RendererCase):
 
         def render_legacy(staging, *args, **kwargs):
             render_current(staging, *args, **kwargs)
+            self.flatten_role_configs(staging)
             path = staging / 'fe.toml'
             path.write_text(path.read_text().replace(
                 '[standalone_server]\n',
@@ -224,7 +245,7 @@ class RendererTests(RendererCase):
         self.assertNotEqual(original, current)
         self.assertEqual(self.publication_hashes(original), old_hashes)
         original_fe = tomllib.loads((original / 'fe.toml').read_text())['standalone_server']
-        current_fe = tomllib.loads((current / 'fe.toml').read_text())['standalone_server']
+        current_fe = tomllib.loads((current / publication.role_config_path("fe")).read_text())['standalone_server']
         self.assertTrue(original_fe['mv_refresh_scheduler_enabled'])
         self.assertNotIn('mv_refresh_scheduler_enabled', current_fe)
 
@@ -322,6 +343,7 @@ class RendererTests(RendererCase):
 
         def mysql_renderer(context, output):
             original_renderer(context, output)
+            self.flatten_role_configs(output)
             (output / publication.LEGACY_CATALOG_SQL).write_text("-- Original catalog fixture\n")
             path = output / 'sql-test.toml'
             fe_path = output / 'fe.toml'
@@ -351,7 +373,7 @@ class RendererTests(RendererCase):
         self.assertEqual(publication.read(self.entry)['published_dir'], str(current_directory))
         cluster = tomllib.loads((current_directory / 'sql-test.toml').read_text())['cluster']
         self.assertEqual(set(cluster), {'host', 'trino_port', 'user'})
-        fe = tomllib.loads((current_directory / 'fe.toml').read_text())
+        fe = tomllib.loads((current_directory / publication.role_config_path("fe")).read_text())
         self.assertEqual(cluster['trino_port'], str(fe['standalone_server']['trino_port']))
         self.assertNotIn('mysql_port', fe['standalone_server'])
         old_fe = tomllib.loads((old_directory / 'fe.toml').read_text())
@@ -370,6 +392,7 @@ class RendererTests(RendererCase):
                    'publication_dir': str(old_directory), 'stable_runtime_dir': str(self.entry)}
         old_directory.mkdir()
         entry.render_entry(context, old_directory)
+        self.flatten_role_configs(old_directory)
         (old_directory / publication.LEGACY_CATALOG_SQL).write_text("-- Original catalog fixture\n")
         runtime.atomic_json(old_directory / 'entry.json', old_metadata)
         old_hashes = self.publication_hashes(old_directory)
@@ -437,7 +460,7 @@ class RendererTests(RendererCase):
 
     def test_corrupt_publication_fails_closed(self):
         first = self.bind()
-        (Path(first['published_dir']) / 'be.toml').write_text('corrupt')
+        (Path(first['published_dir']) / "roles/be/catalog/ice_rest.properties").write_text('corrupt')
         with self.assertRaisesRegex(runtime.RuntimeFailure, 'IncompletePublication'):
             publication.read(self.entry)
         with self.assertRaisesRegex(runtime.RuntimeFailure, 'IncompletePublication'):

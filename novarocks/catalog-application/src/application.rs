@@ -537,10 +537,6 @@ pub trait CatalogApplicationPort: Send + Sync {
         ))
     }
 
-    fn uses_development_catalog_source(&self) -> bool {
-        false
-    }
-
     /// Observation only. Implementations without this capability must report
     /// unsupported rather than inventing an empty, healthy catalog set.
     fn catalog_activity_sources(
@@ -576,23 +572,7 @@ pub trait CatalogApplicationPort: Send + Sync {
         Box::pin(async { Err(memory_mutation_unsupported()) })
     }
 
-    /// Execute through the caller's installed original StateStore receiver.
-    /// Missing support is an explicit refusal, never legacy blocking I/O.
-    fn create_catalog_in<'a>(
-        &'a self,
-        _command: CatalogCreateCommand,
-        _execution: &'a novarocks_state_store_api::StateStoreExecutionContext,
-        _receipt: &'a CatalogMutationReceipt,
-    ) -> futures::future::BoxFuture<'a, Result<CatalogRuntimeObservation, CatalogApplicationError>>
-    {
-        Box::pin(async {
-            Err(CatalogApplicationError::from_domain(
-                CatalogApplicationErrorKind::Unavailable,
-                novarocks_state_store_api::StateStoreOriginalUnsupported,
-            ))
-        })
-    }
-
+    /// Observe MV references through the caller's original StateStore receiver.
     fn drop_catalog_in<'a>(
         &'a self,
         _command: CatalogDropCommand,

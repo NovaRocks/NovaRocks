@@ -237,27 +237,14 @@ if re.fullmatch(r"[a-z0-9_]+", catalog) is None:
 for role, source in (("fe", fe), ("be", be)):
     original = Path(source).read_text()
     expected = tomllib.loads(original)
-    if expected.get("cluster", {}).get("role") != role or "catalog" in expected:
+    if (expected.get("cluster", {}).get("role") != role
+            or expected.get("catalog", {}).get("management") != "static"
+            or "config_dir" in expected["catalog"]):
         raise SystemExit("unexpected base fixture role config")
-    expected.get("connector", {}).pop("credentials", None)
-    if expected.get("connector") == {}:
-        del expected["connector"]
-    expected.pop("catalog_source", None)
-    lines = []
-    skip = False
-    for line in original.splitlines(keepends=True):
-        if line.lstrip().startswith("["):
-            skip = line.strip() in ("[[connector.credentials]]", "[catalog_source]")
-        if not skip:
-            lines.append(line)
-    settings = "".join(lines) + '\n[catalog]\nmanagement = "static"\n'
-    expected["catalog"] = {"management": "static"}
-    if tomllib.loads(settings) != expected:
-        raise SystemExit("role rendering changed unrelated fixture settings")
     role_root = Path(root) / role
     catalogs = role_root / "novarocks" / "catalog"
     catalogs.mkdir(parents=True)
-    (role_root / f"{role}.toml").write_text(settings)
+    (role_root / f"{role}.toml").write_text(original)
     (catalogs / f"{catalog}.properties").write_text(
         "connector.name=iceberg\n"
         "iceberg.catalog.type=hadoop\n"

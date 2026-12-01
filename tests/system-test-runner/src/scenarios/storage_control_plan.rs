@@ -44,13 +44,15 @@ const DEPLOYMENT_CREDENTIAL_ENDPOINT: &str = "deployment-credentials-endpoint";
 #[derive(Clone)]
 pub(super) struct AuthorityIntent {
     pub catalog: String,
+    pub namespace: String,
+    pub table: String,
     pub scope: String,
     pub endpoint: String,
     pub close: bool,
 }
 impl AuthorityIntent {
     fn target(&self) -> Value {
-        json!({"catalog":self.catalog,"scope":self.scope,
+        json!({"catalog":self.catalog,"namespace":self.namespace,"table":self.table,"scope":self.scope,
             "capability":DEPLOYMENT_CREDENTIAL_ENDPOINT,"endpoint":self.endpoint})
     }
 }
@@ -1102,6 +1104,8 @@ mod tests {
     fn authority(close: bool) -> AuthorityIntent {
         AuthorityIntent {
             catalog: "cad2_vended_catalog".into(),
+            namespace: "cad2_vended_db".into(),
+            table: "cad2_vended_data".into(),
             scope: "s3://warehouse/exact/".into(),
             endpoint: "http://127.0.0.1:30001/_fixture/vended-credentials/refresh".into(),
             close,
@@ -1133,8 +1137,10 @@ mod tests {
         assert_eq!(parameters.as_object().unwrap().len(), 4);
         assert_eq!(parameters["backend_index"], 0);
         let frozen = &parameters["target"];
-        assert_eq!(frozen.as_object().unwrap().len(), 4);
+        assert_eq!(frozen.as_object().unwrap().len(), 6);
         assert_eq!(frozen["catalog"], target.catalog);
+        assert_eq!(frozen["namespace"], target.namespace);
+        assert_eq!(frozen["table"], target.table);
         assert_eq!(frozen["scope"], target.scope);
         assert_eq!(frozen["endpoint"], target.endpoint);
         assert_eq!(frozen["capability"], DEPLOYMENT_CREDENTIAL_ENDPOINT);

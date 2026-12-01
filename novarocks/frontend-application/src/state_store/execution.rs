@@ -55,6 +55,7 @@ use std::{
 /// neither a request nor its dynamic origin can extend the allowed types.
 enum Purpose {
     Opening,
+    #[cfg(test)]
     BootstrapRead {
         instance: InstanceScope,
     },
@@ -129,6 +130,7 @@ impl StateStoreOriginalOwner {
     /// Finite Host initialization reads of the exact installed instance.
     /// No Root is minted before serving admission is ready. The Host must
     /// retain this owner, poll it beside the bootstrap borrower, then close it.
+    #[cfg(test)]
     pub(crate) fn bootstrap_read(
         executor: &QueryBlockingExecutor,
         vocabulary: Vocabulary,
@@ -686,6 +688,7 @@ impl Port {
                     && origin == StateStoreBlockingOrigin::Opening(self.vocabulary.provider())
                     && phase.is_none_or(|p| matches!(p, Phase::Open | Phase::Close))
             }
+            #[cfg(test)]
             Purpose::BootstrapRead { instance } => {
                 actual == self.vocabulary.transaction_type()
                     && origin == StateStoreBlockingOrigin::Instance(*instance)

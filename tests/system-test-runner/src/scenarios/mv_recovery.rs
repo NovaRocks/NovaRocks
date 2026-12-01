@@ -4848,7 +4848,7 @@ impl Scenario for MvLegacyInterpretationRebuild {
         scenario_root: &Path,
         budget: &novarocks_cluster_harness::fixture_run::RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
-        let (fixture, mut launch) = ManagedMvRestFixture::start_private_with_budget(
+        let (fixture, mut launch) = ManagedMvRestFixture::start_historical_producer_with_budget(
             scenario_root,
             "system_mv_legacy_interpretation",
             budget,
@@ -4904,7 +4904,7 @@ impl Scenario for MvLegacyInterpretationRebuild {
                 .as_ref()
                 .context("managed MV fixture is missing after cluster launch")?;
             (
-                fixture.create_catalog_sql().to_owned(),
+                fixture.historical_create_catalog_sql().to_owned(),
                 fixture.rest_uri().to_owned(),
             )
         };

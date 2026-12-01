@@ -18,20 +18,7 @@
 //! Pure frontend Native wire projections. No scheduling, metrics or logging.
 
 use super::*;
-use novarocks_proto_models::catalog::CatalogSet;
-
-/// The five typed messages one establish carries.
-///
-/// Boxed inside [`OperationWireContent`]: an establish is by far the largest
-/// request in the protocol, and every other variant would otherwise pay for
-/// its size.
-pub struct EstablishWireContent {
-    pub catalog_set: CatalogSet,
-    pub initial_runtime_filter: proto::RuntimeFilterContribution,
-    pub initial_credential: proto::ParticipationCredentialDomain,
-    pub query_options: proto::QueryOptions,
-    pub native_compatibility_id: Option<proto::NativeCompatibilityId>,
-}
+use novarocks_proto_models::catalog::ParticipationCatalogAssignment;
 
 /// Encodes one intent, projecting its own payloads back to the wire.
 ///
@@ -127,9 +114,9 @@ pub fn encode_establish_participation_operation(
     establish: &novarocks_execution::task_execution::EstablishParticipation,
     attempt: &AttemptWireFacts,
 ) -> Result<proto::TaskOperation, String> {
-    let catalog =
-        codec_domain::CatalogBindingWire::from_content(establish.catalog_binding().as_ref())
-            .ok_or("establish catalog binding is not codec-produced")?;
+    let assignment =
+        stored_message::<ParticipationCatalogAssignment>(establish.catalog_binding().as_ref())
+            .ok_or("establish catalog assignment is not codec-produced")?;
     let filter = stored_message::<proto::RuntimeFilterContribution>(
         establish.initial_runtime_filter().as_ref(),
     )
@@ -140,7 +127,7 @@ pub fn encode_establish_participation_operation(
         .ok_or("establish credential is not codec-produced material")?;
     Ok(encode_establish_participation(
         establish,
-        catalog,
+        assignment,
         filter.clone(),
         proto::ParticipationCredentialDomain {
             credential_domain_id: establish.initial_credential().credential_domain_id().get(),

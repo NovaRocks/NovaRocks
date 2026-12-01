@@ -45,6 +45,7 @@ const CONNECTOR_READER_OPEN: &str =
 const PARTICIPATION_ABORT_APPLIED: &str =
     novarocks_failpoint::observation_marker::PARTICIPATION_ABORT_APPLIED;
 const VENDED_BEARER_ENV: &str = "NOVAROCKS_VENDED_REST_BEARER";
+const VENDED_COORDINATOR_BEARER: &str = "novarocks-vending-coordinator";
 const VENDED_READ_WRITE_CATALOG: &str = "vended_rest_catalog";
 const VENDED_WRITE_OUTCOME_CATALOG: &str = "vended_write_outcome_catalog";
 const VENDED_REFRESH_CATALOG: &str = "vended_refresh_catalog";
@@ -2295,11 +2296,9 @@ impl Scenario for VendedRestRefreshPem {
                 SecretValue::new(identities.rotated.session_token),
             )
             .context("build rotated vended S3 credential")?,
-            // Both short on purpose. Renewal is demand-driven now: a consumer
-            // asks only when a request needs material, so the scenario makes
-            // material age fast rather than waiting out a coordinator's timer
-            // (CAD-1 D1, D3).
-            initial_ttl: Duration::from_secs(6),
+            // Catalog responses supply FE metadata material. Each BE obtains
+            // its own six-second material from the credentials endpoint.
+            initial_ttl: Duration::from_secs(300),
             refresh_ttl: Duration::from_secs(6),
             refresh_behavior: Default::default(),
             table_commit_response_behavior: Default::default(),
@@ -2358,6 +2357,8 @@ impl Scenario for VendedRestRefreshPem {
         };
         let authority = storage_control_plan::AuthorityIntent {
             catalog: "vended_refresh_catalog".into(),
+            namespace: "vended_refresh_db".into(),
+            table: "vended_refresh_target".into(),
             scope,
             endpoint,
             close: false,
@@ -2781,18 +2782,30 @@ impl Scenario for VendedCredentialFaultPem {
                 SecretValue::new(identities.rotated.secret_access_key),
                 SecretValue::new(identities.rotated.session_token),
             )?,
-            initial_ttl: Duration::from_secs(6),
+            // Keep the FE metadata grant valid while aging the separate
+            // six-second credential obtained by the targeted BE.
+            initial_ttl: Duration::from_secs(300),
             refresh_ttl: Duration::from_secs(6),
             refresh_behavior: Default::default(),
             table_commit_response_behavior: Default::default(),
             hold_first_table_commit_response: false,
         };
         let proxy = VendedRestCatalogFixture::start(proxy_config.clone())?;
+        let observe_callers = |proxy: &VendedRestCatalogFixture| {
+            proxy.observe_callers(
+                std::iter::once(VENDED_COORDINATOR_BEARER.to_owned())
+                    .chain((0..3).map(vended_execution_bearer))
+                    .map(SecretValue::new)
+                    .collect(),
+            )
+        };
+        observe_callers(&proxy)?;
         let (reservation, target_proxy) = if matches!(self.kind, VendedCredentialFault::Unreachable)
         {
             let reservation = storage_control_plan::UnreachableEndpoint::prepare()?;
             let target_proxy = VendedRestCatalogFixture::start(proxy_config)?;
-            target_proxy.advertise_unreachable_refresh_endpoint(reservation.endpoint.clone())?;
+            observe_callers(&target_proxy)?;
+            target_proxy.advertise_external_refresh_endpoint(reservation.endpoint.clone())?;
             (Some(reservation), Some(target_proxy))
         } else {
             (None, None)
@@ -2883,6 +2896,8 @@ impl Scenario for VendedCredentialFaultPem {
         }
         let authority = storage_control_plan::AuthorityIntent {
             catalog: VENDED_FAULT_CATALOG.into(),
+            namespace: "cad2_vended_db".into(),
+            table: "cad2_vended_data".into(),
             scope,
             endpoint,
             close: matches!(self.kind, VendedCredentialFault::LateClose),
@@ -3100,6 +3115,10 @@ impl Scenario for VendedCredentialFaultPem {
                 fixture
                     .proxy
                     .wait_for_targeted_refresh(context.remaining("observe BE[0] acquisition")?)
+                    .with_context(|| format!(
+                        "REST caller counts in FE, BE[0], BE[1], BE[2] order with unknown count: {:?}",
+                        fixture.proxy.caller_audit(),
+                    ))
             })?;
             ensure!(
                 observed.be_index == 0
@@ -4582,7 +4601,7 @@ fn configure_connector_vended_callers(config: &mut ScenarioLaunchConfig) {
     configure_vended_callers(
         config,
         VENDED_BEARER_ENV,
-        "novarocks-vending-coordinator",
+        VENDED_COORDINATOR_BEARER,
         (0..3).map(vended_execution_bearer),
     );
 }

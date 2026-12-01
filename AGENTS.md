@@ -45,6 +45,15 @@ Its production runtime is the native NovaRocks FE/BE role model:
     config and one normal BE config. It preserves the FE/BE application
     boundary and is not an application role or separate production topology.
 
+- **Role-local catalog deployment**
+  Each native role prepares its own Trino catalog properties and NovaRocks
+  extensions before starting services. The FE places each fragment against
+  verified catalog manifests from live BEs. The BE resolves its Task catalog
+  subset against the exact local definitions before Provider I/O. Each role
+  owns its own REST and storage credentials. The FE memory catalog store is
+  available only in development builds. See
+  [ADR-0285](docs/adr/ADR-0285-install-catalogs-and-credentials-per-native-role.md).
+
 - **Sealed external Connector providers**
   - Server sealed manifest 保留 Iceberg 与 Paimon 注册；Iceberg 保持既有读写能力。
   - Paimon 读取已暂停：catalog 配置与投影保留，目录和读取操作明确返回 Unsupported，
@@ -868,7 +877,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   catalog session 属性 `max_partitions_per_writer` 可在 1 到该值间覆盖。
   `iceberg.target-max-file-size` 接受正字节数或带单位的大小，默认 1 GiB，
   表属性 `write.target-file-size-bytes` 优先。表属性 `write.parquet.row-group-size-bytes` 默认 128 MiB。
-  这些属性经 catalog properties 与 FE 写会话冻结。示例见 `novarocks-catalogs.toml.example`。
+  这些属性经 catalog properties 与 FE 写会话冻结。示例见 [角色本地 Catalog 配置](docs/guides/deployment/catalogs.md)。
   `iceberg.add-files-procedure.enabled` 接受字符串 `true` 或 `false`，默认 `false`。
   [ADD FILES](docs/guides/iceberg-v3/dml.md#登记已有-parquet-文件) 按 catalog 启用，并使用原语句容量。
 
@@ -876,7 +885,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `iceberg.expire-snapshots.min-retention` 与 `iceberg.remove-orphan-files.min-retention` 各默认 7 天。
   同 catalog 的会话属性 `expire_snapshots_min_retention` 与 `remove_orphan_files_min_retention`
   分别覆盖下限，两个 EXECUTE 的缺省 `retention_threshold` 均为 `'7d'`。
-  示例见 `novarocks-catalogs.toml.example`。
+  示例见 [角色本地 Catalog 配置](docs/guides/deployment/catalogs.md)。
 
 - `[standalone_server]`
   `trino_port`（默认 `8080`，`0` 由 OS 分配）、`trino_client_timeout_ms`（默认 `300000`）、

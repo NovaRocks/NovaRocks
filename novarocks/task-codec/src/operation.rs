@@ -59,15 +59,15 @@ use novarocks_execution_contract::task_execution::task_convergence::{
     TaskConvergenceCursor, TaskConvergenceReceipt, TaskConvergenceVersion,
 };
 use novarocks_execution_contract::task_execution::transition::ParticipationState;
-use novarocks_proto_models::novarocks;
+use novarocks_proto_models::{catalog, novarocks};
 use novarocks_types::NativeCompatibilityId;
 use prost::Message;
 
 use crate::creation::decode_task_assignment;
 use crate::descriptor::decode_task_descriptor;
 use crate::domain::{
-    CatalogBindingWire, DecodedParticipationDomain, DecodedTaskDomain, MAX_DOMAIN_UPDATES,
-    WireContent, decode_credential_domain, decode_participation_domain,
+    DecodedParticipationDomain, DecodedTaskDomain, MAX_DOMAIN_UPDATES, WireContent,
+    decode_catalog_assignment, decode_credential_domain, decode_participation_domain,
     decode_plan_node_split_receipt, decode_task_domain,
 };
 use crate::resource_preflight::check_creation_metadata;
@@ -75,8 +75,6 @@ use crate::resource_preflight::check_creation_metadata;
 /// Domain separation tags for the shared facts an establish installs.
 /// They are distinct from the tags an advance uses, because the same content
 /// arriving as an install and as a rotation is not the same operation.
-pub const ESTABLISH_CATALOG_DOMAIN_TAG: &[u8] =
-    b"novarocks.task_execution.establish.catalog_binding.v1";
 pub const ESTABLISH_FILTER_DOMAIN_TAG: &[u8] =
     b"novarocks.task_execution.establish.initial_runtime_filter.v1";
 pub const ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG: &[u8] =
@@ -205,7 +203,7 @@ pub struct DecodedEstablishParticipation {
     envelope: OperationEnvelope,
     admission_ticket_id: AdmissionTicketId,
     catalog_binding: Arc<dyn CodecOwnedContent>,
-    catalog_assignment_mode: Option<CatalogManagementMode>,
+    catalog_assignment_mode: CatalogManagementMode,
     initial_runtime_filter: Arc<WireContent<novarocks::RuntimeFilterContribution>>,
     query_options: Arc<WireContent<novarocks::QueryOptions>>,
     initial_credential: DecodedParticipationDomain,
@@ -226,7 +224,7 @@ impl DecodedEstablishParticipation {
         self.admission_ticket_id
     }
 
-    pub const fn catalog_assignment_mode(&self) -> Option<CatalogManagementMode> {
+    pub const fn catalog_assignment_mode(&self) -> CatalogManagementMode {
         self.catalog_assignment_mode
     }
 
@@ -303,7 +301,7 @@ impl DecodedUpdateParticipation {
                         update.clone(),
                         request.initial_lease_valid_for(),
                     )
-                    .with_required_task_catalogs(request.catalog_assignment_mode().is_some()),
+                    .with_required_task_catalogs(true),
                 ))
             }
             Self::AdvanceDomain {
@@ -765,10 +763,8 @@ fn decode_update_participation(
                 admission_ticket_id,
                 establish_path.clone().field("admission_ticket_id"),
             )?;
-            let (catalog_binding, catalog_assignment_mode) = CatalogBindingWire::decode(
-                establish.catalog_set.as_ref(),
+            let (catalog_binding, catalog_assignment_mode) = decode_catalog_assignment(
                 establish.catalog_assignment.as_ref(),
-                ESTABLISH_CATALOG_DOMAIN_TAG,
                 establish_path.clone(),
             )?;
             let initial_runtime_filter =
@@ -2000,13 +1996,12 @@ pub fn encode_advance_participation_domain(
 /// Encodes one establish.
 pub fn encode_establish_participation(
     request: &EstablishParticipation,
-    catalog: CatalogBindingWire<'_>,
+    catalog: &catalog::ParticipationCatalogAssignment,
     initial_runtime_filter: novarocks::RuntimeFilterContribution,
     initial_credential: novarocks::ParticipationCredentialDomain,
     query_options: novarocks::QueryOptions,
     native_compatibility_id: NativeCompatibilityId,
 ) -> novarocks::TaskOperation {
-    let (catalog_set, catalog_assignment) = catalog.into_fields();
     novarocks::TaskOperation {
         envelope: Some(encode_envelope(request.envelope())),
         operation: Some(novarocks::task_operation::Operation::UpdateParticipation(
@@ -2014,8 +2009,7 @@ pub fn encode_establish_participation(
                 command: Some(novarocks::update_participation_request::Command::Establish(
                     novarocks::EstablishParticipationRequest {
                         participation: Some(encode_participation_ref(request.participation())),
-                        catalog_set,
-                        catalog_assignment,
+                        catalog_assignment: Some(catalog.clone()),
                         initial_runtime_filter: Some(initial_runtime_filter),
                         initial_credential: Some(initial_credential),
                         initial_lease: Some(crate::lease::encode_lease_grant(

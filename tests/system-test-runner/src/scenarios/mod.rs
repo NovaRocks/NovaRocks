@@ -83,9 +83,6 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(memory_attribution::scenarios());
     scenarios.push(Box::new(listing::CatalogListing::default()));
     scenarios.push(Box::new(listing_real_rest::RealRestListing::default()));
-    scenarios.push(Box::new(
-        listing_real_rest::RealRestListing::static_catalog(),
-    ));
     scenarios.push(Box::new(listing::CatalogListingCancellation::default()));
     scenarios.push(Box::new(listing::ObjectStoreListingBoundary::default()));
     scenarios.extend(result_delivery_progress::scenarios());

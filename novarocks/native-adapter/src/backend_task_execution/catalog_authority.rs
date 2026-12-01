@@ -28,14 +28,15 @@ use novarocks_execution_contract::{CatalogManagementMode, CodecOwnedContent, Tas
 use novarocks_proto_codec::FieldPath;
 use novarocks_proto_codec::catalog::ParticipationCatalogAssignment;
 use novarocks_spi::connector::{
-    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, ConnectorStorageResolver,
+    CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorStorageResolver,
     CredentialLeaseDescriptor, ResolvedVendedS3Access, StorageAccessRequest,
 };
-use novarocks_task_codec::domain::CatalogBindingWire;
+use novarocks_task_codec::domain::stored_message;
 use novarocks_worker::{DevMemoryCatalogDefinitions, HostRejection, StaticCatalogDefinitionError};
 
 pub(super) enum CatalogInstallation {
-    Legacy(Vec<CatalogProperties>),
+    #[cfg(test)]
+    Fixture(Vec<novarocks_spi::connector::CatalogProperties>),
     Static(Arc<[CatalogHandle]>),
     DevMemory(Arc<[CatalogHandle]>, DevMemoryCatalogDefinitions),
 }
@@ -45,51 +46,50 @@ impl CatalogInstallation {
         payload: &dyn CodecOwnedContent,
         local_mode: Option<CatalogManagementMode>,
     ) -> Result<Self, HostRejection> {
-        let catalog = CatalogBindingWire::from_content(payload)
+        #[cfg(test)]
+        if local_mode.is_none()
+            && stored_message::<novarocks_proto_models::catalog::CatalogSet>(payload).is_some()
+        {
+            return crate::task_shared_facts::catalog_bindings(payload).map(Self::Fixture);
+        }
+        let raw =
+            stored_message::<novarocks_proto_models::catalog::ParticipationCatalogAssignment>(
+                payload,
+            )
             .ok_or_else(|| rejection(CatalogAuthorityFailure::Carrier))?;
-        match (local_mode, catalog) {
-            (None, CatalogBindingWire::Legacy(_)) => {
-                crate::task_shared_facts::catalog_bindings(payload).map(Self::Legacy)
-            }
-            (Some(local_mode), CatalogBindingWire::Managed(raw)) => {
-                let assigned = ParticipationCatalogAssignment::from_proto(
-                    raw,
-                    FieldPath::root("catalog_assignment"),
-                )
+        let local_mode = local_mode.ok_or_else(|| rejection(CatalogAuthorityFailure::Mode))?;
+        let assigned =
+            ParticipationCatalogAssignment::from_proto(raw, FieldPath::root("catalog_assignment"))
                 .map_err(|error| {
                     HostRejection::from_domain(TaskFailureCategory::Protocol, error)
                 })?;
-                if assigned.mode() != local_mode {
-                    return Err(rejection(CatalogAuthorityFailure::Mode));
-                }
-                match assigned {
-                    ParticipationCatalogAssignment::Static(handles) => {
-                        Ok(Self::Static(handles.into()))
-                    }
-                    ParticipationCatalogAssignment::DevMemory {
-                        required,
-                        definitions,
-                    } => {
-                        let expected = required.iter().cloned().collect::<BTreeSet<_>>();
-                        let definitions = DevMemoryCatalogDefinitions::try_new(
-                            local_mode,
-                            &expected,
-                            definitions
-                                .into_iter()
-                                .map(|definition| definition.into_properties()),
-                        )
-                        .map_err(|_| rejection(CatalogAuthorityFailure::DevelopmentDefinition))?;
-                        Ok(Self::DevMemory(required.into(), definitions))
-                    }
-                }
+        if assigned.mode() != local_mode {
+            return Err(rejection(CatalogAuthorityFailure::Mode));
+        }
+        match assigned {
+            ParticipationCatalogAssignment::Static(handles) => Ok(Self::Static(handles.into())),
+            ParticipationCatalogAssignment::DevMemory {
+                required,
+                definitions,
+            } => {
+                let expected = required.iter().cloned().collect::<BTreeSet<_>>();
+                let definitions = DevMemoryCatalogDefinitions::try_new(
+                    local_mode,
+                    &expected,
+                    definitions
+                        .into_iter()
+                        .map(|definition| definition.into_properties()),
+                )
+                .map_err(|_| rejection(CatalogAuthorityFailure::DevelopmentDefinition))?;
+                Ok(Self::DevMemory(required.into(), definitions))
             }
-            _ => Err(rejection(CatalogAuthorityFailure::Mode)),
         }
     }
 
     pub(super) fn authority(&self) -> Option<CatalogAuthority> {
         match self {
-            Self::Legacy(_) => None,
+            #[cfg(test)]
+            Self::Fixture(_) => None,
             Self::Static(handles) => Some(CatalogAuthority {
                 mode: CatalogManagementMode::Static,
                 handles: Arc::clone(handles),
@@ -260,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn managed_and_legacy_catalog_modes_are_explicit() {
+    fn catalog_assignment_mode_must_match_the_local_deployment() {
         let static_assignment = WireContent::new(
             MANAGED_CATALOG_DOMAIN_TAG,
             WireAssignment {

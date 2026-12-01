@@ -582,16 +582,15 @@ impl VendedRestCatalogFixture {
         self.targeted_refresh.finish()
     }
 
-    /// Advertise a genuinely unreachable loopback credentials endpoint. FE
-    /// passes this non-secret path to the execution node; only a consumer's
-    /// subsequent acquisition connects to it.
-    pub fn advertise_unreachable_refresh_endpoint(&self, endpoint: String) -> Result<()> {
+    /// Advertise an independently observed loopback credentials endpoint.
+    /// Consumers must use the announced path and the exact deployment origin policy.
+    pub fn advertise_external_refresh_endpoint(&self, endpoint: String) -> Result<()> {
         ensure!(
             endpoint.starts_with("http://127.0.0.1:")
                 && endpoint.ends_with(REFRESH_PATH)
                 && !endpoint.contains('?')
                 && endpoint != format!("{}{REFRESH_PATH}", self.uri),
-            "unreachable refresh endpoint must be a distinct loopback fixture path"
+            "external refresh endpoint must be a distinct loopback fixture path"
         );
         let mut slot = self
             .refresh_endpoint_override
@@ -659,7 +658,7 @@ struct AppState {
     commit_response_hold: Option<Arc<CommitResponseHold>>,
 }
 
-#[derive(Clone, Debug, Default, serde::Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize)]
 pub struct VendedCallerRequests {
     pub configuration: u64,
     pub table_load: u64,
@@ -2082,7 +2081,7 @@ mod tests {
         let fixture = refresh_fixture(downstream);
         let unreachable = "http://127.0.0.1:1/_fixture/vended-credentials/refresh";
         fixture
-            .advertise_unreachable_refresh_endpoint(unreachable.to_string())
+            .advertise_external_refresh_endpoint(unreachable.to_string())
             .expect("configure target endpoint");
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         for bearer in ["be-0-principal", "be-1-principal"] {

@@ -49,9 +49,15 @@ struct Grant {
 struct TargetIntent {
     catalog: ConnectorInstanceId,
     scope: StorageCredentialScopePrefix,
-    principal: Option<StaticCredentialReference>,
+    capability: TargetCapability,
     endpoint: String,
 }
+#[derive(Clone, Eq, PartialEq)]
+enum TargetCapability {
+    Legacy(StaticCredentialReference),
+    Deployment { namespace: String, table: String },
+}
+
 impl TargetIntent {
     fn from_handle(handle: &GrantHandle) -> Result<Self, String> {
         let target = handle.parameters()["target"]
@@ -64,15 +70,20 @@ impl TargetIntent {
                 .filter(|value| !value.is_empty() && value.len() <= 4096)
                 .ok_or("authority target intent value is invalid")
         };
-        let principal = match text("capability")? {
-            "credentials-endpoint" if target.len() == 6 => Some(
+        let capability = match text("capability")? {
+            "credentials-endpoint" if target.len() == 6 => TargetCapability::Legacy(
                 StaticCredentialReference::try_new(
                     text("principal_name")?,
                     text("principal_generation")?,
                 )
                 .map_err(|_| "authority target principal is invalid")?,
             ),
-            "deployment-credentials-endpoint" if target.len() == 4 => None,
+            "deployment-credentials-endpoint" if target.len() == 6 => {
+                TargetCapability::Deployment {
+                    namespace: text("namespace")?.to_owned(),
+                    table: text("table")?.to_owned(),
+                }
+            }
             _ => return Err("authority target intent capability or fields are invalid".into()),
         };
         let catalog = ConnectorInstanceId::try_from_canonical(text("catalog")?)
@@ -93,7 +104,7 @@ impl TargetIntent {
         Ok(Self {
             catalog,
             scope,
-            principal,
+            capability,
             endpoint,
         })
     }
@@ -102,19 +113,26 @@ impl TargetIntent {
         if id.catalog().catalog_name() != &self.catalog || id.scope() != &self.scope {
             return false;
         }
-        match (&self.principal, id.capability()) {
+        match (&self.capability, id.capability()) {
             (
-                Some(expected),
+                TargetCapability::Legacy(expected),
                 AuthorityCapabilityPath::CredentialsEndpoint {
                     principal, routing, ..
                 },
             ) => principal == expected && routing.url() == self.endpoint.as_str(),
             (
-                None,
+                TargetCapability::Deployment { namespace, table },
                 AuthorityCapabilityPath::DeploymentRestRoute(
-                    CredentialRenewalPath::CredentialsEndpoint { routing, .. },
+                    CredentialRenewalPath::CredentialsEndpoint {
+                        routing,
+                        table: identity,
+                    },
                 ),
-            ) => routing.url() == self.endpoint.as_str(),
+            ) => {
+                routing.url() == self.endpoint.as_str()
+                    && identity.table() == table.as_str()
+                    && matches!(identity.namespace(), [level] if level.as_ref() == namespace.as_str())
+            }
             _ => false,
         }
     }

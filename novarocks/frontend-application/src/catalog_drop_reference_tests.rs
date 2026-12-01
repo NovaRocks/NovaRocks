@@ -15,22 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! `DROP CATALOG` versus the MV Accelerator: an operational check, and a
-//! durable delete that does not depend on it.
-//!
-//! The reference check used to run inside the catalog attachment delete
-//! transaction, which read as a cross-family serializability fence. It was not
-//! one: the family it scans is a rebuildable Accelerator that may be wiped in
-//! whole, and the parties that actually race — MV DDL on another frontend, an
-//! external catalog desired-state controller — were never participants in that
-//! transaction. This file pins the downgrade honestly in both directions:
-//!
-//! * an observed reference still refuses the drop, and says in the error that
-//!   it is an operational check rather than a guarantee;
-//! * a wiped Accelerator, and an Accelerator that cannot be read at all, do
-//!   *not* stop the durable delete. That is the behavioural proof the delete
-//!   transaction no longer reads MV prefixes, and the honest cost of the
-//!   downgrade: a real reference can slip past.
+//! A development catalog DROP observes the MV Accelerator's references before
+//! removing its exact local definition. The observation never writes MV state.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -42,9 +28,9 @@ use bytes::Bytes;
 use novarocks_catalog_application::ConnectorControlHost;
 use novarocks_catalog_application::{
     CatalogAdmission, CatalogApplicationErrorKind, CatalogApplicationPort,
-    CatalogApplicationService, CatalogCreateCommand, CatalogDesiredStateSource, CatalogDropCommand,
+    CatalogApplicationService, CatalogCreateCommand, CatalogDesiredStateSource,
+    CatalogDesiredStateSourceInput, CatalogDropCommand,
 };
-use novarocks_catalog_application::{CatalogAttachmentRepository, CatalogAttachmentVersioned};
 use novarocks_mv_application::dependency::{
     MvDependencyObjectRef, MvDependencyObjectType, MvDependencyStorageEngine,
 };
@@ -457,8 +443,11 @@ fn create_command(name: &str) -> CatalogCreateCommand {
     CatalogCreateCommand {
         instance_id: catalog(name),
         display_name: name.to_string(),
-        connector_name: None,
-        properties: vec![("type".to_string(), "iceberg".to_string())],
+        connector_name: Some("iceberg".to_string()),
+        properties: vec![(
+            "warehouse".to_string(),
+            "file:///tmp/novarocks-test-warehouse".to_string(),
+        )],
         if_not_exists: false,
     }
 }
@@ -471,19 +460,27 @@ fn drop_command(name: &str) -> CatalogDropCommand {
 }
 
 fn port_with(
-    source: CatalogDesiredStateSource,
+    store: Arc<dyn StateStore>,
 ) -> (Arc<ConnectorControlHost>, Arc<CatalogApplicationService>) {
     let control = Arc::new(
         ConnectorControlHost::with_role_factories(vec![Arc::new(ReadyFactory::new())])
             .expect("control host"),
     );
-    let port = Arc::new(CatalogApplicationService::new(
-        source,
-        Arc::clone(&control),
-        CatalogRuntimeProjection::new().publisher(),
-        tokio::runtime::Handle::current(),
-        Arc::new(MvCatalogReferenceReader),
-    ));
+    let source = CatalogDesiredStateSource::from_input(
+        CatalogDesiredStateSourceInput::DevMemory,
+        novarocks_types::FrontendProcessId::new_v7(),
+    )
+    .expect("development catalog source");
+    let port = Arc::new(
+        CatalogApplicationService::new(
+            source,
+            Arc::clone(&control),
+            CatalogRuntimeProjection::new().publisher(),
+            tokio::runtime::Handle::current(),
+            Arc::new(MvCatalogReferenceReader),
+        )
+        .with_development_reference_store(Some(store)),
+    );
     (control, port)
 }
 
@@ -570,16 +567,6 @@ async fn accelerator_key_count(store: &Arc<dyn StateStore>) -> usize {
     count
 }
 
-async fn attachment(
-    repository: &CatalogAttachmentRepository,
-    name: &str,
-) -> Option<CatalogAttachmentVersioned> {
-    repository
-        .get(&catalog(name))
-        .await
-        .expect("read catalog attachment")
-}
-
 async fn shutdown(mut host: StateStoreHost) {
     host.shutdown(Instant::now() + Duration::from_secs(5))
         .await
@@ -598,17 +585,24 @@ async fn an_observed_materialized_view_reference_refuses_the_drop_as_an_operatio
     ))
     .await;
     let store = host.state_store().expect("test StateStore");
-    let repository = CatalogAttachmentRepository::open(Arc::clone(&store), host.run_policy())
-        .await
-        .expect("open attachment repository");
-    let (_control, port) = port_with(CatalogDesiredStateSource::dynamic_state_store(
-        repository.clone(),
-    ));
-    port.create_catalog(create_command("catalog.analytics"))
+    let (_control, port) = port_with(Arc::clone(&store));
+    let original = port
+        .create_catalog(create_command("catalog.analytics"))
         .expect("CREATE CATALOG");
-    let before = attachment(&repository, "catalog.analytics")
+    let receipt = novarocks_catalog_application::CatalogMutationReceipt::default();
+    let failure = port
+        .drop_catalog_in_memory(drop_command("catalog.analytics"), &receipt)
         .await
-        .expect("the attachment exists before the refused drop");
+        .expect_err("DROP with an MV StateStore requires the original read port");
+    use novarocks_failure_contract::FailureProjection;
+    assert_eq!(
+        failure
+            .source_failure()
+            .expect("typed missing original capability")
+            .failure_fact(),
+        novarocks_state_store_api::StateStoreOriginalUnsupported.failure_fact()
+    );
+    assert!(!receipt.has_committed_effect());
 
     seed_dependency_reference(&store, "catalog.analytics").await;
 
@@ -616,6 +610,7 @@ async fn an_observed_materialized_view_reference_refuses_the_drop_as_an_operatio
         .drop_catalog(drop_command("catalog.analytics"))
         .expect_err("a referenced catalog must not drop");
     assert_eq!(error.kind(), CatalogApplicationErrorKind::Conflict);
+    assert_eq!(accelerator_key_count(&store).await, 1);
     // The wording is load-bearing: an operator reading this must not conclude
     // that the engine serializes DROP CATALOG against MV DDL.
     assert!(
@@ -633,41 +628,26 @@ async fn an_observed_materialized_view_reference_refuses_the_drop_as_an_operatio
         "the refusal must name the catalog it refused: {error}"
     );
 
-    assert_eq!(
-        attachment(&repository, "catalog.analytics").await,
-        Some(before),
-        "a refused drop must leave the durable attachment record byte-identical"
-    );
     assert!(
         matches!(
             port.admit_catalog(&catalog("catalog.analytics")),
-            CatalogAdmission::Ready(_)
+            CatalogAdmission::Ready(current) if current == original
         ),
         "a refused drop must not retire the local projection either"
     );
 
     drop(port);
     drop(_control);
-    drop(repository);
     drop(store);
     shutdown(host).await;
 }
 
 // ---------------------------------------------------------------------------
-// 2. A wiped Accelerator does not stop the durable delete
+// 2. A wiped Accelerator does not stop the in-memory removal
 // ---------------------------------------------------------------------------
 
-/// The decisive case for the downgrade. The MV Accelerator is a rebuildable
-/// family whose declared wipe entry deletes its whole prefix, so a `DROP
-/// CATALOG` that needs those prefixes readable is a delete that stops working
-/// after a legitimate wipe. Here the references are real first, then the
-/// family is wiped through its own destructive entry point, and the drop must
-/// still commit as a single-family transaction.
-///
-/// The scan counter is what makes an empty prefix prove something: an emptied
-/// prefix answers "no references" to a transactional fence exactly as it does
-/// to a check that no longer runs there, so success alone would not separate
-/// the two. Zero MV scans inside the delete's write transaction does.
+/// Observe real references, wipe the Accelerator through its owner, then
+/// prove the exact removal runs without beginning a write transaction.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[cfg(novarocks_dev_controls)]
 async fn an_entirely_wiped_accelerator_still_lets_the_catalog_drop() {
@@ -682,12 +662,7 @@ async fn an_entirely_wiped_accelerator_still_lets_the_catalog_drop() {
         inner: Arc::clone(&inner),
         accelerator_write_scans: Arc::clone(&accelerator_write_scans),
     }) as Arc<dyn StateStore>;
-    let repository = CatalogAttachmentRepository::open(Arc::clone(&store), host.run_policy())
-        .await
-        .expect("open attachment repository");
-    let (_control, port) = port_with(CatalogDesiredStateSource::dynamic_state_store(
-        repository.clone(),
-    ));
+    let (_control, port) = port_with(Arc::clone(&store));
     port.create_catalog(create_command("catalog.analytics"))
         .expect("CREATE CATALOG");
 
@@ -718,16 +693,11 @@ async fn an_entirely_wiped_accelerator_still_lets_the_catalog_drop() {
 
     let scans_before_drop = accelerator_write_scans.load(Ordering::Relaxed);
     port.drop_catalog(drop_command("catalog.analytics"))
-        .expect("a wiped accelerator must not block the durable delete");
+        .expect("a wiped accelerator must not block the in-memory removal");
     assert_eq!(
         accelerator_write_scans.load(Ordering::Relaxed),
         scans_before_drop,
-        "the attachment delete transaction must not scan any MV prefix"
-    );
-    assert_eq!(
-        attachment(&repository, "catalog.analytics").await,
-        None,
-        "the durable delete is authoritative"
+        "DROP must not scan an MV prefix in a write transaction"
     );
     assert!(matches!(
         port.admit_catalog(&catalog("catalog.analytics")),
@@ -737,14 +707,13 @@ async fn an_entirely_wiped_accelerator_still_lets_the_catalog_drop() {
     drop(mv_repository);
     drop(port);
     drop(_control);
-    drop(repository);
     drop(store);
     drop(inner);
     shutdown(host).await;
 }
 
 // ---------------------------------------------------------------------------
-// 3. An unreadable Accelerator does not stop the durable delete either
+// 3. An unreadable Accelerator does not stop the in-memory removal either
 // ---------------------------------------------------------------------------
 
 /// The same property from the other side, and the honest cost of the
@@ -754,7 +723,7 @@ async fn an_entirely_wiped_accelerator_still_lets_the_catalog_drop() {
 /// MV then names a catalog that is gone, which its own unavailable/fail-closed
 /// paths refuse; it is not a wrong lake publication.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unreadable_accelerator_does_not_block_the_durable_delete() {
+async fn an_unreadable_accelerator_does_not_block_drop() {
     let host = state_store_fixture::open_persistent(format!(
         "catalog-drop-guard-unreadable-{}",
         Uuid::now_v7()
@@ -766,31 +735,24 @@ async fn an_unreadable_accelerator_does_not_block_the_durable_delete() {
     let store = Arc::new(AcceleratorUnreadableStore {
         inner: Arc::clone(&inner),
     }) as Arc<dyn StateStore>;
-    let repository = CatalogAttachmentRepository::open(Arc::clone(&store), host.run_policy())
-        .await
-        .expect("open attachment repository");
-    let (_control, port) = port_with(CatalogDesiredStateSource::dynamic_state_store(
-        repository.clone(),
-    ));
+    let (_control, port) = port_with(Arc::clone(&store));
     port.create_catalog(create_command("catalog.analytics"))
         .expect("CREATE CATALOG");
 
     port.drop_catalog(drop_command("catalog.analytics"))
-        .expect("an unreadable accelerator must not block the durable delete");
-    assert_eq!(
-        attachment(&repository, "catalog.analytics").await,
-        None,
-        "the durable delete is authoritative"
-    );
+        .expect("an unreadable accelerator must not block the in-memory removal");
     assert_eq!(
         accelerator_key_count(&inner).await,
         1,
-        "the delete transaction must not have touched the MV family at all"
+        "DROP must leave the MV family untouched"
     );
+    assert!(matches!(
+        port.admit_catalog(&catalog("catalog.analytics")),
+        CatalogAdmission::Absent
+    ));
 
     drop(port);
     drop(_control);
-    drop(repository);
     drop(store);
     drop(inner);
     shutdown(host).await;
@@ -808,12 +770,7 @@ async fn an_unreferenced_catalog_drops_and_retires_its_projection() {
     ))
     .await;
     let store = host.state_store().expect("test StateStore");
-    let repository = CatalogAttachmentRepository::open(Arc::clone(&store), host.run_policy())
-        .await
-        .expect("open attachment repository");
-    let (control, port) = port_with(CatalogDesiredStateSource::dynamic_state_store(
-        repository.clone(),
-    ));
+    let (control, port) = port_with(Arc::clone(&store));
     port.create_catalog(create_command("catalog.analytics"))
         .expect("CREATE CATALOG");
     port.create_catalog(create_command("catalog.raw"))
@@ -825,11 +782,6 @@ async fn an_unreferenced_catalog_drops_and_retires_its_projection() {
     port.drop_catalog(drop_command("catalog.analytics"))
         .expect("an unreferenced catalog drops");
 
-    assert_eq!(
-        attachment(&repository, "catalog.analytics").await,
-        None,
-        "the durable record is deleted"
-    );
     assert!(matches!(
         port.admit_catalog(&catalog("catalog.analytics")),
         CatalogAdmission::Absent
@@ -838,7 +790,7 @@ async fn an_unreferenced_catalog_drops_and_retires_its_projection() {
         control
             .observe_current_binding(&catalog("catalog.analytics"))
             .is_err(),
-        "the local Connector control projection is retired after the durable delete"
+        "the local Connector control projection is retired after the in-memory removal"
     );
     // The still-referenced catalog is untouched by its neighbour's drop.
     assert!(matches!(
@@ -848,7 +800,6 @@ async fn an_unreferenced_catalog_drops_and_retires_its_projection() {
 
     drop(port);
     drop(control);
-    drop(repository);
     drop(store);
     shutdown(host).await;
 }

@@ -444,10 +444,10 @@ fn build_iceberg_control_factory(
 ) -> anyhow::Result<Arc<dyn ConnectorControlRoleBindingFactory>> {
     let config = input.config;
     let runtime = input.runtime.clone();
-    let metadata_binding = crate::composition::compose_iceberg_metadata_access_template(
-        config,
-        input.filesystem.clone(),
-    )?;
+    let metadata_binding =
+        novarocks_connector_iceberg::access_binding::IcebergReadBinding::from_resources(
+            input.filesystem.clone(),
+        );
     let max_inflight = NonZeroUsize::new(config.runtime.catalog_materialization_max_inflight)
         .ok_or_else(|| anyhow::anyhow!("catalog materialization max inflight must be nonzero"))?;
     let resources = IcebergMetadataResources::new(metadata_binding, runtime);
@@ -490,11 +490,10 @@ fn build_iceberg_execution_factory(
     scan_io: &ScanIoServices,
 ) -> anyhow::Result<Arc<dyn ConnectorExecutionRoleBindingFactory>> {
     let resources = crate::composition::compose_iceberg_execution_resources(
-        input.config,
         input.runtime.clone(),
         input.filesystem.clone(),
         scan_io,
-    )?;
+    );
     #[cfg(novarocks_dev_controls)]
     let resources = resources.with_test_observation(input.test_slots.iceberg.clone());
     let options = iceberg_execution_reader_options(input.config);

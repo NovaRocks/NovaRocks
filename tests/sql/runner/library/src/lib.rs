@@ -10378,21 +10378,10 @@ mod tests {
 [standalone_server]
 trino_port = 8080
 
-[[connector.credentials]]
-purpose = "object-store-data"
-name = "test-data"
-generation = "v1"
-kind = "s3"
-access_key_id = "admin"
-access_key_secret = "admin123"
+[catalog]
+management = "static"
+config_dir = "catalog"
 
-[[connector.credentials]]
-purpose = "object-store-metadata"
-name = "test-metadata"
-generation = "v1"
-kind = "s3"
-access_key_id = "admin"
-access_key_secret = "admin123"
 "#;
 
         let fe = render_cross_process_config(base, ClusterProcessRole::Fe, 0, &runtime)
@@ -10405,21 +10394,7 @@ access_key_secret = "admin123"
 
         assert!(fe_value.get("metadata").is_none());
         assert!(be_value.get("metadata").is_none());
-        assert_eq!(
-            fe_value["connector"]["credentials"][0]["purpose"].as_str(),
-            Some("object-store-metadata")
-        );
-        assert_eq!(
-            fe_value["connector"]["credentials"][0]["name"].as_str(),
-            Some("test-metadata")
-        );
-        assert_eq!(
-            fe_value["connector"]["credentials"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(fe_value["catalog"]["config_dir"].as_str(), Some("catalog"));
         assert_eq!(
             fe_value["standalone_server"]["trino_port"].as_integer(),
             Some(i64::from(runtime.fe_trino_port))
@@ -10435,19 +10410,7 @@ access_key_secret = "admin123"
 
         assert_eq!(be_value["cluster"]["role"].as_str(), Some("be"));
         assert_eq!(be_value["server"]["grpc_port"].as_integer(), Some(19070));
-        assert!(
-            be_value
-                .get("connector")
-                .and_then(|value| value.get("credentials"))
-                .is_some()
-        );
-        assert_eq!(
-            be_value["connector"]["credentials"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(be_value["catalog"]["config_dir"].as_str(), Some("catalog"));
     }
 
     #[test]

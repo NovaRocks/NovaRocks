@@ -33,7 +33,7 @@ fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/
 source "$fixture_publication/env.sh"
 ```
 
-SQL runner 用本次 publication 的 REST endpoint、warehouse 与角色凭据引用预置测试 catalog。REST catalog 的每个 generation 由 `catalog_runtime.rs` 构造。它校验持久定义（`header.*`、`rest.auth.type`、`iceberg.rest.server-routing-headers`），解析 FE 的 `CatalogControl` 身份，再经 `with_auth_manager` 和 `with_client` 向 `RestCatalog` 注入认证 owner 和 HTTP 客户端。会话由 `rest_protocol/attempt.rs` 在首次使用时建立。上游和 NovaRocks 发出的请求共用同一个会话与连接池，catalog 操作由 `NovaRocksRestCatalog` 承接。
+SQL runner 用本次 publication 的 REST endpoint、warehouse 和角色本地配置，在启动前为每个角色准备本轮需要的 catalog。直接启动生成的角色 TOML 时，使用同一 publication 内各自的 `catalog/` 和 `novarocks/` 目录。REST catalog 的 FE owner 保管每个 generation 的连接池与认证会话。BE 需要获取本机存储凭据时，在已安装的 catalog 下建立本角色的认证 owner。查询使用 FE 冻结的原表和准确路由。
 
 `runtime/current` 只是定位器，入口的 `published` 原子发布绑定和配置。`NOVA_ENV_REST_ENV_FILE` 和 `[env].fixture_env_file` 固定到本次 publication；`NOVA_ENV_RUNTIME_DIR` 存 SQLite 等稳定数据，不能用来拼接 env.sh。Spark 使用生成的容器网络端点，NovaRocks 使用 host 端点。
 
@@ -53,85 +53,34 @@ cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
 
 ## REST 认证
 
-REST catalog 的认证只有一个入口：catalog 定义中的凭证绑定。材料保存在各角色本地的启动配置里，不写进 catalog 定义，也不随 native fragment 或 FE/BE 传输。每个角色的 `Authorization` 只由该角色的认证 owner 设置：
+每个角色从同名 `catalog/<name>.properties` 安装 REST 定义。`iceberg.rest-catalog.security` 选择 `NONE` 或 `OAUTH2`。OAuth2 的 credential 与 token 可由各角色环境提供。使用 `iceberg.rest-catalog.oauth2.server-uri` 和 `.scope` 配置本机认证请求参数，使用 `.token-refresh-enabled` 和 `.token-exchange-enabled` 选择 token 生命周期。Vended 存储访问使用 `iceberg.rest-catalog.vended-credentials-enabled=true` 与 `fs.s3.enabled=true`。完整部署示例见 [Catalog 部署配置](../deployment/catalogs.md#iceberg-rest-和独立凭据服务)。
 
-| 角色 | catalog 定义中的绑定 | 用途 |
-|---|---|---|
-| FE | `credential.catalog-control.*`（`consumer-role=frontend`，`mode=static`） | FE 的全部 catalog 请求：`/v1/config` 握手、浏览、加载、DDL、提交、FE 进程内的凭证续期 |
-| BE | `credential.data-credential-vending.*`（`consumer-role=backend`，`mode=static`） | BE 为自己取得、续期 vended 存储凭证；只在委派模式（`credential.object-store-data.mode=vended`）下使用 |
+FE 的认证 owner 处理 `/v1/config`、目录读取与变更请求，以及本机所需的存储凭据。BE 从本机配置获得自己的认证材料，沿 FE 冻结的原表发现路由取得和续期存储凭据。BE 的初取和续期沿同一个凭据端点或原 load-table 路由。目录和凭据服务可有不同 origin，两角色各自在同名扩展中显式授权该 origin。
 
-catalog 定义没有 `CatalogControl` 绑定时，FE 的请求不带 `Authorization`。两个绑定必须引用不同的 `name`/`generation`。一个委派模式 catalog 的示例（其余对象存储属性按部署补齐）：
+### 请求头与公开路由
 
-``` sql
-CREATE CATALOG rest_vended USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = 'https://catalog.example/api', "iceberg.catalog.warehouse" = 'wh', "header.x-tenant" = 't1', "credential.catalog-control.consumer-role" = 'frontend', "credential.catalog-control.mode" = 'static', "credential.catalog-control.name" = 'rest-control', "credential.catalog-control.generation" = 'v1', "credential.object-store-data.consumer-role" = 'backend', "credential.object-store-data.mode" = 'vended', "credential.data-credential-vending.consumer-role" = 'backend', "credential.data-credential-vending.mode" = 'static', "credential.data-credential-vending.name" = 'rest-executor', "credential.data-credential-vending.generation" = 'v1');
-```
+- `iceberg.rest-catalog.http-headers` 写入本角色已部署的请求头。认证头和协议头由相应 owner 保管。要转交给 BE 的值必须符合公开路由约束。用本机引用生成的私有路径或头值仅用于本角色请求。
+- `iceberg.rest.server-routing-headers` 声明可以转交的服务端路由头名称。它是同名扩展中的逗号分隔列表。例如 `iceberg.rest.server-routing-headers=x-region` 准许在实际 BE 路由中携带服务器下发的 `x-region`。认证头、协议头和空名称在预检拒绝。
+- 服务端 `/v1/config` 不能注入认证材料。FE 与 BE 都用本机的 catalog URI origin 核对凭据接收端，同名扩展的 `iceberg.rest.allowed-credential-origins` 可以授权额外的准确 origin。
+- REST 客户端禁用重定向。目录 URI、令牌 URI 和凭据端点应使用实际最终地址。已派发的变更沿原 publication owner 判定，即使目录鉴权变化或观察失败也保持本次操作的效果归属。
 
-材料在 FE 与每个 BE 的配置中各自声明。OAuth2 client credentials 用 `kind = "iceberg-rest-oauth2"`，bearer 令牌用 `kind = "iceberg-rest-bearer"` 与 `token`；secret 可以写成 `${ENV:NAME}` 引用：
+### 排查凭据路由
 
-```toml
-# FE config
-[[connector.credentials]]
-purpose = "catalog-control"
-name = "rest-control"
-generation = "v1"
-kind = "iceberg-rest-oauth2"
-client_id = "novarocks-fe"
-client_secret = "${ENV:REST_FE_CLIENT_SECRET}"
+| 诊断 | 核对项 |
+|---|---|
+| `credential route origin is outside the local deployed URI` | 核对响应中的准确 origin、各角色的 `iceberg.rest-catalog.uri` 和 `iceberg.rest.allowed-credential-origins`。 |
+| 路由上下文需要转交私有值 | 检查 URI、prefix 及转交头的字面或本地引用来源。只公开部署确认可转交的部分。 |
+| 路由上下文超限 | 转交头最多 16 个，名称与值合计最多 4 KiB，URL 上限 2,048 字节。 |
+| 路由地址无效 | 核对 HTTP(S) scheme、host 与地址，去掉 user info、query 和 fragment。 |
+| `NO_NODES_AVAILABLE` 或 `CATALOG_NOT_AVAILABLE` | 核对 FE 与可用 BE 安装的同名声明、有效版本及真实可用角色。 |
 
-# Each BE config
-[[connector.credentials]]
-purpose = "data-credential-vending"
-name = "rest-executor"
-generation = "v1"
-kind = "iceberg-rest-oauth2"
-client_id = "novarocks-be"
-client_secret = "${ENV:REST_BE_CLIENT_SECRET}"
-```
-
-OAuth2 的令牌请求只取 catalog 定义中的属性：令牌端点 `oauth2-server-uri`（缺省为 `{uri}/v1/oauth/tokens`）、`scope`（缺省 `catalog`）、`audience`、`resource`；服务端经 `/v1/config` 下发的这些属性被忽略。令牌换取一次后缓存，不刷新；收到 401 或 419 时不换令牌重发。
-
-**会被拒绝的配置。** 下列配置在建 catalog 与构造 generation 时报错：
-
-- `rest.auth.type`（任意大小写）。NovaRocks 注入自己的认证 owner，上游不再按它选择认证方式；错误说明认证只能经 `CatalogControl` 或 `DataCredentialVending` 绑定配置；
-- `token`、`credential` 等含敏感标记的属性：catalog 定义不保存秘密；
-- 认证类的 `header.*`：`Authorization`、`Proxy-Authorization`、`Cookie`、`Set-Cookie`，以及名称含 `token`、`secret`、`password`、`credential`、`access_key` 的请求头（不分大小写）；错误同样指向这两个绑定；
-- 协议类的 `header.*`：`Content-Type`、`Accept`、`User-Agent`、`X-Client-Version`、`X-Iceberg-Access-Delegation`。这些由客户端按请求设置；访问委派头是否发送由调用点决定。
-
-API key、cookie、SigV4 等其他认证方式暂不支持。
-
-**服务端经 `/v1/config` 下发的配置。**
-
-- 下发 `token`、`credential` 或认证类请求头：会话建立失败，该 catalog 的查询与 DDL 都无法执行，错误说明服务端配置携带了认证材料。需要在服务端去掉这些下发项。
-- 下发协议类请求头（例如 Gravitino 在 defaults 中下发 `header.X-Iceberg-Access-Delegation`）：NovaRocks 自己发出的请求不使用它，也不需要声明。
-- 下发其他请求头（`header.<name>`）：FE 照常发送；要让 BE 在分布式 vended 读取中也发送它，须在 `iceberg.rest.server-routing-headers` 中声明。
-
-**`iceberg.rest.server-routing-headers`。** 逗号分隔、不分大小写的请求头名称列表，声明「服务端经 `/v1/config` 下发的这些请求头是公开的路由信息，可以交给 BE」。catalog 定义中的 `header.*` 本身就是公开的，不需要声明；名称与值都与 `header.*` 相同的下发项按持久定义处理，值不同则按服务端下发处理。列表中不能出现认证类或协议类名称，也不能有空项。例如服务端下发 `header.x-region`：
-
-```sql
-"iceberg.rest.server-routing-headers" = "x-region"
-```
-
-**不跟随重定向。** 任何 REST 请求都不跟随 3xx，包括 `/v1/config`、令牌端点与上游发出的读请求。`uri` 与 `oauth2-server-uri` 必须配置为最终地址：遇到 3xx 时，读请求与会话建立失败，变更请求报告结果未知。
-
-**vended 读取的准入错误。** 委派模式下，FE 为 BE 形成凭证租约时检查 BE 能否自己取得凭证；不能时在派发之前拒绝查询，BE 收不到任务。委派模式 catalog 上的 CTAS 在 stage 之前做同样的配置检查。
-
-| 错误中的说明 | 含义 | 修正 |
-|---|---|---|
-| `declares no DataCredentialVending credential binding` | catalog 定义没有 BE 的取得身份 | 加上 `credential.data-credential-vending.*`，并在每个 BE 配置中声明对应的 `[[connector.credentials]]` |
-| ``sent request header `<name>` through /v1/config ... add `<name>` to the `iceberg.rest.server-routing-headers` catalog property`` | 服务端下发了未声明的请求头，BE 无法完整复现 FE 的路由 | 确认它是公开的路由头后加入 `iceberg.rest.server-routing-headers`，或让服务端停止下发 |
-| `routing context for execution nodes exceeds its bounds` | 路由请求头超过 16 个，或名称与值合计超过 4 KiB | 减少 `header.*` 与声明的下发请求头 |
-| `routing address is not a valid URL`、`routing address must be http or https ...` 或 `routing address exceeds 2048 bytes` | 生效的 catalog 地址或服务端给出的凭证端点含用户信息、查询串或片段，或过长 | 修正 `uri`，或服务端的 `overrides.uri` / 凭证端点地址 |
-| `cannot be forwarded to execution nodes` | 某个路由请求头的值含非可见 ASCII 字符 | 改用可见 ASCII 的值 |
-
-FE 无法核对 BE 本地配置：BE 缺少 `DataCredentialVending` 所引用的身份时，该 BE 第一次读取数据时明确失败。BE 取得凭证时只使用 FE 冻结的地址与公开路由请求头，加上自己的令牌，不建立自己的 catalog 会话。
-
-变更请求的结果判定（例如 400、404 报告结果未知、不清理产物，删除接受 204 或空响应体的 200）与上述认证规则的长期契约见 [ADR-0175](../../adr/ADR-0175-iceberg-rest-session-authority-and-mutation-evidence.md)。
+认证、路由与变更的长期契约见 [ADR-0285](../../adr/ADR-0285-install-catalogs-and-credentials-per-native-role.md) 与 [ADR-0175](../../adr/ADR-0175-iceberg-rest-session-authority-and-mutation-evidence.md)。
 
 ## Hadoop 与 Hive
 
-Hadoop 仅用于单写者测试，入口为 `novarocks/connector/iceberg/src/hadoop_catalog.rs`；使用 `iceberg.catalog.type=hadoop` 和明确 warehouse。CREATE/UPDATE 安装完整且不替换的版本文件，hint 仅作收尾；读路径按 hint 前探，缺失/非法时完整列举，损坏内容可显式 DROP。metadata 根固定，不支持其他 CREATE location、SetLocation、write.metadata.path 或 HDFS。它不提供生产并发、跨引擎 CAS、断电恢复或 Unknown 后安全继续；生产写入使用 REST catalog。详见 [ADR-0196](../../adr/ADR-0196-hadoop-test-catalog-complete-version-installation.md)。
+Hadoop 仅用于单写者测试，入口为 `novarocks/connector/iceberg/src/hadoop_catalog.rs`；在每个角色的 `novarocks/catalog/<name>.properties` 使用 `connector.name=iceberg`、`iceberg.catalog.type=hadoop` 和 `iceberg.catalog.warehouse`。CREATE/UPDATE 安装完整且不替换的版本文件，hint 仅作收尾；读路径按 hint 前探，缺失/非法时完整列举，损坏内容可显式 DROP。metadata 根固定，不支持其他 CREATE location、SetLocation、write.metadata.path 或 HDFS。它不提供生产并发、跨引擎 CAS、断电恢复或 Unknown 后安全继续；生产写入使用 REST catalog。详见 [ADR-0196](../../adr/ADR-0196-hadoop-test-catalog-complete-version-installation.md)。
 
-**Hive Metastore（HMS）是永久只读兼容入口。** NovaRocks 可以读取由 Spark 等外部引擎写入的表，查询元数据表并进行 branch 或 snapshot ID 时间旅行。HMS 上的建库、建表、ALTER、ref/view 变更、CTAS、DML、TRUNCATE、ADD FILES、维护、ANALYZE、OPTIMIZE 与 MV 管理均在第一次外部副作用之前拒绝；不会因为这些请求写出数据或规划文件，也不会建立统计或 OPTIMIZE 作业。`CREATE / DROP CATALOG` 只管理 NovaRocks 自身配置，不属于 HMS 湖侧 mutation。
+**Hive Metastore（HMS）是永久只读兼容入口。** NovaRocks 可以读取由 Spark 等外部引擎写入的表，查询元数据表并进行 branch 或 snapshot ID 时间旅行。HMS 上的建库、建表、ALTER、ref/view 变更、CTAS、DML、TRUNCATE、ADD FILES、维护、ANALYZE、OPTIMIZE 与 MV 管理均在第一次外部副作用之前拒绝；不会因为这些请求写出数据或规划文件，也不会建立统计或 OPTIMIZE 作业。HMS 定义由各角色的部署文件管理。
 
 被拒绝时，错误会说明 `Hive Metastore catalog is a read-only compatibility entry`，列出操作并提示使用 Iceberg REST 或 Hadoop catalog 写入。需要写入时请选择这两类 catalog；HMS 不提供恢复写入的开关。长期边界见 [ADR-0169](../../adr/ADR-0169-read-only-hms-and-single-writer-admission.md)。
 

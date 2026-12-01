@@ -2,7 +2,7 @@
 
 use super::connector::{configure_vended_callers, role_local_vended_catalog};
 use super::mv_uea7::install_role_local_catalogs;
-use crate::actors::sql::{self, SqlSession};
+use crate::actors::sql::{self, SqlSession, StatementFailure};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
@@ -23,7 +23,14 @@ const ROLE_TOKENS: [&str; 4] = ["catalog-fe", "catalog-be-0", "catalog-be-1", "c
 
 #[derive(Default)]
 pub(super) struct RoleLocalRestIdentity {
-    fixture: Mutex<Option<(VendedRestCatalogFixture, IsolatedIcebergRestFixture)>>,
+    fixture: Mutex<Option<RoleRestFixture>>,
+}
+
+struct RoleRestFixture {
+    same_origin: VendedRestCatalogFixture,
+    external_catalog: VendedRestCatalogFixture,
+    external_credentials: VendedRestCatalogFixture,
+    rest: IsolatedIcebergRestFixture,
 }
 
 impl Scenario for RoleLocalRestIdentity {
@@ -60,7 +67,7 @@ impl Scenario for RoleLocalRestIdentity {
         rest.provision_empty_table("role_identity", "data")?;
         let endpoints = rest.endpoints().clone();
         let sessions = rest.provision_vended_s3_identities()?;
-        let proxy = VendedRestCatalogFixture::start(VendedRestCatalogConfig {
+        let fixture_config = VendedRestCatalogConfig {
             downstream: endpoints.rest_uri.clone(),
             scope_prefix: format!("{}/", endpoints.rest_warehouse.trim_end_matches('/')),
             initial: credential(sessions.initial)?,
@@ -70,21 +77,47 @@ impl Scenario for RoleLocalRestIdentity {
             refresh_behavior: Default::default(),
             table_commit_response_behavior: Default::default(),
             hold_first_table_commit_response: false,
-        })?;
-        proxy.observe_callers(ROLE_TOKENS.into_iter().map(SecretValue::new).collect())?;
+        };
+        let same_origin = VendedRestCatalogFixture::start(fixture_config.clone())?;
+        let external_catalog = VendedRestCatalogFixture::start(fixture_config.clone())?;
+        let external_credentials = VendedRestCatalogFixture::start(fixture_config)?;
+        let endpoint = format!(
+            "{}/_fixture/vended-credentials/refresh",
+            external_credentials.uri()
+        );
+        external_catalog.advertise_external_refresh_endpoint(endpoint.clone())?;
+        for fixture in [&same_origin, &external_catalog, &external_credentials] {
+            fixture.observe_callers(ROLE_TOKENS.into_iter().map(SecretValue::new).collect())?;
+        }
 
-        let catalog = role_local_vended_catalog(
-            "role_authority",
-            proxy.uri(),
-            &endpoints,
-            REST_TOKEN_ENV,
-            None,
-        )?;
+        let catalogs = [
+            role_local_vended_catalog(
+                "role_authority",
+                same_origin.uri(),
+                &endpoints,
+                REST_TOKEN_ENV,
+                None,
+            )?,
+            role_local_vended_catalog(
+                "role_allowed",
+                external_catalog.uri(),
+                &endpoints,
+                REST_TOKEN_ENV,
+                Some(&endpoint),
+            )?,
+            role_local_vended_catalog(
+                "role_denied",
+                external_catalog.uri(),
+                &endpoints,
+                REST_TOKEN_ENV,
+                None,
+            )?,
+        ];
         let mut launch = ScenarioLaunchConfig {
             native_trust_fixture: novarocks_cluster_harness::NativeTrustFixture::pem_ip(),
             ..Default::default()
         };
-        install_role_local_catalogs(root, &mut launch, &[catalog])?;
+        install_role_local_catalogs(root, &mut launch, &catalogs)?;
         configure_vended_callers(
             &mut launch,
             REST_TOKEN_ENV,
@@ -96,7 +129,12 @@ impl Scenario for RoleLocalRestIdentity {
             .lock()
             .map_err(|_| anyhow::anyhow!("role-local REST fixture poisoned"))?;
         ensure!(slot.is_none(), "role-local REST fixture launched twice");
-        *slot = Some((proxy, rest));
+        *slot = Some(RoleRestFixture {
+            same_origin,
+            external_catalog,
+            external_credentials,
+            rest,
+        });
         Ok(launch)
     }
 
@@ -119,17 +157,24 @@ impl Scenario for RoleLocalRestIdentity {
             rows == [7, 11, 19],
             "unexpected role-local vended read-back: {rows:?}"
         );
+        let cross_rows = sql::integer_column(
+            &session.execute("SELECT v FROM role_allowed.role_identity.data ORDER BY v")?,
+        )?;
+        ensure!(
+            cross_rows == rows,
+            "authorized external route did not return the original rows"
+        );
         super::connector::await_resource_convergence(
             context,
             &baseline,
-            "role-local REST identity",
+            "allowed credential origin",
         )?;
         let slot = self
             .fixture
             .lock()
             .map_err(|_| anyhow::anyhow!("role-local REST fixture poisoned"))?;
-        let (proxy, _) = slot.as_ref().context("missing role-local REST fixture")?;
-        let (callers, unknown) = proxy.caller_audit()?;
+        let fixture = slot.as_ref().context("missing role-local REST fixture")?;
+        let (callers, unknown) = fixture.same_origin.caller_audit()?;
         let (fe, backends) = callers
             .split_first()
             .context("missing expected FE caller")?;
@@ -138,10 +183,55 @@ impl Scenario for RoleLocalRestIdentity {
                 && fe.configuration > 0
                 && fe.table_load > 0
                 && backends.iter().all(|be| be.configuration == 0)
-                && backends
-                    .iter()
-                    .any(|be| be.credential_endpoint + be.table_load > 0),
+                && backends.iter().any(|be| be.credential_endpoint > 0),
             "roles did not use their own catalog identities and frozen routes: {callers:?}, unknown={unknown}"
+        );
+        let (authorized, authorized_unknown) = fixture.external_credentials.caller_audit()?;
+        ensure!(
+            authorized_unknown == 0
+                && authorized[0].credential_endpoint == 0
+                && authorized[1..].iter().any(|be| be.credential_endpoint > 0)
+                && authorized
+                    .iter()
+                    .all(|caller| caller.configuration + caller.table_load + caller.other == 0),
+            "the authorized credential origin has unexpected callers: {authorized:?}, unknown={authorized_unknown}"
+        );
+        let before_refusal = fixture.external_credentials.audit().refreshes;
+        let (metadata_before_refusal, metadata_unknown_before_refusal) =
+            fixture.external_catalog.caller_audit()?;
+        let denied = session
+            .execute("SELECT v FROM role_denied.role_identity.data ORDER BY v")
+            .err()
+            .context("untrusted origin must fail the original read")?;
+        let StatementFailure::Trino(failure) = denied else {
+            anyhow::bail!("untrusted origin did not produce a Trino error: {denied}");
+        };
+        ensure!(
+            failure.error_code == 0
+                && failure.error_name == "GENERIC_USER_ERROR"
+                && failure.error_type == "USER_ERROR"
+                && failure
+                    .message
+                    .starts_with("[query.execution.invalid_data]"),
+            "unexpected untrusted credential origin error: {failure:?}"
+        );
+        let (after_refusal, unknown_after_refusal) = fixture.external_credentials.caller_audit()?;
+        ensure!(
+            fixture.external_credentials.audit().refreshes == before_refusal
+                && unknown_after_refusal == authorized_unknown
+                && after_refusal == authorized,
+            "the denied catalog made a request to an untrusted credential origin"
+        );
+        let (metadata_callers, metadata_unknown) = fixture.external_catalog.caller_audit()?;
+        ensure!(
+            metadata_unknown == 0
+                && metadata_unknown == metadata_unknown_before_refusal
+                && metadata_before_refusal[0].table_load > 0
+                && metadata_callers[0].table_load > metadata_before_refusal[0].table_load
+                && metadata_callers[1..]
+                    .iter()
+                    .all(|be| be.configuration + be.table_load + be.credential_endpoint == 0),
+            "cross-origin reads unexpectedly used the catalog session from a BE"
         );
         std::fs::write(
             context
@@ -152,10 +242,19 @@ impl Scenario for RoleLocalRestIdentity {
                 "backends": backends,
                 "unknown_caller_count": unknown,
                 "rows": rows,
+                "authorized_credential_origin_callers": authorized,
+                "authorized_catalog_origin_callers": metadata_callers,
+                "denied_credential_origin_requests": 0,
+                "denied_error_name": failure.error_name,
             }))?,
         )?;
         drop(slot);
-        context.action("Verified actual REST control and vended storage calls used independent role identities");
+        super::connector::await_resource_convergence(
+            context,
+            &baseline,
+            "denied credential origin",
+        )?;
+        context.action("Verified independent REST roles and credential calls for same, authorized and refused origins");
         Ok(())
     }
 
@@ -165,8 +264,14 @@ impl Scenario for RoleLocalRestIdentity {
             .lock()
             .map_err(|_| anyhow::anyhow!("role-local REST fixture poisoned"))?
             .take();
-        if let Some((proxy, mut rest)) = fixture {
-            drop(proxy);
+        if let Some(RoleRestFixture {
+            same_origin,
+            external_catalog,
+            external_credentials,
+            mut rest,
+        }) = fixture
+        {
+            drop((same_origin, external_catalog, external_credentials));
             rest.shutdown()?;
         }
         Ok(())

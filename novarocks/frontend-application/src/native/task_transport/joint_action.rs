@@ -112,11 +112,7 @@ fn catalog_binding(
     invoice: &mut CloneInvoice,
     content: &dyn novarocks_execution_contract::domain::CodecOwnedContent,
 ) -> Result<(), WorkError> {
-    use novarocks_task_codec::domain::CatalogBindingWire;
-    match CatalogBindingWire::from_content(content).ok_or(WorkError::Conflict)? {
-        CatalogBindingWire::Legacy(value) => invoice.visit(value),
-        CatalogBindingWire::Managed(value) => invoice.visit(value),
-    }
+    stored::<novarocks_proto_models::catalog::ParticipationCatalogAssignment>(invoice, content)
 }
 
 fn credential(

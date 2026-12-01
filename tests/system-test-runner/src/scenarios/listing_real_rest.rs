@@ -357,13 +357,8 @@ struct PreparedListing {
 }
 
 impl PreparedListing {
-    fn start(
-        root: &Path,
-        budget: &RunBudget,
-        role_local: bool,
-    ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let (mut fixture, mut launch) =
-            ManagedMvRestFixture::start_private_with_budget(root, "cl_normal", budget)?;
+    fn start(root: &Path, budget: &RunBudget) -> Result<(Self, ScenarioLaunchConfig)> {
+        let mut fixture = ManagedMvRestFixture::start_unbound_private_with_budget(root, budget)?;
         let prepared = (|| -> Result<_> {
             let preparation_root = root.join("real-rest-preparation");
             std::fs::create_dir(&preparation_root)?;
@@ -407,27 +402,8 @@ impl PreparedListing {
                 "actual REST metadata did not publish READY"
             );
             let mut observer = Observer::start(&preparation_root, &producer_freeze)?;
-            let catalog_sql = if role_local {
-                launch = fixture.static_launch(root, "cl_normal", &observer.uri)?;
-                "USE cl_normal.information_schema".to_owned()
-            } else {
-                launch
-                    .config_overlay
-                    .fe
-                    .get_or_insert_with(String::new)
-                    .push_str("\n[catalog_source]\nmode = 'dynamic-state-store'\n");
-                ensure!(
-                    fixture
-                        .create_catalog_sql()
-                        .matches(fixture.rest_uri())
-                        .count()
-                        == 1,
-                    "catalog SQL must contain its private REST URI exactly once"
-                );
-                fixture
-                    .create_catalog_sql()
-                    .replace(fixture.rest_uri(), &observer.uri)
-            };
+            let mut launch = fixture.static_launch(root, "cl_normal", &observer.uri)?;
+            let catalog_sql = "USE cl_normal.information_schema".to_owned();
             std::fs::write(
                 preparation_root.join("actual-native-catalog.sql"),
                 &catalog_sql,
@@ -441,23 +417,29 @@ impl PreparedListing {
                 preparation_root,
                 catalog_sql,
                 native_deadline,
+                launch,
             ))
         })();
         match prepared {
-            Ok((observer, producer_freeze, preparation_root, catalog_sql, native_deadline)) => {
-                Ok((
-                    Self {
-                        fixture,
-                        observer,
-                        producer_freeze,
-                        preparation_root,
-                        catalog_sql,
-                        native_deadline: Some(native_deadline),
-                        budget: budget.clone(),
-                    },
-                    launch,
-                ))
-            }
+            Ok((
+                observer,
+                producer_freeze,
+                preparation_root,
+                catalog_sql,
+                native_deadline,
+                launch,
+            )) => Ok((
+                Self {
+                    fixture,
+                    observer,
+                    producer_freeze,
+                    preparation_root,
+                    catalog_sql,
+                    native_deadline: Some(native_deadline),
+                    budget: budget.clone(),
+                },
+                launch,
+            )),
             Err(error) => {
                 // Surface cleanup failures even before the runner owns this
                 // fixture. Drop remains the final fallback for exact owners.
@@ -706,16 +688,6 @@ impl PreparedListing {
 #[derive(Default)]
 pub struct RealRestListing {
     fixture: Mutex<Option<PreparedListing>>,
-    role_local: bool,
-}
-
-impl RealRestListing {
-    pub fn static_catalog() -> Self {
-        Self {
-            role_local: true,
-            ..Self::default()
-        }
-    }
 }
 
 impl Scenario for RealRestListing {
@@ -729,11 +701,7 @@ impl Scenario for RealRestListing {
     }
 
     fn name(&self) -> &'static str {
-        if self.role_local {
-            "catalog/static-real-rest-listing"
-        } else {
-            "catalog/mem-1-m07-real-rest-listing"
-        }
+        "catalog/mem-1-m07-real-rest-listing"
     }
     fn is_explicit_stage(&self) -> bool {
         true
@@ -745,7 +713,7 @@ impl Scenario for RealRestListing {
         budget: &RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
         budget.check_work()?;
-        let (prepared, launch) = PreparedListing::start(root, budget, self.role_local)?;
+        let (prepared, launch) = PreparedListing::start(root, budget)?;
         let mut owner = self
             .fixture
             .lock()

@@ -3205,7 +3205,6 @@ version = "0.1.0"
 dependencies = [
  "arrow",
  "bytes",
- "chrono",
  "futures",
  "hex",
  "novarocks-connector-contract",
@@ -3223,7 +3222,6 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
- "toml",
  "tracing",
  "uuid",
 ]
@@ -3241,7 +3239,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
- "novarocks-catalog-application",
  "novarocks-execution-contract",
  "novarocks-failpoint",
  "novarocks-native-trust",
@@ -4464,9 +4461,11 @@ dependencies = [
  "anyhow",
  "bytes",
  "futures",
+ "novarocks-connector-iceberg",
  "novarocks-fs",
  "novarocks-server-application",
  "novarocks-spi",
+ "novarocks-types",
  "parquet",
  "tokio",
 ]

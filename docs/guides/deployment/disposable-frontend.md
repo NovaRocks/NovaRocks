@@ -1,46 +1,22 @@
 # 可丢弃 FE 部署与 Drain
 
-LNP-8 将 FE 的 catalog bootstrap 与 serving lifecycle 分开：catalog desired state 只来自一个
-显式 source；本地 SQLite、缓存和 worker runtime 可以随 Pod 删除重建，不能成为 catalog truth 或
-backend membership authority。
+每个 FE 从自己的部署文件重建静态 catalog。BE 通过原生宣告和精确心跳恢复成员资格，再由 FE 分页核对本机目录清单。SQLite 和缓存可随 Pod 重建。
 
-## StaticFile 起步配置
+## 静态起步配置
 
-将 `novarocks-fe.toml.example` 与 `novarocks-catalogs.toml.example` 一起复制到同一部署目录，
-并将后者改名为 `novarocks-catalogs.toml`。FE config 必须保持：
+复制 `novarocks-fe.toml.example` 与 `novarocks-be.toml.example` 到各自角色的部署目录，为参与同一 catalog 的角色准备相同声明模板，并在每个角色配置目录旁安装 `catalog/`。
 
 ```toml
-[catalog_source]
-mode = "static-file"
-static_file_path = "novarocks-catalogs.toml"
+[catalog]
+management = "static"
+config_dir = "catalog"
 
 [server]
 frontend_drain_timeout_ms = 300000
 frontend_cleanup_timeout_ms = 30000
 ```
 
-`static_file_path` 相对 FE config 文件所在目录解析。文件是一次性、完整的 v1 snapshot；显式空
-snapshot 合法，缺失、损坏或只写入一半的文件会使启动失败，而不会回退到 StateStore 或旧缓存。
-Kubernetes 可把文件作为只读 ConfigMap/Secret volume 挂载；若使用 SQLite carrier，将其目录放在
-`emptyDir`，并接受 Pod 删除后重建 accelerator。
-
-## DynamicStateStore 迁移
-
-仍依赖 SQL `CREATE/DROP CATALOG` 的部署应显式写入：
-
-```toml
-[catalog_source]
-mode = "dynamic-state-store"
-
-[state_store]
-provider = "sqlite"
-path = "meta/frontend-state.sqlite"
-cluster_id = "production-cluster"
-deployment_owner = "fe-a"
-```
-
-迁移前确认 catalog logical state 已完整写入 StateStore；不要同时配置 `static_file_path`，也不要因为
-存在 `[state_store]` 而省略 mode。`managed-controller` 当前仍不支持。
+Kubernetes 可将目录作为只读 ConfigMap/Secret volume 挂载。SQLite carrier 可放在 `emptyDir`，新进程从角色属性重建 catalog，FE 的其它本地 accelerator 状态按原 owner 重建。迁移现有 v3 快照时按[角色本地 catalog 部署](catalogs.md)转换目录和物理授权。
 
 ## Probes 与蓝绿 drain
 

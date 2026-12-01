@@ -1279,7 +1279,6 @@ pub(super) fn raw_establish(
                             mode: Some(mode),
                         }),
                         participation: Some(target_participation),
-                        catalog_set: None,
                         initial_runtime_filter: Some(Default::default()),
                         initial_credential: Some(proto::ParticipationCredentialDomain {
                             credential_domain_id: 1,

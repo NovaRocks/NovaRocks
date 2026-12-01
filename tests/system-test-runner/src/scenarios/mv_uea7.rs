@@ -85,14 +85,27 @@ impl ManagedMvRestFixture {
         })
     }
 
-    // The original listing and historical producer retain dynamic admission.
-    pub(super) fn start_private_with_budget(
+    pub(super) fn start_unbound_private_with_budget(
+        scenario_root: &Path,
+        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<Self> {
+        let (rest, _control) =
+            IsolatedIcebergRestFixture::start_private_with_budget(scenario_root, budget, false)?;
+        Ok(Self {
+            rest,
+            dynamic_catalog_sql: None,
+            recording: None,
+        })
+    }
+
+    // Only the explicitly selected historical MV producer receives old config.
+    pub(super) fn start_historical_producer_with_budget(
         scenario_root: &Path,
         catalog: &str,
         budget: &novarocks_cluster_harness::fixture_run::RunBudget,
     ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let (rest, _control) =
-            IsolatedIcebergRestFixture::start_private_with_budget(scenario_root, budget, false)?;
+        let mut fixture = Self::start_unbound_private_with_budget(scenario_root, budget)?;
+        let rest = &fixture.rest;
         let endpoints = rest.endpoints();
         let dynamic_catalog_sql = format!(
             "CREATE CATALOG {catalog} USING iceberg WITH (\
@@ -112,12 +125,8 @@ impl ManagedMvRestFixture {
              \"aws.s3.enable_path_style_access\"='true')",
             endpoints.rest_uri, endpoints.rest_warehouse, endpoints.minio_endpoint,
         );
-        let fixture = Self {
-            rest,
-            dynamic_catalog_sql: Some(dynamic_catalog_sql),
-            recording: None,
-        };
-        let launch = fixture.role_config();
+        fixture.dynamic_catalog_sql = Some(dynamic_catalog_sql);
+        let launch = fixture.historical_role_config();
         Ok((fixture, launch))
     }
 
@@ -145,13 +154,16 @@ impl ManagedMvRestFixture {
             (ACCESS_KEY_ENV, SECRET_KEY_ENV),
             BTreeMap::new(),
         )];
-        let mut launch = self.role_config();
+        let mut launch = ScenarioLaunchConfig {
+            child_environment: self.role_environment(),
+            ..Default::default()
+        };
         std::fs::create_dir(declaration_root).context("create managed REST role input root")?;
         install_role_local_catalogs(declaration_root, &mut launch, &definitions)?;
         Ok(launch)
     }
 
-    fn role_config(&self) -> ScenarioLaunchConfig {
+    fn role_environment(&self) -> CrossProcessChildEnvironment {
         let identity = self.rest.static_s3_identity();
         let mut child_environment = CrossProcessChildEnvironment::default();
         for child in [&mut child_environment.fe, &mut child_environment.be] {
@@ -161,6 +173,10 @@ impl ManagedMvRestFixture {
                 identity.secret_access_key.clone(),
             );
         }
+        child_environment
+    }
+
+    fn historical_role_config(&self) -> ScenarioLaunchConfig {
         let metadata_credential = format!(
             r#"
 [[connector.credentials]]
@@ -175,9 +191,11 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
         let data_credential =
             metadata_credential.replace("object-store-metadata", "object-store-data");
         ScenarioLaunchConfig {
-            child_environment,
+            child_environment: self.role_environment(),
             config_overlay: CrossProcessConfigOverlay {
-                fe: Some(metadata_credential),
+                fe: Some(format!(
+                    "{metadata_credential}\n[catalog_source]\nmode = 'dynamic-state-store'\n"
+                )),
                 be: Some(data_credential),
                 ..Default::default()
             },
@@ -213,7 +231,7 @@ access_key_secret = "${{ENV:{SECRET_KEY_ENV}}}"
             .requests()
     }
 
-    pub(super) fn create_catalog_sql(&self) -> &str {
+    pub(super) fn historical_create_catalog_sql(&self) -> &str {
         self.dynamic_catalog_sql
             .as_deref()
             .expect("catalog DDL requires a dynamic fixture")

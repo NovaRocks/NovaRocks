@@ -5,6 +5,10 @@ domain: [provider-spi, distributed-query-lifecycle]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0285
+    scope: "Role-local deployment replaces the credential registry as the ECS configuration source, while IMDSv2 and immutable scoped signing remain active"
+    link: "ADR-0285-install-catalogs-and-credentials-per-native-role.md"
 partially-supersedes:
   - id: ADR-0151
     scope: "NodeLocal references identify role-local acquisition definitions, not independently downscoped cloud principals; Static and Vended semantics and consumer-owned renewal remain unchanged"

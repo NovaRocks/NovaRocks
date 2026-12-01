@@ -1035,7 +1035,8 @@ message TaskDomainUpdate {
 // A shared catalog binding of one query context.
 message ParticipationCatalogDomain {
   uint64 version = 1;  // nonzero, strictly monotonic
-  novarocks.catalog.CatalogSet catalog_set = 2;
+  reserved 2;
+  reserved "catalog_set";
   novarocks.catalog.ParticipationCatalogAssignment catalog_assignment = 3;
 }
 
@@ -1118,7 +1119,8 @@ message UpdateTaskRequest {
 // closed.
 message EstablishParticipationRequest {
   ParticipationRef participation = 1;
-  novarocks.catalog.CatalogSet catalog_set = 2;
+  reserved 2;
+  reserved "catalog_set";
   RuntimeFilterContribution initial_runtime_filter = 3;
   ParticipationCredentialDomain initial_credential = 4;
   ParticipationLeaseGrant initial_lease = 5;  // sequence must be 0

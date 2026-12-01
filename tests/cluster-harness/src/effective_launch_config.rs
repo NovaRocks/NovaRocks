@@ -23,6 +23,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::fs;
 use std::path::Path;
 use toml::Value;
@@ -414,29 +415,22 @@ fn normalize_role_config(
     }
 
     let mut attachments = Vec::new();
-    if get_path(root, &["catalog_source", "mode"]).and_then(Value::as_str) == Some("static-file") {
-        let path = get_path(root, &["catalog_source", "static_file_path"])
-            .and_then(Value::as_str)
-            .context("static-file catalog source requires static_file_path")?;
-        let expected_path = input.runtime_dir.join("catalogs.toml");
+    let config_filename = match role.backend_index {
+        Some(index) => format!("be_{index}.toml"),
+        None => "fe.toml".to_owned(),
+    };
+    let catalog_root = crate::role_catalog_directory(input.runtime_dir, &config_filename);
+    if catalog_root.is_dir() {
         ensure!(
-            path == "catalogs.toml" || Path::new(path) == expected_path,
-            "effective static catalog path is not the harness-owned materialization"
+            get_path(root, &["catalog", "config_dir"]).and_then(Value::as_str) == Some("catalog"),
+            "effective fixture role config must point to its own catalog directory"
         );
-        let bytes = fs::read(&expected_path).with_context(|| {
-            format!(
-                "read materialized static catalog {}",
-                expected_path.display()
-            )
-        })?;
-        replace_string(
-            root,
-            &["catalog_source", "static_file_path"],
-            "$STATIC_CATALOG",
-        )?;
+        replace_string(root, &["catalog", "config_dir"], "$ROLE_CATALOG")?;
         attachments.push(ConfigAttachment {
-            kind: "static-catalog",
-            sha256: sha256_bytes(&bytes),
+            kind: "role-catalog",
+            sha256: crate::preconfigured_catalog::PreparedRoleCatalogDirectory::digest(
+                &catalog_root,
+            )?,
         });
     }
 
@@ -1129,14 +1123,14 @@ mod tests {
     }
 
     #[test]
-    fn static_catalog_attachment_binds_content_not_runtime_path() {
-        use crate::preconfigured_catalog::{PreconfiguredCatalog, PreconfiguredCatalogSnapshot};
+    fn role_catalog_attachment_binds_frozen_content_in_its_private_root() {
+        use crate::preconfigured_catalog::PreparedRoleCatalogDirectory;
 
         let private_dir = tempfile::tempdir().unwrap();
         let runtime_dir = private_dir.path().join("runtime");
         fs::create_dir(&runtime_dir).unwrap();
-        let catalog_path = runtime_dir.join("catalogs.toml");
-        let initial = PreconfiguredCatalogSnapshot::prepare(&catalog_path, &[]).unwrap();
+        let catalog_root = crate::role_catalog_directory(&runtime_dir, "fe.toml");
+        let initial = PreparedRoleCatalogDirectory::prepare(&catalog_root, &[]).unwrap();
         let runtime = CrossProcessRuntime {
             be: vec![BePorts {
                 http: 1104,
@@ -1149,7 +1143,7 @@ mod tests {
             fe_trino_port: 1106,
         };
         let frontend = format!(
-            "{}\n[catalog_source]\nmode = \"static-file\"\nstatic_file_path = \"catalogs.toml\"\n",
+            "{}\n[catalog]\nmanagement = \"static\"\nconfig_dir = \"catalog\"\n",
             config(TestRoleConfig {
                 role: "fe",
                 http: 1101,
@@ -1210,16 +1204,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(first.attachments[0].sha256, initial.sha256());
-        let changed_path = private_dir.path().join("replacement.toml");
-        let changed = PreconfiguredCatalog::new(
-            "changed",
-            "iceberg",
-            BTreeMap::from([("type".into(), "iceberg".into())]),
-            Vec::new(),
+        fs::write(
+            catalog_root.join("catalog/changed.properties"),
+            "connector.name=iceberg\n",
         )
         .unwrap();
-        let changed = PreconfiguredCatalogSnapshot::prepare(&changed_path, &[changed]).unwrap();
-        fs::copy(&changed_path, &catalog_path).unwrap();
         let second = normalize_role_config(
             RoleConfigInput {
                 role: "fe",
@@ -1229,13 +1218,16 @@ mod tests {
             &input,
         )
         .unwrap();
-        assert_eq!(second.attachments[0].sha256, changed.sha256());
+        assert_eq!(
+            second.attachments[0].sha256,
+            PreparedRoleCatalogDirectory::digest(&catalog_root).unwrap()
+        );
         assert_ne!(
             serde_json::to_vec(&first).unwrap(),
             serde_json::to_vec(&second).unwrap()
         );
         let evidence = serde_json::to_string(&second).unwrap();
-        assert!(!evidence.contains("replacement.toml"));
-        assert!(!evidence.contains("instance_id"));
+        assert!(!evidence.contains(catalog_root.to_str().unwrap()));
+        assert!(!evidence.contains("changed.properties"));
     }
 }
