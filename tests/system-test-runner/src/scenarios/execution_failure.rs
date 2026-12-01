@@ -172,7 +172,12 @@ fn run_multi_task_rejection(context: &mut ScenarioContext, intent: &SqlIntentOwn
                     .initial_next_uri
                     .clone()
                     .context("distributed JOIN omitted its continuation")?;
-                let observed = observe_zero_row_failure(&actor, &pending.query_id, uri)?;
+                let observed = observe_zero_row_failure_with_columns(
+                    &actor,
+                    &pending.query_id,
+                    uri,
+                    check_join_columns,
+                )?;
                 let error: TrinoError = serde_json::from_value(observed["error"].clone())?;
                 ensure!(
                     error.error_name == "GENERIC_INSUFFICIENT_RESOURCES"
@@ -583,6 +588,23 @@ pub(super) fn check_payload_columns(columns: &[Column]) -> Result<()> {
     Ok(())
 }
 
+fn check_join_columns(columns: &[Column]) -> Result<()> {
+    ensure!(
+        columns.len() == 2
+            && columns
+                .iter()
+                .zip(["_col0", "_col1"])
+                .all(|(column, name)| {
+                    column.name == name
+                        && column.type_name == "bigint"
+                        && column.type_signature.raw_type == "bigint"
+                        && column.type_signature.arguments.is_empty()
+                }),
+        "original join result must declare two BIGINT columns: {columns:?}"
+    );
+    Ok(())
+}
+
 /// A finite failure page owns its actual response reader through EOF/Join.
 /// It also carries the visible-prefix scenario's one complete small row.
 pub(super) fn read_negative_page(
@@ -630,7 +652,16 @@ pub(super) fn read_negative_page(
 pub(super) fn observe_zero_row_failure(
     actor: &TrinoClient,
     query: &str,
+    uri: String,
+) -> Result<Value> {
+    observe_zero_row_failure_with_columns(actor, query, uri, check_payload_columns)
+}
+
+fn observe_zero_row_failure_with_columns(
+    actor: &TrinoClient,
+    query: &str,
     mut uri: String,
+    check_columns: impl Fn(&[Column]) -> Result<()>,
 ) -> Result<Value> {
     let mut columns = None;
     let mut pages = 0u64;
@@ -654,7 +685,7 @@ pub(super) fn observe_zero_row_failure(
         );
         if let Some(value) = page.get("columns").filter(|v| !v.is_null()) {
             let actual: Vec<Column> = serde_json::from_value(value.clone())?;
-            check_payload_columns(&actual)?;
+            check_columns(&actual)?;
             ensure!(
                 columns.as_ref().is_none_or(|old| old == &actual),
                 "rejection columns changed"

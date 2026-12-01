@@ -15,23 +15,23 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One original Work decision over funded and delivered commitment.
+//! The original Work decision over ordinary and funded commitment.
 use super::Account;
-use crate::error::{CapacityError, ConstraintKind, Refusal};
+use crate::error::{CapacityError, ConstraintKind, MetadataRegistryLabel, Refusal};
 use crate::ids::{AccountId, PolicyVersion};
-use crate::lane::DeliveryAccount;
+use crate::lane::work::WorkCommitmentRef;
+use crate::lane::{RecordOwner, RecordRef, RecordRegion, RecordStorePin, ResponsibilityClass};
 use crate::policy::LimitDimension;
 use crate::sync::{Mutex, Ordering};
 use std::num::NonZeroU64;
-
-#[cfg(not(loom))]
-use crate::lane::{DeliveryError, DeliveryGroup, PreparedDelivery};
 
 // Design: ADR-0282 (docs/adr/ADR-0282-be-query-memory-is-decided-by-the-original-work.md)
 #[derive(Debug)]
 pub(crate) struct WorkBudget {
     // This cell survives through the final ordinary backing refund.
-    commitment: DeliveryAccount,
+    commitment: WorkCommitmentRef,
+    ordinary: Mutex<Option<RecordOwner>>,
+    ordinary_ref: RecordRef,
     limit: NonZeroU64,
     leaf: Mutex<Decision>,
 }
@@ -39,17 +39,46 @@ pub(crate) struct WorkBudget {
 #[derive(Debug, Default)]
 struct Decision {
     revision: u64,
-    peak: u64,
     stopped: Option<CapacityError>,
 }
 
 impl WorkBudget {
-    pub(crate) fn new(limit: NonZeroU64) -> Self {
-        Self {
-            commitment: DeliveryAccount::governed(),
+    pub(crate) fn new(
+        id: AccountId,
+        shared: &crate::authority::Shared,
+        limit: NonZeroU64,
+        slots: usize,
+    ) -> Result<Self, CapacityError> {
+        let commitment = WorkCommitmentRef::governed_with_reservations(
+            &shared.work_authority,
+            limit.get(),
+            slots,
+        );
+        let (start, end) = shared
+            .record_store
+            .store()
+            .region_bounds(RecordRegion::Observation);
+        let ordinary = shared
+            .record_store
+            .acquire(
+                id.get(),
+                ResponsibilityClass::Query,
+                RecordRegion::Observation,
+            )
+            .map_err(|_| CapacityError::MetadataExhausted {
+                registry: MetadataRegistryLabel::ObservationRecords,
+                limit: u64::from(end - start),
+            })?;
+        // SAFETY: the original owner just obtained this generation and is
+        // the only possible accessor until the Work becomes available.
+        unsafe { ordinary.record().install_work(commitment.clone()) };
+        Ok(Self {
+            commitment,
+            ordinary_ref: ordinary.reference(),
+            ordinary: Mutex::new(Some(ordinary)),
             limit,
             leaf: Mutex::new(Decision::default()),
-        }
+        })
     }
 
     fn refusal(
@@ -84,9 +113,9 @@ impl WorkBudget {
         if let Some(error) = &leaf.stopped {
             return Err(error.clone());
         }
-        if self.commitment.coverage_faults() != 0 {
+        if self.commitment.get().coverage_faults() != 0 {
             let error = CapacityError::Invalid {
-                detail: "ordinary delivery did not cover all growth",
+                detail: "ordinary Work attribution did not cover backing growth",
             };
             self.stop(leaf, error.clone());
             return Err(error);
@@ -95,16 +124,23 @@ impl WorkBudget {
     }
 
     fn stop(&self, leaf: &mut Decision, error: CapacityError) {
-        self.commitment.close_scopes();
+        self.commitment.get().close_scopes();
         leaf.stopped.get_or_insert(error);
     }
 
-    pub(crate) fn has_active_scopes(&self) -> bool {
-        self.commitment.has_active_scopes()
+    pub(crate) fn seal_cleanup_entry(&self) -> bool {
+        self.commitment.get().seal_cleanup_entry()
+    }
+
+    pub(crate) fn publish_source(&self) {
+        self.commitment.get().publish();
     }
 
     pub(crate) fn mark_retired(&self) {
-        self.commitment.mark_retired();
+        if let Some(ordinary) = self.ordinary.lock().unwrap().take() {
+            ordinary.record().set_class(ResponsibilityClass::Residual);
+            self.commitment.get().note_observation();
+        }
     }
 
     /// Funded qualification is reversible until this point. Reject only this
@@ -117,17 +153,59 @@ impl WorkBudget {
         growth: u64,
     ) -> Result<(), CapacityError> {
         let mut leaf = self.leaf.lock().unwrap();
+        self.authorize_growth(owner, request, requested, growth, &mut leaf)
+    }
+
+    fn authorize_growth(
+        &self,
+        owner: &Account,
+        request: AccountId,
+        requested: u64,
+        growth: u64,
+        leaf: &mut Decision,
+    ) -> Result<(), CapacityError> {
+        self.can_produce(leaf)?;
+        if growth != 0 {
+            self.commitment
+                .get()
+                .charge(growth, self.limit.get())
+                .map_err(|checked| {
+                    self.refusal(owner, request, leaf, checked, requested, growth)
+                })?;
+            leaf.revision += 1;
+        }
+        Ok(())
+    }
+
+    fn authorize_independent_funding(
+        &self,
+        owner: &Account,
+        bytes: u64,
+        first_backing: bool,
+    ) -> Result<(), CapacityError> {
+        let mut leaf = self.leaf.lock().unwrap();
         self.can_produce(&mut leaf)?;
-        if growth == 0 {
+        if bytes == 0 {
             return Ok(());
         }
-        let checked = self
-            .commitment
-            .charge(growth, self.limit.get())
-            .map_err(|checked| self.refusal(owner, request, &leaf, checked, requested, growth))?;
-        leaf.peak = leaf.peak.max(checked);
-        leaf.revision += 1;
-        Ok(())
+        // The leaf excludes the Work stop until this published credit pins
+        // the same source that will later account for the last refund.
+        let record = owner
+            .0
+            .shared
+            .record_store
+            .store()
+            .resolve(self.ordinary_ref)
+            .expect("producing Work has its original attribution record");
+        let commitment = self.commitment.get();
+        commitment.begin_direct_event();
+        let authorized = self.authorize_growth(owner, owner.id(), bytes, bytes, &mut leaf);
+        if authorized.is_ok() {
+            commitment.add_independent_funding(bytes);
+            record.adjust_work_credit_pin(i64::from(first_backing));
+        }
+        commitment.finish_direct_event();
+        authorized
     }
 
     /// Successful physical work is accounted before deciding whether another
@@ -140,16 +218,16 @@ impl WorkBudget {
         new: u64,
     ) -> Option<CapacityError> {
         let mut leaf = self.leaf.lock().unwrap();
+        let commitment = self.commitment.get();
         let checked = if new >= old {
-            self.commitment
+            commitment
                 .charge(new - old, u64::MAX)
                 .expect("real funded and delivered bytes fit the process")
         } else {
-            self.commitment.refund(old - new);
-            self.commitment.committed_bytes()
+            commitment.refund(old - new);
+            commitment.committed_bytes()
         };
         leaf.revision += u64::from(old != new);
-        leaf.peak = leaf.peak.max(checked);
         if self.can_produce(&mut leaf).is_ok() && checked > self.limit.get() {
             let error = self.refusal(owner, request, &leaf, checked, 0, new.saturating_sub(old));
             self.stop(&mut leaf, error);
@@ -158,7 +236,7 @@ impl WorkBudget {
     }
 
     pub(crate) fn refund_funded(&self, bytes: u64) {
-        self.commitment.refund(bytes);
+        self.commitment.get().refund(bytes);
     }
 
     pub(crate) fn close(&self, account: AccountId) {
@@ -175,74 +253,19 @@ impl WorkBudget {
     }
 
     fn peak_committed_bytes(&self) -> u64 {
-        self.leaf.lock().unwrap().peak
+        self.commitment.get().peak()
     }
 
-    #[cfg(not(loom))]
-    fn prepare_group(&self) -> Result<DeliveryGroup, WorkPublicationError> {
-        // Preallocate control storage outside the Work leaf. If the stop
-        // decision won, drop this empty, still-uninstalled group.
-        let group = DeliveryGroup::prepare(&self.commitment).map_err(|error| {
-            self.terminal_failure()
-                .map_or_else(|| error.into(), WorkPublicationError::Capacity)
-        })?;
-        self.can_produce(&mut self.leaf.lock().unwrap())?;
-        Ok(group)
-    }
-
-    #[cfg(not(loom))]
-    fn publish(
-        &self,
-        owner: &Account,
-        publication: PreparedPublication,
-    ) -> Result<u64, WorkPublicationError> {
-        let mut groups = publication.groups;
-        if groups
-            .iter()
-            .any(|group| !group.source.belongs_to(&self.commitment))
-        {
-            return Err(CapacityError::Invalid {
-                detail: "prepared delivery belongs to a different Work",
-            }
-            .into());
-        }
+    fn check_publication(&self, owner: &Account) -> Result<(), CapacityError> {
         let mut leaf = self.leaf.lock().unwrap();
         self.can_produce(&mut leaf)?;
-        let growth = groups
-            .iter_mut()
-            .try_fold(0_u64, |sum, group| {
-                group.reserved = group.source.live_bytes();
-                sum.checked_add(group.reserved)
-            })
-            .ok_or(DeliveryError::CommitmentOverflow)?;
-        let checked = match self.commitment.charge(growth, self.limit.get()) {
-            Ok(checked) => checked,
-            Err(checked) => {
-                let error = self.refusal(owner, owner.id(), &leaf, checked, 0, growth);
-                self.stop(&mut leaf, error.clone());
-                return Err(error.into());
-            }
-        };
-        // The exact sealed obligations are unique. Refunds can run in the hook
-        // while the leaf is held. No parent, allocator or application callback
-        // runs until all precharged commitments have reached their sources.
-        let mut unconverted = groups.drain(..);
-        while let Some(group) = unconverted.next() {
-            if let Err(error) = group.source.commit_reserved(group.reserved) {
-                let remaining = unconverted.map(|group| group.reserved).sum();
-                self.commitment.refund(remaining);
-                self.stop(
-                    &mut leaf,
-                    CapacityError::Invalid {
-                        detail: "ordinary commitment cannot represent the actual backing",
-                    },
-                );
-                return Err(error.into());
-            }
+        let checked = self.commitment.committed_bytes();
+        if checked > self.limit.get() {
+            let error = self.refusal(owner, owner.id(), &leaf, checked, 0, 0);
+            self.stop(&mut leaf, error.clone());
+            return Err(error);
         }
-        leaf.revision += 1;
-        leaf.peak = leaf.peak.max(checked);
-        Ok(checked)
+        Ok(())
     }
 }
 
@@ -251,14 +274,14 @@ impl WorkBudget {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorkPublicationError {
     Capacity(CapacityError),
-    Delivery(DeliveryError),
+    BindingUnavailable,
 }
 #[cfg(not(loom))]
 impl std::fmt::Display for WorkPublicationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Capacity(error) => error.fmt(f),
-            Self::Delivery(error) => error.fmt(f),
+            Self::BindingUnavailable => f.write_str("ordinary Work scope cannot be installed"),
         }
     }
 }
@@ -271,45 +294,13 @@ impl From<CapacityError> for WorkPublicationError {
         Self::Capacity(error)
     }
 }
-#[cfg(not(loom))]
-impl From<DeliveryError> for WorkPublicationError {
-    fn from(error: DeliveryError) -> Self {
-        Self::Delivery(error)
-    }
-}
-
-#[cfg(not(loom))]
-struct PublicationGroup {
-    source: PreparedDelivery,
-    reserved: u64,
-}
-
-/// Owning the unique sealed obligations deduplicates submission at the source.
-/// Build the set before taking the original publication locks.
-#[cfg(not(loom))]
-pub struct PreparedPublication {
-    groups: Vec<PublicationGroup>,
-}
-#[cfg(not(loom))]
-impl PreparedPublication {
-    pub fn new(groups: impl IntoIterator<Item = PreparedDelivery>) -> Self {
-        Self {
-            groups: groups
-                .into_iter()
-                .map(|source| PublicationGroup {
-                    source,
-                    reserved: 0,
-                })
-                .collect(),
-        }
-    }
-}
-
 /// One independent, already-backed original obligation. The caller keeps it
 /// with the physical holder; this receipt cannot obtain shared funding.
 #[must_use]
 pub struct WorkBackingCredit {
-    origin: DeliveryAccount,
+    origin: WorkCommitmentRef,
+    record_store: RecordStorePin,
+    source: RecordRef,
     bytes: u64,
 }
 
@@ -335,7 +326,7 @@ impl WorkBackingCredit {
             .ok_or(CapacityError::Invalid {
                 detail: "backing credit growth exceeds funding width",
             })?;
-        work.authorize_funded(account, account.id(), bytes, bytes)?;
+        work.authorize_independent_funding(account, bytes, self.bytes == 0)?;
         self.bytes = total;
         Ok(())
     }
@@ -346,14 +337,27 @@ impl WorkBackingCredit {
             bytes <= self.bytes,
             "a backing credit cannot grow during shrink"
         );
-        self.origin.refund(self.bytes - bytes);
+        let refund = self.bytes - bytes;
+        if refund == 0 {
+            return;
+        }
+        let record = self
+            .record_store
+            .store()
+            .resolve(self.source)
+            .expect("live credit pins its original Work record");
+        let work = self.origin.get();
+        work.begin_direct_event();
+        work.refund_independent_funding(refund);
+        record.adjust_work_credit_pin(-i64::from(bytes == 0));
+        work.finish_direct_event();
         self.bytes = bytes;
     }
 }
 
 impl Drop for WorkBackingCredit {
     fn drop(&mut self) {
-        self.origin.refund(self.bytes);
+        self.shrink_to(0);
     }
 }
 
@@ -366,6 +370,27 @@ impl std::fmt::Debug for WorkBackingCredit {
     }
 }
 
+/// Attribution for an operation whose original caller still owns actual exit.
+/// This binding cannot start new production or authorize a publication.
+#[cfg(not(loom))]
+#[derive(Clone)]
+pub struct WorkCleanupBinding(Account);
+
+#[cfg(not(loom))]
+impl WorkCleanupBinding {
+    pub fn run<T>(&self, run: impl FnOnce() -> T) -> Result<T, WorkPublicationError> {
+        let work = self.0.require_work_budget()?;
+        let _scope = work
+            .commitment
+            .get()
+            .enter_scope(true)
+            .ok_or(CapacityError::Closed {
+                account: self.0.id(),
+            })?;
+        crate::attribution::tls::with_work(work.ordinary_ref, work.commitment.get(), true, run)
+    }
+}
+
 impl Account {
     /// Checks the frozen Work limit after the original backing authority has
     /// prepared its own credit. Neither parent's pool nor ledger is locked.
@@ -373,9 +398,11 @@ impl Account {
         let work = self.0.work.as_ref().ok_or(CapacityError::Invalid {
             detail: "account does not own a governed Work decision",
         })?;
-        work.authorize_funded(self, self.id(), bytes, bytes)?;
+        work.authorize_independent_funding(self, bytes, true)?;
         Ok(WorkBackingCredit {
             origin: work.commitment.clone(),
+            record_store: self.0.shared.record_store.clone(),
+            source: work.ordinary_ref,
             bytes,
         })
     }
@@ -392,27 +419,49 @@ impl Account {
         self.0.work.as_ref().map(WorkBudget::peak_committed_bytes)
     }
 
+    /// The portion of the Work limit funded outside the shared ledger.
+    pub fn work_independent_funding_bytes(&self) -> Option<u64> {
+        self.0
+            .work
+            .as_ref()
+            .map(|work| work.commitment.get().independent_funding_bytes())
+    }
+
     pub fn work_terminal_failure(&self) -> Option<CapacityError> {
         self.0.work.as_ref()?.terminal_failure()
     }
 
-    #[cfg(not(loom))]
     fn require_work_budget(&self) -> Result<&WorkBudget, CapacityError> {
         self.0.work.as_ref().ok_or(CapacityError::Invalid {
             detail: "account does not own a governed Work decision",
         })
     }
 
-    #[cfg(not(loom))]
-    pub fn prepare_delivery_group(&self) -> Result<DeliveryGroup, WorkPublicationError> {
-        self.require_work_budget()?.prepare_group()
+    /// Checks the original Work at a safe point or before first visibility.
+    pub fn check_work_publication(&self) -> Result<(), CapacityError> {
+        let work = self.require_work_budget()?;
+        #[cfg(not(loom))]
+        crate::attribution::tls::return_work_idle(work.ordinary_ref);
+        work.check_publication(self)
     }
 
     #[cfg(not(loom))]
-    pub fn publish_delivery(
-        &self,
-        publication: PreparedPublication,
-    ) -> Result<u64, WorkPublicationError> {
-        self.require_work_budget()?.publish(self, publication)
+    pub fn run_work_scope<T>(&self, run: impl FnOnce() -> T) -> Result<T, WorkPublicationError> {
+        let work = self.require_work_budget()?;
+        work.can_produce(&mut work.leaf.lock().unwrap())?;
+        let _scope = work.commitment.get().enter_scope(false).ok_or_else(|| {
+            work.terminal_failure()
+                .unwrap_or(CapacityError::Closed { account: self.id() })
+        })?;
+        // The claim above keeps retirement from releasing this source until
+        // the synchronous TLS binding and all its pending facts have left.
+        crate::attribution::tls::with_work(work.ordinary_ref, work.commitment.get(), false, run)
+    }
+
+    #[cfg(not(loom))]
+    pub fn work_cleanup_binding(&self) -> Result<WorkCleanupBinding, CapacityError> {
+        let work = self.require_work_budget()?;
+        work.can_produce(&mut work.leaf.lock().unwrap())?;
+        Ok(WorkCleanupBinding(self.clone()))
     }
 }

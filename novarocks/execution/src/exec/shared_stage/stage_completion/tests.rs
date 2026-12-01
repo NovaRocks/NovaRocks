@@ -132,20 +132,17 @@ fn prepared_stage_backing_is_checked_only_when_original_demand_remains() {
         .unwrap();
     let allocator = AttributingAllocator::new(System);
     let prepare = || {
-        let mut delivery = StepDelivery::prepare(Some(&work)).unwrap();
-        let artifact = delivery
-            .run(|| {
-                // SAFETY: the taggable layout is valid and the artifact owns the allocation.
-                let pointer = unsafe { allocator.alloc(layout) };
-                assert!(!pointer.is_null());
-                Ok(Arc::new(Backing {
-                    allocator: &allocator,
-                    pointer: AtomicPtr::new(pointer),
-                    layout,
-                }))
+        work.run_work_scope(|| {
+            // SAFETY: the taggable layout is valid and the artifact owns the allocation.
+            let pointer = unsafe { allocator.alloc(layout) };
+            assert!(!pointer.is_null());
+            Arc::new(Backing {
+                allocator: &allocator,
+                pointer: AtomicPtr::new(pointer),
+                layout,
             })
-            .unwrap();
-        (artifact, delivery)
+        })
+        .unwrap()
     };
     let (owner, _) = fixture();
     let stage = || {
@@ -162,24 +159,28 @@ fn prepared_stage_backing_is_checked_only_when_original_demand_remains() {
     };
 
     let withdrawn = stage();
-    let (artifact, delivery) = prepare();
+    let artifact = prepare();
     withdrawn.withdraw(0).unwrap();
     let generation = withdrawn.observable().generation();
     let returned = withdrawn
-        .publish_prepared(artifact.clone(), 1, delivery)
+        .publish_prepared(artifact.clone(), 1, Some(&work))
         .unwrap();
     assert!(
         matches!(returned, PublishResult::NotNeeded(ref value) if Arc::ptr_eq(value, &artifact))
     );
     assert_eq!(withdrawn.observable().generation(), generation);
-    assert_eq!(work.work_committed_bytes(), Some(0));
+    assert_eq!(
+        work.work_committed_bytes(),
+        Some((layout.size() + 8) as u64)
+    );
     assert!(work.work_terminal_failure().is_none());
     drop(returned);
     drop(artifact);
+    assert_eq!(work.work_committed_bytes(), Some(0));
 
     let needed = stage();
-    let (artifact, delivery) = prepare();
-    let cause = error(needed.publish_prepared(artifact, 1, delivery));
+    let artifact = prepare();
+    let cause = error(needed.publish_prepared(artifact, 1, Some(&work)));
     assert!(needed.published().unwrap().is_none());
     assert_eq!(allocator.snapshot().live_bytes, 0);
     assert_eq!(cause.failure_fact().class(), FailureClass::Resource);

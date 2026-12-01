@@ -192,7 +192,7 @@ impl FundingDomain {
             }
             let mut states = path.requirement_locks(bytes);
             let growth = bytes.saturating_sub(states[0].as_ref().unwrap().slack);
-            crate::account::grow_locked(&account, &path, &mut states, growth, true)
+            crate::account::grow_locked(&account, &path, &mut states, growth, true, false)
                 .map_err(|e| e.with_requested(bytes))?;
             states[0].as_mut().unwrap().slack -= bytes;
             s.authorized = s

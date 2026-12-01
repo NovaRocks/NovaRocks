@@ -109,6 +109,38 @@ pub struct RecordStore {
     capacity: u32,
     pub faults: FaultCounters,
 }
+
+/// Snapshot of stable Work sources. Ordinary samples can be signed while a
+/// producer's local consumption has yet to be published.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorkMemorySample {
+    pub query_ordinary: i128,
+    pub residual_ordinary: i128,
+    pub query_independent: u64,
+    pub residual_independent: u64,
+    pub upper_comparison: u64,
+    pub limit_peaks: u64,
+    pub active_records: u64,
+    pub residual_records: u64,
+    pub incomplete_records: u64,
+    pub revision: u64,
+    pub revision_stable: bool,
+}
+
+impl WorkMemorySample {
+    pub(crate) fn covered_extra(self) -> Option<(u64, u64)> {
+        if self.incomplete_records != 0 || !self.revision_stable {
+            return None;
+        }
+        let query = u64::try_from(self.query_ordinary)
+            .ok()?
+            .checked_add(self.query_independent)?;
+        let residual = u64::try_from(self.residual_ordinary)
+            .ok()?
+            .checked_add(self.residual_independent)?;
+        Some((query, residual))
+    }
+}
 macro_rules! store_initializer {
     ($segments:expr, $unattributed:expr, $capacity:expr) => {
         Self {
@@ -324,6 +356,8 @@ impl RecordStore {
         {
             self.faults.reclaim_nonzero();
         }
+        // SAFETY: the reclaim claim excludes all readers of the old owner.
+        unsafe { record.clear_work() };
         if generation == u32::MAX {
             // Permanently quarantine this index rather than wrap into an ABA.
             self.faults.generation_exhausted();
@@ -464,6 +498,53 @@ impl RecordStore {
                     record,
                 ))
             })
+    }
+
+    pub(crate) fn sample_work(&self, authority: &super::work::WorkAuthority) -> WorkMemorySample {
+        // The draining gate keeps initialized Work cells stable through the
+        // sample. Installation separately publishes its initialized Work flag.
+        let _draining = self.draining.lock().unwrap();
+        let mut sampled = WorkMemorySample::default();
+        let revision = authority.revision();
+        let region = &self.regions[RecordRegion::Observation.index()];
+        for index in region.start..region.published.load(Ordering::Acquire) {
+            let Some(record) = self.record_at(index) else {
+                continue;
+            };
+            if record.lifetime().claimed() {
+                continue;
+            }
+            // SAFETY: reclaim, including pointer removal, is excluded above.
+            let Some(work) = (unsafe { record.work_commitment() }) else {
+                continue;
+            };
+            if !work.belongs_to(authority) {
+                continue;
+            }
+            let before = record.sequence.load(Ordering::Acquire);
+            let idle = work.observation_idle();
+            let ordinary = record.tagged.load(Ordering::Acquire);
+            let independent = work.independent_funding_bytes();
+            let comparison = work.committed_bytes();
+            let idle = idle && work.observation_idle();
+            let after = record.sequence.load(Ordering::Acquire);
+            let covered = idle && before == after && ordinary >= 0;
+            sampled.incomplete_records += u64::from(!covered);
+            sampled.upper_comparison = sampled.upper_comparison.saturating_add(comparison);
+            sampled.limit_peaks = sampled.limit_peaks.saturating_add(work.peak());
+            if record.responsibility_class() == ResponsibilityClass::Residual {
+                sampled.residual_records += u64::from(ordinary != 0 || independent != 0);
+                sampled.residual_ordinary += i128::from(ordinary);
+                sampled.residual_independent += independent;
+            } else {
+                sampled.active_records += 1;
+                sampled.query_ordinary += i128::from(ordinary);
+                sampled.query_independent += independent;
+            }
+        }
+        sampled.revision = authority.revision();
+        sampled.revision_stable = sampled.revision == revision;
+        sampled
     }
 }
 enum ReclaimResult {

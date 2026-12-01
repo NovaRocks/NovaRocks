@@ -110,6 +110,26 @@ impl QueryMemoryBinding {
         self.account.work_limit_bytes().map(|_| &self.account)
     }
 
+    /// Installs the original Work's ordinary source for a synchronous step.
+    /// Non-governed contexts retain their observation-only behavior.
+    pub fn run_attributed<T>(
+        &self,
+        run: impl FnOnce() -> T,
+    ) -> Result<T, novarocks_memory::WorkPublicationError> {
+        match self.delivery_account() {
+            Some(work) => work.run_work_scope(|| self.observation.run(run)),
+            None => Ok(self.observation.run(run)),
+        }
+    }
+
+    /// Uses the original Work's limit at an application-owned safe point.
+    pub fn check_publication(&self) -> Result<(), novarocks_memory::WorkPublicationError> {
+        if let Some(work) = self.delivery_account() {
+            work.check_work_publication()?;
+        }
+        Ok(())
+    }
+
     /// Allocation observation for this owner. An uncovered handle still
     /// shadows the ambient owner and never grants memory or execution rights.
     pub fn observation(&self) -> &novarocks_memory::lane::LaneShards {

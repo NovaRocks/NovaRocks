@@ -794,6 +794,9 @@ impl Fixture {
         .unwrap()
     }
     fn finish(&self) {
+        self.finish_with_client_frame(b"\x03\0\0\0[1]");
+    }
+    fn finish_with_client_frame(&self, frame: &[u8]) {
         let producer = self.root.start_producer().unwrap();
         self.root.note_rows(1).unwrap();
         self.root.request_finish().unwrap();
@@ -801,8 +804,10 @@ impl Fixture {
             self.root.publish_end().unwrap();
         } else {
             let mut builder = self.root.try_segment().unwrap().unwrap();
-            builder.output()[..7].copy_from_slice(b"\x03\0\0\0[1]");
-            self.root.publish_segment(builder, 7, true).unwrap();
+            builder.output()[..frame.len()].copy_from_slice(frame);
+            self.root
+                .publish_segment(builder, frame.len(), true)
+                .unwrap();
         }
         assert!(producer.finish_encoder().is_none());
         self.host
@@ -2250,9 +2255,16 @@ fn unary_decoded_response(
 #[tokio::test]
 async fn unary_unpolled_body_holds_exact_encoding_buffer_without_copy_credit() {
     let fixture = UnaryFixture::new(false);
-    fixture.finish();
+    // Use a padded valid row with a distinctive frame size so the physical
+    // probe does not also select a live HTTP header or body wrapper.
+    let mut frame = [b' '; 837];
+    let row_bytes = (frame.len() - 4) as u32;
+    frame[..4].copy_from_slice(&row_bytes.to_le_bytes());
+    frame[4..6].copy_from_slice(b"[1");
+    *frame.last_mut().unwrap() = b']';
+    fixture.finish_with_client_frame(&frame);
     let read = fixture.request(Some(1), 0, 1);
-    let framed_bytes = framed_data_reply_len(&read, Bytes::from_static(b"\x03\0\0\0[1]"));
+    let framed_bytes = framed_data_reply_len(&read, Bytes::copy_from_slice(&frame));
     let request = unary_request(&read);
     let filler = fixture.fill_process(PROCESS - FIXED - SEGMENT - fixture.header_bytes());
     let capture = SendCapture::begin(framed_bytes);
@@ -2276,7 +2288,7 @@ async fn unary_unpolled_body_holds_exact_encoding_buffer_without_copy_credit() {
         live.next().is_none(),
         "only the encoded reply backing stays live"
     );
-    assert_eq!(backing.bytes, framed_bytes);
+    assert_eq!(backing.bytes, framed_bytes + ATTRIBUTION_TOKEN_BYTES);
     assert!(!backing.reallocated);
     assert!(matches!(
         fixture.budget.try_reserve_process(1).unwrap(),
@@ -2711,9 +2723,16 @@ async fn unary_exact_data_backing_survives_all_nonfinal_clone_and_short_slice_dr
     drop(data);
     fixture.seal();
     drop(body);
-    // Encoding already dropped its original segment alias. Seal releases the
-    // queued segment while the independent Tonic DATA remains owned.
-    let sealed = fixture.root.try_ownership_snapshot().unwrap().unwrap();
+    // Encoding already dropped its original segment alias. The read fence
+    // closes before the queued segment is released outside that fence.
+    let mut sealed = None;
+    wait_until(|| {
+        sealed = fixture.root.try_ownership_snapshot().unwrap();
+        sealed
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.segments == 0)
+    });
+    let sealed = sealed.expect("observed actual retired segment exit");
     assert_eq!((sealed.segments, sealed.deliveries), (0, 1));
     assert_eq!(sealed.retained_reservations, 0);
     assert!(sealed.metadata_holders > 0 && sealed.metadata_bytes > 0);

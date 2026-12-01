@@ -523,7 +523,7 @@ impl DriverRunner {
 
     #[cfg(test)]
     pub(crate) fn has_pending_finish(&mut self) -> bool {
-        self.driver.has_pending_finish()
+        self.driver.has_pending_finish_on_worker()
     }
 
     pub(crate) fn should_abort_immediately(&self) -> bool {

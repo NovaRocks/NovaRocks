@@ -118,16 +118,13 @@ impl HydrateInput {
                     .profile
                     .as_ref()
                     .map(|_| dictionary_carrier_stats(chunk, kernel));
-                let mut delivery = ctx.prepare_delivery()?;
-                let prepared = delivery.run(|| {
-                    hydrate_for_downstream_with_factory(
-                        chunk,
-                        kernel,
-                        self.construction.as_deref(),
-                        ctx.value_conversions(),
-                    )
-                })?;
-                delivery.publish()?;
+                let prepared = hydrate_for_downstream_with_factory(
+                    chunk,
+                    kernel,
+                    self.construction.as_deref(),
+                    ctx.value_conversions(),
+                )?;
+                ctx.check_publication()?;
                 if let (Some(profile), Some(stats)) = (&self.profile, stats) {
                     profile.record(stats);
                 }

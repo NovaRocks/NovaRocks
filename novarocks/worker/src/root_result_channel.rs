@@ -45,8 +45,7 @@ use novarocks_execution_contract::root_result::{
     RootReadOutcome, RootResultData, RootResultEnd, RootResultRead, RootResultReply,
 };
 use novarocks_memory::{
-    Account, CapacityError, LaneShards, PreparedPublication, WorkBackingCredit,
-    WorkPublicationError,
+    Account, CapacityError, LaneShards, WorkBackingCredit, WorkPublicationError,
 };
 use novarocks_result_contract::{RootOutputKind, RootProfileV1};
 use tokio::sync::Notify;
@@ -1453,34 +1452,22 @@ impl RootResultChannel {
         }
     }
 
-    /// Commit newly prepared ordinary retention while this original channel
-    /// is still eligible to expose it. Fixed-backed credits never enter it.
-    pub fn accept_delivery(
-        &self,
-        publication: Option<PreparedPublication>,
-    ) -> Result<(), RootChannelError> {
+    /// Checks the original channel and Work before making a result visible.
+    pub fn accept_delivery(&self) -> Result<(), RootChannelError> {
         let state = self.state.lock().unwrap();
         if !state.lifetime.allows_read() || state.failed.is_some() || state.lifetime.end().is_some()
         {
             return Err(RootChannelError::Closed);
         }
-        self.commit_delivery(publication)
+        self.check_work_publication()
     }
 
-    fn commit_delivery(
-        &self,
-        publication: Option<PreparedPublication>,
-    ) -> Result<(), RootChannelError> {
-        let Some(work) = self.work_account() else {
-            return if publication.is_some() {
-                Err(RootChannelError::Producer)
-            } else {
-                Ok(())
-            };
-        };
-        work.publish_delivery(publication.unwrap_or_else(|| PreparedPublication::new([])))
-            .map(|_| ())
-            .map_err(RootChannelError::WorkPublication)
+    fn check_work_publication(&self) -> Result<(), RootChannelError> {
+        if let Some(work) = self.work_account() {
+            work.check_work_publication()
+                .map_err(|cause| RootChannelError::WorkPublication(cause.into()))?;
+        }
+        Ok(())
     }
 
     pub fn try_reserve_metadata(
@@ -1628,14 +1615,6 @@ impl RootResultChannel {
         })
     }
     pub fn note_rows(&self, rows: u64) -> Result<(), RootChannelError> {
-        self.note_rows_with_delivery(rows, None)
-    }
-
-    pub fn note_rows_with_delivery(
-        &self,
-        rows: u64,
-        publication: Option<PreparedPublication>,
-    ) -> Result<(), RootChannelError> {
         let mut state = self.state.lock().unwrap();
         if !state.lifetime.allows_read() || state.finishing || state.failed.is_some() {
             return Err(RootChannelError::Closed);
@@ -1660,23 +1639,16 @@ impl RootResultChannel {
                 novarocks_execution::runtime::task::ExecutionFailure::from_domain(failure),
             ));
         };
-        self.commit_delivery(publication)?;
+        self.check_work_publication()?;
         state.output_rows = total;
         Ok(())
     }
     pub fn request_finish(&self) -> Result<(), RootChannelError> {
-        self.request_finish_with_delivery(None)
-    }
-
-    pub fn request_finish_with_delivery(
-        &self,
-        publication: Option<PreparedPublication>,
-    ) -> Result<(), RootChannelError> {
         let mut state = self.state.lock().unwrap();
         if !state.lifetime.allows_read() {
             return Err(RootChannelError::Closed);
         }
-        self.commit_delivery(publication)?;
+        self.check_work_publication()?;
         state.finishing = true;
         drop(state);
         self.physical.wake();
@@ -1813,7 +1785,7 @@ impl RootResultChannel {
         if !state.lifetime.allows_read() {
             return Err(RootChannelError::Closed);
         }
-        self.commit_delivery(None)?;
+        self.check_work_publication()?;
         let published = state.stream.publish_data(bytes, end)?;
         let terminal = published.end_sequence.map(|sequence| RootResultEnd {
             sequence: NonZeroU64::new(sequence).unwrap(),
@@ -1845,7 +1817,7 @@ impl RootResultChannel {
         if !state.lifetime.allows_read() {
             return Err(RootChannelError::Closed);
         }
-        self.commit_delivery(None)?;
+        self.check_work_publication()?;
         let published = state.stream.publish_end()?;
         let end = RootResultEnd {
             sequence: NonZeroU64::new(published.end_sequence.unwrap()).unwrap(),
@@ -3435,6 +3407,7 @@ mod tests {
     #[test]
     fn host_metadata_suballocations_are_bounded_and_hold_until_actual_drop() {
         let (channel, budget) = channel(facts());
+        let minimum = std::mem::size_of::<RootMetadataReservation>();
         let fixed =
             NativeResultSupportGeometry::V1.root_fixed_schema_cursor_driver_capacity_bytes as usize;
         let initial = channel
@@ -3459,7 +3432,7 @@ mod tests {
             fixed
         );
         assert!(matches!(
-            channel.try_reserve_metadata(32),
+            channel.try_reserve_metadata(minimum),
             Err(RootChannelError::Capacity(_))
         ));
         assert_eq!(
@@ -3474,26 +3447,23 @@ mod tests {
         drop(second);
         assert!(channel.physical_idle());
         assert!(matches!(
-            channel.try_reserve_metadata(32),
+            channel.try_reserve_metadata(minimum),
             Err(RootChannelError::Closed)
         ));
     }
     #[test]
     fn tiny_metadata_claims_cannot_create_unbounded_control_owners() {
         let (channel, _) = channel(facts());
+        let minimum = std::mem::size_of::<RootMetadataReservation>();
         let geometry = NativeResultSupportGeometry::V1;
         let positions =
             (geometry.root_maximum_root_drivers + geometry.root_live_send_holders + 1) as usize;
         let mut claims = Vec::with_capacity(positions);
         for _ in 0..positions {
-            claims.push(
-                channel
-                    .try_reserve_metadata(std::mem::size_of::<RootMetadataReservation>())
-                    .unwrap(),
-            );
+            claims.push(channel.try_reserve_metadata(minimum).unwrap());
         }
         let cause = channel
-            .try_reserve_metadata(std::mem::size_of::<RootMetadataReservation>())
+            .try_reserve_metadata(minimum)
             .err()
             .expect("all fixed metadata positions are held");
         use novarocks_execution_contract::failure::{
@@ -3521,7 +3491,7 @@ mod tests {
         assert!(channel.physical_idle());
         drop(
             channel
-                .try_reserve_metadata(32)
+                .try_reserve_metadata(minimum)
                 .expect("physical exit returns metadata position"),
         );
     }
@@ -3712,10 +3682,11 @@ mod tests {
         drop(delivery);
         let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
         let layout = Layout::from_size_align(512, 8).unwrap();
-        let mut group = work.prepare_delivery_group().unwrap();
-        let backing = group.scope(|| unsafe { allocator.alloc(layout) }).unwrap();
+        let backing = work
+            .run_work_scope(|| unsafe { allocator.alloc(layout) })
+            .unwrap();
         assert!(!backing.is_null());
-        let refusal = channel.accept_delivery(Some(PreparedPublication::new([group.seal()])));
+        let refusal = channel.accept_delivery();
         // SAFETY: the exact raw block was created by this allocator above.
         unsafe { allocator.dealloc(backing, layout) };
         assert!(matches!(
@@ -3809,11 +3780,11 @@ mod tests {
         let work = binding.account();
         let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
         let layout = Layout::from_size_align(512, 8).unwrap();
-        let mut group = work.prepare_delivery_group().unwrap();
-        let backing = group.scope(|| unsafe { allocator.alloc(layout) }).unwrap();
+        let backing = work
+            .run_work_scope(|| unsafe { allocator.alloc(layout) })
+            .unwrap();
         assert!(!backing.is_null());
-        let publication = PreparedPublication::new([group.seal()]);
-        let refusal = channel.request_finish_with_delivery(Some(publication));
+        let refusal = channel.request_finish();
         // The allocator was invoked with this identical layout and still
         // owns the pointer, whether publication accepted or refused it.
         unsafe { allocator.dealloc(backing, layout) };

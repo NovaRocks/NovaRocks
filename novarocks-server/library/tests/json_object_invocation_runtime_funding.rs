@@ -39,9 +39,8 @@ use novarocks_functions::{
     json_value::{Kind, Node},
 };
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
-use novarocks_memory::{
-    AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, PreparedPublication, TopUpPolicy,
-};
+use novarocks_memory::attribution::ATTRIBUTION_THRESHOLD_BYTES;
+use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, TopUpPolicy};
 use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
 use std::{
     num::NonZeroU64,
@@ -208,11 +207,8 @@ fn native_json_task_publishes_typed_parse_data_and_requires_an_allocation_host()
 }
 
 fn publish_driver_step<T>(binding: &QueryMemoryBinding, body: impl FnOnce() -> T) -> T {
-    let work = binding.delivery_account().unwrap();
-    let mut group = work.prepare_delivery_group().unwrap();
-    let output = group.scope(body).unwrap();
-    work.publish_delivery(PreparedPublication::new([group.seal()]))
-        .unwrap();
+    let output = binding.run_attributed(body).unwrap();
+    binding.check_publication().unwrap();
     output
 }
 
@@ -223,8 +219,6 @@ fn query_and_residual_tagged_bytes() -> i128 {
 
 #[test]
 fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
-    use arrow::array::StringViewArray;
-
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -323,15 +317,21 @@ fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
         if reversed {
             aliases.reverse();
         }
+        let mut live_bytes = visible_bytes;
         for alias in aliases {
             let before_free = query_and_residual_tagged_bytes();
             let before_commitment = binding.account().work_committed_bytes().unwrap();
             let bytes = alias.len() as u64;
             std::thread::spawn(move || drop(alias)).join().unwrap();
             let physical_drop = before_free - query_and_residual_tagged_bytes();
-            let refunded = before_commitment - binding.account().work_committed_bytes().unwrap();
-            assert!(refunded >= bytes);
-            assert!(physical_drop >= i128::from(refunded));
+            if bytes >= ATTRIBUTION_THRESHOLD_BYTES as u64 {
+                assert!(physical_drop >= i128::from(bytes));
+            }
+            live_bytes -= bytes;
+            // Byte views share the original structural grant until the last
+            // backing alias exits. Their backing releases can arrive earlier.
+            let committed = binding.account().work_committed_bytes().unwrap();
+            assert!(committed >= live_bytes && committed <= before_commitment);
         }
         assert_eq!(binding.account().work_committed_bytes(), Some(0));
     }

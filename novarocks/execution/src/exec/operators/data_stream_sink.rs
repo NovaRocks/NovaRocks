@@ -1475,8 +1475,7 @@ mod data_stream_sink_hash_partition {
 #[cfg(test)]
 pub(crate) use data_stream_sink_hash_partition::partition_chunk_by_hash_arrays;
 pub(crate) use data_stream_sink_hash_partition::{
-    partition_chunk_by_hash_arrays_created, partition_chunk_by_hash_arrays_created_with,
-    take_partition_rows_created,
+    partition_chunk_by_hash_arrays_created, take_partition_rows_created,
 };
 
 /// The caller freezes the partition algorithm independently of the transport
@@ -2134,7 +2133,6 @@ struct PendingPayload {
     payload_bytes: usize,
     rows: usize,
     eos: bool,
-    prepared: Option<novarocks_memory::PreparedPublication>,
 }
 
 enum PayloadEnqueue {
@@ -3066,7 +3064,7 @@ impl DataStreamSinkOperator {
     fn try_enqueue_payload(
         &mut self,
         dest: &TaskDestination,
-        mut pending: PendingPayload,
+        pending: PendingPayload,
     ) -> ExecutionResult<PayloadEnqueue> {
         let stream = self.stream_for_destination(dest)?;
         if pending.be_number != self.send_group.backend_number(stream)? {
@@ -3100,12 +3098,8 @@ impl DataStreamSinkOperator {
         let outcome = if pending.eos && pending.payload_bytes == 0 {
             self.send_group.finish(stream)?
         } else {
-            self.send_group.publish_prepared(
-                stream,
-                pending.payload.bytes(),
-                pending.eos,
-                &mut pending.prepared,
-            )?
+            self.send_group
+                .publish(stream, pending.payload.bytes(), pending.eos)?
         };
         match outcome {
             GroupPublication::Backpressured => Ok(PayloadEnqueue::NoCapacity(pending)),
@@ -3255,23 +3249,26 @@ impl DataStreamSinkOperator {
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
         let control = RuntimeKernelControl::new(error_state.clone());
         let delivery_account = self.delivery_account.clone();
-        let mut delivery =
-            crate::exec::pipeline::driver_step::StepDelivery::prepare(delivery_account.as_ref())?;
-        let payload = delivery.run(|| match chunks {
-            [] => Ok(Vec::new()),
-            [chunk] => crate::runtime::exchange::online_unit::encode(
-                self.recipe.as_deref().ok_or_else(|| {
-                    stream_contract("exchange sender recipe was not installed during preparation")
-                })?,
-                chunk,
-                factory.as_ref(),
-                &control,
-            )
-            .map_err(|error| error.into_execution()),
-            _ => Err(stream_contract(
-                "one exchange unit must contain exactly one complete batch",
-            )),
-        })?;
+        let payload = crate::exec::pipeline::driver_step::run_work(
+            delivery_account.as_ref(),
+            || match chunks {
+                [] => Ok(Vec::new()),
+                [chunk] => crate::runtime::exchange::online_unit::encode(
+                    self.recipe.as_deref().ok_or_else(|| {
+                        stream_contract(
+                            "exchange sender recipe was not installed during preparation",
+                        )
+                    })?,
+                    chunk,
+                    factory.as_ref(),
+                    &control,
+                )
+                .map_err(|error| error.into_execution()),
+                _ => Err(stream_contract(
+                    "one exchange unit must contain exactly one complete batch",
+                )),
+            },
+        )?;
         let encode_ns = encode_start.elapsed().as_nanos();
         let payload_bytes = payload.len();
         if payload_bytes > self.max_unit_payload_bytes {
@@ -3307,20 +3304,17 @@ impl DataStreamSinkOperator {
             );
         }
 
-        let retained = delivery.run(|| {
-            let accounting = self
-                .pending_payload_mem_tracker
-                .as_ref()
-                .map(|tracker| TrackedBytes::new(payload_capacity_bytes, Arc::clone(tracker)));
-            Ok(ExchangeRetainedPayload::new(payload, accounting))
-        })?;
+        let accounting = self
+            .pending_payload_mem_tracker
+            .as_ref()
+            .map(|tracker| TrackedBytes::new(payload_capacity_bytes, Arc::clone(tracker)));
+        let retained = ExchangeRetainedPayload::new(payload, accounting);
         let payload = PendingPayload {
             be_number,
             payload: retained,
             payload_bytes,
             rows: row_count,
             eos,
-            prepared: delivery.seal(),
         };
 
         match self.try_enqueue_payload(dest, payload)? {
@@ -3338,17 +3332,10 @@ impl DataStreamSinkOperator {
                 );
                 Ok(PayloadEnqueue::Discarded)
             }
-            PayloadEnqueue::NoCapacity(mut payload) => {
-                if let (Some(account), Some(prepared)) =
-                    (delivery_account.as_ref(), payload.prepared.take())
-                {
-                    account
-                        .publish_delivery(prepared)
-                        .map_err(crate::exec::pipeline::driver_step::work_failure)?;
-                    // The parked continuation now owns these bytes. The
-                    // eventual stream handoff checks Work with zero new bytes.
-                    payload.prepared = Some(novarocks_memory::PreparedPublication::new([]));
-                }
+            PayloadEnqueue::NoCapacity(payload) => {
+                // Parking this unit ends the current production step. The
+                // original stream will check again if it later publishes it.
+                crate::exec::pipeline::driver_step::check_work(delivery_account.as_ref())?;
                 Ok(PayloadEnqueue::NoCapacity(payload))
             }
             PayloadEnqueue::Oversized { .. } => Err(stream_contract(

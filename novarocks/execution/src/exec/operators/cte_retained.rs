@@ -27,11 +27,12 @@ use std::{
 };
 
 use novarocks_functions::{KernelDiagnostic, KernelFailure};
+use novarocks_memory::Account;
 
 use crate::{
     exec::{
         chunk::Chunk,
-        pipeline::driver_step::{DriverStep, StepDelivery},
+        pipeline::driver_step::{DriverStep, check_work, run_work},
     },
     runtime::{
         observable::Observable,
@@ -293,7 +294,7 @@ impl LaneState {
 }
 
 impl RetainedLane {
-    /// Called within the producer's preparation delivery before any driver
+    /// Called within the producer's Work before any driver
     /// can publish a batch or claim a cursor.
     pub(crate) fn new(reader_count: usize) -> ExecutionResult<Arc<Self>> {
         Ok(Arc::new(Self {
@@ -341,18 +342,16 @@ impl RetainedLane {
         if !self.has_demand() {
             return Ok(false);
         }
-        let mut delivery = step.prepare_delivery()?;
-        let chunk =
-            delivery.run(|| source.try_retained_projection(root_ordinals, || step.checkpoint()))?;
-        self.append_prepared(chunk, delivery)
+        let account = step.delivery_account();
+        let chunk = run_work(account, || {
+            source.try_retained_projection(root_ordinals, || step.checkpoint())
+        })
+        .map_err(|error| step.locate(error))?;
+        self.append_prepared(chunk, account)
             .map_err(|error| step.locate(error))
     }
 
-    fn append_prepared(
-        &self,
-        chunk: Chunk,
-        mut delivery: StepDelivery<'_>,
-    ) -> ExecutionResult<bool> {
+    fn append_prepared(&self, chunk: Chunk, account: Option<&Account>) -> ExecutionResult<bool> {
         // Prepared values and replaced storage outlive the lock guard, even
         // if the Work refuses publication or a reader withdraws concurrently.
         let mut segment = None;
@@ -371,7 +370,7 @@ impl RetainedLane {
             .ok_or_else(|| invalid("retained output position exhausted"))?;
         let offset = position % SEGMENT_BATCHES;
         if offset == 0 || state.segments.is_empty() {
-            segment = Some(delivery.run(Segment::new)?);
+            segment = Some(run_work(account, Segment::new)?);
             if state.segments.len() == state.segments.capacity() {
                 let capacity = state
                     .segments
@@ -379,7 +378,7 @@ impl RetainedLane {
                     .checked_mul(2)
                     .ok_or(KernelFailure::ResourceExhausted)?
                     .max(INITIAL_DIRECTORY_CAPACITY);
-                replacement = Some(delivery.run(|| {
+                replacement = Some(run_work(account, || {
                     let mut directory = VecDeque::new();
                     directory
                         .try_reserve_exact(capacity)
@@ -390,7 +389,7 @@ impl RetainedLane {
         }
         // Visibility, including a projection with no new backing, requires
         // the original Work's synchronous publication decision.
-        delivery.publish()?;
+        check_work(account)?;
         if let Some(directory) = replacement.as_mut() {
             std::mem::swap(&mut state.segments, directory);
             state.segments.append(directory);

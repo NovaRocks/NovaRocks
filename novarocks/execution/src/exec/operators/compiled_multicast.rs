@@ -163,7 +163,7 @@ impl RetainedMulticast {
         readers: usize,
         account: Option<&novarocks_memory::Account>,
     ) -> ExecutionResult<Arc<Self>> {
-        use crate::exec::pipeline::driver_step::StepDelivery;
+        use crate::exec::pipeline::driver_step::{check_work, run_work};
         use novarocks_value_arrays::ValueError;
 
         if readers == 0 || width.get().checked_mul(readers).is_none() {
@@ -174,8 +174,7 @@ impl RetainedMulticast {
             )
             .into());
         }
-        let mut delivery = StepDelivery::prepare(account)?;
-        let state = delivery.run(|| {
+        let state = run_work(account, || {
             let mut lanes = Vec::new();
             lanes.try_reserve_exact(width.get()).map_err(|source| {
                 ExecutionFailure::from_domain(ValueError::Allocation {
@@ -190,7 +189,7 @@ impl RetainedMulticast {
                 lanes: lanes.into_boxed_slice(),
             }))
         })?;
-        delivery.publish()?;
+        check_work(account)?;
         Ok(state)
     }
 

@@ -210,7 +210,10 @@ impl SinkKernel for LocalExchangeSinkOperator {
         )?;
         Ok(SinkStep::new(NextStep::NeedInput, rows))
     }
-    fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
+    fn finish(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
+        if !self.producer_finished && !self.exchanger.all_consumers_closed() {
+            ctx.check_publication()?;
+        }
         self.finish_producer();
         Ok(SinkStep::new(NextStep::Finished, 0))
     }

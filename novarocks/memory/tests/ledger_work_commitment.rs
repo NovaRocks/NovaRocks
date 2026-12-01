@@ -64,12 +64,10 @@ fn sibling_publications_use_the_same_checked_commitment_and_retain_first_stop() 
     let release_barrier = Barrier::new(2);
     std::thread::scope(|scope| {
         let submit = || {
-            let mut group = work.prepare_delivery_group().unwrap();
-            let backing = group.scope(|| unsafe { a.alloc(layout) }).unwrap();
+            let backing = work.run_work_scope(|| unsafe { a.alloc(layout) }).unwrap();
             assert!(!backing.is_null());
-            let prepared = PreparedPublication::new([group.seal()]);
             barrier.wait();
-            let result = work.publish_delivery(prepared);
+            let result = work.check_work_publication();
             release_barrier.wait();
             unsafe { a.dealloc(backing, layout) };
             result
@@ -77,21 +75,94 @@ fn sibling_publications_use_the_same_checked_commitment_and_retain_first_stop() 
         let first = scope.spawn(submit);
         let second = scope.spawn(submit);
         let results = [first.join().unwrap(), second.join().unwrap()];
-        assert_eq!(results.iter().filter(|entry| entry.is_ok()).count(), 1);
-        assert!(
-            results
-                .iter()
-                .any(|entry| matches!(entry, Ok(checked) if *checked == 100 * MIB))
-        );
         let first_error = work.work_terminal_failure().unwrap();
+        assert_eq!(
+            results,
+            [Err(first_error.clone()), Err(first_error.clone())]
+        );
         let CapacityError::QueryLimit(refusal) = &first_error else {
             panic!("{first_error:?}")
         };
         assert_eq!((refusal.committed, refusal.limit), (106 * MIB, 100 * MIB));
+        assert_eq!(refusal.required_growth, 0);
+        assert_eq!(work.work_peak_committed_bytes(), Some(106 * MIB));
         assert_eq!(work.work_committed_bytes(), Some(94 * MIB));
         assert_eq!(work.prefund(1), Err(first_error));
     });
     assert_eq!(a.snapshot().live_bytes, 0);
+}
+
+#[test]
+fn refund_before_the_first_check_leaves_an_equal_limit_publishable() {
+    let authority = common::authority(160 * MIB);
+    let work = governed(&authority, 100 * MIB);
+    work.prefund(94 * MIB).unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align((6 * MIB - 8) as usize, 8).unwrap();
+    let both_alive = Barrier::new(2);
+    let refund_applied = Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let backing = work
+                .run_work_scope(|| unsafe { allocator.alloc(layout) })
+                .unwrap();
+            assert!(!backing.is_null());
+            both_alive.wait();
+            unsafe { allocator.dealloc(backing, layout) };
+            refund_applied.wait();
+        });
+        let backing = work
+            .run_work_scope(|| unsafe { allocator.alloc(layout) })
+            .unwrap();
+        assert!(!backing.is_null());
+        both_alive.wait();
+        refund_applied.wait();
+        assert_eq!(work.work_committed_bytes(), Some(100 * MIB));
+        work.check_work_publication().unwrap();
+        unsafe { allocator.dealloc(backing, layout) };
+    });
+    assert_eq!(work.work_committed_bytes(), Some(94 * MIB));
+}
+
+#[test]
+fn ordinary_resize_refunds_the_old_work_and_rejects_the_foreign_publisher() {
+    for retire in [false, true] {
+        let authority = common::authority(160 * MIB);
+        let original = governed(&authority, 100 * MIB);
+        let foreign = governed(&authority, 100 * MIB);
+        let releaser = governed(&authority, 100 * MIB);
+        let allocator = AttributingAllocator::new(System);
+        let before = Layout::from_size_align(600, 8).unwrap();
+        let after = Layout::from_size_align(680, 8).unwrap();
+        let backing = original
+            .run_work_scope(|| unsafe { allocator.alloc_zeroed(before) })
+            .unwrap();
+        assert!(!backing.is_null());
+        if retire {
+            original.retire_after_owner_exit().unwrap();
+        }
+        assert_eq!(original.work_committed_bytes(), Some(608));
+        let backing = foreign
+            .run_work_scope(|| unsafe { allocator.realloc(backing, before, after.size()) })
+            .unwrap();
+        assert!(!backing.is_null());
+        assert_eq!(unsafe { *backing }, 0);
+        assert_eq!(original.work_committed_bytes(), Some(688));
+        assert_eq!(foreign.work_committed_bytes(), Some(0));
+        assert!(matches!(
+            foreign.check_work_publication(),
+            Err(CapacityError::Invalid { .. })
+        ));
+        if !retire {
+            original.check_work_publication().unwrap();
+        }
+        releaser
+            .run_work_scope(|| unsafe { allocator.dealloc(backing, after) })
+            .unwrap();
+        releaser.check_work_publication().unwrap();
+        assert_eq!(original.work_committed_bytes(), Some(0));
+        assert_eq!(releaser.work_committed_bytes(), Some(0));
+    }
 }
 
 #[test]
@@ -102,24 +173,116 @@ fn ordinary_commitment_does_not_consume_shared_funding_and_prefund_refusal_is_lo
     first.prefund(50 * MIB).unwrap();
     let a = AttributingAllocator::new(System);
     let layout = Layout::from_size_align((40 * MIB - 8) as usize, 8).unwrap();
-    let mut group = first.prepare_delivery_group().unwrap();
-    let backing = group.scope(|| unsafe { a.alloc(layout) }).unwrap();
+    let backing = first.run_work_scope(|| unsafe { a.alloc(layout) }).unwrap();
     assert!(!backing.is_null());
-    assert_eq!(
-        first
-            .publish_delivery(PreparedPublication::new([group.seal()]))
-            .unwrap(),
-        90 * MIB
-    );
+    first.check_work_publication().unwrap();
+    assert_eq!(first.work_committed_bytes(), Some(90 * MIB));
     assert_eq!(first.committed_bytes(), 50 * MIB);
+    let peak = first.work_peak_committed_bytes();
     let rejected = first.prefund(20 * MIB).unwrap_err();
     assert!(matches!(rejected, CapacityError::QueryLimit(refusal)
-        if refusal.committed == 110 * MIB && refusal.requested == 20 * MIB));
+        if refusal.committed == 110 * MIB
+            && refusal.requested == 20 * MIB
+            && refusal.required_growth == 20 * MIB));
     assert_eq!(first.work_terminal_failure(), None);
+    assert_eq!(first.work_peak_committed_bytes(), peak);
+    first.check_work_publication().unwrap();
     second.prefund(20 * MIB).unwrap();
     assert_eq!(second.work_committed_bytes(), Some(20 * MIB));
     unsafe { a.dealloc(backing, layout) };
     assert_eq!(first.work_committed_bytes(), Some(50 * MIB));
+}
+
+#[test]
+fn sibling_unused_stock_bounds_prefund_refusal_and_guaranteed_success() {
+    const KIB: u64 = 1024;
+    const LIVE_PER_THREAD: u64 = 32 * KIB;
+    const SIBLINGS: usize = 4;
+    const H: u64 = 100 * MIB;
+    const GUARANTEED: u64 = H - H / 16;
+    for (live_commitment, growth, unused_per_thread, should_grant) in [
+        (90 * MIB, 5 * MIB, 1536 * KIB, false),
+        (GUARANTEED, 0, 1600 * KIB, true),
+        (GUARANTEED - 512 * KIB, 512 * KIB, 1600 * KIB, true),
+    ] {
+        let authority = common::authority(160 * MIB);
+        let work = authority
+            .create_governed_work_with_slots(
+                ExternalRef::NONE,
+                NonZeroU64::new(H).unwrap(),
+                SIBLINGS,
+            )
+            .unwrap();
+        let original_funding = live_commitment - SIBLINGS as u64 * LIVE_PER_THREAD;
+        work.prefund(original_funding).unwrap();
+        let allocator = AttributingAllocator::new(System);
+        // At H=100 MiB and N=4 each first refill holds 800 KiB. Transfer two
+        // older blocks into each thread's stock, without transferring custody.
+        let release = (unused_per_thread - (800 * KIB - LIVE_PER_THREAD)) / 2;
+        let prior = Layout::from_size_align((release - 8) as usize, 8).unwrap();
+        let live = Layout::from_size_align((LIVE_PER_THREAD - 8) as usize, 8).unwrap();
+        let ready = Barrier::new(SIBLINGS + 1);
+        let checked = Barrier::new(SIBLINGS + 1);
+        std::thread::scope(|scope| {
+            for _ in 0..SIBLINGS {
+                scope.spawn(|| {
+                    let older = work
+                        .run_work_scope(|| {
+                            [unsafe { allocator.alloc(prior) }, unsafe {
+                                allocator.alloc(prior)
+                            }]
+                        })
+                        .unwrap();
+                    assert!(older.iter().all(|pointer| !pointer.is_null()));
+                    work.run_work_scope(|| {
+                        let backing = unsafe { allocator.alloc(live) };
+                        assert!(!backing.is_null());
+                        for original in older {
+                            unsafe { allocator.dealloc(original, prior) };
+                        }
+                        ready.wait();
+                        checked.wait();
+                        unsafe { allocator.dealloc(backing, live) };
+                    })
+                    .unwrap();
+                });
+            }
+            ready.wait();
+            let expected = live_commitment + SIBLINGS as u64 * unused_per_thread;
+            let before = work.work_committed_bytes();
+            let publication = work.check_work_publication();
+            let peak = work.work_peak_committed_bytes();
+            let grant = work.prefund(growth);
+            let after = work.work_committed_bytes();
+            let after_peak = work.work_peak_committed_bytes();
+            let funded = work.committed_bytes();
+            let stopped = work.work_terminal_failure();
+            checked.wait();
+
+            assert_eq!(before, Some(expected));
+            publication.unwrap();
+            if should_grant {
+                grant.unwrap();
+                assert_eq!(after, Some(H));
+            } else {
+                let failure = grant.unwrap_err();
+                assert!(matches!(failure, CapacityError::QueryLimit(refusal)
+                    if refusal.committed == 101 * MIB
+                        && refusal.limit == H
+                        && refusal.required_growth == growth));
+                assert_eq!(after, Some(96 * MIB));
+                assert_eq!(after_peak, peak);
+                assert_eq!(funded, original_funding);
+                assert_eq!(stopped, None);
+            }
+        });
+        let accepted_growth = if should_grant { growth } else { 0 };
+        assert_eq!(
+            work.work_committed_bytes(),
+            Some(original_funding + accepted_growth)
+        );
+        assert_eq!(allocator.snapshot().live_bytes, 0);
+    }
 }
 
 #[test]
@@ -145,16 +308,12 @@ fn shared_pressure_refuses_new_funding_but_preserves_work_publication() {
 
     let allocator = AttributingAllocator::new(System);
     let layout = Layout::from_size_align(512, 8).unwrap();
-    let mut group = work.prepare_delivery_group().unwrap();
-    let backing = group.scope(|| unsafe { allocator.alloc(layout) }).unwrap();
+    let backing = work
+        .run_work_scope(|| unsafe { allocator.alloc(layout) })
+        .unwrap();
     assert!(!backing.is_null());
-    let prepared = group.seal();
-    let live = prepared.live_bytes();
-    assert!(live > 0);
-    assert_eq!(
-        work.publish_delivery(PreparedPublication::new([prepared])),
-        Ok(work_commitment + live)
-    );
+    work.check_work_publication().unwrap();
+    assert_eq!(work.work_committed_bytes(), Some(work_commitment + 520));
     assert_eq!(root.committed_bytes(), shared_commitment);
 
     unsafe { allocator.dealloc(backing, layout) };
@@ -198,14 +357,11 @@ fn retirement_fences_original_scopes_and_releases_an_already_published_backing()
     let work = governed(&authority, 20_000);
     let a = AttributingAllocator::new(System);
     let layout = Layout::from_size_align(600, 8).unwrap();
-    let mut group = work.prepare_delivery_group().unwrap();
-    let backing = group.scope(|| unsafe { a.alloc(layout) }).unwrap();
+    let backing = work.run_work_scope(|| unsafe { a.alloc(layout) }).unwrap();
     assert!(!backing.is_null());
-    work.publish_delivery(PreparedPublication::new([group.seal()]))
-        .unwrap();
+    work.check_work_publication().unwrap();
 
-    let mut open = work.prepare_delivery_group().unwrap();
-    open.scope(|| {
+    work.run_work_scope(|| {
         assert!(matches!(
             work.retire_after_owner_exit(),
             Err(TeardownError::ActiveScope)
@@ -213,10 +369,9 @@ fn retirement_fences_original_scopes_and_releases_an_already_published_backing()
     })
     .unwrap();
     assert!(matches!(
-        open.scope(|| ()),
-        Err(lane::DeliveryError::WorkStopped)
+        work.run_work_scope(|| ()),
+        Err(WorkPublicationError::Capacity(CapacityError::Closed { .. }))
     ));
-    drop(open);
     work.retire_after_owner_exit().unwrap();
     assert_eq!(work.work_committed_bytes(), Some(608));
     unsafe { a.dealloc(backing, layout) };
@@ -230,13 +385,156 @@ fn prebacked_credit_checks_only_work_and_refunds_after_retirement() {
     let original = authority.root().committed_bytes();
     let mut credit = work.reserve_already_funded(700).unwrap();
     assert_eq!(work.work_committed_bytes(), Some(700));
+    assert_eq!(work.work_independent_funding_bytes(), Some(700));
     let error = work.reserve_already_funded(101).unwrap_err();
     assert!(matches!(error, CapacityError::QueryLimit(e) if e.committed == 801));
     assert_eq!(authority.root().committed_bytes(), original);
     credit.shrink_to(500);
     assert_eq!(work.work_committed_bytes(), Some(500));
+    assert_eq!(work.work_independent_funding_bytes(), Some(500));
     work.retire_after_owner_exit().unwrap();
     assert_eq!(work.work_committed_bytes(), Some(500));
+    assert_eq!(work.work_independent_funding_bytes(), Some(500));
     drop(credit);
+    assert_eq!(work.work_committed_bytes(), Some(0));
+    assert_eq!(work.work_independent_funding_bytes(), Some(0));
+}
+
+#[test]
+fn nested_work_and_explicit_funding_keep_their_original_sources() {
+    use novarocks_memory::attribution::binding;
+    use novarocks_memory::lane::{RecordRegion, RecordStorePin, ResponsibilityClass, global_store};
+
+    let authority = common::authority(16 << 20);
+    let work = governed(&authority, MIB);
+    let explicit = RecordStorePin::global()
+        .acquire(1, ResponsibilityClass::Query, RecordRegion::Funding)
+        .unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let first = Layout::from_size_align(600, 8).unwrap();
+    let second = Layout::from_size_align(700, 8).unwrap();
+    let prepaid = Layout::from_size_align(900, 8).unwrap();
+    let (x, y, z) = work
+        .run_work_scope(|| {
+            let x = unsafe { allocator.alloc(first) };
+            let y = work
+                .run_work_scope(|| unsafe { allocator.alloc(second) })
+                .unwrap();
+            let old = unsafe { binding::install_explicit(explicit.reference()) };
+            let z = unsafe { allocator.alloc(prepaid) };
+            unsafe { binding::restore_explicit(old) };
+            (x, y, z)
+        })
+        .unwrap();
+    assert!(!x.is_null() && !y.is_null() && !z.is_null());
+    assert_eq!(work.work_committed_bytes(), Some(1316));
+    assert_eq!(
+        global_store()
+            .snapshot_ref(explicit.reference())
+            .unwrap()
+            .tagged_bytes,
+        908
+    );
+    work.check_work_publication().unwrap();
+    unsafe {
+        allocator.dealloc(x, first);
+        allocator.dealloc(y, second);
+        allocator.dealloc(z, prepaid);
+    }
+    assert_eq!(work.work_committed_bytes(), Some(0));
+}
+
+#[test]
+fn service_backing_survives_the_creator_without_debiting_the_borrower() {
+    let authority = common::authority(16 << 20);
+    let service = authority.root().create_lane_shards();
+    let first = governed(&authority, MIB);
+    let second = governed(&authority, MIB);
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(1024, 8).unwrap();
+    let borrowed = first
+        .run_work_scope(|| service.run_service(|| unsafe { allocator.alloc_zeroed(layout) }))
+        .unwrap();
+    assert!(!borrowed.is_null());
+    first.check_work_publication().unwrap();
+    first.retire_after_owner_exit().unwrap();
+    assert_eq!(authority.work_memory_sample().residual_records, 0);
+    second
+        .run_work_scope(|| {
+            assert_eq!(unsafe { borrowed.read() }, 0);
+            assert_eq!(second.work_committed_bytes(), Some(0));
+        })
+        .unwrap();
+    assert_eq!(service.snapshot().tagged_bytes, 1032);
+    unsafe { allocator.dealloc(borrowed, layout) };
+    assert_eq!(service.snapshot().tagged_bytes, 0);
+    assert_eq!(second.work_committed_bytes(), Some(0));
+}
+
+#[test]
+fn proportional_reservations_allow_nine_small_sibling_allocations() {
+    let authority = common::authority(16 * MIB);
+    let work = authority
+        .create_governed_work_with_slots(ExternalRef::NONE, NonZeroU64::new(8 * MIB).unwrap(), 16)
+        .unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(4096 - 8, 8).unwrap();
+    let all_allocated = Barrier::new(10);
+    let checked = Barrier::new(10);
+    std::thread::scope(|scope| {
+        for _ in 0..9 {
+            scope.spawn(|| {
+                work.run_work_scope(|| {
+                    let pointer = unsafe { allocator.alloc(layout) };
+                    assert!(!pointer.is_null());
+                    all_allocated.wait();
+                    checked.wait();
+                    unsafe { allocator.dealloc(pointer, layout) };
+                })
+                .unwrap();
+            });
+        }
+        all_allocated.wait();
+        assert_eq!(work.work_committed_bytes(), Some(9 * 16 * 1024));
+        work.check_work_publication().unwrap();
+        checked.wait();
+    });
+    assert_eq!(work.work_committed_bytes(), Some(0));
+}
+
+#[test]
+fn already_started_cleanup_is_attributed_without_reopening_production() {
+    const KIB: u64 = 1024;
+    let authority = common::authority(16 * MIB);
+    let work = governed(&authority, MIB);
+    let cleanup = work.work_cleanup_binding().unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let normal = Layout::from_size_align((MIB - 7) as usize, 8).unwrap();
+    let cleanup_layout = Layout::from_size_align((4 * KIB - 8) as usize, 8).unwrap();
+    let original = work
+        .run_work_scope(|| unsafe { allocator.alloc(normal) })
+        .unwrap();
+    assert!(!original.is_null());
+    let failure = work.check_work_publication().unwrap_err();
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                cleanup
+                    .run(|| {
+                        let latest = unsafe { allocator.alloc(cleanup_layout) };
+                        assert!(!latest.is_null());
+                        assert_eq!(work.work_committed_bytes(), Some(MIB + 1 + 4 * KIB));
+                        assert_eq!(work.work_peak_committed_bytes(), Some(MIB + 1 + 4 * KIB));
+                        assert_eq!(work.check_work_publication(), Err(failure.clone()));
+                        unsafe { allocator.dealloc(latest, cleanup_layout) };
+                    })
+                    .unwrap();
+            })
+            .join()
+            .unwrap();
+    });
+    assert_eq!(work.work_terminal_failure(), Some(failure));
+    unsafe { allocator.dealloc(original, normal) };
+    work.retire_after_owner_exit().unwrap();
     assert_eq!(work.work_committed_bytes(), Some(0));
 }

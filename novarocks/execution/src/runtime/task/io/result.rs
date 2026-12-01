@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::exec::chunk::Chunk;
 use crate::runtime::observable::{BoundedNotification, Observable};
 use novarocks_execution_contract::TaskIdentity;
-use novarocks_types::{FieldRenderSchema, PrimitiveType, SlotId, UniqueId};
+use novarocks_types::{FieldRenderSchema, PrimitiveType, QueryExecutionId, SlotId, UniqueId};
 
 use super::TaskIoError;
 
@@ -244,6 +244,7 @@ pub struct ResultWriteSpec {
     presentation: ResultPresentation,
     projections: Option<Vec<ResultProjection>>,
     typed: bool,
+    work: Option<(QueryExecutionId, novarocks_memory::Account)>,
 }
 
 impl ResultWriteSpec {
@@ -259,6 +260,7 @@ impl ResultWriteSpec {
             presentation,
             projections,
             typed,
+            work: None,
         }
     }
 
@@ -274,6 +276,22 @@ impl ResultWriteSpec {
 
     pub const fn task_identity(&self) -> Option<TaskIdentity> {
         self.task_identity
+    }
+
+    pub fn with_query_memory(
+        mut self,
+        binding: &crate::runtime::query_memory::QueryMemoryBinding,
+    ) -> Self {
+        self.work = binding
+            .delivery_account()
+            .map(|account| (binding.execution(), account.clone()));
+        self
+    }
+
+    pub fn governed_work(&self) -> Option<(QueryExecutionId, &novarocks_memory::Account)> {
+        self.work
+            .as_ref()
+            .map(|(execution, work)| (*execution, work))
     }
 
     pub const fn task_key(&self) -> UniqueId {

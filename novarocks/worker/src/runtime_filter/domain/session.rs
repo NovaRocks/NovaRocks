@@ -387,6 +387,18 @@ impl BackendRuntimeFilterSession {
         }
     }
 
+    fn check_publication(&self) -> Result<(), RuntimeFilterContractViolation> {
+        if let Some(delivery) = &self.memory_delivery {
+            delivery.check_publication().map_err(|cause| {
+                RuntimeFilterContractViolation::from_domain(
+                    RuntimeFilterContractViolationKind::ResourceLimit,
+                    cause,
+                )
+            })?;
+        }
+        Ok(())
+    }
+
     pub fn set_materialized_delivery_sink(&self, sink: Arc<dyn BackendMaterializedDeliverySink>) {
         *self
             .materialized_delivery_sink
@@ -811,6 +823,7 @@ impl BackendRuntimeFilterSession {
                     "materialized artifact route is not installed in this Backend session",
                 )
             })?;
+        self.check_publication()?;
         consumer
             .subscriptions
             .publish(route_edge_id, outcome.clone(), terminal)
@@ -974,6 +987,12 @@ impl BackendRuntimeFilterSession {
         &self,
         terminal: LiveTerminal,
     ) -> Result<(), RuntimeFilterContractViolation> {
+        if matches!(
+            terminal,
+            LiveTerminal::Completed | LiveTerminal::CompletedWithoutArtifact
+        ) {
+            self.check_publication()?;
+        }
         match terminal {
             LiveTerminal::CompletedWithoutArtifact => {
                 self.record_channel_event(|channel| BackendRuntimeFilterEvent::ChannelUnavailable {

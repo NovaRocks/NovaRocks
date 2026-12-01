@@ -26,7 +26,6 @@ use novarocks_failure_contract::{
     FailureClass, FailureFact, FailureProjection, FailureReason, ResourceDimension, ResourceFacts,
     ResourceScope, domain,
 };
-use novarocks_memory::lane::DeliveryError;
 use novarocks_memory::{
     CapacityError, ConstraintKind, Refusal, ShortageReceipt, WorkPublicationError,
 };
@@ -92,25 +91,7 @@ impl FailureProjection for WorkPublicationFailureProjection<'_> {
             WorkPublicationError::Capacity(error) => {
                 CapacityFailureProjection::new(error).failure_fact()
             }
-            WorkPublicationError::Delivery(DeliveryError::RecordsExhausted { limit }) => {
-                fact(FailureClass::Resource, 5).with_resource(ResourceFacts {
-                    request_scope: Some(ResourceScope::Query),
-                    constraint_scope: Some(ResourceScope::Process),
-                    dimension: ResourceDimension::Items,
-                    requested: Some(1),
-                    required_growth: None,
-                    limit: Some(u64::from(*limit)),
-                    live: None,
-                    committed: None,
-                })
-            }
-            WorkPublicationError::Delivery(DeliveryError::RecordStorageUnavailable) => {
-                fact(FailureClass::Resource, 5)
-            }
-            WorkPublicationError::Delivery(DeliveryError::WorkStopped) => {
-                fact(FailureClass::Control, 4)
-            }
-            WorkPublicationError::Delivery(_) => fact(FailureClass::Invariant, 6),
+            WorkPublicationError::BindingUnavailable => fact(FailureClass::Invariant, 6),
         }
     }
 }

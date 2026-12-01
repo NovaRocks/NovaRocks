@@ -234,6 +234,7 @@ pub struct PipelineDriver {
     operator_counters: Vec<OperatorCounters>,
     runtime_state: Arc<RuntimeState>,
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
+    cleanup_memory: Option<novarocks_memory::WorkCleanupBinding>,
     task_key: Option<(i64, i64)>,
     event_sink: Option<std::mem::ManuallyDrop<Arc<dyn TaskEventSink>>>,
     progress: ProgressEndpoint,
@@ -241,6 +242,7 @@ pub struct PipelineDriver {
     blocked_since: Option<(Instant, DriverBlockedKind)>,
     closed: bool,
     exit_started: bool,
+    cleanup_unavailable: bool,
     cleanup_diagnostics: Vec<novarocks_execution_contract::SafeDetail>,
     cleanup_diagnostics_dropped: u64,
     activated: bool,
@@ -397,6 +399,10 @@ impl PipelineDriver {
             query_memory,
             event_sink,
         } = bindings;
+        let cleanup_memory = query_memory
+            .as_ref()
+            .and_then(|binding| binding.delivery_account())
+            .and_then(|work| work.work_cleanup_binding().ok());
         let mut operators = operators;
         let operator_count = operators.len();
         let edge_count = operator_count.saturating_sub(1);
@@ -503,6 +509,7 @@ impl PipelineDriver {
             operator_counters,
             runtime_state,
             query_memory,
+            cleanup_memory,
             task_key,
             event_sink: Some(std::mem::ManuallyDrop::new(event_sink)),
             progress,
@@ -510,6 +517,7 @@ impl PipelineDriver {
             blocked_since: None,
             closed: false,
             exit_started: false,
+            cleanup_unavailable: false,
             cleanup_diagnostics: Vec::new(),
             cleanup_diagnostics_dropped: 0,
             activated: false,
@@ -611,6 +619,19 @@ impl PipelineDriver {
         pending
     }
 
+    pub(crate) fn has_pending_finish_on_worker(&mut self) -> bool {
+        let Some(memory) = self.cleanup_memory.clone() else {
+            return self.has_pending_finish();
+        };
+        match memory.run(|| self.has_pending_finish()) {
+            Ok(pending) => pending,
+            Err(cause) => {
+                self.cleanup_scope_unavailable(cause);
+                true
+            }
+        }
+    }
+
     /// Consume authored events once, while retaining every physical wait.
     /// A ready sibling may close without waiting for another unresolved owner.
     fn observe_operator_exit(&mut self, index: usize) -> Vec<FinishWatch> {
@@ -683,6 +704,26 @@ impl PipelineDriver {
     /// the driver's before its owner is asked again, so a completion between
     /// the two questions is observed directly and one after them notifies.
     pub(crate) fn pending_finish_wait_on_worker(
+        &mut self,
+    ) -> Result<Option<PendingFinishWait>, crate::runtime::observable::ObservableCapacityError>
+    {
+        let Some(memory) = self.cleanup_memory.clone() else {
+            return self.pending_finish_wait_in_scope();
+        };
+        match memory.run(|| self.pending_finish_wait_in_scope()) {
+            Ok(wait) => wait,
+            Err(cause) => {
+                self.cleanup_scope_unavailable(cause);
+                Ok(Some(PendingFinishWait {
+                    generation: self.finish_observable.generation(),
+                    observable: self.finish_observable.clone(),
+                    recheck_at: None,
+                }))
+            }
+        }
+    }
+
+    fn pending_finish_wait_in_scope(
         &mut self,
     ) -> Result<Option<PendingFinishWait>, crate::runtime::observable::ObservableCapacityError>
     {
@@ -782,8 +823,17 @@ impl PipelineDriver {
             .operator_terminal_signal
             .get_or_insert_with(|| DriverState::Failed(cause))
             .clone();
-        self.fail_operators();
-        self.finish_with_state_after_operator_signal(state)
+        let cleanup = |driver: &mut Self| {
+            driver.fail_operators();
+            driver.finish_with_state_after_operator_signal(state)
+        };
+        match self.cleanup_memory.clone() {
+            Some(memory) => match memory.run(|| cleanup(self)) {
+                Ok(state) => state,
+                Err(cause) => self.cleanup_scope_unavailable(cause),
+            },
+            None => cleanup(self),
+        }
     }
 
     fn fail_operators(&mut self) {
@@ -794,6 +844,21 @@ impl PipelineDriver {
     }
 
     pub fn process(&mut self, time_slice: Duration) -> DriverState {
+        if let Some(error) = self.runtime_state.error() {
+            return self.finish_with_state(DriverState::Failed(error));
+        }
+        let Some(memory) = self.query_memory.clone() else {
+            return self.process_in_scope(time_slice);
+        };
+        match memory.run_attributed(|| self.process_in_scope(time_slice)) {
+            Ok(state) => state,
+            Err(cause) => {
+                self.finish_with_state(DriverState::Failed(super::driver_step::work_failure(cause)))
+            }
+        }
+    }
+
+    fn process_in_scope(&mut self, time_slice: Duration) -> DriverState {
         let driver_start = Instant::now();
         if let Err(failure) = self.turn_work.begin_turn(DEFAULT_TURN_WORK_UNITS) {
             return self.finish_with_state(DriverState::Failed(failure));
@@ -807,7 +872,15 @@ impl PipelineDriver {
             // Actually, let's just log it in new() if possible, but new() is static.
             // So we'll rely on the user to check logs.
         }
-        let state = self.process_inner(time_slice);
+        let mut state = self.process_inner(time_slice);
+        if matches!(
+            state,
+            DriverState::Ready | DriverState::Running | DriverState::Blocked(_)
+        ) && let Err(error) =
+            super::driver_step::check_work(self.runtime_state.query_delivery_account())
+        {
+            state = self.finish_with_state(DriverState::Failed(error));
+        }
         let elapsed_ns = clamp_u128_to_i64(driver_start.elapsed().as_nanos());
         if let Some(counter) = self.driver_total_time.as_ref() {
             counter.add(elapsed_ns);
@@ -870,7 +943,13 @@ impl PipelineDriver {
                 return self.finish_with_state(DriverState::Failed(error));
             }
             if self.is_finished() {
-                return self.finish_with_state(DriverState::Finished);
+                let state = match super::driver_step::check_work(
+                    self.runtime_state.query_delivery_account(),
+                ) {
+                    Ok(()) => DriverState::Finished,
+                    Err(error) => DriverState::Failed(error),
+                };
+                return self.finish_with_state(state);
             }
             // Observe exit failures promptly, but an outstanding physical
             // owner cannot freeze another operator's required data/EOS work.
@@ -1322,6 +1401,31 @@ impl PipelineDriver {
     }
 
     fn finish_with_state(&mut self, state: DriverState) -> DriverState {
+        let Some(memory) = self.cleanup_memory.clone() else {
+            return self.finish_in_scope(state);
+        };
+        match memory.run(|| self.finish_in_scope(state)) {
+            Ok(state) => state,
+            Err(cause) => self.cleanup_scope_unavailable(cause),
+        }
+    }
+
+    fn cleanup_scope_unavailable(
+        &mut self,
+        cause: novarocks_memory::WorkPublicationError,
+    ) -> DriverState {
+        if !self.cleanup_unavailable {
+            self.cleanup_unavailable = true;
+            let cause = super::driver_step::work_failure(cause);
+            let control = self.runtime_state.error_state();
+            control.report_cleanup(&cause);
+            control.report_unresolved_exit(&cause);
+        }
+        self.state = DriverState::PendingFinish;
+        self.state.clone()
+    }
+
+    fn finish_in_scope(&mut self, state: DriverState) -> DriverState {
         // Failure/cancellation signals are first-wins and reach each operator
         // exactly once. A driver can be revisited while an asynchronous owner
         // is still pending, so a later scheduling turn must not replay these
@@ -2037,8 +2141,8 @@ impl PipelineDriver {
     }
 }
 
-impl Drop for PipelineDriver {
-    fn drop(&mut self) {
+impl PipelineDriver {
+    fn drop_in_scope(&mut self) {
         self.value_conversions.clear();
         self.finish_blocked_interval();
         if !self.exit_started {
@@ -2054,21 +2158,7 @@ impl Drop for PipelineDriver {
         if self.has_pending_finish() {
             let control = self.runtime_state.error_state();
             let cause = DriverFailure::DroppedWithPendingExit.into();
-            self.exit_custody.retain(RetainedDriverOwners {
-                _process_panic: std::mem::take(&mut self.process_panic),
-                _operators: std::mem::take(&mut self.operators),
-                _edges: std::mem::take(&mut self.edge_retirement),
-                _edge_inputs: std::mem::take(&mut self.edge_chunks),
-                _upstream_grant: self.edge_root_input.take(),
-                _runtime: self.runtime_state.clone(),
-                _query_memory: self.query_memory.take(),
-                _edge_trackers: std::mem::take(&mut self.edge_mem_trackers),
-                _event_sink: std::mem::ManuallyDrop::into_inner(
-                    self.event_sink
-                        .take()
-                        .expect("the original progress holder transfers with unresolved work"),
-                ),
-            });
+            self.retain_unresolved_owners();
             // Original resource custody is installed before any reporting.
             control.report_unresolved_exit(&cause);
             control.report_cleanup(&cause);
@@ -2076,6 +2166,36 @@ impl Drop for PipelineDriver {
         if let Some(sink) = self.event_sink.take() {
             self.progress
                 .retire(std::mem::ManuallyDrop::into_inner(sink));
+        }
+    }
+    fn retain_unresolved_owners(&mut self) {
+        self.exit_custody.retain(RetainedDriverOwners {
+            _process_panic: std::mem::take(&mut self.process_panic),
+            _operators: std::mem::take(&mut self.operators),
+            _edges: std::mem::take(&mut self.edge_retirement),
+            _edge_inputs: std::mem::take(&mut self.edge_chunks),
+            _upstream_grant: self.edge_root_input.take(),
+            _runtime: self.runtime_state.clone(),
+            _query_memory: self.query_memory.take(),
+            _edge_trackers: std::mem::take(&mut self.edge_mem_trackers),
+            _event_sink: std::mem::ManuallyDrop::into_inner(
+                self.event_sink
+                    .take()
+                    .expect("the original progress holder transfers with unresolved work"),
+            ),
+        });
+    }
+}
+
+impl Drop for PipelineDriver {
+    fn drop(&mut self) {
+        if let Some(memory) = self.cleanup_memory.clone() {
+            if let Err(cause) = memory.run(|| self.drop_in_scope()) {
+                self.retain_unresolved_owners();
+                self.cleanup_scope_unavailable(cause);
+            }
+        } else {
+            self.drop_in_scope();
         }
     }
 }
@@ -2124,6 +2244,194 @@ mod tests {
         fn poll_output(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
             panic!("finished source must not be polled")
         }
+    }
+
+    #[test]
+    fn retained_driver_outputs_share_their_original_work_record_until_final_release() {
+        use crate::exec::chunk::{Chunk, typed_fixture};
+        use crate::runtime::query_memory::QueryMemoryBinding;
+        use arrow::array::Int32Array;
+        use arrow::buffer::{Buffer, ScalarBuffer};
+        use arrow::datatypes::DataType;
+        use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
+        use novarocks_memory::{Account, AuthorityConfig, ExternalRef, MemoryAuthority};
+        use novarocks_type_contract::FunctionValueType;
+        use novarocks_types::{AttemptId, QueryExecutionId, QueryId, SlotId};
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::num::NonZeroU64;
+        use std::ptr::NonNull;
+
+        const ROWS: usize = 256;
+        const BYTES: u64 = (ROWS * size_of::<i32>() + ATTRIBUTION_TOKEN_BYTES) as u64;
+
+        struct Backing {
+            allocator: Arc<AttributingAllocator<System>>,
+            address: NonNull<u8>,
+            layout: Layout,
+        }
+        // SAFETY: initialization precedes Buffer handoff, and the storage is
+        // immutable until the Buffer's last owner releases it.
+        unsafe impl Send for Backing {}
+        unsafe impl Sync for Backing {}
+        impl Drop for Backing {
+            fn drop(&mut self) {
+                // SAFETY: this retains the original successful allocation and layout.
+                unsafe { self.allocator.dealloc(self.address.as_ptr(), self.layout) };
+            }
+        }
+
+        struct EmittingSource {
+            allocator: Arc<AttributingAllocator<System>>,
+            remaining: i32,
+        }
+        impl OperatorLifecycle for EmittingSource {
+            fn name(&self) -> &str {
+                "EmittingSource"
+            }
+        }
+        impl SourceKernel for EmittingSource {
+            fn poll_output(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+                self.remaining -= 1;
+                let layout = Layout::array::<i32>(ROWS).unwrap();
+                // SAFETY: initialize each row within the exact successful allocation.
+                let address = NonNull::new(unsafe { self.allocator.alloc(layout) }).unwrap();
+                for row in 0..ROWS {
+                    unsafe {
+                        address
+                            .as_ptr()
+                            .cast::<i32>()
+                            .add(row)
+                            .write(self.remaining)
+                    };
+                }
+                let owner = Arc::new(Backing {
+                    allocator: self.allocator.clone(),
+                    address,
+                    layout,
+                });
+                // SAFETY: the Buffer retains the original layout and final refund.
+                let buffer =
+                    unsafe { Buffer::from_custom_allocation(address, layout.size(), owner) };
+                let chunk = typed_fixture::columns(
+                    &["v"],
+                    &[SlotId::new(1)],
+                    &[FunctionValueType::new(DataType::Int32, false)],
+                    vec![Arc::new(Int32Array::new(
+                        ScalarBuffer::new(buffer, 0, ROWS),
+                        None,
+                    ))],
+                    ROWS,
+                );
+                let next = if self.remaining == 0 {
+                    NextStep::Finished
+                } else {
+                    NextStep::Runnable
+                };
+                Ok(StepResult::new(Some(chunk), next, ROWS as u64))
+            }
+        }
+
+        struct RetainingSink(Arc<Mutex<Vec<Chunk>>>);
+        impl OperatorLifecycle for RetainingSink {
+            fn name(&self) -> &str {
+                "RetainingSink"
+            }
+        }
+        impl InputEncodingPolicy for RetainingSink {}
+        impl SinkKernel for RetainingSink {
+            fn consume(
+                &mut self,
+                ctx: &mut DriverStep<'_>,
+                input: PreparedInput,
+            ) -> ExecutionResult<SinkStep> {
+                let chunk = input.into_uncovered_chunk()?;
+                ctx.check_publication()?;
+                self.0.lock().unwrap().push(chunk);
+                Ok(SinkStep::new(NextStep::NeedInput, ROWS as u64))
+            }
+        }
+
+        let authority = Arc::new(
+            MemoryAuthority::new(AuthorityConfig::new(1 << 28, 1 << 27, 1 << 27)).unwrap(),
+        );
+        let governed = || {
+            authority
+                .create_governed_work(ExternalRef::NONE, NonZeroU64::new(1 << 24).unwrap())
+                .unwrap()
+        };
+        let first = governed();
+        let second = governed();
+        let allocator = Arc::new(AttributingAllocator::new(System));
+        let hold = |account: &Account, id: i64, outputs: i32, retained: &Arc<Mutex<Vec<Chunk>>>| {
+            let execution =
+                QueryExecutionId::new(QueryId::new(id, id), AttemptId::new(1).unwrap()).unwrap();
+            let binding =
+                QueryMemoryBinding::try_new(execution, authority.clone(), account.clone()).unwrap();
+            let state = Arc::new(RuntimeState::default().with_query_memory(Some(binding)));
+            let mut driver = PipelineDriver::new(
+                1,
+                vec![
+                    Box::new(Source::new(EmittingSource {
+                        allocator: allocator.clone(),
+                        remaining: outputs,
+                    })),
+                    Box::new(Transform::hydrating(RetainingSink(retained.clone()))),
+                ],
+                None,
+                Vec::new(),
+                state,
+                None,
+            );
+            for _ in 0..=outputs {
+                if matches!(
+                    driver.process(Duration::from_secs(1)),
+                    DriverState::Finished
+                ) {
+                    return;
+                }
+            }
+            panic!("the original driver did not publish all retained outputs");
+        };
+        let retained = Arc::new(Mutex::new(Vec::new()));
+        hold(&first, 1, 8, &retained);
+        let initial = authority.work_memory_sample();
+        assert_eq!(initial.active_records, 2);
+        assert_eq!(initial.query_ordinary, i128::from(8 * BYTES));
+
+        hold(&first, 1, 64, &retained);
+        let expanded = authority.work_memory_sample();
+        assert_eq!(expanded.active_records, initial.active_records);
+        assert_eq!(expanded.query_ordinary, i128::from(72 * BYTES));
+        let sibling = Arc::new(Mutex::new(Vec::new()));
+        hold(&second, 2, 1, &sibling);
+        assert_eq!(second.work_committed_bytes(), Some(BYTES));
+        first.retire_after_owner_exit().unwrap();
+        let retired = authority.work_memory_sample();
+        assert_eq!((retired.active_records, retired.residual_records), (1, 1));
+        assert_eq!(retired.residual_ordinary, i128::from(72 * BYTES));
+        for (index, chunk) in retained.lock().unwrap().iter().enumerate() {
+            let expected = if index < 8 { 7 - index } else { 71 - index };
+            let values = chunk.columns()[0]
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap();
+            assert!(
+                values
+                    .values()
+                    .iter()
+                    .all(|&value| value == expected as i32)
+            );
+        }
+        std::thread::spawn(move || drop(retained)).join().unwrap();
+        assert_eq!(first.work_committed_bytes(), Some(0));
+        let released = authority.work_memory_sample();
+        assert_eq!(
+            (released.residual_records, released.residual_ordinary),
+            (0, 0)
+        );
+        assert_eq!(released.query_ordinary, i128::from(BYTES));
+        drop(sibling);
+        assert_eq!(allocator.snapshot().live_bytes, 0);
     }
 
     struct PendingOnceSource {
