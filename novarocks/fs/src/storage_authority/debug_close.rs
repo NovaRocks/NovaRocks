@@ -23,7 +23,8 @@ use super::{
 };
 use novarocks_failpoint::scope::{ControlCancellation, GrantHandle, ProcessBinding};
 use novarocks_spi::connector::{
-    ConnectorInstanceId, StaticCredentialReference, StorageCredentialScopePrefix,
+    ConnectorInstanceId, CredentialRenewalPath, StaticCredentialReference,
+    StorageCredentialScopePrefix,
 };
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -48,7 +49,7 @@ struct Grant {
 struct TargetIntent {
     catalog: ConnectorInstanceId,
     scope: StorageCredentialScopePrefix,
-    principal: StaticCredentialReference,
+    principal: Option<StaticCredentialReference>,
     endpoint: String,
 }
 impl TargetIntent {
@@ -56,35 +57,28 @@ impl TargetIntent {
         let target = handle.parameters()["target"]
             .as_object()
             .ok_or("authority control requires a finite target intent")?;
-        let fields = [
-            "catalog",
-            "scope",
-            "principal_name",
-            "principal_generation",
-            "capability",
-            "endpoint",
-        ];
-        if target.len() != fields.len() || fields.iter().any(|key| !target.contains_key(*key)) {
-            return Err("authority target intent fields are invalid".into());
-        }
         let text = |key: &str| {
-            target[key]
-                .as_str()
+            target
+                .get(key)
+                .and_then(|value| value.as_str())
                 .filter(|value| !value.is_empty() && value.len() <= 4096)
                 .ok_or("authority target intent value is invalid")
         };
-        if text("capability")? != "credentials-endpoint" {
-            return Err("authority target intent capability is unsupported".into());
-        }
+        let principal = match text("capability")? {
+            "credentials-endpoint" if target.len() == 6 => Some(
+                StaticCredentialReference::try_new(
+                    text("principal_name")?,
+                    text("principal_generation")?,
+                )
+                .map_err(|_| "authority target principal is invalid")?,
+            ),
+            "deployment-credentials-endpoint" if target.len() == 4 => None,
+            _ => return Err("authority target intent capability or fields are invalid".into()),
+        };
         let catalog = ConnectorInstanceId::try_from_canonical(text("catalog")?)
             .map_err(|_| "authority target catalog is invalid")?;
         let scope = StorageCredentialScopePrefix::try_from_normalized(text("scope")?)
             .map_err(|_| "authority target scope is invalid")?;
-        let principal = StaticCredentialReference::try_new(
-            text("principal_name")?,
-            text("principal_generation")?,
-        )
-        .map_err(|_| "authority target principal is invalid")?;
         let endpoint = text("endpoint")?.to_owned();
         let parsed =
             url::Url::parse(&endpoint).map_err(|_| "authority target endpoint is invalid")?;
@@ -105,10 +99,24 @@ impl TargetIntent {
     }
 
     fn matches(&self, id: &StorageAuthorityId) -> bool {
-        id.catalog().catalog_name() == &self.catalog
-            && id.scope() == &self.scope
-            && matches!(id.capability(), AuthorityCapabilityPath::CredentialsEndpoint { principal, routing, .. }
-                if principal == &self.principal && routing.url() == self.endpoint.as_str())
+        if id.catalog().catalog_name() != &self.catalog || id.scope() != &self.scope {
+            return false;
+        }
+        match (&self.principal, id.capability()) {
+            (
+                Some(expected),
+                AuthorityCapabilityPath::CredentialsEndpoint {
+                    principal, routing, ..
+                },
+            ) => principal == expected && routing.url() == self.endpoint.as_str(),
+            (
+                None,
+                AuthorityCapabilityPath::DeploymentRestRoute(
+                    CredentialRenewalPath::CredentialsEndpoint { routing, .. },
+                ),
+            ) => routing.url() == self.endpoint.as_str(),
+            _ => false,
+        }
     }
 }
 struct Inner {
