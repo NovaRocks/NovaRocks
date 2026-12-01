@@ -2134,8 +2134,11 @@ mod tests {
     fn complete_once_never_submits_partial_snapshots_and_seals_once() {
         use crate::runtime_filter::codec::artifact;
 
-        let profile =
-            ConsumerArtifactProfile::new(BTreeSet::from([ArtifactKind::ValueSet]), None).unwrap();
+        let profile = ConsumerArtifactProfile::new(
+            BTreeSet::from([ArtifactKind::ValueSet, ArtifactKind::EmptyDomain]),
+            None,
+        )
+        .unwrap();
         let (session, fixture, deliveries) =
             owned_complete_once_session(4096, profile.clone(), None);
         let contract = fixture.producer_contract();
