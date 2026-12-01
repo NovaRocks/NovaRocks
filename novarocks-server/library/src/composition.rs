@@ -474,7 +474,13 @@ pub fn compose_backend_server_config(
         .static_desired_state_snapshot()?
     {
         Some(snapshot) => BackendCatalogDeployment::Static(snapshot.catalog_properties()?),
-        None => BackendCatalogDeployment::DevMemory,
+        None => {
+            tracing::warn!(
+                role = "be",
+                "Development catalog management ignores static catalog directories"
+            );
+            BackendCatalogDeployment::DevMemory
+        }
     };
     Ok(BackendServerConfig {
         build_identity: build.native_build_identity.to_owned(),
@@ -642,7 +648,13 @@ pub fn compose_frontend_role_config(
         Some(snapshot) => {
             novarocks_catalog_application::CatalogDesiredStateSourceInput::StaticFile(snapshot)
         }
-        None => novarocks_catalog_application::CatalogDesiredStateSourceInput::DevMemory,
+        None => {
+            tracing::warn!(
+                role = "fe",
+                "Development catalog management ignores static catalog directories"
+            );
+            novarocks_catalog_application::CatalogDesiredStateSourceInput::DevMemory
+        }
     };
     let task_execution_budgets = compose_task_execution_budgets(config)?;
     let (logical_supervisor, workload, result_profile, capacity_inputs) =
