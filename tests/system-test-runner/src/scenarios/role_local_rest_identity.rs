@@ -51,7 +51,7 @@ impl Scenario for RoleLocalRestIdentity {
             "tests/cluster-harness/src/vended_rest_catalog.rs".into(),
             "tests/system-test-runner/src/scenarios/role_local_rest_identity.rs".into(),
         ]);
-        declaration.initial_state = Some(
+        declaration.basis = Some(
             "Private REST and MinIO project with real STS sessions and scoped delegated table access",
         );
         declaration

@@ -47,7 +47,7 @@ impl Scenario for CatalogManifestPages {
             "novarocks/proto-codec/src/catalog_manifest.rs".into(),
             "tests/system-test-runner/src/scenarios/catalog_manifest_pages.rs".into(),
         ]);
-        declaration.initial_state = Some("Fresh role configuration and isolated Hadoop warehouse");
+        declaration.basis = Some("Fresh role configuration and isolated Hadoop warehouse");
         declaration
     }
 

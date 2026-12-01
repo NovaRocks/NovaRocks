@@ -31,8 +31,7 @@ impl Scenario for StaticCatalogPlacement {
             "novarocks-server/library/src/deployment_config/catalog*".into(),
             "tests/system-test-runner/src/scenarios/static_catalog_placement.rs".into(),
         ]);
-        declaration.initial_state =
-            Some("Fresh role catalogs and isolated local Hadoop warehouses");
+        declaration.basis = Some("Fresh role catalogs and isolated local Hadoop warehouses");
         declaration
     }
 
