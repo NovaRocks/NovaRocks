@@ -1,0 +1,26 @@
+-- query 1
+-- types	integer	integer	varchar	varchar
+left_id	right_id	left_json	right_json
+1	11	1.00	1
+2	12	null	null
+3	NULL	NULL	NULL
+4	NULL	1.00	NULL
+NULL	13	NULL	NULL
+NULL	14	NULL	1
+NULL	15	NULL	99
+
+-- query 2
+-- types	integer	integer	varchar	varchar
+left_id	right_id	left_json	right_json
+1	11	1.00	1
+2	NULL	2.00	NULL
+
+-- query 3
+-- types	integer	integer
+left_id	right_id
+1	11
+
+-- query 5
+-- types	integer	integer
+left_id	right_id
+1	11

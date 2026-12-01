@@ -19,21 +19,28 @@ use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::arrow_result_custody::{
     custody_type_metadata_upper_bound, retain_result_backing_direct,
 };
-use crate::json_canonical::{JsonCanonicalKey, normalize_json_key_in};
+use crate::json_canonical::{JsonCanonicalKey, normalize_json_key_in, projection_carrier};
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::opaque_memory::OpaqueRetainedCharge;
+use crate::selected_copy::{ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work};
 use crate::{
-    AggregateStateAllocator, FunctionArgumentType, FunctionBindingSelection, FunctionResultType,
-    KernelEvaluationControl, KernelFailure, ScalarCallContract, ScalarCallInput, SelectedValues,
+    AggregateStateAllocator, FunctionArgumentType, FunctionBindingSelection, FunctionId,
+    FunctionResultType, KernelEvaluationControl, KernelFailure, ScalarCallContract,
+    ScalarCallInput, SelectedValues,
 };
 use allocator_api2::vec::Vec as HostVec;
 use arrow_array::{Array, ArrayRef, LargeBinaryArray, builder::BinaryBuilder};
 use arrow_schema::DataType;
 use novarocks_type_contract::{ArgumentControl, ValueLogicalType};
+use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::sync::Arc;
 
-pub(super) fn original_native_profile(selected: &FunctionBindingSelection, count: usize) -> bool {
+pub(super) fn supports_profile(
+    function: &FunctionId,
+    selected: &FunctionBindingSelection,
+    count: usize,
+) -> bool {
     let [FunctionArgumentType::Value(source)] = selected.argument_types.as_ref() else {
         return false;
     };
@@ -45,7 +52,7 @@ pub(super) fn original_native_profile(selected: &FunctionBindingSelection, count
         && source.logical_type() == ValueLogicalType::Json
         && source.data_type() == &DataType::LargeBinary
         && target.logical_type() == ValueLogicalType::Physical
-        && target.data_type() == &DataType::Binary
+        && projection_carrier(function.as_str()).as_ref() == Some(target.data_type())
         && target.nullable() == source.nullable()
 }
 pub(super) fn validate_profile(
@@ -54,13 +61,14 @@ pub(super) fn validate_profile(
 ) -> Result<(), KernelFailure> {
     observe()?;
     if contract.effects().argument_control != ArgumentControl::Eager
-        || !original_native_profile(
+        || !supports_profile(
+            contract.function_id(),
             contract.selected(),
             contract.call().logical_argument_count(),
         )
     {
         return Err(invalid(
-            "JSON canonical key requires one exact Json/LargeBinary input and matching-nullability plain Binary output",
+            "JSON canonical key requires one Json/LargeBinary input and the exact key carrier with matching nullability",
         ));
     }
     observe()
@@ -91,6 +99,9 @@ pub(super) fn evaluate<'a>(
             internal("JSON canonical input carrier differs from its frozen LargeBinary declaration")
         })?;
     let selection = input.selection();
+    if input.contract().result_type().data_type() == &DataType::BinaryView {
+        return evaluate_view(input, source, control, allocator, host);
+    }
     let mut keys: HostVec<Option<JsonCanonicalKey>, _> = HostVec::new_in(allocator.clone());
     keys.try_reserve_exact(selection.len())
         .map_err(|_| allocator.take_failure())?;
@@ -98,18 +109,10 @@ pub(super) fn evaluate<'a>(
     for (ordinal, row) in selection.iter().enumerate() {
         control.checkpoint(1)?;
         let row = argument.value_row(ordinal, row);
-        if row >= source.len() {
-            return Err(invalid(
-                "JSON canonical selected input address is outside LargeBinary",
-            ));
-        }
-        let key = if source.is_null(row) {
-            None
-        } else {
-            let key = normalize_json_key_in(source.value(row), allocator.clone(), control)?;
+        let key = selected_key(source, row, allocator, control)?;
+        if let Some(key) = &key {
             total = add(total, key.as_bytes().len())?;
-            Some(key)
-        };
+        }
         keys.push(key);
     }
     // This is the actual carrier's i32 offset boundary, not a JSON quota.
@@ -156,6 +159,59 @@ pub(super) fn evaluate<'a>(
         selection,
         input.contract().result_type().data_type(),
         retained.values,
+        Box::default(),
+        || work.step(),
+    )?;
+    work.flush()?;
+    Ok(result)
+}
+
+fn selected_key(
+    source: &LargeBinaryArray,
+    row: usize,
+    allocator: &HostAggregateAllocator,
+    control: &dyn KernelEvaluationControl,
+) -> Result<Option<JsonCanonicalKey>, KernelFailure> {
+    if row >= source.len() {
+        return Err(invalid(
+            "JSON canonical selected input address is outside LargeBinary",
+        ));
+    }
+    if source.is_null(row) {
+        return Ok(None);
+    }
+    normalize_json_key_in(source.value(row), allocator.clone(), control).map(Some)
+}
+
+fn evaluate_view<'a>(
+    input: ScalarCallInput<'_, 'a>,
+    source: &LargeBinaryArray,
+    control: &dyn KernelEvaluationControl,
+    allocator: &HostAggregateAllocator,
+    host: &Arc<dyn AggregateStateAllocator>,
+) -> Result<SelectedValues<'a>, KernelFailure> {
+    let selection = input.selection();
+    let mut work = EvaluationCheckpoints::new(control);
+    let charge = ByteViewOutputCharge::new(Some(host))?;
+    let mut values = ValueBuilder::new(ByteLayout::BinaryView);
+    let mut grow = |request| charge.grow(request);
+    for (ordinal, parent) in selection.iter().enumerate() {
+        work.step()?;
+        let row = input.arguments()[0].value_row(ordinal, parent);
+        work.flush()?;
+        let key = selected_key(source, row, allocator, control)?;
+        let mut observe = |units| observe_byte_view_work(&mut work, units);
+        match key {
+            Some(key) => values.append_bytes(key.as_bytes(), &mut grow, &mut observe),
+            None => values.append_null(&mut grow, &mut observe),
+        }
+        .map_err(byte_view_write_failure)?;
+    }
+    let values = charge.finish(values, &mut work)?;
+    let result = SelectedValues::try_new_observed::<KernelFailure>(
+        selection,
+        &DataType::BinaryView,
+        values,
         Box::default(),
         || work.step(),
     )?;

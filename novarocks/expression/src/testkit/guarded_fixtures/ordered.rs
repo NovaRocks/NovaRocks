@@ -19,7 +19,10 @@ use super::{
     Fixture, GUARDED_CONTROL, add_call, argument, author, compile_project_unit,
     fixture_constant_policy, literal, project_port, random, round_value, unit_draft,
 };
-use crate::{CompiledExpressionInstance, testkit::checked_constants};
+use crate::{
+    CompiledExpressionInstance,
+    testkit::{ClaimAuthor, HarnessControl, checked_constants},
+};
 use arrow::{
     array::{ArrayRef, BooleanArray},
     datatypes::DataType,
@@ -35,6 +38,7 @@ use std::{collections::BTreeMap, sync::Arc};
 #[derive(Clone, Copy)]
 pub enum Source {
     Columns,
+    JsonParseRight,
     Random,
     Rounded,
 }
@@ -61,9 +65,14 @@ pub fn ordered_value_program(
     let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
     let mut builder = unit_draft();
     let flag = FunctionValueType::new(DataType::Boolean, true);
+    let right_type = if matches!(source_kind, Source::JsonParseRight) {
+        FunctionValueType::new(DataType::Utf8, true)
+    } else {
+        scalar.clone()
+    };
     let columns = [
         (ValueId::new(901), scalar.clone()),
-        (ValueId::new(71), scalar.clone()),
+        (ValueId::new(71), right_type.clone()),
         (ValueId::new(72), flag.clone()),
     ];
     let [left_input, right_input, flag_input] = columns.each_ref().map(|(id, _)| *id);
@@ -104,7 +113,7 @@ pub fn ordered_value_program(
             .add(None, scalar.clone(), ExprKind::input(left_input))
             .unwrap();
         let right = builder
-            .add(None, scalar.clone(), ExprKind::input(right_input))
+            .add(None, right_type.clone(), ExprKind::input(right_input))
             .unwrap();
         if matches!(source_kind, Source::Rounded) {
             (
@@ -122,6 +131,18 @@ pub fn ordered_value_program(
                     right,
                     &mut source_pools,
                 ),
+            )
+        } else if matches!(source_kind, Source::JsonParseRight) {
+            let parse = ClaimAuthor::with_exact_ordinary_binding(
+                &functions,
+                "json_parse",
+                vec![argument(right_type, None)],
+                fixture_constant_policy(),
+                &HarnessControl,
+            );
+            (
+                left,
+                add_call(&mut builder, &mut authors, parse, vec![right]),
             )
         } else {
             (left, right)

@@ -6082,6 +6082,15 @@ impl<'a> ContractLoweringVisitor<'a> {
             // neither of them compares by.
             let left_key_type = expression_type(&condition.left);
             let right_key_type = expression_type(&condition.right);
+            if [&left_key_type, &right_key_type]
+                .into_iter()
+                .any(|key| key.value_type().contains_json_leaf())
+            {
+                return Err(ContractLoweringError::InvalidJoin {
+                    node: "HashJoin",
+                    detail: "JSON hash matching requires prepared keys",
+                });
+            }
             // The values the exchange partitioned by are the ones below any
             // conversion: the partition hash already widens every narrow
             // integer to the same eight bytes, so a side converted here still
@@ -6090,9 +6099,33 @@ impl<'a> ContractLoweringVisitor<'a> {
             let right_value = direct_join_key_value(&condition.right, right);
             let left_expr = self.lower_expression(node, &condition.left, &left.columns)?;
             let right_expr = self.lower_expression(node, &condition.right, &right.columns)?;
-            let compared = self.common_comparison_value_type(&left_key_type, &right_key_type)?;
-            let left_expr = self.cast_expression_to(node, left_expr, &compared)?;
-            let right_expr = self.cast_expression_to(node, right_expr, &compared)?;
+            let (left_expr, right_expr) = if condition.match_relation
+                == novarocks_type_contract::JoinKeyMatch::JsonCanonical
+            {
+                if left_value.is_none()
+                    || right_value.is_none()
+                    || [&left_key_type, &right_key_type].into_iter().any(|ty| {
+                        !condition
+                            .match_relation
+                            .supports_typed(ty, condition.null_safe)
+                    })
+                {
+                    return Err(ContractLoweringError::InvalidJoin {
+                        node: "HashJoin",
+                        detail: "JSON matching requires two exact projected key positions",
+                    });
+                }
+                // These positions already have the exact common key carrier.
+                // Their independent NULL declarations belong to their inputs.
+                (left_expr, right_expr)
+            } else {
+                let compared =
+                    self.common_comparison_value_type(&left_key_type, &right_key_type)?;
+                (
+                    self.cast_expression_to(node, left_expr, &compared)?,
+                    self.cast_expression_to(node, right_expr, &compared)?,
+                )
+            };
             let left_root =
                 self.root_definition(node, left_expr, EvaluationDemand::Value, RootScope::Port(0))?;
             let right_root = self.root_definition(
@@ -6170,6 +6203,14 @@ impl<'a> ContractLoweringVisitor<'a> {
             Distribution::Singleton
         } else {
             hash_join_output_distribution(kind, build_side, left, right)
+        };
+        let output_distribution = if keys
+            .iter()
+            .any(|key| key.match_relation == novarocks_type_contract::JoinKeyMatch::JsonCanonical)
+        {
+            novarocks_physical_plan::retain_join_distribution_keys(output_distribution, &output)
+        } else {
+            output_distribution
         };
         self.fragment_mut().add_join(
             node,
@@ -18071,6 +18112,58 @@ mod tests {
                 fact: "exact distribution mode",
             }
         ));
+    }
+
+    #[test]
+    fn json_join_rejects_raw_and_unprepared_frozen_key_positions() {
+        use novarocks_type_contract::{JoinKeyMatch, ValueLogicalType};
+
+        for (carrier, domain, match_relation, reason) in [
+            (
+                DataType::LargeBinary,
+                ValueLogicalType::Json,
+                JoinKeyMatch::Grouping,
+                "JSON hash matching requires prepared keys",
+            ),
+            (
+                DataType::BinaryView,
+                ValueLogicalType::Physical,
+                JoinKeyMatch::JsonCanonical,
+                "ordinary JSON hash matching requires two private prepared key positions",
+            ),
+        ] {
+            let mut left = column(1, "left_key", carrier.clone(), false);
+            left.value_type =
+                ValueType::try_with_logical_type(carrier.clone(), false, domain).unwrap();
+            let mut right = column(2, "right_key", carrier.clone(), false);
+            right.value_type = left.value_type.clone();
+            let visible = column(3, "payload", DataType::Int64, false);
+            let mut plan = hash_join(
+                crate::common::JoinKind::Inner,
+                PhysicalHashJoinBuildSide::Right,
+                SqlJoinDistribution::Singleton,
+                Some(JoinExecutionMode::Singleton),
+                values(vec![left, visible.clone()], vec![]),
+                values(vec![right], vec![]),
+                vec![visible],
+            );
+            let PhysicalPlanKind::HashJoin(join) = &mut plan.kind else {
+                unreachable!();
+            };
+            join.condition.keys_mut()[0].match_relation = match_relation;
+            let error = lower_final_physical_plan(
+                &plan,
+                version(),
+                dop(),
+                crate::functions::builtin_sql_function_catalog().snapshot(),
+                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::constant::test_constant_policy(),
+                &crate::compiler::SqlCompileControl::unbounded(),
+            )
+            .err()
+            .expect("hash join must reject false JSON key claims");
+            assert!(error.to_string().contains(reason), "{error}");
+        }
     }
 
     #[test]

@@ -37,6 +37,7 @@ use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::arrow_result_custody::{
     custody_type_metadata_upper_bound, retain_result_backing_direct,
 };
+use crate::json_canonical::JsonPreparedKeys;
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::{EvaluationCheckpoints, logical_is_null};
 use crate::opaque_memory::OpaqueRetainedCharge;
@@ -177,13 +178,17 @@ impl PreparedRelation {
 
         let flat = key_leaf(left.value_type()).is_ok_and(|leaf| leaf.is_some());
         let mut prepare = |item: &crate::FunctionValueType| {
-            PreparedKeyOperations::prepare_observed(item, operation.relation(), &mut |_| observe())
-                .map_err(|error| match error {
-                    KeyPreparationFailure::Caller(cause) => cause,
-                    KeyPreparationFailure::Unsupported(_) => {
-                        invalid("array relation has no implementation for its frozen element type")
-                    }
-                })
+            PreparedKeyOperations::prepare_with_json_observed(
+                item,
+                operation.relation(),
+                &mut |_| observe(),
+            )
+            .map_err(|error| match error {
+                KeyPreparationFailure::Caller(cause) => cause,
+                KeyPreparationFailure::Unsupported(_) => {
+                    invalid("array relation has no implementation for its frozen element type")
+                }
+            })
         };
         let keys = prepare(&left)?;
         let right_keys = right.as_ref().map(prepare).transpose()?;
@@ -226,6 +231,10 @@ impl PreparedRelation {
             let mut relation = Evaluation {
                 prepared: self,
                 allocator,
+                json: self
+                    .keys
+                    .has_json_leaves()
+                    .then(|| JsonPreparedKeys::new(allocator, control)),
                 work: &mut work,
             };
             let mut uncertain = scratch::<usize>(0, allocator)?;
@@ -545,6 +554,7 @@ enum Find {
 struct Evaluation<'a, 'work> {
     prepared: &'a PreparedRelation,
     allocator: &'a HostAggregateAllocator,
+    json: Option<JsonPreparedKeys<'a>>,
     work: &'a mut EvaluationCheckpoints<'work>,
 }
 
@@ -600,13 +610,14 @@ impl Evaluation<'_, '_> {
         right: &BoundKeyArray<'_>,
         right_row: usize,
     ) -> Result<KeyComparison, KernelFailure> {
-        let result = self.prepared.keys.compare_in_observed(
-            left,
-            right,
-            (left_row, right_row),
-            self.allocator,
-            &mut |steps| observe_steps(self.work, steps),
-        );
+        let observe = &mut |steps| observe_steps(self.work, steps);
+        let rows = (left_row, right_row);
+        let keys = &self.prepared.keys;
+        let result = if let Some(json) = &mut self.json {
+            keys.compare_with_json_in_observed(left, right, rows, self.allocator, json, observe)
+        } else {
+            keys.compare_in_observed(left, right, rows, self.allocator, observe)
+        };
         result.map_err(|error| {
             self.allocator
                 .take_recorded_failure()
@@ -631,10 +642,16 @@ impl Evaluation<'_, '_> {
     }
 
     fn hash(&mut self, values: &BoundKeyArray<'_>, row: usize) -> Result<u64, KernelFailure> {
-        self.prepared
-            .keys
-            .hash_observed(values, row, &mut |steps| observe_steps(self.work, steps))
-            .map_err(value_failure)
+        let observe = &mut |steps| observe_steps(self.work, steps);
+        let keys = &self.prepared.keys;
+        if let Some(json) = &mut self.json {
+            keys.prepare_json_leaves_observed(values, row, json, observe)
+                .map_err(value_failure)?;
+            keys.hash_prepared_json_observed(values, row, json, observe)
+        } else {
+            keys.hash_observed(values, row, observe)
+        }
+        .map_err(value_failure)
     }
 
     fn contains_sequence(&mut self, row: &SelectedRow<'_>) -> Result<bool, KernelFailure> {
@@ -796,6 +813,9 @@ fn bind<'a>(
 }
 
 fn observe_steps(work: &mut EvaluationCheckpoints<'_>, steps: usize) -> Result<(), KernelFailure> {
+    if steps == 0 {
+        return work.flush();
+    }
     for _ in 0..steps {
         work.step()?;
     }

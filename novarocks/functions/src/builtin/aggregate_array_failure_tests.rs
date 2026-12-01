@@ -136,6 +136,16 @@ fn kernel_source(
     phase: AggregateKernelPhase,
     receipt: bool,
 ) -> Result<ArrayKernel, FunctionSpecializationFailure> {
+    kernel_source_with_distinct(name, source, phase, receipt, false)
+}
+
+fn kernel_source_with_distinct(
+    name: &str,
+    source: FunctionValueType,
+    phase: AggregateKernelPhase,
+    receipt: bool,
+    distinct: bool,
+) -> Result<ArrayKernel, FunctionSpecializationFailure> {
     let catalog = super::super::catalogue::build_builtin_engine_function_catalog().unwrap();
     let args = [FunctionArgument::Value {
         value_type: source,
@@ -194,7 +204,7 @@ fn kernel_source(
             options: AggregatePreparationOptions {
                 state_interpretation: receipt.then(|| {
                     Arc::new(novarocks_type_contract::AggregateStateInterpretation {
-                        distinct: false,
+                        distinct,
                         order_keys:
                             novarocks_type_contract::AggregateStateOrderKeys::from_pure_boxed(
                                 Box::new([]),
@@ -202,7 +212,7 @@ fn kernel_source(
                     })
                 }),
                 phase,
-                distinct: false,
+                distinct: distinct && phase.consumes_logical_arguments(),
                 order_keys: Arc::from([]),
                 state_input_type: (!phase.consumes_logical_arguments())
                     .then_some(state_type.clone()),
@@ -288,6 +298,88 @@ fn assert_released(host: &Host) {
     let ledger = host.ledger.lock().unwrap();
     assert_eq!(ledger.bytes, 0);
     assert!(ledger.live.is_empty());
+}
+
+#[test]
+fn array_agg_distinct_json_preserves_actual_candidates_through_merge() {
+    let ty = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        true,
+        ValueLogicalType::Json,
+    )
+    .unwrap();
+    let one = [crate::json_value::VERSION, 0x4a, 1, 0, 0, 0];
+    let mut equal = [crate::json_value::VERSION, 0x50, 0, 0, 0, 0, 0, 0, 0, 0];
+    equal[2..].copy_from_slice(&1.0_f64.to_le_bytes());
+    let json_null = [crate::json_value::VERSION, 0x20];
+    let unreachable = [0xff];
+    let left: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
+        Some(one.as_slice()),
+        Some(unreachable.as_slice()),
+        None,
+        None,
+    ]));
+    let right: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
+        Some(equal.as_slice()),
+        Some(unreachable.as_slice()),
+        Some(json_null.as_slice()),
+        None,
+    ]));
+    let kernel =
+        |phase| kernel_source_with_distinct("array_agg", ty.clone(), phase, true, true).unwrap();
+    let single = kernel(AggregateKernelPhase::Single);
+    let partial = kernel(AggregateKernelPhase::Partial);
+    let final_kernel = kernel(AggregateKernelPhase::Final);
+    let host = Arc::new(Host::default());
+    let control = Control::default();
+    let push = |kernel: &ArrayKernel, state: &mut ArrayState, value: &ArrayRef| {
+        let args = [EvaluatedArgument::Column(value)];
+        let input = SelectedAggregateUpdateInput::try_new(
+            &kernel.contract,
+            Selection::try_sparse(4, &[0, 2, 3]).unwrap(),
+            &args,
+            &[],
+            &control,
+        )
+        .unwrap();
+        let input = kernel.prepare_update(input, &control).unwrap();
+        for ordinal in 0..3 {
+            kernel.update_row(state, &input, ordinal, &control).unwrap();
+        }
+    };
+    let mut direct = new_state(&single, host.clone());
+    push(&single, &mut direct, &left);
+    push(&single, &mut direct, &right);
+    let mut left_state = new_state(&partial, host.clone());
+    let mut right_state = new_state(&partial, host.clone());
+    push(&partial, &mut left_state, &left);
+    push(&partial, &mut right_state, &right);
+    let wire = partial
+        .build_intermediate([&left_state, &right_state].into_iter(), &control)
+        .unwrap();
+    let input = wire.as_any().downcast_ref::<ListArray>().unwrap();
+    assert_eq!(input.value_length(0), 3);
+    assert_eq!(input.value_length(1), 3);
+    let mut merged = new_state(&final_kernel, host.clone());
+    merge(&final_kernel, &mut merged, &wire.slice(0, 1), &control).unwrap();
+    merge(&final_kernel, &mut merged, &wire.slice(1, 1), &control).unwrap();
+    for (kernel, state) in [(&single, &direct), (&final_kernel, &merged)] {
+        let output = kernel
+            .build_final(std::iter::once(state), &control)
+            .unwrap();
+        let output = output.as_any().downcast_ref::<ListArray>().unwrap();
+        let values = output
+            .values()
+            .as_any()
+            .downcast_ref::<LargeBinaryArray>()
+            .unwrap();
+        assert_eq!(
+            values.iter().collect::<Vec<_>>(),
+            [Some(one.as_slice()), None, Some(json_null.as_slice())]
+        );
+    }
+    drop((direct, left_state, right_state, merged));
+    assert_released(&host);
 }
 fn assert_failed(kernel: &ArrayKernel, state: &ArrayState) {
     assert!(state.failed);

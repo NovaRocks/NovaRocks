@@ -1376,7 +1376,8 @@ impl<'a> super::AnalyzerContext<'a> {
             // is dropped before the subquery is planned so we cannot
             // wait until later.
             let in_expr_typed = self.analyze_expr(value, scope)?;
-            json_probe = is_json_in_subquery_operand(&in_expr_typed, scope);
+            json_probe = is_json_in_subquery_operand(&in_expr_typed, scope)
+                || is_strict_null_value_type(&in_expr_typed.value_type);
             if let Some(logical) = scope
                 .logical_type_of_expr(&in_expr_typed)
                 .filter(is_bitmap_or_hll_type)
@@ -2323,8 +2324,12 @@ impl<'a> super::AnalyzerContext<'a> {
                 return Err(AnalyzeError::invalid_argument("Unknown error", func.span));
             }
             if let Some(semantic_type) = args_typed.first().and_then(|arg| {
-                // Metadata output adapters must preserve the existing JSON
-                // DISTINCT rejection after the literal's physical call is wrapped.
+                if arg.value_type.logical_type() == novarocks_type_contract::ValueLogicalType::Json
+                {
+                    return None;
+                }
+                // Metadata output adapters must preserve the composite JSON
+                // refusal after the literal's physical call is wrapped.
                 if self.json_list_provenance(effective_arg_exprs.first().copied(), arg, scope) {
                     Some("array<json>".to_string())
                 } else {
@@ -2830,8 +2835,18 @@ impl<'a> super::AnalyzerContext<'a> {
 
         // PARTITION BY
         let mut partition_by = Vec::new();
-        for expr in &spec.partition_by {
-            partition_by.push(self.analyze_expr(expr, scope)?);
+        for (ordinal, expr) in spec.partition_by.iter().enumerate() {
+            let key = self.analyze_expr(expr, scope)?;
+            if key.value_type.value_type().contains_json_leaf() {
+                return Err(AnalyzeError::unsupported_query_shape(
+                    format!(
+                        "Window PARTITION BY key {} contains a JSON value",
+                        ordinal + 1
+                    ),
+                    expr.span(),
+                ));
+            }
+            partition_by.push(key);
         }
 
         // ORDER BY
@@ -2847,6 +2862,12 @@ impl<'a> super::AnalyzerContext<'a> {
         for ob in spec.order_by.iter().flat_map(|order| &order.items) {
             self.check_control()?;
             let typed = self.analyze_expr(&ob.sort_key, scope)?;
+            if typed.value_type.value_type().contains_json_leaf() {
+                return Err(AnalyzeError::type_mismatch(
+                    "Window ORDER BY key contains JSON, which is not orderable",
+                    ob.sort_key.span(),
+                ));
+            }
             let (asc, nulls_first) = super::helpers::window_sort_item_flags(ob);
             order_by.push(SortItem {
                 expr: typed,
@@ -5834,7 +5855,7 @@ mod tests {
     }
 
     #[test]
-    fn json_list_output_adapters_preserve_existing_distinct_error_contract() {
+    fn array_agg_distinct_preserves_the_scalar_json_owner() {
         let error = analyze_projection_expr(
             "select array_agg(distinct ARRAY[JSON_OBJECT('2' VALUE 3 RETURNING JSON)])",
         )
@@ -5843,14 +5864,32 @@ mod tests {
             error.contains("can't rewrite distinct to group by on (array<json>)."),
             "{error}"
         );
-        let error = analyze_projection_expr(
+        let expression = analyze_projection_expr(
             "select array_agg(distinct JSON_OBJECT('2' VALUE 3 RETURNING JSON))",
         )
-        .unwrap_err();
-        assert!(
-            error.contains("can't rewrite distinct to group by on (json)."),
-            "{error}"
+        .unwrap();
+        let ExprKind::AggregateCall {
+            resolved,
+            distinct: true,
+            ..
+        } = &expression.kind
+        else {
+            panic!("expected the original DISTINCT aggregate");
+        };
+        assert_eq!(
+            resolved.function_id.as_str(),
+            "builtin.aggregate/array_agg/v1"
         );
+        assert_eq!(
+            resolved.selected.overload.as_str(),
+            "builtin.aggregate/array_agg/derived-v1"
+        );
+        assert!(
+            resolved
+                .aggregate_state_source()
+                .is_some_and(|state| state.distinct)
+        );
+        assert_array_agg_json_owner(&expression);
     }
 
     fn assert_array_agg_json_owner(expression: &crate::analysis::TypedExpr) {

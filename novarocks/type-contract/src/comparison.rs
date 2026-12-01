@@ -22,6 +22,9 @@ use crate::{
     ValueTypeRef,
 };
 
+pub const JSON_GROUP_REPRESENTATIVE_NAME: &str = "__json_group_representative";
+pub const JSON_GROUP_REPRESENTATIVE_ID: &str = "builtin.aggregate/__json_group_representative/v1";
+
 /// Relations used for complete, typed values. SQL equality can be unknown.
 /// Identity is a total equivalence, including for NULL and NaN.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -67,6 +70,7 @@ pub enum KeyLeaf {
     Decimal128,
     Decimal256,
     Bytes,
+    Json,
     Character(CharacterType),
     FixedBytes,
     Variant,
@@ -74,6 +78,18 @@ pub enum KeyLeaf {
 }
 
 pub fn key_leaf(ty: &ValueTypeRef) -> Result<Option<KeyLeaf>, UnsupportedKeyType> {
+    key_leaf_in_relation(ty, false)
+}
+
+/// Classify a leaf for a caller that explicitly supplies JSON key preparation.
+pub fn key_leaf_with_json(ty: &ValueTypeRef) -> Result<Option<KeyLeaf>, UnsupportedKeyType> {
+    key_leaf_in_relation(ty, true)
+}
+
+fn key_leaf_in_relation(
+    ty: &ValueTypeRef,
+    admits_json: bool,
+) -> Result<Option<KeyLeaf>, UnsupportedKeyType> {
     let leaf = match ty.kind() {
         ValueKind::List(_)
         | ValueKind::FixedSizeList { .. }
@@ -86,6 +102,7 @@ pub fn key_leaf(ty: &ValueTypeRef) -> Result<Option<KeyLeaf>, UnsupportedKeyType
         ValueKind::Nominal(ValueLogicalType::LargeInt | ValueLogicalType::Uuid) => {
             KeyLeaf::FixedBytes
         }
+        ValueKind::Nominal(ValueLogicalType::Json) if admits_json => KeyLeaf::Json,
         ValueKind::Nominal(ValueLogicalType::Json) => return Err(UnsupportedKeyType::Json),
         ValueKind::Nominal(ValueLogicalType::Variant) => return Err(UnsupportedKeyType::Variant),
         ValueKind::Nominal(nominal) => return Err(UnsupportedKeyType::Nominal(*nominal)),
@@ -115,48 +132,79 @@ impl KeyRelation {
     pub fn validate_type_observed<E>(
         self,
         ty: &ValueTypeRef,
-        mut observe: impl FnMut(usize) -> Result<(), E>,
+        observe: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<(), UnsupportedKeyType>, E> {
-        self.validate_with_variant_leaves_observed(ty, false, &mut observe)
+        validate_relation_type_observed(ty, false, false, observe).map(|result| result.map(|_| ()))
     }
 
-    /// The selected SQL relations may interpret Variant values. MAP keys and
-    /// consumers of the ordinary relation preserve their existing domain.
+    /// Admit Variant value leaves while retaining the original MAP key domain.
     pub fn validate_with_variant_leaves_observed<E>(
         self,
         ty: &ValueTypeRef,
         variant_leaves: bool,
-        mut observe: impl FnMut(usize) -> Result<(), E>,
+        observe: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<(), UnsupportedKeyType>, E> {
-        fn visit<E>(
-            ty: &ValueTypeRef,
-            variant_leaves: bool,
-            observe: &mut impl FnMut(usize) -> Result<(), E>,
-        ) -> Result<Result<(), UnsupportedKeyType>, E> {
-            observe(1)?;
-            match key_leaf(ty) {
-                Ok(Some(_)) => return Ok(Ok(())),
-                Err(UnsupportedKeyType::Variant) if variant_leaves => return Ok(Ok(())),
-                Err(error) => return Ok(Err(error)),
-                Ok(None) => {}
-            }
-            for index in 0..ty.child_count() {
-                let child_allows_variant =
-                    variant_leaves && !(index == 0 && matches!(ty.kind(), ValueKind::Map { .. }));
-                let result = visit(
-                    ty.child_type_at(index).expect("declared child"),
-                    child_allows_variant,
-                    observe,
-                )?;
-                if result.is_err() {
-                    return Ok(result);
-                }
-            }
-            Ok(Ok(()))
-        }
-
-        visit(ty, variant_leaves, &mut observe)
+        validate_relation_type_observed(ty, false, variant_leaves, observe)
+            .map(|result| result.map(|_| ()))
     }
+
+    /// Admit JSON leaves in value positions and report whether one is present.
+    /// MAP keys retain their original type domain at every nesting depth.
+    pub fn validate_type_with_json_observed<E>(
+        self,
+        ty: &ValueTypeRef,
+        observe: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Result<bool, UnsupportedKeyType>, E> {
+        validate_relation_type_observed(ty, true, false, observe)
+    }
+
+    /// SQL comparison has independent authors for JSON and Variant value leaves.
+    pub fn validate_with_json_and_variant_leaves_observed<E>(
+        self,
+        ty: &ValueTypeRef,
+        observe: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Result<bool, UnsupportedKeyType>, E> {
+        validate_relation_type_observed(ty, true, true, observe)
+    }
+}
+
+fn validate_relation_type_observed<E>(
+    ty: &ValueTypeRef,
+    admits_json: bool,
+    admits_variant: bool,
+    mut observe: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Result<bool, UnsupportedKeyType>, E> {
+    fn visit<E>(
+        ty: &ValueTypeRef,
+        admits_json: bool,
+        admits_variant: bool,
+        observe: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Result<bool, UnsupportedKeyType>, E> {
+        observe(1)?;
+        match key_leaf_in_relation(ty, admits_json) {
+            Ok(Some(leaf)) => return Ok(Ok(leaf == KeyLeaf::Json)),
+            Err(UnsupportedKeyType::Variant) if admits_variant => return Ok(Ok(false)),
+            Err(error) => return Ok(Err(error)),
+            Ok(None) => {}
+        }
+        let mut has_json = false;
+        for index in 0..ty.child_count() {
+            let map_key = index == 0 && matches!(ty.kind(), ValueKind::Map { .. });
+            let result = visit(
+                ty.child_type_at(index).expect("declared child"),
+                admits_json && !map_key,
+                admits_variant && !map_key,
+                observe,
+            )?;
+            match result {
+                Ok(child_has_json) => has_json |= child_has_json,
+                Err(error) => return Ok(Err(error)),
+            };
+        }
+        Ok(Ok(has_json))
+    }
+
+    visit(ty, admits_json, admits_variant, &mut observe)
 }
 
 /// Compare the complete value domains consumed by an already selected
@@ -284,8 +332,12 @@ impl ComparisonOperator {
 pub enum JoinKeyMatch {
     Grouping,
     IeeeFloat,
+    /// Ordinary equality between two explicitly prepared JSON keys.
+    JsonCanonical,
     VariantV1,
 }
+
+pub const JSON_CANONICAL_VIEW_FUNCTION_ID: &str = "builtin.scalar/__json_canonical_key_view/v1";
 
 impl JoinKeyMatch {
     pub fn supports(
@@ -295,21 +347,28 @@ impl JoinKeyMatch {
         null_safe: bool,
     ) -> bool {
         match self {
-            Self::Grouping => domain != crate::ValueLogicalType::Variant,
+            Self::Grouping => !matches!(domain, ValueLogicalType::Json | ValueLogicalType::Variant),
             Self::VariantV1 => {
-                domain == crate::ValueLogicalType::Variant && carrier == &DataType::LargeBinary
+                domain == ValueLogicalType::Variant && carrier == &DataType::LargeBinary
             }
             Self::IeeeFloat => {
                 !null_safe
                     && domain == crate::ValueLogicalType::Physical
                     && matches!(carrier, DataType::Float32 | DataType::Float64)
             }
+            Self::JsonCanonical => {
+                !null_safe
+                    && domain == ValueLogicalType::Physical
+                    && *carrier == DataType::BinaryView
+            }
         }
     }
 
     pub fn supports_typed(self, input: &crate::FunctionValueType, null_safe: bool) -> bool {
         self.supports(input.data_type(), input.logical_type(), null_safe)
-            && (self != Self::Grouping || !crate::contains_variant(input.value_type()))
+            && (self != Self::Grouping
+                || (!input.value_type().contains_json_leaf()
+                    && !crate::contains_variant(input.value_type())))
     }
 
     pub const fn supports_null_aware(self) -> bool {
@@ -321,10 +380,10 @@ impl JoinKeyMatch {
         match self {
             Self::Grouping => {
                 input.data_type() == &DataType::Binary
-                    && input.logical_type() == crate::ValueLogicalType::Physical
+                    && input.logical_type() == ValueLogicalType::Physical
             }
             Self::VariantV1 => self.supports_typed(input, false),
-            Self::IeeeFloat => false,
+            Self::IeeeFloat | Self::JsonCanonical => false,
         }
     }
 }
@@ -439,7 +498,7 @@ mod tests {
         .unwrap();
         let inner = ValueTypeRef::try_new(
             ValueKind::List(json.value_type().clone()),
-            true,
+            false,
             ValueTypeStorageLifetime::pure(),
         )
         .unwrap();
@@ -454,7 +513,24 @@ mod tests {
         );
         assert_eq!(visited, 2);
         assert_eq!(
-            KeyRelation::Identical.validate_type_observed(&inner, |_| Err("original work")),
+            KeyRelation::Equal.validate_type_with_json_observed(&inner, |_| Ok::<(), &str>(())),
+            Ok(Ok(true))
+        );
+        let map = ValueTypeRef::try_new(
+            ValueKind::Map {
+                key: inner,
+                value: json.value_type().clone(),
+            },
+            false,
+            ValueTypeStorageLifetime::pure(),
+        )
+        .unwrap();
+        assert_eq!(
+            KeyRelation::Identical.validate_type_with_json_observed(&map, |_| Ok::<(), &str>(())),
+            Ok(Err(UnsupportedKeyType::Json))
+        );
+        assert_eq!(
+            KeyRelation::Identical.validate_type_observed(&map, |_| Err("original work")),
             Err("original work")
         );
         let string = FunctionValueType::new(DataType::Utf8, true);

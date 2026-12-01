@@ -119,6 +119,8 @@ pub struct ExchangeSourceFactory {
     binding: ExchangeBinding,
     receiver_progress: Arc<ExchangeReceiverProgress>,
     position_shards: Option<Arc<PositionShardWriterSources>>,
+    #[cfg(novarocks_dev_controls)]
+    observed_edge: Option<(u32, u32)>,
 }
 
 /// The receiver registry owns the exact schema and decoded chunks. A source
@@ -140,8 +142,16 @@ impl ExchangeSourceFactory {
             binding,
             receiver_progress: Arc::new(ExchangeReceiverProgress::new()),
             position_shards: None,
+            #[cfg(novarocks_dev_controls)]
+            observed_edge: None,
         }
     }
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn with_observed_edge(mut self, edge: u32, source_fragment: u32) -> Self {
+        self.observed_edge = Some((edge, source_fragment));
+        self
+    }
+
     pub(crate) fn with_position_shards(
         mut self,
         roster: Option<Arc<PositionShardWriterSources>>,
@@ -174,6 +184,12 @@ impl ExchangeSourceFactory {
             receiver_mem_tracker_root: None,
             #[cfg(novarocks_dev_controls)]
             test_observer: None,
+            #[cfg(novarocks_dev_controls)]
+            destination_task: None,
+            #[cfg(novarocks_dev_controls)]
+            observed_edge: self.observed_edge,
+            #[cfg(novarocks_dev_controls)]
+            witnessed_data_sources: std::collections::BTreeSet::new(),
         }));
         (operator, source_observable)
     }
@@ -210,6 +226,12 @@ struct ExchangeSourceOperator {
     receiver_mem_tracker_root: Option<Arc<crate::runtime::mem_tracker::MemTracker>>,
     #[cfg(novarocks_dev_controls)]
     test_observer: Option<Arc<dyn exchange::TestEventObserver>>,
+    #[cfg(novarocks_dev_controls)]
+    destination_task: Option<novarocks_execution_contract::TaskIdentity>,
+    #[cfg(novarocks_dev_controls)]
+    observed_edge: Option<(u32, u32)>,
+    #[cfg(novarocks_dev_controls)]
+    witnessed_data_sources: std::collections::BTreeSet<novarocks_execution_contract::TaskIdentity>,
 }
 
 impl ExchangeSourceOperator {
@@ -282,6 +304,7 @@ impl OperatorLifecycle for ExchangeSourceOperator {
         #[cfg(novarocks_dev_controls)]
         {
             self.test_observer = state.exchange_test_observer();
+            self.destination_task = state.error_state().task_identity();
         }
         Ok(())
     }
@@ -339,6 +362,45 @@ impl SourceKernel for ExchangeSourceOperator {
                         self.node.node_id, self.driver_id, input_rows
                     );
                     return Ok(StepResult::new(None, NextStep::Runnable, input_rows as u64));
+                }
+                // Record the first nonempty handoff from each original source
+                // Task on this driver. Grants and empty Units cannot witness data.
+                #[cfg(novarocks_dev_controls)]
+                if let (
+                    Some(source),
+                    Some(destination),
+                    Some(observer),
+                    Some((edge, source_fragment)),
+                ) = (
+                    source,
+                    self.destination_task,
+                    self.test_observer
+                        .as_deref()
+                        .filter(|observer| observer.is_active()),
+                    self.observed_edge,
+                ) && source.task().query_execution_id() == destination.query_execution_id()
+                    && self.witnessed_data_sources.insert(source.task())
+                {
+                    let sender = source.task();
+                    let execution = destination.query_execution_id();
+                    exchange::emit_exchange_snapshot_marker(Some(observer), || {
+                        format!(
+                            "event=source_data_handoff execution_id={}:{}:{} edge={edge} source_fragment={source_fragment} source={} source_stage={} source_task={} destination={} destination_stage={} destination_task={} node_id={} driver_id={} task_key={} sender_ordinal={} rows={input_rows}",
+                            execution.query_id().high(),
+                            execution.query_id().low(),
+                            execution.attempt_id().get(),
+                            sender.backend_process_id(),
+                            sender.stage_id().get(),
+                            sender.task_id().get(),
+                            destination.backend_process_id(),
+                            destination.stage_id().get(),
+                            destination.task_id().get(),
+                            self.binding.key.node_id,
+                            self.driver_id,
+                            self.binding.key.task_key_uuid(),
+                            source.sender_ordinal(),
+                        )
+                    });
                 }
                 debug!(
                     "ExchangeSource output chunk: node_id={} driver_id={} input_rows={} output_rows={}",

@@ -25,21 +25,19 @@ CREATE TABLE json_mark_rhs (txt VARCHAR);
 INSERT INTO json_mark_probe SELECT generate_series, CONCAT('{"a":',CAST(generate_series AS VARCHAR),',"b":1}') FROM TABLE(sequence(0,12)) AS generate_series(generate_series);
 INSERT INTO json_mark_rhs SELECT CONCAT('{"b":1,"a":',CAST(generate_series AS VARCHAR),'}') FROM TABLE(sequence(0,8)) AS generate_series(generate_series);
 INSERT INTO json_mark_rhs VALUES ROW(NULL),ROW('{"b":1,"a":0}');
--- q16 oracle: 9 TRUE, 4 NULL, one output for each probe occurrence.
+-- Nine TRUE and four NULL markers, one output for each probe occurrence.
 SELECT id, json_parse(txt) IN (SELECT json_parse(txt) FROM json_mark_rhs) AS included FROM json_mark_probe ORDER BY id;
--- q17 oracle: 9 FALSE, 4 NULL; NOT applies once after three-valued reduction.
+-- Nine FALSE and four NULL markers. NOT applies after three-valued reduction.
 SELECT id, json_parse(txt) NOT IN (SELECT json_parse(txt) FROM json_mark_rhs) AS excluded FROM json_mark_probe ORDER BY id;
 -- Empty RHS returns FALSE/TRUE even for a SQL NULL probe.
 SELECT json_parse(NULL) IN (SELECT json_parse(txt) FROM json_mark_rhs WHERE FALSE) AS included, json_parse(NULL) NOT IN (SELECT json_parse(txt) FROM json_mark_rhs WHERE FALSE) AS excluded;
 -- JSON text null remains an ordinary JSON value, distinct from SQL NULL.
 SELECT json_parse('null') IN (SELECT json_parse('null')) AS json_null, json_parse(NULL) IN (SELECT json_parse('null')) AS sql_null;
--- OR operands are value-form; direct top-level JSON membership stays rejected.
+-- OR and top-level predicates consume the same three-valued marker.
 SELECT id FROM json_mark_probe WHERE id=0 OR json_parse(txt) IN (SELECT json_parse(txt) FROM json_mark_rhs) ORDER BY id;
 SELECT MAX(id) AS hi FROM json_mark_probe HAVING FALSE OR json_parse(CAST(MAX(id) AS VARCHAR)) IN (SELECT json_parse('12'));
--- @expect_error=[sql.analyze.unsupported_query_shape]
-SELECT id FROM json_mark_probe WHERE json_parse(txt) IN (SELECT json_parse(txt) FROM json_mark_rhs);
--- @expect_error=[sql.analyze.unsupported_query_shape]
-SELECT id FROM json_mark_probe WHERE NOT json_parse(txt) IN (SELECT json_parse(txt) FROM json_mark_rhs);
+SELECT id FROM json_mark_probe WHERE json_parse(txt) IN (SELECT json_parse(txt) FROM json_mark_rhs) ORDER BY id;
+SELECT id FROM json_mark_probe WHERE NOT (json_parse(txt) IN (SELECT json_parse(txt) FROM json_mark_rhs WHERE txt IS NOT NULL)) ORDER BY id;
 -- @expect_error=[sql.analyze.unsupported_query_shape]
 SELECT id FROM json_mark_probe WHERE CASE WHEN json_parse(txt) IN (SELECT json_parse(txt) FROM json_mark_rhs) THEN TRUE ELSE FALSE END;
 -- @expect_error=[sql.analyze.unsupported_query_shape]
@@ -53,5 +51,62 @@ SELECT JSON '1' IN (JSON '1', json_parse(txt)) FROM json_mark_probe WHERE id = 9
 SELECT json_parse(NULL) IN (json_parse(txt)) AS null_probe FROM json_mark_probe WHERE id = 99;
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT JSON '1' IN (SELECT json_parse(txt) FROM json_mark_probe WHERE id = 99);
+SELECT id FROM json_mark_probe
+WHERE id < 99 AND json_parse(txt) NOT IN (SELECT json_parse(txt) FROM json_mark_rhs) ORDER BY id;
+SELECT MAX(id) AS hi FROM json_mark_probe WHERE id < 99
+HAVING json_parse(CAST(MAX(id) AS VARCHAR)) IN (SELECT JSON '12.00');
+SELECT NULL IN (SELECT JSON '1' WHERE FALSE) AS empty_in,
+       NULL NOT IN (SELECT JSON '1' WHERE FALSE) AS empty_not_in,
+       JSON '1' IN (SELECT NULL) AS unknown_build;
+SELECT id FROM json_mark_probe WHERE id < 99 AND json_parse(txt) IN (
+    SELECT DISTINCT json_parse(txt)
+    FROM (SELECT txt FROM json_mark_rhs WHERE txt IS NOT NULL ORDER BY txt LIMIT 1) t
+) ORDER BY id;
+-- The same invalid document is inactive for FALSE and UNKNOWN filter prefixes.
+SELECT id FROM json_mark_probe
+WHERE (CASE WHEN id = 99 THEN FALSE ELSE id = 0 END)
+  AND json_parse(txt) IN (SELECT json_parse(txt) FROM json_mark_rhs) ORDER BY id;
+SELECT id FROM json_mark_probe
+WHERE (CASE WHEN id = 99 THEN CAST(NULL AS BOOLEAN) ELSE id = 0 END)
+  AND json_parse(txt) IN (SELECT json_parse(txt) FROM json_mark_rhs) ORDER BY id;
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT id FROM json_mark_probe WHERE id = 99 AND json_parse(txt) IN (SELECT JSON '1');
+SELECT id FROM json_mark_probe WHERE id = 99 AND (id = 99 OR json_parse(txt) IN (SELECT JSON '1'));
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT id FROM json_mark_probe WHERE id = 99
+  AND ((CASE WHEN id = 99 THEN CAST(NULL AS BOOLEAN) ELSE TRUE END)
+       OR json_parse(txt) IN (SELECT JSON '1'));
+SELECT id, (id <> 99 AND json_parse(txt) IN (SELECT JSON '1')) AS included
+FROM json_mark_probe WHERE id = 99;
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT id, ((CASE WHEN id = 99 THEN CAST(NULL AS BOOLEAN) ELSE TRUE END)
+    AND json_parse(txt) IN (SELECT JSON '1')) AS included FROM json_mark_probe WHERE id = 99;
+-- A materialized Boolean prefix retains its own TruthOnly conjunction.
+SELECT id FROM json_mark_probe
+WHERE ((CASE WHEN id = 99 THEN CAST(NULL AS BOOLEAN) ELSE id = 0 END)
+    AND (1 / (99 - id) > 0 OR id = 0))
+    AND json_parse(txt) IN (SELECT json_parse(txt) FROM json_mark_rhs) ORDER BY id;
+SELECT id, COUNT(*) AS n FROM json_mark_probe GROUP BY id
+HAVING (CASE WHEN id = 99 THEN CAST(NULL AS BOOLEAN) ELSE id = 0 END)
+  AND json_parse(MAX(txt)) IN (SELECT json_parse(txt) FROM json_mark_rhs) ORDER BY id;
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT id, COUNT(*) AS n FROM json_mark_probe GROUP BY id
+HAVING id = 99 AND json_parse(MAX(txt)) IN (SELECT JSON '1');
+-- @expect_error=[sql.analyze.unsupported_query_shape]
+SELECT p.id FROM json_mark_probe p WHERE (json_parse(p.txt), p.id) IN (
+    SELECT json_parse(r.txt), CAST(0 AS BIGINT) FROM json_mark_rhs r
+);
+-- @expect_error=[sql.analyze.unsupported_query_shape]
+SELECT p.id FROM json_mark_probe p JOIN json_mark_rhs r ON json_parse(p.txt) IN (SELECT JSON '1');
+-- An earlier predicate subquery still owns its selected rows after Apply collection.
+SELECT p.id FROM json_mark_probe p
+WHERE EXISTS (SELECT 1 FROM json_mark_rhs r WHERE r.txt = p.txt)
+  AND json_parse(p.txt) IN (SELECT JSON '1');
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT p.id FROM json_mark_probe p WHERE json_parse(p.txt) IN (SELECT JSON '1')
+  AND EXISTS (SELECT 1 FROM json_mark_rhs r WHERE r.txt = p.txt);
+-- Keep a prefix under its original TRY row-error scope in a prior value position.
+SELECT id, TRY(IF(CAST(txt AS BIGINT) = 1, JSON '1' IN (SELECT JSON '1'), TRUE)) AS included
+FROM json_mark_probe WHERE id = 99;
 DROP TABLE json_mark_probe;
 DROP TABLE json_mark_rhs;

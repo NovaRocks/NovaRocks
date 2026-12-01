@@ -294,6 +294,7 @@ impl ArrayOwner {
                     logical_argument_count,
                     distinct,
                     ordered,
+                    true,
                     is_unresolved,
                     control,
                 )?;
@@ -350,8 +351,15 @@ impl ArrayOwner {
                     continue;
                 }
                 let valid_shape = ordinal != 0
-                    || !matches!(self.operation, Operation::Unique)
-                    || matches!(argument.data_type(), DataType::List(_));
+                    || (match self.operation {
+                        Operation::Unique => matches!(argument.data_type(), DataType::List(_)),
+                        Operation::Array
+                            if distinct && super::aggregate_array::is_scalar_json(argument) =>
+                        {
+                            selected.argument_types.len() == logical_argument_count
+                        }
+                        _ => true,
+                    });
                 if !valid_shape
                     || !supports_argument(self.operation, distinct, ordinal, argument, &mut || {
                         work.step()

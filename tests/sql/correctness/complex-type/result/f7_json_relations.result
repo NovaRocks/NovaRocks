@@ -1,0 +1,9 @@
+-- query 1
+-- types	boolean	boolean	boolean	boolean	boolean	boolean	json	varchar(4)	boolean
+number_eq	number_ne	null_kinds_identical	reordered_members	duplicate_count_eq	array_order_eq	null_if_equal	simple_case	member
+true	false	false	true	false	false	NULL	hit	true
+
+-- query 2
+-- types	boolean	boolean	boolean	boolean	boolean	boolean	boolean	boolean	bigint
+array_eq	array_identical	row_eq	map_eq	sequence_member	overlap_unknown	overlap_json_null	array_member	position
+NULL	true	true	true	true	NULL	true	true	1

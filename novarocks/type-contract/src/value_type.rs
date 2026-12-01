@@ -716,6 +716,15 @@ impl ValueTypeRef {
             })
     }
 
+    /// JSON has semantic equality independent of its native encoding.
+    pub fn contains_json_leaf(&self) -> bool {
+        matches!(self.kind(), ValueKind::Nominal(ValueLogicalType::Json))
+            || (0..self.child_count()).any(|index| {
+                self.child_type_at(index)
+                    .is_some_and(Self::contains_json_leaf)
+            })
+    }
+
     pub fn child_count(&self) -> usize {
         match self.kind() {
             ValueKind::List(_) | ValueKind::FixedSizeList { .. } => 1,

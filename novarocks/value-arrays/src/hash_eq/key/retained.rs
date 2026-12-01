@@ -60,6 +60,9 @@ pub(super) fn read<'a, E>(
 ) -> Result<Value<'a>, ValueFailure<E>> {
     use RetainedKeyContents as Contents;
     let leaf = readable_leaf(position.ty)?;
+    if leaf == Some(KeyLeaf::Json) {
+        return Err(invalid(ValueViolation::Carrier).into());
+    }
     Ok(match (leaf, value.contents(leaf)?) {
         (Some(KeyLeaf::Boolean), Contents::Boolean(value)) => Value::fixed([u8::from(value)]),
         (Some(KeyLeaf::Signed), Contents::Signed(value)) => Value::fixed(value.to_le_bytes()),

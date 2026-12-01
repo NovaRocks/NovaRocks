@@ -1,0 +1,15 @@
+-- query 1
+-- types	integer	bigint	bigint	bigint	boolean	boolean	bigint
+grp	all_rows	counted	collected	has_one	has_json_null	sql_nulls
+1	6	2	3	true	true	1
+2	2	0	NULL	NULL	NULL	NULL
+
+-- query 2
+-- types	bigint	bigint
+counted	collected
+2	3
+
+-- query 9
+-- types	array(json)
+items
+["{\"2:3\":null}"]

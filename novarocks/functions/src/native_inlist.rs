@@ -377,7 +377,7 @@ pub fn selection_has_streaming_equality(selected: &crate::FunctionBindingSelecti
     };
     selected.overload.as_str() == OperatorFunction::IN_LIST_OVERLOAD
         && !is_json(probe)
-        && !PreparedCompositeComparisonRecipe::uses_key_reader(probe)
+        && !PreparedCompositeComparisonRecipe::uses_typed_key_relation(probe)
 }
 
 fn is_json(source: &novarocks_type_contract::FunctionValueType) -> bool {
@@ -408,7 +408,7 @@ impl MembershipEquality {
         if is_json(source) {
             return Ok(Self::Json);
         }
-        if PreparedCompositeComparisonRecipe::uses_key_reader(source) {
+        if PreparedCompositeComparisonRecipe::uses_typed_key_relation(source) {
             return PreparedCompositeComparisonRecipe::try_new(
                 KeyRelation::Equal,
                 source,
@@ -638,6 +638,9 @@ impl MembershipComparison {
                     .map(|host| ComparisonAllocator::try_new(Arc::clone(host)))
                     .transpose()
                     .map_err(InError::Operation)?;
+                let mut key_scope = allocator
+                    .as_ref()
+                    .map(|host| recipe.key_scope(host, &control));
                 let mut journal_slots = 0usize;
                 for row in 0..input.len() {
                     observe(observer, InObservation::Step)?;
@@ -649,7 +652,7 @@ impl MembershipComparison {
                             right,
                             row,
                             row,
-                            allocator.as_ref(),
+                            key_scope.as_mut(),
                             &control,
                         )
                         .map_err(InError::Operation)?;

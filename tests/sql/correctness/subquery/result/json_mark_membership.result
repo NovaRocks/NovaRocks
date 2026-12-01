@@ -60,7 +60,86 @@ id
 hi
 12
 
+-- query 14
+-- types	bigint
+id
+0
+1
+2
+3
+4
+5
+6
+7
+8
+
+-- query 15
+-- types	bigint
+id
+9
+10
+11
+12
+
 -- query 21
 -- types	boolean
 null_probe
 NULL
+
+-- query 23
+-- types	bigint
+id
+
+-- query 24
+-- types	bigint
+hi
+12
+
+-- query 25
+-- types	boolean	boolean	boolean
+empty_in	empty_not_in	unknown_build
+false	true	NULL
+
+-- query 26
+-- types	bigint
+id
+0
+
+-- query 27
+-- types	bigint
+id
+0
+
+-- query 28
+-- types	bigint
+id
+0
+
+-- query 30
+-- types	bigint
+id
+99
+
+-- query 32
+-- types	bigint	boolean
+id	included
+99	false
+
+-- query 34
+-- types	bigint
+id
+0
+
+-- query 35
+-- types	bigint	bigint
+id	n
+0	1
+
+-- query 39
+-- types	bigint
+id
+
+-- query 41
+-- types	bigint	boolean
+id	included
+99	NULL

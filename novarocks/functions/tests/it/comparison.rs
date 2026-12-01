@@ -1515,6 +1515,8 @@ fn composite_pair(
     right: &ArrayRef,
     allocator: Option<&ComparisonAllocator>,
 ) -> Result<CompositeComparisonResult, KernelFailure> {
+    let control = Control::default();
+    let mut keys = allocator.map(|host| recipe.key_scope(host, &control));
     recipe.compare_rows(
         EvaluatedArgument::Column(left),
         0,
@@ -1522,8 +1524,8 @@ fn composite_pair(
         EvaluatedArgument::Column(right),
         0,
         0,
-        allocator,
-        &Control::default(),
+        keys.as_mut(),
+        &control,
     )
 }
 

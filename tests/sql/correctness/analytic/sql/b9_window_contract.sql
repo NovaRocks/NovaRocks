@@ -83,9 +83,15 @@ FROM collected
 ORDER BY seq;
 
 -- query 8
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT array_agg(DISTINCT j) OVER (ORDER BY seq)
-FROM (VALUES (1, JSON '{"a":1,"b":2}'), (2, JSON '{"b":2,"a":1}')) t(seq, j);
+WITH collected AS (
+    SELECT seq, array_agg(DISTINCT j) OVER (
+        ORDER BY seq ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS representatives
+    FROM (VALUES (1, JSON '1'), (2, JSON '1.00'), (3, JSON '1.00')) t(seq, j)
+)
+SELECT seq, cardinality(representatives) AS representatives,
+       json_format(representatives[1]) AS first_value
+FROM collected
+ORDER BY seq;
 
 -- query 9
 -- @skip_result_check=true

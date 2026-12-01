@@ -57,7 +57,7 @@ fn append_mark_projection(
     ))
 }
 
-/// Project an already materialized JSON value using its original hidden binding.
+/// Project a typed JSON value using its original hidden binding.
 /// The RHS query has finished its own DISTINCT/ORDER/LIMIT semantics first.
 fn project_mark_key(
     input: LogicalPlanNode,
@@ -66,6 +66,7 @@ fn project_mark_key(
     name: String,
     factory: &mut ColumnRefFactory,
     preserve_input: bool,
+    guard: Option<TypedExpr>,
 ) -> Result<(LogicalPlanNode, TypedExpr), SqlCompileError> {
     let novarocks_functions::FunctionResultType::Scalar(value_type) = &binding.selected.result_type
     else {
@@ -77,6 +78,9 @@ fn project_mark_key(
         return Err("JSON key normalization binding must produce ordinary Binary".into());
     }
     let value_type = value_type.clone();
+    if guard.is_some() && !value_type.nullable() {
+        return Err("guarded JSON mark key requires a nullable exact binding".into());
+    }
     let column_id = factory.create(None, name.clone(), value_type.clone());
     let mut items = if preserve_input {
         plan_output_columns(&input)?
@@ -97,17 +101,22 @@ fn project_mark_key(
     } else {
         Vec::new()
     };
-    items.push(ProjectItem {
-        expr: TypedExpr {
-            value_type: value_type.clone(),
-            kind: ExprKind::FunctionCall {
-                name: novarocks_functions::json_canonical::FUNCTION_NAME.into(),
-                volatility: binding.semantics.volatility,
-                binding,
-                args: (vec![source]).into(),
-                distinct: false,
-            },
+    let key = TypedExpr {
+        value_type: value_type.clone(),
+        kind: ExprKind::FunctionCall {
+            name: novarocks_functions::json_canonical::FUNCTION_NAME.into(),
+            volatility: binding.semantics.volatility,
+            binding,
+            args: (vec![source]).into(),
+            distinct: false,
         },
+    };
+    let key = match guard {
+        Some(guard) => crate::analyzer::case_for_mark_demand(guard, key),
+        None => key,
+    };
+    items.push(ProjectItem {
+        expr: key,
         output_name: name.clone(),
         output_column_id: column_id,
     });
@@ -143,6 +152,7 @@ fn project_mark_key(
 pub(super) fn wrap_scalar_applies(
     input: LogicalPlanNode,
     specs: &mut Vec<ApplyScalarSpec>,
+    predicate_specs: &mut Vec<ApplyPredicateSpec>,
     clause: ApplyClause,
     cte_registry: &CTERegistry,
     factory: &mut ColumnRefFactory,
@@ -154,6 +164,24 @@ pub(super) fn wrap_scalar_applies(
         if spec.clause != clause {
             remaining.push(spec);
             continue;
+        }
+        if spec.mark_key_bindings.is_some() {
+            // Earlier top-level predicate Applies were removed from the
+            // expression tree. Their selected rows are still the JSON mark's
+            // original input domain. Later Applies cannot filter it early.
+            let mut preceding: Vec<_> = predicate_specs
+                .extract_if(.., |predicate| {
+                    predicate.clause == clause && predicate.subquery_id < spec.subquery_id
+                })
+                .collect();
+            current = wrap_predicate_applies(
+                current,
+                &mut preceding,
+                clause,
+                cte_registry,
+                factory,
+                control,
+            )?;
         }
         let right = plan_scoped_query(spec.inner, cte_registry, factory, control)?;
 
@@ -186,47 +214,29 @@ pub(super) fn wrap_scalar_applies(
             continue;
         }
         if let Some(probe) = spec.mark_probe {
-            let mut items: Vec<ProjectItem> = plan_output_columns(&current)?
-                .into_iter()
-                .map(|c| ProjectItem {
-                    expr: TypedExpr {
-                        kind: ExprKind::ColumnRef {
-                            column_id: c.column_id,
-                            qualifier: None,
-                            column: c.name.clone(),
-                        },
-                        value_type: c.value_type,
-                    },
-                    output_name: c.name,
-                    output_column_id: c.column_id,
-                })
-                .collect();
-            let probe_type = probe.value_type.clone();
-            let probe_name = format!("__in_probe_{}", spec.subquery_id);
-            let probe_id = factory.create(None, probe_name.clone(), probe_type.clone());
-            items.push(ProjectItem {
-                expr: probe,
-                output_name: probe_name.clone(),
-                output_column_id: probe_id,
-            });
-            current = LogicalPlanNode::new(
-                LogicalPlanKind::Project(PlanProjectNode {
-                    items,
-                    output_qualifier: None,
-                }),
-                vec![current],
-                None,
-            );
-            let rhs = plan_output_columns(&right)?
-                .into_iter()
-                .next()
-                .ok_or("JSON mark build has no value")?;
             let crate::analysis::JsonMarkKeyBindings {
                 keys: [probe_binding, build_binding],
                 equality,
+                demand_projections,
+                demand_column,
+                build_probe,
             } = spec
                 .mark_key_bindings
                 .ok_or("JSON mark join has no authored key bindings")?;
+            for projection in demand_projections {
+                current = append_mark_projection(current, projection.into_planner())?;
+            }
+            let probe_type = probe.value_type.clone();
+            let probe_name = format!("__in_probe_{}", spec.subquery_id);
+            let probe_id = factory.create(None, probe_name.clone(), probe_type.clone());
+            current = append_mark_projection(
+                current,
+                ProjectItem {
+                    expr: probe,
+                    output_name: probe_name.clone(),
+                    output_column_id: probe_id,
+                },
+            )?;
             let (probe_plan, probe_key) = project_mark_key(
                 current,
                 TypedExpr {
@@ -241,21 +251,16 @@ pub(super) fn wrap_scalar_applies(
                 format!("__in_probe_key_{}", spec.subquery_id),
                 factory,
                 true,
+                demand_column,
             )?;
             let (build_plan, build_key) = project_mark_key(
                 right,
-                TypedExpr {
-                    kind: ExprKind::ColumnRef {
-                        column_id: rhs.column_id,
-                        qualifier: None,
-                        column: rhs.name,
-                    },
-                    value_type: rhs.value_type,
-                },
+                build_probe,
                 build_binding,
                 format!("__in_build_key_{}", spec.subquery_id),
                 factory,
                 false,
+                None,
             )?;
             let predicate =
                 crate::common::binary_operator::typed_call(equality, vec![probe_key, build_key]);

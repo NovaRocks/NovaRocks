@@ -802,6 +802,12 @@ impl<K> Frame<K> {
                 comparison_allocator(recipe, allocator, work)?
             }
         };
+        let mut key_scope = match (prepared.equality(), comparison_allocator.as_ref()) {
+            (PreparedNullIfEquality::Composite(recipe), Some(host)) => {
+                Some(recipe.key_scope(host, work.control))
+            }
+            _ => None,
+        };
         let mut compared = self.matched.iter().enumerate().peekable();
         let mut errors = materialized.errors().iter().peekable();
         for (local, &parent) in child.ordinals.iter().enumerate() {
@@ -848,7 +854,7 @@ impl<K> Frame<K> {
                         right_argument,
                         local,
                         batch_row,
-                        comparison_allocator.as_ref(),
+                        key_scope.as_mut(),
                         work.control,
                     )?,
                 };
@@ -1098,6 +1104,12 @@ impl<K> Frame<K> {
                     }
                     _ => None,
                 };
+                let mut key_scope = match (recipe, comparison_allocator.as_ref()) {
+                    (Some(PreparedNodeComparison::Composite(recipe)), Some(host)) => {
+                        Some(recipe.key_scope(host, work.control))
+                    }
+                    _ => None,
+                };
                 let mut errors = output.errors().iter().peekable();
                 let mut remaining = Vec::with_capacity(child.ordinals.len());
                 self.matched.clear();
@@ -1138,7 +1150,7 @@ impl<K> Frame<K> {
                                     right,
                                     local,
                                     batch_row,
-                                    comparison_allocator.as_ref(),
+                                    key_scope.as_mut(),
                                     work.control,
                                 )?,
                             };

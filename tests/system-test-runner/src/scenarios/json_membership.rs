@@ -29,11 +29,15 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
+use novarocks_test_trino_client::TypeArgument;
 use std::{
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+#[path = "json_membership/relational.rs"]
+mod relational;
 
 const CATALOG: &str = "json_mark";
 const DATABASE: &str = "membership";
@@ -56,7 +60,7 @@ struct JsonMembership {
     intent: SqlIntentOwner,
 }
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
-    [Case::FullEos, Case::Cancel, Case::Capacity]
+    let mut scenarios: Vec<_> = [Case::FullEos, Case::Cancel, Case::Capacity]
         .into_iter()
         .map(|case| {
             Box::new(JsonMembership {
@@ -64,7 +68,9 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
                 intent: SqlIntentOwner::default(),
             }) as Box<dyn Scenario>
         })
-        .collect()
+        .collect();
+    scenarios.push(Box::new(relational::JsonRelationalKeys::default()));
+    scenarios
 }
 fn selected_sql(case: Case) -> String {
     let (session, rhs) = match case {
@@ -550,10 +556,14 @@ fn require_result_types(result: &StatementResult, types: &[&str]) -> Result<()> 
         types.len()
     );
     for (column, expected) in result.columns.iter().zip(types) {
+        let arguments: &[TypeArgument] = match *expected {
+            "varchar" => &[TypeArgument::Long(2_147_483_647)],
+            _ => &[],
+        };
         ensure!(
             column.type_name == *expected
                 && column.type_signature.raw_type == *expected
-                && column.type_signature.arguments.is_empty(),
+                && column.type_signature.arguments == arguments,
             "expected {expected} result column, got {column:?}"
         );
     }

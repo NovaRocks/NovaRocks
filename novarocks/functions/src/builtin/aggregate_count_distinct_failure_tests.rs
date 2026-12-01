@@ -291,6 +291,67 @@ fn released(host: &Host) {
     assert_eq!(state.bytes, 0);
     assert!(state.live.is_empty());
 }
+
+#[test]
+fn count_distinct_json_uses_selected_keys_and_merges_exact_state() {
+    let ty = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        true,
+        ValueLogicalType::Json,
+    )
+    .unwrap();
+    let first = [crate::json_value::VERSION, 0x4a, 1, 0, 0, 0]; // JSON integer 1.
+    let mut equal = [crate::json_value::VERSION, 0x50, 0, 0, 0, 0, 0, 0, 0, 0]; // JSON double 1.0.
+    equal[2..].copy_from_slice(&1.0_f64.to_le_bytes());
+    let json_null = [crate::json_value::VERSION, 0x20];
+    let unreachable = [0xff];
+    let left: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
+        Some(first.as_slice()),
+        Some(unreachable.as_slice()),
+        None,
+    ]));
+    let right: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
+        Some(equal.as_slice()),
+        Some(unreachable.as_slice()),
+        Some(json_null.as_slice()),
+    ]));
+    let partial = kernel(std::slice::from_ref(&ty), AggregateKernelPhase::Partial);
+    let final_kernel = kernel(std::slice::from_ref(&ty), AggregateKernelPhase::Final);
+    let host = Arc::new(Host::default());
+    let control = Control::default();
+    let prepare = |value: &ArrayRef| {
+        let mut state = new_state(&partial, host.clone());
+        let args = [EvaluatedArgument::Column(value)];
+        let input = SelectedAggregateUpdateInput::try_new(
+            &partial.contract,
+            Selection::try_sparse(3, &[0, 2]).unwrap(),
+            &args,
+            &[],
+            &control,
+        )
+        .unwrap();
+        let input = partial.prepare_update(input, &control).unwrap();
+        for ordinal in 0..2 {
+            partial
+                .update_row(&mut state, &input, ordinal, &control)
+                .unwrap();
+        }
+        state
+    };
+    let left = prepare(&left);
+    let right = prepare(&right);
+    assert_eq!(left.values.len(), 1);
+    assert_eq!(right.values.len(), 2);
+    let wire = partial
+        .build_intermediate([&left, &right].into_iter(), &control)
+        .unwrap();
+    let mut merged = new_state(&final_kernel, host.clone());
+    merge(&final_kernel, &mut merged, &wire.slice(0, 1), &control).unwrap();
+    merge(&final_kernel, &mut merged, &wire.slice(1, 1), &control).unwrap();
+    assert_eq!(merged.values.len(), 2);
+    drop((left, right, merged));
+    released(&host);
+}
 fn metadata_only(host: &Host, initial: &Snapshot) {
     let state = host.snapshot();
     assert_eq!(state.bytes, initial.bytes);

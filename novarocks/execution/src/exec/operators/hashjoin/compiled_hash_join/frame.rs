@@ -210,6 +210,9 @@ impl CompiledJoinFrame {
                 novarocks_type_contract::JoinKeyMatch::IeeeFloat => KeyEquality::IeeeFloat,
                 novarocks_type_contract::JoinKeyMatch::Grouping => KeyEquality::SqlGrouping(nulls),
                 novarocks_type_contract::JoinKeyMatch::VariantV1 => KeyEquality::Variant(nulls),
+                novarocks_type_contract::JoinKeyMatch::JsonCanonical => {
+                    KeyEquality::SqlGrouping(NullPolicy::Unmatchable)
+                }
             }
         };
         let domain = |types: &[FunctionValueType], modes: &[KeyEquality]| {

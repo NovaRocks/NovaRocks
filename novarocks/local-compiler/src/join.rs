@@ -59,12 +59,13 @@ use novarocks_local_program::{
     ProgramRootRef, StaticFilterProducer, StaticLayout,
 };
 use novarocks_physical_plan::{
-    Distribution, Fragment, FragmentPackage, JoinDistribution, JoinKind, JoinSide,
-    NestLoopJoinDistribution, NodeId, NodeKind, PhysicalNode, RowMultiplicity, ValueId,
-    ValueOrigin,
+    Distribution, EdgeKind, Fragment, FragmentPackage, JoinDistribution, JoinKind, JoinSide,
+    JsonJoinKeySource, NestLoopJoinDistribution, NodeId, NodeKind, PhysicalNode, RowMultiplicity,
+    ValueId, ValueOrigin, expression_value, json_join_key_source,
 };
 use novarocks_type_contract::{
-    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
+    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, JoinKeyMatch,
+    PureCompileControl,
 };
 use novarocks_types::SlotId;
 use std::{collections::BTreeMap, sync::Arc};
@@ -1116,6 +1117,41 @@ fn lower_core_with_creation<H, F: novarocks_type_contract::ValueSchemaCreationFa
                             node,
                             "join key match relation differs from its actual type or NULL mode",
                         ));
+                    }
+                    if key.match_relation == JoinKeyMatch::JsonCanonical {
+                        let fragment = package.fragment();
+                        for root in [key.left, key.right] {
+                            let position = expression_value(fragment, node.id, root);
+                            let exact_position = position.is_some_and(|value| {
+                                match json_join_key_source(fragment, value) {
+                                    Some(JsonJoinKeySource::Project { .. }) => true,
+                                    Some(JsonJoinKeySource::Exchange { edge, source }) => package
+                                        .cuts()
+                                        .inbound
+                                        .iter()
+                                        .filter(|cut| {
+                                            cut.edge == edge && cut.kind == EdgeKind::Stream
+                                        })
+                                        .any(|cut| {
+                                            cut.imports.iter().any(|item| {
+                                                item.destination == value
+                                                    && item.source.value == source
+                                                    && fragment.values().get(&value).is_some_and(
+                                                        |local| local.ty == item.source.ty,
+                                                    )
+                                            })
+                                        }),
+                                    None => false,
+                                }
+                            });
+                            if condition.is_null_aware() || !exact_position {
+                                return Err(unsupported(
+                                    node,
+                                    "JSON join key has no exact prepared projection or stream input",
+                                ));
+                            }
+                            work.step()?;
+                        }
                     }
                     keys.push(ProgramJoinKey {
                         probe: lowered(expressions, probe_key)?,
