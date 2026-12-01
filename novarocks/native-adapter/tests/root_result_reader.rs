@@ -2723,9 +2723,16 @@ async fn unary_exact_data_backing_survives_all_nonfinal_clone_and_short_slice_dr
     drop(data);
     fixture.seal();
     drop(body);
-    // Encoding already dropped its original segment alias. Seal releases the
-    // queued segment while the independent Tonic DATA remains owned.
-    let sealed = fixture.root.try_ownership_snapshot().unwrap().unwrap();
+    // Encoding already dropped its original segment alias. The read fence
+    // closes before the queued segment is released outside that fence.
+    let mut sealed = None;
+    wait_until(|| {
+        sealed = fixture.root.try_ownership_snapshot().unwrap();
+        sealed
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.segments == 0)
+    });
+    let sealed = sealed.expect("observed actual retired segment exit");
     assert_eq!((sealed.segments, sealed.deliveries), (0, 1));
     assert_eq!(sealed.retained_reservations, 0);
     assert!(sealed.metadata_holders > 0 && sealed.metadata_bytes > 0);
