@@ -189,9 +189,7 @@ impl InstalledParticipation {
             query_context: Mutex::new(None),
             facts: Mutex::new(ParticipationFacts {
                 released: true,
-                query_options: None,
-                participant: None,
-                feedback: None,
+                ..ParticipationFacts::default()
             }),
         }
     }

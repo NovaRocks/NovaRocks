@@ -1706,7 +1706,7 @@ impl FrontendApplicationHost {
         let catalog_source = match CatalogDesiredStateSource::from_input(
             catalog_source_input,
             attachments,
-            frontend_process_id,
+            host.frontend_process_id(),
         ) {
             Ok(source) => source,
             Err(error) => {

@@ -1240,6 +1240,7 @@ pub(super) fn raw_establish(
             proto::UpdateParticipationRequest {
                 command: Some(proto::update_participation_request::Command::Establish(
                     proto::EstablishParticipationRequest {
+                        catalog_assignment: None,
                         participation: Some(target_participation),
                         catalog_set: Some(Default::default()),
                         initial_runtime_filter: Some(Default::default()),
@@ -1309,6 +1310,7 @@ fn raw_create_task(target_participation: proto::ParticipationRef) -> proto::Task
     let creation_metadata = proto::CreationMetadata {
         participation: Some(target_participation),
         descriptor: Some(proto::TaskDescriptor {
+            catalog_handles: None,
             identity: Some(proto::TaskIdentity {
                 query_execution_id: Some(execution),
                 stage_id: 1,

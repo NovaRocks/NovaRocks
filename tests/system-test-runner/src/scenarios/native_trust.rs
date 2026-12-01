@@ -707,6 +707,7 @@ fn assert_credential_domain_task_ingress(
                 proto::UpdateParticipationRequest {
                     command: Some(proto::update_participation_request::Command::Establish(
                         proto::EstablishParticipationRequest {
+                            catalog_assignment: None,
                             initial_credential: Some(proto::ParticipationCredentialDomain {
                                 credential_domain_id: 1,
                                 epoch: 1,

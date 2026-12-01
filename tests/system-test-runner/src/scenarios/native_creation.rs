@@ -1146,6 +1146,7 @@ impl RawCreate {
         let metadata = proto::CreationMetadata {
             participation: Some(participation),
             descriptor: Some(proto::TaskDescriptor {
+                catalog_handles: None,
                 identity: Some(proto::TaskIdentity {
                     query_execution_id: Some(execution),
                     stage_id: 1,

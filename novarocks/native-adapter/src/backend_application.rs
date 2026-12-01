@@ -589,7 +589,8 @@ fn compose_backend_application_services(
             runtime_filter_factory.install(execution_id, contribution, work)
         }),
         data_runtime.clone(),
-    );
+    )
+    .with_catalog_management_mode(catalog_manifest.as_ref().map(|(mode, _)| *mode));
     #[cfg(novarocks_dev_controls)]
     let native_participation_host = match test_session {
         Some(session) => native_participation_host.with_test_controls(Some(session.native.clone())),
