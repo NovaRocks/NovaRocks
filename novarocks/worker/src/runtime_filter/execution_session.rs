@@ -79,23 +79,27 @@ pub trait RuntimeFilterParticipantOutbound: Send + Sync {
     ) -> Result<(), RuntimeFilterContractViolation>;
 }
 
+/// The original participant's immutable routing indexes.
+pub(super) struct InstalledRuntimeFilterSessions {
+    pub(super) producers: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
+    pub(super) consumers: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
+}
+
 /// One fragment's view of an installed Worker runtime-filter participant.
 pub struct WorkerRuntimeFilterExecutionSession {
     task_key: UniqueId,
     participant: BackendParticipantIdentity,
-    producers: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
-    consumers: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
+    sessions: Arc<InstalledRuntimeFilterSessions>,
     outbound: Arc<dyn RuntimeFilterParticipantOutbound>,
     observation: Arc<RuntimeFilterObservationEmitter>,
     cancelled: Arc<AtomicBool>,
 }
 
 impl WorkerRuntimeFilterExecutionSession {
-    pub fn new(
+    pub(super) fn new(
         task_key: UniqueId,
         participant: BackendParticipantIdentity,
-        producers: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
-        consumers: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
+        sessions: Arc<InstalledRuntimeFilterSessions>,
         outbound: Arc<dyn RuntimeFilterParticipantOutbound>,
         observation: Arc<RuntimeFilterObservationEmitter>,
         cancelled: Arc<AtomicBool>,
@@ -103,8 +107,7 @@ impl WorkerRuntimeFilterExecutionSession {
         Self {
             task_key,
             participant,
-            producers,
-            consumers,
+            sessions,
             outbound,
             observation,
             cancelled,
@@ -124,7 +127,7 @@ impl RuntimeFilterSession for WorkerRuntimeFilterExecutionSession {
             ));
         }
         let binding_id = request.contract().binding_id();
-        let session = self.producers.get(&binding_id).ok_or_else(|| {
+        let session = self.sessions.producers.get(&binding_id).ok_or_else(|| {
             violation(
                 RuntimeFilterContractViolationKind::UnauthorizedBinding,
                 "producer binding is not installed for this Backend fragment",
@@ -174,7 +177,7 @@ impl RuntimeFilterSession for WorkerRuntimeFilterExecutionSession {
             ));
         }
         let binding_id = request.contract().binding_id();
-        let session = self.consumers.get(&binding_id).ok_or_else(|| {
+        let session = self.sessions.consumers.get(&binding_id).ok_or_else(|| {
             violation(
                 RuntimeFilterContractViolationKind::UnauthorizedBinding,
                 "consumer binding is not installed for this Backend fragment",
@@ -210,12 +213,16 @@ impl RuntimeFilterSession for WorkerRuntimeFilterExecutionSession {
                 "FinalDomain completion requires a membership execution contract",
             ));
         };
-        let session = self.producers.get(&contract.binding_id()).ok_or_else(|| {
-            violation(
-                RuntimeFilterContractViolationKind::UnauthorizedBinding,
-                "FinalDomain producer binding is not installed for this Backend fragment",
-            )
-        })?;
+        let session = self
+            .sessions
+            .producers
+            .get(&contract.binding_id())
+            .ok_or_else(|| {
+                violation(
+                    RuntimeFilterContractViolationKind::UnauthorizedBinding,
+                    "FinalDomain producer binding is not installed for this Backend fragment",
+                )
+            })?;
         let producer = match self.open_producer(RuntimeFilterProducerOpenRequest::new(
             contract.clone(),
             request.local_partition_count(),

@@ -41,7 +41,8 @@ use super::domain::{
     BackendRuntimeFilterSessionError,
 };
 use super::execution_session::{
-    RuntimeFilterParticipantOutbound, WorkerRuntimeFilterExecutionSession,
+    InstalledRuntimeFilterSessions, RuntimeFilterParticipantOutbound,
+    WorkerRuntimeFilterExecutionSession,
 };
 use super::observation::{RuntimeFilterObservationEmitter, RuntimeFilterObservationSnapshot};
 use super::participant_ingress::{
@@ -154,8 +155,7 @@ impl RuntimeFilterWorkDelivery {
 pub struct WorkerRuntimeFilterParticipant {
     install: BackendParticipantInstall,
     observation: Arc<RuntimeFilterObservationEmitter>,
-    producer_sessions: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
-    consumer_sessions: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
+    sessions: Arc<InstalledRuntimeFilterSessions>,
     delivery_dedupe: Arc<BackendIngressDedupe>,
     cancelled: Arc<AtomicBool>,
     _memory: Option<Arc<MemTracker>>,
@@ -293,8 +293,10 @@ impl WorkerRuntimeFilterParticipant {
         Self {
             install,
             observation,
-            producer_sessions,
-            consumer_sessions,
+            sessions: Arc::new(InstalledRuntimeFilterSessions {
+                producers: producer_sessions,
+                consumers: consumer_sessions,
+            }),
             delivery_dedupe,
             cancelled,
             _memory: memory.into(),
@@ -326,8 +328,7 @@ impl WorkerRuntimeFilterParticipant {
         Arc::new(WorkerRuntimeFilterExecutionSession::new(
             task_key,
             self.install.participant(),
-            self.producer_sessions.clone(),
-            self.consumer_sessions.clone(),
+            Arc::clone(&self.sessions),
             outbound,
             Arc::clone(&self.observation),
             Arc::clone(&self.cancelled),
@@ -341,7 +342,7 @@ impl WorkerRuntimeFilterParticipant {
     ) -> BackendIngressResult {
         dispatch_delivery_frame(
             &self.install,
-            &self.consumer_sessions,
+            &self.sessions.consumers,
             &self.delivery_dedupe,
             self.memory_delivery.as_ref(),
             route,
@@ -356,7 +357,7 @@ impl WorkerRuntimeFilterParticipant {
     ) -> BackendIngressResult {
         dispatch_producer_frame(
             &self.install,
-            &self.producer_sessions,
+            &self.sessions.producers,
             &self.observation,
             route,
             command,
@@ -371,7 +372,7 @@ impl WorkerRuntimeFilterParticipant {
     ) -> BackendIngressResult {
         dispatch_producer_failure(
             &self.install,
-            &self.producer_sessions,
+            &self.sessions.producers,
             channel_id,
             binding_id,
             task_key,
@@ -379,20 +380,20 @@ impl WorkerRuntimeFilterParticipant {
     }
 
     pub fn set_materialized_delivery_sink(&self, sink: Arc<dyn BackendMaterializedDeliverySink>) {
-        for session in self.producer_sessions.values() {
+        for session in self.sessions.producers.values() {
             session.set_materialized_delivery_sink(Arc::clone(&sink));
         }
     }
 
     pub fn close(&self) {
         self.cancelled.store(true, Ordering::Release);
-        for session in self.producer_sessions.values() {
+        for session in self.sessions.producers.values() {
             session.clear_frontend_feedback_sink();
         }
     }
 
     pub fn set_frontend_feedback_sink(&self, sink: Weak<dyn BackendFrontendFeedbackSink>) {
-        for session in self.producer_sessions.values() {
+        for session in self.sessions.producers.values() {
             session.set_frontend_feedback_sink(sink.clone());
         }
     }
@@ -430,7 +431,7 @@ impl WorkerRuntimeFilterParticipant {
         binding_id: RuntimeFilterBindingId,
         task_key: UniqueId,
     ) -> Option<BackendConsumerSubscriptionIdentity> {
-        let session = self.consumer_sessions.get(&binding_id)?;
+        let session = self.sessions.consumers.get(&binding_id)?;
         Some(BackendConsumerSubscriptionIdentity::new(
             BackendChannelIdentity::new(
                 self.install.participant(),
