@@ -886,15 +886,16 @@ fn wait_components_observe_original_control_before_finish_order_backing() {
     #[derive(Default)]
     struct Trace {
         units: Mutex<Vec<u32>>,
-        refuse: Option<CompileControlError>,
+        refuse: Option<(usize, CompileControlError)>,
     }
     impl PureCompileControl for Trace {
         fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
             assert_eq!(phase, CompilePhase::Validate);
             let mut trace = self.units.lock().unwrap();
+            let ordinal = trace.len();
             trace.push(units);
-            if trace.len() == 3
-                && let Some(cause) = &self.refuse
+            if let Some((stop, cause)) = &self.refuse
+                && ordinal == *stop
             {
                 return Err(cause.clone());
             }
@@ -906,12 +907,26 @@ fn wait_components_observe_original_control_before_finish_order_backing() {
     fixture.values(0, 0);
     fixture.project(0, 1, 0);
     let graph = fixture.finish(&[]);
-    let reverse_work = graph.dependencies.len()
-        + graph
-            .dependencies
-            .values()
-            .map(BTreeMap::len)
-            .sum::<usize>();
+    let vertices = graph.dependencies.len();
+    let pairs = graph
+        .dependencies
+        .values()
+        .map(BTreeMap::len)
+        .sum::<usize>();
+    let control = Trace::default();
+    let mut index_work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    // Active inspection flushes before using the index. Finish observes the
+    // index tail at the same point the actual finish-order reserve must.
+    index_work.flush().unwrap();
+    SccIndex::new(&graph.dependencies, &mut index_work).unwrap();
+    index_work.finish().unwrap();
+    let index_trace = control.units.into_inner().unwrap();
+    let finish_order_reserve = index_trace.len() - 1;
+    assert_eq!(
+        index_trace[finish_order_reserve],
+        u32::try_from(vertices + 2 * pairs).unwrap()
+    );
+
     let inspect = |control: &Trace| {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate).unwrap();
         let result = graph.active_cycles_observed(&mut work);
@@ -922,28 +937,79 @@ fn wait_components_observe_original_control_before_finish_order_backing() {
     let result = inspect(&control).unwrap();
     assert!(!result.filter && !result.data);
     let trace = control.units.into_inner().unwrap();
-    // Start and inspect the graph, observe the reverse-index tail before
-    // reserving finish order, then observe its actual successful allocation.
-    assert_eq!(trace[..4], [0, 0, u32::try_from(reverse_work).unwrap(), 0]);
+    assert_eq!(trace[..=finish_order_reserve], index_trace);
+    assert_eq!(trace[finish_order_reserve + 1], 0);
     for cause in [
         CompileControlError::Cancelled,
         CompileControlError::DeadlineExceeded,
         CompileControlError::from_domain(LayoutResourceError::Arithmetic),
     ] {
         let control = Trace {
-            refuse: Some(cause.clone()),
+            refuse: Some((finish_order_reserve, cause.clone())),
             ..Trace::default()
         };
         assert!(matches!(
             inspect(&control),
             Err(WaitGraphError::Control(actual)) if actual == cause
         ));
-        assert_eq!(control.units.into_inner().unwrap(), trace[..3]);
+        assert_eq!(
+            control.units.into_inner().unwrap(),
+            trace[..=finish_order_reserve]
+        );
     }
     let control = Trace::default();
     let result = inspect(&control).unwrap();
     assert!(!result.filter && !result.data);
     assert_eq!(control.units.into_inner().unwrap(), trace);
+}
+
+#[test]
+fn wait_components_keep_order_and_all_reasons_for_each_pair() {
+    let [a, b, c, d, e, f] = [0, 1, 2, 3, 4, 5].map(|node| WaitNode::Completion(operator(0, node)));
+    let mut graph = WaitGraph::default();
+    for (from, to) in [
+        (a, b),
+        (a, c),
+        (b, c),
+        (c, a),
+        (c, d),
+        (d, e),
+        (e, d),
+        (f, f),
+    ] {
+        graph.add_edge(from, to, WaitEdgeKind::DataWait);
+    }
+    graph.add_edge(a, b, WaitEdgeKind::Backpressure);
+    let mut work = CompileCheckpoints::try_new(
+        &TestCompileControl,
+        novarocks_type_contract::CompilePhase::Validate,
+    )
+    .unwrap();
+
+    let index = SccIndex::new(&graph.dependencies, &mut work).unwrap();
+    assert_eq!(index.predecessors.len(), 8);
+    assert_eq!(
+        index.predecessors(index.position(&c)),
+        [index.position(&b), index.position(&a)]
+    );
+    let actual = components(&graph.dependencies, &mut work).unwrap();
+    assert_eq!(
+        actual,
+        [
+            BTreeSet::from([f]),
+            BTreeSet::from([a, b, c]),
+            BTreeSet::from([d, e])
+        ]
+    );
+    let witness = cycle_witness(&graph.dependencies, &actual[1], &mut work)
+        .unwrap()
+        .unwrap();
+    assert_eq!(*witness.nodes, [a, b, c, a]);
+    assert_eq!(
+        witness.edges[0],
+        BTreeSet::from([WaitEdgeKind::DataWait, WaitEdgeKind::Backpressure])
+    );
+    work.finish().unwrap();
 }
 
 #[test]

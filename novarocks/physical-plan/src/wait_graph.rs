@@ -991,74 +991,165 @@ fn induced_dependencies(
     Ok(local)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SccVisit {
+    Unvisited,
+    Visited,
+    Assigned,
+}
+
+struct SccVertex {
+    node: WaitNode,
+    predecessor_start: usize,
+    visit: SccVisit,
+}
+
+struct SccIndex {
+    vertices: Vec<SccVertex>,
+    predecessors: Vec<usize>,
+}
+
+impl SccIndex {
+    fn new(
+        dependencies: &Dependencies,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Self, WaitGraphError> {
+        let mut vertices = reserve_component_buffer(dependencies.len(), work)?;
+        for &node in dependencies.keys() {
+            work.step()?;
+            vertices.push(SccVertex {
+                node,
+                predecessor_start: 0,
+                visit: SccVisit::Unvisited,
+            });
+        }
+        let mut index = Self {
+            vertices,
+            predecessors: Vec::new(),
+        };
+        for outgoing in dependencies.values() {
+            work.step()?;
+            for target in outgoing.keys() {
+                work.step()?;
+                let position = index.position(target);
+                index.vertices[position].predecessor_start += 1;
+            }
+        }
+        let mut count = 0_usize;
+        for vertex in &mut index.vertices {
+            work.step()?;
+            count = count
+                .checked_add(vertex.predecessor_start)
+                .ok_or(CompileControlError::ResourceExhausted)?;
+            vertex.predecessor_start = count;
+        }
+        index.predecessors = reserve_component_buffer(count, work)?;
+        for _ in 0..count {
+            work.step()?;
+            index.predecessors.push(0);
+        }
+        for (from, outgoing) in dependencies.values().enumerate() {
+            work.step()?;
+            for target in outgoing.keys() {
+                work.step()?;
+                let position = index.position(target);
+                let start = &mut index.vertices[position].predecessor_start;
+                // Each source is visited in node order. Fill from the end
+                // to recover the original descending predecessor push order.
+                *start -= 1;
+                index.predecessors[*start] = from;
+            }
+        }
+        Ok(index)
+    }
+
+    fn position(&self, node: &WaitNode) -> usize {
+        // Both dependency builders install a vertex for every target.
+        self.vertices
+            .binary_search_by_key(node, |vertex| vertex.node)
+            .expect("dependency target has a vertex")
+    }
+
+    fn predecessors(&self, position: usize) -> &[usize] {
+        let first = self.vertices[position].predecessor_start;
+        let end = self
+            .vertices
+            .get(position + 1)
+            .map_or(self.predecessors.len(), |next| next.predecessor_start);
+        &self.predecessors[first..end]
+    }
+}
+
 /// Iterative Kosaraju traversal keeps physical-plan depth off the Rust stack.
 fn components(
     dependencies: &Dependencies,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Components, WaitGraphError> {
-    let mut reverse = BTreeMap::<WaitNode, BTreeSet<WaitNode>>::new();
-    for (node, outgoing) in dependencies {
-        work.step()?;
-        reverse.entry(*node).or_default();
-        for dependency in outgoing.keys() {
-            work.step()?;
-            reverse.entry(*dependency).or_default().insert(*node);
-        }
-    }
-    let mut visited = BTreeSet::new();
-    let mut finish_order = Vec::new();
-    if !reverse.is_empty() {
-        work.flush()?;
-        reserve_exit::<WaitGraphError>(finish_order.try_reserve_exact(reverse.len()), work)?;
-    }
+    let mut index = SccIndex::new(dependencies, work)?;
+    let mut finish_order = reserve_component_buffer(index.vertices.len(), work)?;
     let mut stack = Vec::new();
-    for start in dependencies.keys() {
+    for start in 0..index.vertices.len() {
         work.step()?;
-        if visited.contains(start) {
+        if index.vertices[start].visit != SccVisit::Unvisited {
             continue;
         }
-        push_component_item(&mut stack, (*start, false), work)?;
-        while let Some((node, exiting)) = stack.pop() {
+        push_component_item(&mut stack, (start, false), work)?;
+        while let Some((position, exiting)) = stack.pop() {
             work.step()?;
             if exiting {
-                finish_order.push(node);
+                finish_order.push(position);
                 continue;
             }
-            if !visited.insert(node) {
+            let vertex = &mut index.vertices[position];
+            if vertex.visit != SccVisit::Unvisited {
                 continue;
             }
-            push_component_item(&mut stack, (node, true), work)?;
-            for dependency in dependencies[&node].keys().rev() {
+            vertex.visit = SccVisit::Visited;
+            push_component_item(&mut stack, (position, true), work)?;
+            for dependency in dependencies[&vertex.node].keys().rev() {
                 work.step()?;
-                push_component_item(&mut stack, (*dependency, false), work)?;
+                push_component_item(&mut stack, (index.position(dependency), false), work)?;
             }
         }
     }
     drop(stack);
-    let mut assigned = BTreeSet::new();
     let mut components = Vec::new();
     let mut stack = Vec::new();
     while let Some(start) = finish_order.pop() {
         work.step()?;
-        if assigned.contains(&start) {
+        if index.vertices[start].visit == SccVisit::Assigned {
             continue;
         }
         let mut component = BTreeSet::new();
         push_component_item(&mut stack, start, work)?;
-        while let Some(node) = stack.pop() {
+        while let Some(position) = stack.pop() {
             work.step()?;
-            if !assigned.insert(node) {
+            let vertex = &mut index.vertices[position];
+            if vertex.visit == SccVisit::Assigned {
                 continue;
             }
-            component.insert(node);
-            for dependency in reverse[&node].iter().rev() {
+            vertex.visit = SccVisit::Assigned;
+            component.insert(vertex.node);
+            for &dependency in index.predecessors(position) {
                 work.step()?;
-                push_component_item(&mut stack, *dependency, work)?;
+                push_component_item(&mut stack, dependency, work)?;
             }
         }
         push_component_item(&mut components, component, work)?;
     }
     Ok(components)
+}
+
+fn reserve_component_buffer<T>(
+    count: usize,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Vec<T>, WaitGraphError> {
+    let mut items = Vec::new();
+    if count != 0 {
+        work.flush()?;
+        reserve_exit::<WaitGraphError>(items.try_reserve_exact(count), work)?;
+    }
+    Ok(items)
 }
 
 fn push_component_item<T>(
