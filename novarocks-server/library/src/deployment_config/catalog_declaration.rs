@@ -721,4 +721,81 @@ mod tests {
         );
         assert_eq!(role.private_ranges(key)[2].start, headers.value.len());
     }
+
+    #[test]
+    fn feeds_role_values_and_common_options_to_the_rest_provider() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeclarationRegistry::trino_484(&[]).unwrap();
+        let declaration = prepare(
+            root.path(),
+            "a",
+            concat!(
+                "connector.name=iceberg\n",
+                "iceberg.catalog.type=REST\n",
+                "iceberg.rest-catalog.uri=${ENV:URI}\n",
+                "iceberg.rest-catalog.security=OAuth2\n",
+                "iceberg.rest-catalog.oauth2.credential=${ENV:SECRET}\n",
+                "iceberg.rest-catalog.oauth2.token-refresh-enabled=false\n",
+                "iceberg.max-partitions-per-writer=16385\n",
+                "parquet.max-read-block-size=0B\n",
+            ),
+            Some("iceberg.rest.allowed-credential-origins=https://issuer.example\n"),
+        )
+        .unwrap();
+        let fe = declaration
+            .resolve_role_inputs(&registry, ClusterRole::Fe, None, |key| match key {
+                "URI" => Some("https://rest.example".into()),
+                "SECRET" => Some("private-token".into()),
+                _ => panic!("unexpected configuration lookup"),
+            })
+            .unwrap();
+        assert_eq!(fe.handle(), declaration.handle());
+        let local = fe.prepare_rest().unwrap().unwrap();
+        assert!(local.access.uri_is_private());
+        assert!(local.access.oauth2().is_some());
+        assert_eq!(local.catalog.write.max_partitions_per_writer(), 16385);
+        assert_eq!(local.catalog.read.max_read_bytes, 0);
+
+        let be = declaration
+            .resolve_role_inputs(&registry, ClusterRole::Be, None, |_| {
+                panic!("data-only BE resolved a REST input")
+            })
+            .unwrap();
+        assert_eq!(fe.handle(), be.handle());
+        let local = be.prepare_rest().unwrap().unwrap();
+        assert!(local.access.oauth2().is_none());
+        assert!(local.catalog.rest_uri.is_none());
+    }
+
+    #[test]
+    fn default_hms_uses_only_the_coordinator_metastore_inputs() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeclarationRegistry::trino_484(&[]).unwrap();
+        let declaration = prepare(
+            root.path(),
+            "a",
+            concat!(
+                "connector.name=iceberg\n",
+                "hive.metastore.uri=${ENV:HMS}\n",
+            ),
+            Some("hms.warehouse=file:///warehouse\n"),
+        )
+        .unwrap();
+        let fe = declaration
+            .resolve_role_inputs(&registry, ClusterRole::Fe, None, |name| {
+                assert_eq!(name, "HMS");
+                Some("thrift://hms.example:9083".into())
+            })
+            .unwrap();
+        let catalog = fe.prepare_hms_control().unwrap().unwrap();
+        assert_eq!(catalog.hms_uris.as_deref(), Some("hms.example:9083"));
+        assert_eq!(catalog.warehouse_uri, "file:///warehouse");
+        let be = declaration
+            .resolve_role_inputs(&registry, ClusterRole::Be, None, |_| {
+                panic!("BE resolved a metastore input")
+            })
+            .unwrap();
+        assert_eq!(be.handle(), fe.handle());
+        assert!(be.prepare_hms_control().unwrap().is_none());
+    }
 }

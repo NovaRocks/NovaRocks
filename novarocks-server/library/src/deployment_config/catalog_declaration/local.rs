@@ -32,21 +32,35 @@ use crate::deployment_config::references::EnvNamespaces;
 use crate::deployment_config::report::RuntimeState;
 use crate::deployment_config::value::ResolvedText;
 
+mod provider;
+
 const REST_URI: &str = "iceberg.rest-catalog.uri";
 const S3_MAPPING: &str = "s3.security-mapping.enabled";
 
 /// Role-local inputs for Provider preflight. Property values remain private
 /// and retain the source of each substituted span.
 pub struct IcebergRoleInputs {
+    role: ClusterRole,
+    handle: CatalogHandle,
     kind: IcebergCatalogKind,
     s3_enabled: bool,
     oauth2: bool,
     vended: bool,
     properties: BTreeMap<String, LocalProperty>,
     not_applied: BTreeMap<String, RuntimeState>,
+    ecs_scopes: Option<IcebergEcsStorageScopes>,
+    credential_origins: IcebergRestCredentialOrigins,
 }
 
 impl IcebergRoleInputs {
+    pub fn handle(&self) -> &CatalogHandle {
+        &self.handle
+    }
+
+    pub fn ecs_scopes(&self) -> Option<&IcebergEcsStorageScopes> {
+        self.ecs_scopes.as_ref()
+    }
+
     pub fn kind(&self) -> IcebergCatalogKind {
         self.kind
     }
@@ -85,6 +99,8 @@ impl IcebergRoleInputs {
 struct LocalProperty {
     text: ResolvedText<'static>,
     private_ranges: Vec<Range<usize>>,
+    source: PathBuf,
+    line: usize,
 }
 
 impl PreparedIcebergDeclaration {
@@ -267,12 +283,16 @@ impl PreparedIcebergDeclaration {
             }
         }
         Ok(IcebergRoleInputs {
+            role,
+            handle: self.handle.clone(),
             kind,
             s3_enabled,
             oauth2,
             vended,
             properties: resolver.local,
             not_applied,
+            ecs_scopes: self.ecs_scopes.clone(),
+            credential_origins: self.credential_origins.clone(),
         })
     }
 
@@ -418,6 +438,8 @@ impl<Lookup: FnMut(&str) -> Option<OsString>> RoleResolver<'_, Lookup> {
                 LocalProperty {
                     text,
                     private_ranges,
+                    source: property.source.clone(),
+                    line: property.line,
                 },
             );
         }
