@@ -56,7 +56,7 @@ pub(crate) const SCAN_NODE: i32 = 10;
 // opaque coverage statement belongs to that fixture, not a product provider.
 const FIXTURE_METADATA_COVERAGE: &[u8] = b"fixture.metadata/complete-generation-1";
 
-struct Unbounded;
+pub(crate) struct Unbounded;
 impl PureCompileControl for Unbounded {
     fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
         Ok(())
@@ -416,6 +416,7 @@ fn bind_filtered(
             query_options: &options,
             stop: ConnectorStopOwner::new().view(),
             runtime_filters: endpoints,
+            runtime_filter_preparation: ScanRuntimeFilterPreparation::Component(&Unbounded),
         },
     )
 }

@@ -105,7 +105,9 @@ use super::compiled_package::{
 use crate::compiled_runtime_filter::{
     CompiledRuntimeFilterEndpoints, validate_program_runtime_filter_bindings,
 };
-use crate::compiled_scan_binding::{CompiledScanTaskFacts, bind_compiled_scans};
+use crate::compiled_scan_binding::{
+    CompiledScanTaskFacts, ScanRuntimeFilterPreparation, bind_compiled_scans,
+};
 use crate::compiled_writer_binding::{CompiledWriteTaskFacts, bind_compiled_writers};
 use crate::native_query_context::NativeQueryContextRuntime;
 use crate::root_result_session::{NativeRootResultSession, RootProducerPool};
@@ -975,7 +977,7 @@ impl NativeTaskExecutionHost {
         );
         // Fixed local facts only: no metadata text or query-id metric labels.
         tracing::debug!(resource_scope = "be-type-materialization", receipt = ?metadata_journal, "type materialization resource receipt");
-        tracing::debug!(resource_scope = "project-compile-metadata", receipt = ?project_journal, "Project compilation resource receipt");
+        tracing::debug!(resource_scope = "project-compile-metadata", receipt = ?project_host.journal(), "Project compilation resource receipt");
         // The typed invariant reason is static local compiler vocabulary.
         // Keep arbitrary error/provider details out of diagnostics and the wire.
         if let Err(CompiledPackageError::Compile(
@@ -1045,11 +1047,22 @@ impl NativeTaskExecutionHost {
                 query_options: &instance_input.query_options,
                 stop: task_stop.view(),
                 runtime_filters,
+                runtime_filter_preparation: ScanRuntimeFilterPreparation::Task {
+                    memory: &project_host,
+                    control: &control,
+                },
                 #[cfg(novarocks_dev_controls)]
                 observation_controls: self.queries.observation_controls(),
             },
         )
-        .map_err(protocol_failure)?;
+        .map_err(|error| {
+            let category = if error.is_preparation_failure() {
+                failure_category(&error)
+            } else {
+                TaskFailureCategory::Protocol
+            };
+            HostRejection::from_domain(category, error)
+        })?;
         // Every compiled writer binds its write capability and every finish
         // its carrier validator here, before anything is published; a write
         // execution is opened only when a driver activates.

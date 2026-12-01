@@ -51,6 +51,7 @@ use novarocks_connector_contract::{
 };
 use novarocks_execution::exec::chunk::ChunkSchema;
 use novarocks_execution::exec::node::scan::ScanSource;
+use novarocks_execution::runtime::preparation_memory::SynchronousPreparationFailure;
 use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution::runtime::task::scan::CompiledScanSources;
 use novarocks_execution::runtime_filter::{
@@ -67,12 +68,14 @@ use novarocks_spi::connector::{
     ConnectorRequestContext, ConnectorStopView, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
     MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
 };
+use novarocks_type_contract::PureCompileControl;
 use novarocks_worker::typed_connector_runtime::TypedConnectorScanSource;
 use novarocks_worker::typed_scan_filter::TypedScanLiveDynamicFilterFactory;
 use novarocks_worker::{TypedConnectorReadDescriptor, TypedScanRuntime};
 
+use crate::backend_task_execution::ProjectMetadataHost;
 use crate::compiled_runtime_filter::{
-    CompiledRuntimeFilterEndpoints, validate_scan_dynamic_filters,
+    CompiledRuntimeFilterEndpoints, EndpointProjectionFailure, ScanDynamicFilterValidation,
 };
 
 /// The Task facts every compiled scan of one task binds with.
@@ -86,6 +89,68 @@ pub(crate) struct CompiledScanTaskFacts<'a> {
     pub(crate) stop: ConnectorStopView,
     /// The runtime-filter bindings the task's package numbers.
     pub(crate) runtime_filters: &'a CompiledRuntimeFilterEndpoints,
+    pub(crate) runtime_filter_preparation: ScanRuntimeFilterPreparation<'a>,
+}
+
+pub(crate) enum ScanRuntimeFilterPreparation<'a> {
+    Task {
+        memory: &'a ProjectMetadataHost<'a>,
+        control: &'a dyn PureCompileControl,
+    },
+    #[cfg(test)]
+    Component(&'a dyn PureCompileControl),
+}
+impl ScanRuntimeFilterPreparation<'_> {
+    fn validate(
+        &self,
+        scan_node: i32,
+        physical_node: u32,
+        dynamic_filters: &[novarocks_connector_contract::StaticScanDynamicFilter],
+        consumers: &[FilterConsumerAtExpr],
+        endpoints: &CompiledRuntimeFilterEndpoints,
+    ) -> Result<(), CompiledScanBindingError> {
+        let control = match self {
+            Self::Task { control, .. } => *control,
+            #[cfg(test)]
+            Self::Component(control) => *control,
+        };
+        let bind = |error| match error {
+            EndpointProjectionFailure::Control(source) => {
+                CompiledScanBindingError::at_preparation(scan_node, source)
+            }
+            EndpointProjectionFailure::Binding(source) => {
+                CompiledScanBindingError::at_domain(scan_node, source)
+            }
+        };
+        let Some(validation) = ScanDynamicFilterValidation::check(
+            physical_node,
+            dynamic_filters,
+            consumers,
+            endpoints,
+            control,
+        )
+        .map_err(bind)?
+        else {
+            return Ok(());
+        };
+        match self {
+            Self::Task { memory, .. } => {
+                let requests = validation.requests().map_err(|source| {
+                    CompiledScanBindingError::at_preparation(scan_node, source)
+                })?;
+                memory
+                    .materialize_runtime_filter_projection(requests, || validation.compare(control))
+                    .map_err(|error| match error {
+                        SynchronousPreparationFailure::Body(source) => bind(source),
+                        SynchronousPreparationFailure::Host(source) => {
+                            CompiledScanBindingError::at_preparation(scan_node, source)
+                        }
+                    })
+            }
+            #[cfg(test)]
+            Self::Component(_) => validation.compare(control).map_err(bind),
+        }
+    }
 }
 
 /// Why a compiled scan could not be bound to its Task.
@@ -93,12 +158,14 @@ pub(crate) struct CompiledScanTaskFacts<'a> {
 pub struct CompiledScanBindingError {
     scan_node: Option<i32>,
     source: ExecutionFailure,
+    preparation: bool,
 }
 impl CompiledScanBindingError {
     fn at_failure(scan_node: i32, source: ExecutionFailure) -> Self {
         Self {
             scan_node: Some(scan_node),
             source,
+            preparation: false,
         }
     }
     fn at_domain<E>(scan_node: i32, source: E) -> Self
@@ -115,7 +182,23 @@ impl CompiledScanBindingError {
         Self {
             scan_node: None,
             source,
+            preparation: false,
         }
+    }
+    fn at_preparation<E>(scan_node: i32, source: E) -> Self
+    where
+        E: std::error::Error
+            + novarocks_execution_contract::failure::FailureProjection
+            + Send
+            + Sync
+            + 'static,
+    {
+        let mut error = Self::at_domain(scan_node, source);
+        error.preparation = true;
+        error
+    }
+    pub(crate) const fn is_preparation_failure(&self) -> bool {
+        self.preparation
     }
     pub const fn scan_node(&self) -> Option<i32> {
         self.scan_node
@@ -363,13 +446,13 @@ pub(crate) fn bind_compiled_scan(
             },
         )
     })?;
-    validate_scan_dynamic_filters(
+    task.runtime_filter_preparation.validate(
+        scan_node,
         physical_node,
         scan.dynamic_filters(),
         consumers,
         task.runtime_filters,
-    )
-    .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
+    )?;
     // `slot_ids[i]` names page channel `i`, and a channel exists for each
     // assignment, so the layout is exactly one slot per assignment.
     if layout.slots().len() != scan.assignments().len() {

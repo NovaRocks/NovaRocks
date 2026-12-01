@@ -32,7 +32,7 @@
 //! consumers are applied to its rows by the compiled scan source, and the
 //! connector keeps the truthful complete-all dynamic filter.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use novarocks_connector_contract::StaticScanDynamicFilter;
 use novarocks_local_program::{BindingRequirement, BindingRequirements, FilterConsumerAtExpr};
@@ -504,56 +504,199 @@ pub fn validate_program_runtime_filter_bindings(
     })
 }
 
-/// One compiled scan's frozen dynamic filters against its consumer sites.
-///
-/// A frozen dynamic filter is keyed by its runtime-filter id; a consumer site
-/// is keyed by its plan-global binding identity. Every consumer site of the
-/// scan must be a consumer endpoint of this scan node, and the scan-source
-/// consumers and the dynamic filters must correspond one to one through the
-/// package's binding table. A consumer applied elsewhere at the scan carries
-/// no dynamic filter. Nothing here subscribes or prunes: the correspondence
-/// is what lets the connector's filter later be keyed by binding.
-pub fn validate_scan_dynamic_filters(
-    scan_node: u32,
-    dynamic_filters: &[StaticScanDynamicFilter],
-    consumers: &[FilterConsumerAtExpr],
-    endpoints: &CompiledRuntimeFilterEndpoints,
-) -> Result<(), CompiledRuntimeFilterBindingError> {
-    use CompiledRuntimeFilterBindingError as Refusal;
-    let mut by_filter = BTreeMap::<u32, usize>::new();
-    for site in consumers {
-        let binding = site.consumer.binding_id();
-        let endpoint = endpoints
-            .get(binding)
-            .ok_or(Refusal::UnnumberedScanBinding { binding })?;
-        let CompiledRuntimeFilterRole::Consumer { scan_source } = endpoint.role() else {
-            return Err(Refusal::ProducerAtScan { binding });
+/// The exact scan-source consumers and frozen dynamic declarations at one scan.
+pub(crate) struct ScanDynamicFilterValidation<'a> {
+    dynamic_filters: &'a [StaticScanDynamicFilter],
+    consumers: &'a [FilterConsumerAtExpr],
+    endpoints: &'a CompiledRuntimeFilterEndpoints,
+    occurrences: usize,
+}
+
+impl<'a> ScanDynamicFilterValidation<'a> {
+    /// Check consumer headers before requesting workspace. Preserve the original
+    /// source-order refusal and avoid funding a comparison with one side empty.
+    pub(crate) fn check(
+        scan_node: u32,
+        dynamic_filters: &'a [StaticScanDynamicFilter],
+        consumers: &'a [FilterConsumerAtExpr],
+        endpoints: &'a CompiledRuntimeFilterEndpoints,
+        control: &dyn PureCompileControl,
+    ) -> Result<Option<Self>, EndpointProjectionFailure> {
+        use CompiledRuntimeFilterBindingError as Refusal;
+        if consumers.is_empty() && dynamic_filters.is_empty() {
+            return Ok(None);
+        }
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
+        let mut source_count = 0;
+        let mut first_source = None;
+        for site in consumers {
+            work.step()?;
+            let binding = site.consumer.binding_id();
+            let endpoint = endpoints
+                .get(binding)
+                .ok_or(Refusal::UnnumberedScanBinding { binding })?;
+            let CompiledRuntimeFilterRole::Consumer { scan_source } = endpoint.role() else {
+                return Err(Refusal::ProducerAtScan { binding }.into());
+            };
+            if endpoint.node() != scan_node {
+                return Err(Refusal::WrongScanNode {
+                    binding,
+                    actual: endpoint.node(),
+                    expected: scan_node,
+                }
+                .into());
+            }
+            if scan_source {
+                source_count += 1usize;
+                let filter = endpoint.filter_id();
+                first_source = Some(first_source.map_or(filter, |first: u32| first.min(filter)));
+            }
+        }
+        let result = match (first_source, dynamic_filters.first()) {
+            (None, None) => Ok(None),
+            (None, Some(first)) => Err(Refusal::MissingDynamicConsumer {
+                filter: first.filter_id(),
+            }
+            .into()),
+            (Some(filter), None) => Err(Refusal::MissingFrozenDynamicFilter { filter }.into()),
+            (Some(_), Some(_)) => {
+                let occurrences = source_count
+                    .checked_add(dynamic_filters.len())
+                    .ok_or(CompileControlError::ResourceExhausted)?;
+                Ok(Some(Self {
+                    dynamic_filters,
+                    consumers,
+                    endpoints,
+                    occurrences,
+                }))
+            }
         };
-        if endpoint.node() != scan_node {
-            return Err(Refusal::WrongScanNode {
-                binding,
-                actual: endpoint.node(),
-                expected: scan_node,
-            });
-        }
-        if scan_source {
-            *by_filter.entry(endpoint.filter_id()).or_default() += 1;
-        }
+        work.finish_result(result, EndpointProjectionFailure::Control)
     }
-    let mut frozen = BTreeSet::new();
-    for dynamic in dynamic_filters {
-        let filter = dynamic.filter_id();
-        if !frozen.insert(filter) {
-            return Err(Refusal::DuplicateDynamicFilter { filter });
-        }
-        match by_filter.get(&filter).copied() {
-            Some(1) => {}
-            None | Some(0) => return Err(Refusal::MissingDynamicConsumer { filter }),
-            Some(count) => return Err(Refusal::MultipleDynamicConsumers { filter, count }),
-        }
+
+    pub(crate) fn requests(&self) -> Result<CompleteMetadataRequestFacts, CompileControlError> {
+        Ok(CompleteMetadataRequestFacts {
+            allocation_requests_upper_bound: 1,
+            allocation_request_bytes_upper_bound: std::alloc::Layout::array::<(u32, usize)>(
+                self.occurrences,
+            )
+            .map_err(|_| CompileControlError::ResourceExhausted)?
+            .size(),
+        })
     }
-    if let Some(filter) = by_filter.keys().find(|filter| !frozen.contains(filter)) {
-        return Err(Refusal::MissingFrozenDynamicFilter { filter: *filter });
+
+    pub(crate) fn compare(
+        self,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), EndpointProjectionFailure> {
+        use CompiledRuntimeFilterBindingError as Refusal;
+
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(self.occurrences)
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
+        // Consumer occurrences use ordinal zero; frozen declarations use
+        // their exact one-based source position.
+        for site in self.consumers {
+            work.step()?;
+            let endpoint = self
+                .endpoints
+                .get(site.consumer.binding_id())
+                .expect("checked scan consumer");
+            if endpoint.role() == (CompiledRuntimeFilterRole::Consumer { scan_source: true }) {
+                rows.push((endpoint.filter_id(), 0));
+            }
+        }
+        for (ordinal, filter) in self.dynamic_filters.iter().enumerate() {
+            work.step()?;
+            rows.push((filter.filter_id(), ordinal + 1));
+        }
+        sort_scan_filter_occurrences(&mut rows, &mut work)?;
+
+        let mut earliest = None::<(usize, Refusal)>;
+        let mut missing = None;
+        let mut remaining = rows.as_slice();
+        while let Some(&(filter, _)) = remaining.first() {
+            let mut consumer_count = 0;
+            let mut first_declaration = None;
+            let mut repeated = None;
+            while let Some((&(next, ordinal), tail)) = remaining.split_first() {
+                if next != filter {
+                    break;
+                }
+                work.step()?;
+                remaining = tail;
+                if ordinal == 0 {
+                    consumer_count += 1;
+                } else if first_declaration.is_none() {
+                    first_declaration = Some(ordinal);
+                } else if repeated.is_none() {
+                    repeated = Some(ordinal);
+                }
+            }
+            let failure = match (consumer_count, first_declaration) {
+                (_, None) => {
+                    missing.get_or_insert(filter);
+                    None
+                }
+                (0, Some(ordinal)) => Some((ordinal, Refusal::MissingDynamicConsumer { filter })),
+                (1, Some(_)) => {
+                    repeated.map(|ordinal| (ordinal, Refusal::DuplicateDynamicFilter { filter }))
+                }
+                (count, Some(ordinal)) => {
+                    Some((ordinal, Refusal::MultipleDynamicConsumers { filter, count }))
+                }
+            };
+            if let Some((ordinal, cause)) = failure
+                && earliest.as_ref().is_none_or(|(prior, _)| ordinal < *prior)
+            {
+                earliest = Some((ordinal, cause));
+            }
+        }
+        let result = match (earliest, missing) {
+            (Some((_, cause)), _) => Err(cause.into()),
+            (None, Some(filter)) => Err(Refusal::MissingFrozenDynamicFilter { filter }.into()),
+            (None, None) => Ok(()),
+        };
+        work.finish_result(result, EndpointProjectionFailure::Control)
+    }
+}
+
+// In-place heapsort. The original preparation refusal terminates the sort at
+// its own checkpoint without waiting for an infallible comparator to finish.
+fn sort_scan_filter_occurrences(
+    rows: &mut [(u32, usize)],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
+    fn sift(
+        rows: &mut [(u32, usize)],
+        mut root: usize,
+        end: usize,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), CompileControlError> {
+        while root < end / 2 {
+            let mut child = root * 2 + 1;
+            work.step()?;
+            if child + 1 < end && rows[child] < rows[child + 1] {
+                child += 1;
+            }
+            work.step()?;
+            if rows[root] >= rows[child] {
+                break;
+            }
+            rows.swap(root, child);
+            root = child;
+        }
+        Ok(())
+    }
+    let end = rows.len();
+    for root in (0..end / 2).rev() {
+        sift(rows, root, end, work)?;
+    }
+    for end in (1..end).rev() {
+        work.step()?;
+        rows.swap(0, end);
+        sift(rows, 0, end, work)?;
     }
     Ok(())
 }
@@ -562,11 +705,34 @@ pub fn validate_scan_dynamic_filters(
 mod tests {
     use std::sync::Arc;
 
-    use crate::compiled_scan_binding::tests::{ScanMembershipKey, layout};
+    use crate::compiled_scan_binding::tests::{ScanMembershipKey, Unbounded, layout};
 
     use super::*;
 
     const SCAN: u32 = 10;
+
+    fn validate_scan_dynamic_filters(
+        scan_node: u32,
+        dynamic_filters: &[StaticScanDynamicFilter],
+        consumers: &[FilterConsumerAtExpr],
+        endpoints: &CompiledRuntimeFilterEndpoints,
+    ) -> Result<(), CompiledRuntimeFilterBindingError> {
+        let result = ScanDynamicFilterValidation::check(
+            scan_node,
+            dynamic_filters,
+            consumers,
+            endpoints,
+            &Unbounded,
+        )
+        .and_then(|validation| match validation {
+            Some(body) => body.compare(&Unbounded),
+            None => Ok(()),
+        });
+        result.map_err(|error| match error {
+            EndpointProjectionFailure::Binding(cause) => cause,
+            EndpointProjectionFailure::Control(cause) => panic!("fixture control: {cause}"),
+        })
+    }
 
     fn dynamic(filter_id: u32) -> StaticScanDynamicFilter {
         StaticScanDynamicFilter::new(filter_id, Arc::from("v0"))
@@ -590,6 +756,54 @@ mod tests {
         CompiledRuntimeFilterRole::Consumer { scan_source: true };
     const NODE_OUTPUT: CompiledRuntimeFilterRole =
         CompiledRuntimeFilterRole::Consumer { scan_source: false };
+
+    #[test]
+    fn scan_filter_workspace_uses_exact_layout_and_refuses_on_original_sort_checkpoint() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct StopDuringSort(AtomicUsize);
+        impl PureCompileControl for StopDuringSort {
+            fn checkpoint(
+                &self,
+                phase: CompilePhase,
+                units: u32,
+            ) -> Result<(), CompileControlError> {
+                assert_eq!(phase, CompilePhase::LowerProgram);
+                let call = self.0.fetch_add(1, Ordering::Relaxed);
+                if call == 3 {
+                    assert_eq!(units, novarocks_type_contract::MAX_UNOBSERVED_COMPILE_WORK);
+                    return Err(CompileControlError::DeadlineExceeded);
+                }
+                Ok(())
+            }
+        }
+
+        let key = ScanMembershipKey::new(&layout());
+        let table = endpoints(&[(3, 7, SCAN, SCAN_SOURCE), (4, 9, SCAN, NODE_OUTPUT)]);
+        let mut consumers = (0..512).map(|_| key.consumer(3)).collect::<Vec<_>>();
+        consumers.push(key.consumer(4));
+        let filters = [dynamic(7)];
+        let body =
+            ScanDynamicFilterValidation::check(SCAN, &filters, &consumers, &table, &Unbounded)
+                .unwrap()
+                .unwrap();
+        let requests = body.requests().unwrap();
+        assert_eq!(requests.allocation_requests_upper_bound, 1);
+        assert_eq!(
+            requests.allocation_request_bytes_upper_bound,
+            std::alloc::Layout::array::<(u32, usize)>(513)
+                .unwrap()
+                .size()
+        );
+        let control = StopDuringSort(AtomicUsize::new(0));
+        assert!(matches!(
+            body.compare(&control),
+            Err(EndpointProjectionFailure::Control(
+                CompileControlError::DeadlineExceeded
+            ))
+        ));
+        assert_eq!(control.0.load(Ordering::Relaxed), 4);
+    }
 
     #[test]
     fn each_dynamic_filter_matches_exactly_one_scan_source_consumer_binding() {

@@ -94,7 +94,11 @@ impl<'a> ProjectMetadataHost<'a> {
         self.binding
     }
 
-    pub(super) fn materialize_runtime_filter_projection<T, E>(
+    pub(super) fn journal(&self) -> &ProjectMetadataJournal {
+        self.journal
+    }
+
+    pub(crate) fn materialize_runtime_filter_projection<T, E>(
         &self,
         requests: CompleteMetadataRequestFacts,
         body: impl FnOnce() -> Result<T, E>,
