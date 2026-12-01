@@ -14,7 +14,7 @@ use novarocks_cluster_harness::preconfigured_catalog::{
 use novarocks_cluster_harness::vended_rest_catalog::{
     VendedRestCatalogConfig, VendedRestCatalogFixture, VendedS3Credential,
 };
-use novarocks_types::SecretValue;
+use novarocks_secret::SecretValue;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;

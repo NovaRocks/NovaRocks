@@ -3,7 +3,7 @@
 use super::native_compatibility::{
     HEARTBEAT_PATH, authorization_header, raw_unary_response_until, raw_unary_until,
 };
-use crate::actors::sql::{self, SqlSession, TrinoValue};
+use crate::actors::sql::{SqlSession, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;

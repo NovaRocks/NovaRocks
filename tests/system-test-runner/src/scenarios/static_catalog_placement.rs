@@ -188,7 +188,11 @@ pub(super) fn new_catalog(root: &Path, name: &str, warehouse: &str) -> Result<Ro
 }
 
 fn connect(context: &ScenarioContext) -> Result<SqlSession> {
-    SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())
+    Ok(SqlSession::new(
+        context.sql_user(),
+        context.trino_port(),
+        context.deadline(),
+    )?)
 }
 
 fn assert_rows(session: &mut SqlSession, query: &str, expected: &[i64]) -> Result<()> {
