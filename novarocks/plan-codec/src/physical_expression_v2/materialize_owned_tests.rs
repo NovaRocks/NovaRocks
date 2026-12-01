@@ -155,7 +155,7 @@ fn caller_owned_materialization_seven_axes_exact_replay_and_one_under() {
     }
 }
 #[test]
-fn caller_owned_expression_indexes_and_stage_requests_win_before_pending_quantum() {
+fn materializing_requests_and_borrowed_definitions_keep_the_original_first_refusal() {
     let c = Control::default();
     let f = Fixture::new(&c);
     let defs = small();
@@ -185,7 +185,7 @@ fn caller_owned_expression_indexes_and_stage_requests_win_before_pending_quantum
             c.disarm();
         }
         for cause in CAUSES {
-            c.arm(Some((1, cause)));
+            c.arm(Some((1, cause.clone())));
             let mut w = CompileCheckpoints::try_new(&c, CompilePhase::Decode).unwrap();
             for _ in 0..255 {
                 w.step().unwrap();
@@ -206,9 +206,9 @@ fn caller_owned_expression_indexes_and_stage_requests_win_before_pending_quantum
             );
             assert!(matches!(
                 actual,
-                Err(Error::Control(CompileControlError::ResourceExhausted))
+                Err(Error::Control(actual)) if actual == cause
             ));
-            assert_eq!(c.trace(), [0]);
+            assert_eq!(c.trace(), [0, 256]);
             c.disarm();
         }
     });

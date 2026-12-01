@@ -22,12 +22,11 @@
 
 use super::namespace::{
     ExpressionNamespaceWriteFacts, add, cap, compare_types, finish, mul, preflight_types, shape,
-    tree_lookup_work, vector,
+    tree_lookup_work,
 };
 use super::owner_admission::{Admission, Admit, Arithmetic, lookup_facts, same_control};
 use super::{ExpressionCodecError as Error, ExpressionProjectionLimits};
 use crate::{
-    binding_index_v2::BindingIndex,
     physical_aggregate_binding_v2::PreparedAggregateBindingHeaders,
     physical_binding_v2::PreparedFunctionBindingHeaders,
     physical_type_v2::{DecodedTypeTable, TypeCodecError},
@@ -41,8 +40,8 @@ use novarocks_type_contract::{
 };
 use std::mem::size_of;
 
-/// Same seven numerical quantities as the emission author. The only new heap
-/// request in this receiving component is the original sparse usize index.
+/// Same seven numerical quantities as the emission author. The receiving
+/// namespace borrows the validated dense definition table.
 pub type ExpressionNamespaceReadFacts = ExpressionNamespaceWriteFacts;
 
 /// Immutable receiving correspondence, retaining every original dependency.
@@ -56,7 +55,6 @@ pub struct DecodedExpressions<'loan, 'wire, 'control> {
     aggregates: &'loan PreparedAggregateBindingHeaders<'loan, 'wire>,
     parameters: &'loan SemanticParameters,
     pools: &'loan ConstantPools,
-    indices: BindingIndex,
     facts: ExpressionNamespaceReadFacts,
     source_retained_bytes: usize,
     control: &'control dyn PureCompileControl,
@@ -93,7 +91,7 @@ impl<'loan, 'wire, 'control> DecodedExpressions<'loan, 'wire, 'control> {
         self.control
     }
     pub fn lookup_work_upper_bound(&self) -> Result<usize, Error> {
-        tree_lookup_work(self.definitions.len())
+        Ok(1)
     }
     pub(crate) fn root_definition_observed(
         &self,
@@ -119,10 +117,9 @@ impl<'loan, 'wire, 'control> DecodedExpressions<'loan, 'wire, 'control> {
         id: u32,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Option<&'wire wire::ExpressionDefinition>, Error> {
-        Ok(self
-            .indices
-            .find(id, |at| self.definitions[at].id, work)?
-            .map(|at| &self.definitions[at]))
+        let definition = self.definitions.get(id as usize);
+        work.step()?;
+        Ok(definition)
     }
     pub fn definition_in(
         &self,
@@ -161,10 +158,10 @@ impl<'loan, 'wire, 'control> DecodedExpressions<'loan, 'wire, 'control> {
         work.step()?;
         Ok(floor)
     }
-    /// This namespace's own disjoint header/index backing, excluding the
+    /// This namespace's own disjoint header, excluding the
     /// already invoiced union of borrowed source owners.
     pub(crate) fn retained_output_floor(&self) -> Result<usize, Error> {
-        add(size_of::<Self>(), self.indices.backing_bytes()?)
+        Ok(size_of::<Self>())
     }
     /// Union of the actual borrowed/owned namespaces. Complete invoices may
     /// already contain each other's outputs, so only disjoint output floors
@@ -194,7 +191,6 @@ impl<'loan, 'wire, 'control> DecodedExpressions<'loan, 'wire, 'control> {
     ) -> Result<usize, novarocks_type_contract::CompileControlError> {
         self.source_retained_bytes
             .checked_add(size_of::<Self>())
-            .and_then(|n| n.checked_add(self.indices.backing_bytes().ok()?))
             .ok_or(novarocks_type_contract::CompileControlError::ResourceExhausted)
     }
     pub fn source_id(&self, source: &wire::ExpressionDefinition) -> Result<u32, Error> {
@@ -241,10 +237,7 @@ impl<'loan, 'wire, 'control> DecodedExpressions<'loan, 'wire, 'control> {
         &self,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<usize, Error> {
-        let floor = add(
-            self.source_retained_bytes,
-            add(size_of::<Self>(), self.indices.backing_bytes()?)?,
-        );
+        let floor = add(self.source_retained_bytes, size_of::<Self>());
         work.step()?;
         floor
     }
@@ -378,7 +371,6 @@ fn decode_core<'loan, 'wire, 'control>(
                 return Err(shape("expression definition IDs are not dense"));
             }
         }
-        let indices = BindingIndex::prepare(definitions.len(), |at| definitions[at].id, work)?;
         let mut output = DecodedExpressions {
             definitions,
             roots,
@@ -387,13 +379,12 @@ fn decode_core<'loan, 'wire, 'control>(
             aggregates,
             parameters,
             pools,
-            indices,
             facts,
             source_retained_bytes,
             control,
         };
         output.validate(&mut admission, work)?;
-        let root_work = mul(roots.len(), add(tree_lookup_work(definitions.len())?, 2)?)?;
+        let root_work = mul(roots.len(), add(output.lookup_work_upper_bound()?, 2)?)?;
         admission.charge(&mut output.facts, root_work, work)?;
         for root in roots {
             let id = required(root.definition_id, "unit root definition is absent")?;
@@ -466,14 +457,12 @@ fn references(
 }
 
 fn initial_facts(count: usize) -> Result<ExpressionNamespaceReadFacts, Error> {
-    let mut facts = ExpressionNamespaceReadFacts {
+    Ok(ExpressionNamespaceReadFacts {
         definition_count: count,
         type_reference_count: count,
-        cumulative_work_upper_bound: add(128, mul(count, add(96, tree_lookup_work(count)?)?)?)?,
+        cumulative_work_upper_bound: add(128, mul(count, 96)?)?,
         ..Default::default()
-    };
-    vector::<usize>(&mut facts, count)?;
-    Ok(facts)
+    })
 }
 fn preflight(
     definitions: &[wire::ExpressionDefinition],
@@ -492,10 +481,9 @@ fn preflight(
         admission.gate(&mut initial)?;
     }
     cap(count, limits.map(|limits| limits.max_definitions), work)?;
-    // Admit the count walk and index build before any source traversal/reserve.
+    // Admit the full count walk before visiting individual source definitions.
     let mut facts = admission.numeric(initial_facts(count))?;
-    facts.coexisting_source_and_request_bytes_upper_bound =
-        numeric.add(source, facts.new_allocation_request_bytes_upper_bound)?;
+    facts.coexisting_source_and_request_bytes_upper_bound = source;
     admission.complete(&mut facts, work)?;
     let mut floor = numeric.bytes::<wire::ExpressionDefinition>(count)?;
     // These are lower floors of one declared whole-source invoice. The caller
@@ -526,11 +514,7 @@ fn preflight(
         cap(floor, source, work)?;
         references(definition, |_| {
             facts.expression_reference_count = numeric.add(facts.expression_reference_count, 1)?;
-            admission.charge(
-                &mut facts,
-                admission.numeric(numeric.add(16, tree_lookup_work(count)?))?,
-                work,
-            )?;
+            admission.charge(&mut facts, 16, work)?;
             cap(
                 facts.expression_reference_count,
                 limits.map(|limits| limits.max_expression_references),

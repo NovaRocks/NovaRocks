@@ -660,16 +660,14 @@ fn receiving_expressions_cover_scalar_kinds_and_original_dense_correspondence() 
         assert!(std::ptr::eq(token.parameters(), &fixture.parameters));
         assert!(std::ptr::eq(token.pools(), &fixture.pools));
         assert_eq!(token.source_count(), definitions.len());
-        assert_eq!(token.facts().new_allocation_requests_upper_bound, 1);
-        assert_eq!(
-            token.facts().new_allocation_request_bytes_upper_bound,
-            definitions.len() * size_of::<usize>()
-        );
+        assert_eq!(token.lookup_work_upper_bound().unwrap(), 1);
+        assert_eq!(token.facts().new_allocation_requests_upper_bound, 0);
+        assert_eq!(token.facts().new_allocation_request_bytes_upper_bound, 0);
         assert_eq!(
             token
                 .facts()
                 .coexisting_source_and_request_bytes_upper_bound,
-            SOURCE + definitions.len() * size_of::<usize>()
+            SOURCE
         );
         let mut kinds = Vec::new();
         for definition in &definitions {
@@ -794,11 +792,8 @@ fn receiving_constants_preserve_selected_ordinal_and_require_exact_nested_source
         &Control::default(),
     )
     .unwrap();
-    assert_eq!(facts.new_allocation_requests_upper_bound, 1);
-    assert_eq!(
-        facts.new_allocation_request_bytes_upper_bound,
-        size_of::<usize>()
-    );
+    assert_eq!(facts.new_allocation_requests_upper_bound, 0);
+    assert_eq!(facts.new_allocation_request_bytes_upper_bound, 0);
     let original = fixture
         .pools
         .entries()
@@ -1044,7 +1039,7 @@ fn receiving_cast_requires_its_exact_carrier() {
 }
 
 #[test]
-fn receiving_expression_caps_and_source_capacity_are_admitted_before_index_requests() {
+fn receiving_expression_caps_and_source_capacity_cover_dense_borrowed_definitions() {
     let fixture = Fixture::new();
     let defs = small();
     let facts = run(&fixture, &defs, SOURCE, limits(), &Control::default()).unwrap();
@@ -1059,14 +1054,14 @@ fn receiving_expression_caps_and_source_capacity_are_admitted_before_index_reque
         max_cumulative_work: facts.cumulative_work_upper_bound,
     };
     assert!(run(&fixture, &defs, SOURCE, exact, &Control::default()).is_ok());
-    for field in 0..7 {
+    assert_eq!(exact.max_new_allocation_requests, 0);
+    assert_eq!(exact.max_new_allocation_request_bytes, 0);
+    for field in [0, 1, 2, 5, 6] {
         let mut under = exact;
         match field {
             0 => under.max_definitions -= 1,
             1 => under.max_type_references -= 1,
             2 => under.max_expression_references -= 1,
-            3 => under.max_new_allocation_requests -= 1,
-            4 => under.max_new_allocation_request_bytes -= 1,
             5 => under.max_coexisting_source_and_request_bytes -= 1,
             _ => under.max_cumulative_work -= 1,
         }
