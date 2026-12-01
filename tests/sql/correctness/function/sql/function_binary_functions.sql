@@ -108,16 +108,22 @@ SELECT sha2('ab', 256);
 
 -- query 19
 -- @skip_result_check=true
-CREATE TABLE ${case_db}.t0(c0 INT, c1 VARBINARY, c2 VARCHAR(16)) WITH (format_version = 3);
+CREATE TABLE ${case_db}.t0(
+    c0 INT,
+    c1 VARBINARY,
+    c2 VARCHAR(16),
+    base32_text VARCHAR(16),
+    base64url_text VARCHAR(16)
+) WITH (format_version = 3);
 
 -- query 20
 -- @skip_result_check=true
 INSERT INTO ${case_db}.t0 VALUES
-    ROW(1, X'AB01', 'ab01'),
-    ROW(2, X'ABAB', 'abab'),
-    ROW(3, X'FF00', '/wA='),
-    ROW(4, X'', ''),
-    ROW(5, NULL, NULL);
+    ROW(1, X'AB01', 'ab01', 'ME=======', '-_8='),
+    ROW(2, X'ABAB', 'abab', 'MZXW6', '_x'),
+    ROW(3, X'FF00', '/wA=', 'me', '+/8='),
+    ROW(4, X'', '', '=====', ''),
+    ROW(5, NULL, NULL, NULL, NULL);
 
 -- query 21
 SELECT c0, length(c1) AS byte_count, to_hex(c1) AS raw_hex,
@@ -143,3 +149,31 @@ SELECT from_utf8(X'41', BIGINT '1114112');
 
 -- query 24
 SELECT from_utf8(X'41', BIGINT '-1') AS unchanged;
+
+-- query 25
+SELECT to_base32(X'61') AS base32_text,
+       to_base64url(X'FBFF') AS base64url_text,
+       from_base32('MF') AS base32_varchar,
+       from_base32(X'4D46') AS base32_varbinary,
+       from_base64url('-_9') AS base64url_varchar,
+       from_base64url(X'2D5F39') AS base64url_varbinary;
+
+-- query 26
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT from_base32('me');
+
+-- query 27
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT from_base64url('+/8=');
+
+-- query 28
+-- Project original table columns through both overloads and the selected TRY/IF paths.
+SELECT c0, to_base32(c1) AS encoded_base32, to_base64url(c1) AS encoded_base64url,
+       TRY(from_base32(base32_text)) AS base32_varchar,
+       TRY(from_base32(to_utf8(base32_text))) AS base32_varbinary,
+       TRY(from_base64url(base64url_text)) AS base64url_varchar,
+       TRY(from_base64url(to_utf8(base64url_text))) AS base64url_varbinary,
+       IF(c0 = 3, X'00', from_base32(base32_text)) AS selected_base32,
+       IF(c0 = 3, X'00', from_base64url(base64url_text)) AS selected_base64url
+FROM ${case_db}.t0
+ORDER BY c0;
