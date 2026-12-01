@@ -146,6 +146,32 @@ fn public_overloads_follow_the_trino_collection_string_and_aggregate_owners() {
 }
 
 #[test]
+fn trino_hash_functions_publish_exact_varbinary_signatures() {
+    let catalog = shared_installed_builtin_owner_catalogue();
+    for (name, arguments) in [
+        ("hmac_md5", "varbinary, varbinary"),
+        ("hmac_sha1", "varbinary, varbinary"),
+        ("hmac_sha256", "varbinary, varbinary"),
+        ("hmac_sha512", "varbinary, varbinary"),
+        ("sha1", "varbinary"),
+    ] {
+        let rows = catalog
+            .public_function_overloads()
+            .filter(|row| row.name == name)
+            .collect::<Vec<_>>();
+        let [row] = rows.as_slice() else {
+            panic!("expected one installed signature for {name}");
+        };
+        assert_eq!(row.kind, FunctionKind::Scalar);
+        assert_eq!(
+            (row.return_type, row.argument_types),
+            ("varbinary", arguments)
+        );
+        assert!(row.deterministic);
+    }
+}
+
+#[test]
 fn interval_fields_publish_their_sql_signatures_from_installed_overloads() {
     let catalog = shared_installed_builtin_owner_catalogue();
     let public = catalog.public_function_overloads().collect::<Vec<_>>();

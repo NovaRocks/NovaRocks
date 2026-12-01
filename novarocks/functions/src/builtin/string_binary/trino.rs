@@ -28,11 +28,12 @@ use novarocks_value_arrays::{
     access::ByteSource,
     build::{ValueBuilder, WriteFailure},
 };
+use sha1::Sha1;
 use sha2::{Sha256, Sha512};
 
 use super::{
     crc32::crc32_zlib_observed,
-    digest::{Observation, digest_bytes},
+    digest::{Observation, digest_bytes, hmac_bytes},
     encoding::{Format, visit_utf8},
 };
 use crate::{
@@ -54,7 +55,12 @@ pub(in crate::builtin) enum TrinoByteOp {
     FromHex,
     ToBase64,
     FromBase64,
+    HmacMd5,
+    HmacSha1,
+    HmacSha256,
+    HmacSha512,
     Md5,
+    Sha1,
     Sha256,
     Sha512,
     Crc32,
@@ -70,7 +76,12 @@ impl TrinoByteOp {
             "from_hex" => Self::FromHex,
             "to_base64" => Self::ToBase64,
             "from_base64" => Self::FromBase64,
+            "hmac_md5" => Self::HmacMd5,
+            "hmac_sha1" => Self::HmacSha1,
+            "hmac_sha256" => Self::HmacSha256,
+            "hmac_sha512" => Self::HmacSha512,
             "md5" => Self::Md5,
+            "sha1" => Self::Sha1,
             "sha256" => Self::Sha256,
             "sha512" => Self::Sha512,
             "crc32" => Self::Crc32,
@@ -78,11 +89,27 @@ impl TrinoByteOp {
         })
     }
 
+    fn is_hmac(self) -> bool {
+        matches!(
+            self,
+            Self::HmacMd5 | Self::HmacSha1 | Self::HmacSha256 | Self::HmacSha512
+        )
+    }
+
     pub(super) fn may_raise(self) -> bool {
-        matches!(self, Self::FromUtf8 | Self::FromHex | Self::FromBase64)
+        matches!(self, Self::FromUtf8 | Self::FromHex | Self::FromBase64) || self.is_hmac()
     }
 
     pub(super) fn accepts(self, arguments: &[&DataType]) -> bool {
+        if self.is_hmac() {
+            return matches!(
+                arguments,
+                [
+                    DataType::Binary | DataType::BinaryView,
+                    DataType::Binary | DataType::BinaryView
+                ]
+            );
+        }
         match (self, arguments) {
             (Self::ToUtf8, [DataType::Utf8 | DataType::Utf8View])
             | (Self::ToBigEndian64, [DataType::Int64]) => true,
@@ -125,6 +152,7 @@ pub(super) fn evaluate<'a>(
     let mut work = EvaluationCheckpoints::new(control);
     let result = (|| {
         let source = row_reader(
+            operation,
             input.arguments(),
             &input.contract().selected().argument_types,
         )?;
@@ -159,8 +187,8 @@ pub(super) fn evaluate<'a>(
                             values.append_value(i64::from(crc32_zlib_observed(bytes, work)?));
                         }
                         None => values.append_null(),
-                        Some(ByteRow::Integer(_)) => {
-                            return Err(internal("CRC32 received an integer carrier"));
+                        Some(_) => {
+                            return Err(internal("CRC32 requires an unkeyed byte carrier"));
                         }
                     }
                 }
@@ -409,6 +437,7 @@ enum Replacement<'a> {
 #[derive(Clone, Copy)]
 enum ByteRow<'a> {
     Bytes(&'a [u8], Replacement<'a>),
+    Keyed { bytes: &'a [u8], key: &'a [u8] },
     Integer(i64),
 }
 
@@ -441,23 +470,33 @@ impl<'a> Values<'a> {
 
 struct Reader<'a> {
     source: (EvaluatedArgument<'a>, Values<'a>),
-    replacement: Option<(EvaluatedArgument<'a>, Values<'a>)>,
+    secondary: Option<Secondary<'a>>,
+}
+
+enum Secondary<'a> {
+    Replacement(EvaluatedArgument<'a>, Values<'a>),
+    Key(EvaluatedArgument<'a>, ByteSource<'a>),
 }
 
 fn row_reader<'a>(
+    operation: TrinoByteOp,
     arguments: &[EvaluatedArgument<'a>],
     types: &[crate::FunctionArgumentType],
 ) -> Result<Reader<'a>, KernelFailure> {
-    let (source, ty, replacement) = match (arguments, types) {
+    let (source, ty, secondary) = match (arguments, types) {
         ([source], [ty]) => (*source, ty, None),
-        ([source, replacement], [ty, replacement_type]) => (
-            *source,
-            ty,
-            Some((
-                *replacement,
-                Values::checked(*replacement, replacement_type)?,
-            )),
-        ),
+        ([source, secondary], [ty, secondary_type]) => {
+            let values = Values::checked(*secondary, secondary_type)?;
+            let secondary = if operation.is_hmac() {
+                let Values::Bytes(key) = values else {
+                    return Err(internal("HMAC key differs from its frozen byte carrier"));
+                };
+                Secondary::Key(*secondary, key)
+            } else {
+                Secondary::Replacement(*secondary, values)
+            };
+            (*source, ty, Some(secondary))
+        }
         _ => {
             return Err(invalid(
                 "byte operation received an unexpected argument count",
@@ -466,7 +505,7 @@ fn row_reader<'a>(
     };
     Ok(Reader {
         source: (source, Values::checked(source, ty)?),
-        replacement,
+        secondary,
     })
 }
 
@@ -486,9 +525,16 @@ impl<'a> Reader<'a> {
         let Some(bytes) = bytes else {
             return Ok(None);
         };
-        let replacement = match &self.replacement {
+        let replacement = match &self.secondary {
             None => Replacement::Default,
-            Some((argument, values)) => {
+            Some(Secondary::Key(argument, source)) => {
+                let row = argument.value_row(ordinal, row);
+                return Ok(source
+                    .value(row)
+                    .map_err(KernelFailure::from_domain)?
+                    .map(|key| ByteRow::Keyed { bytes, key }));
+            }
+            Some(Secondary::Replacement(argument, values)) => {
                 let row = argument.value_row(ordinal, row);
                 match values {
                     Values::Bytes(source) => {
@@ -519,9 +565,10 @@ fn measure(
     use TrinoByteOp as Op;
     let result = match (operation, row) {
         (Op::ToBigEndian64, ByteRow::Integer(_)) => 8,
-        (Op::Md5, _) => 16,
-        (Op::Sha256, _) => 32,
-        (Op::Sha512, _) => 64,
+        (Op::Md5 | Op::HmacMd5, _) => 16,
+        (Op::Sha1 | Op::HmacSha1, _) => 20,
+        (Op::Sha256 | Op::HmacSha256, _) => 32,
+        (Op::Sha512 | Op::HmacSha512, _) => 64,
         (Op::ToUtf8, ByteRow::Bytes(bytes, _)) if char_width.is_none() => bytes.len(),
         (Op::ToHex, ByteRow::Bytes(bytes, _)) => Format::Hex.output_len(bytes)?,
         (Op::ToBase64, ByteRow::Bytes(bytes, _)) => Format::Base64.output_len(bytes)?,
@@ -549,6 +596,17 @@ fn visit(
     use TrinoByteOp as Op;
     let (bytes, replacement) = match row {
         ByteRow::Bytes(bytes, replacement) => (bytes, replacement),
+        ByteRow::Keyed { bytes, key } => {
+            let mut observe = |event| observe_digest_work(work, event);
+            match operation {
+                Op::HmacMd5 => emit(&hmac_bytes::<Md5>(bytes, key, &mut observe)?)?,
+                Op::HmacSha1 => emit(&hmac_bytes::<Sha1>(bytes, key, &mut observe)?)?,
+                Op::HmacSha256 => emit(&hmac_bytes::<Sha256>(bytes, key, &mut observe)?)?,
+                Op::HmacSha512 => emit(&hmac_bytes::<Sha512>(bytes, key, &mut observe)?)?,
+                _ => return Err(internal("unexpected key for unary byte operation")),
+            }
+            return Ok(Ok(()));
+        }
         ByteRow::Integer(integer) if operation == Op::ToBigEndian64 => {
             emit(&integer.to_be_bytes())?;
             return Ok(Ok(()));
@@ -621,21 +679,32 @@ fn visit(
                 return Ok(Err("Invalid Base64 input"));
             }
         }
-        Op::Md5 | Op::Sha256 | Op::Sha512 => {
-            let mut observe = |event| match event {
-                Observation::Step => work.step(),
-                Observation::OpaqueBoundary => work.flush(),
-            };
+        Op::Md5 | Op::Sha1 | Op::Sha256 | Op::Sha512 => {
+            let mut observe = |event| observe_digest_work(work, event);
             match operation {
                 Op::Md5 => emit(&digest_bytes::<Md5, _>(bytes, &mut observe)?)?,
+                Op::Sha1 => emit(&digest_bytes::<Sha1, _>(bytes, &mut observe)?)?,
                 Op::Sha256 => emit(&digest_bytes::<Sha256, _>(bytes, &mut observe)?)?,
                 Op::Sha512 => emit(&digest_bytes::<Sha512, _>(bytes, &mut observe)?)?,
                 _ => unreachable!("checked byte digest operation"),
             }
         }
+        Op::HmacMd5 | Op::HmacSha1 | Op::HmacSha256 | Op::HmacSha512 => {
+            return Err(internal("HMAC byte operation requires a key"));
+        }
         Op::ToBigEndian64 | Op::Crc32 => return Err(internal("unexpected integer byte recipe")),
     }
     Ok(Ok(()))
+}
+
+fn observe_digest_work(
+    work: &mut EvaluationCheckpoints<'_>,
+    event: Observation,
+) -> Result<(), KernelFailure> {
+    match event {
+        Observation::Step => work.step(),
+        Observation::OpaqueBoundary => work.flush(),
+    }
 }
 
 #[cfg(test)]

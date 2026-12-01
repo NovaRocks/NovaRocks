@@ -60,6 +60,7 @@ arrow-schema.workspace = true
 arrow-select.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
+hmac.workspace = true
 md-5.workspace = true
 novarocks-type-contract.workspace = true
 novarocks-value-arrays.workspace = true
@@ -69,6 +70,7 @@ novarocks-json-value-format.workspace = true
 num-traits.workspace = true
 rand.workspace = true
 ryu.workspace = true
+sha1.workspace = true
 sha2.workspace = true
 
 [package.metadata.novarocks.test]

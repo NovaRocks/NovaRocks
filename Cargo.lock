@@ -3683,6 +3683,7 @@ dependencies = [
  "datasketches",
  "hashbrown 0.14.5",
  "hex",
+ "hmac 0.12.1",
  "icu_casemap",
  "icu_normalizer",
  "icu_properties",
@@ -3703,6 +3704,7 @@ dependencies = [
  "ryu",
  "serde",
  "serde_json",
+ "sha1 0.10.6",
  "sha2 0.10.9",
  "xxhash-rust",
 ]
