@@ -330,14 +330,6 @@ fn validate_plan_with_limits_core<V: PlanValidationObservation>(
             return Err(ValidationErrors::from_collector(errors).into());
         }
     }
-    let mut root_port_indexes = BTreeMap::new();
-    for edge in plan.edges().values() {
-        validate_edge(plan, edge, &mut root_port_indexes, &mut errors);
-        if errors.is_saturated() {
-            errors.mark_truncated();
-            return Err(ValidationErrors::from_collector(errors).into());
-        }
-    }
     macro_rules! run_validation_stage {
         ($stage:expr) => {{
             $stage;
@@ -347,6 +339,11 @@ fn validate_plan_with_limits_core<V: PlanValidationObservation>(
             }
         }};
     }
+    run_validation_stage!(observation.observe(|work| validate_edges_in(
+        plan,
+        &mut errors,
+        work
+    ))?);
     run_validation_stage!(observation.observe(|work| validate_fragment_graph_in(
         plan,
         &mut errors,

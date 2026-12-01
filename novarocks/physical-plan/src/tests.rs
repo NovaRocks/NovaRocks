@@ -852,17 +852,19 @@ fn assert_fragment_graph_late_control(plan: &PhysicalPlan) {
         }
     }
 
-    // Measure the actual two-fragment stream's Kahn phase, including its
-    // ready allocation checkpoint. This is the first observed plan stage.
+    // The topology stage follows validation of the original edge mapping.
+    // Measure that prefix and the actual Kahn stage on the same control.
     let graph_control = Trace::default();
     let mut graph_work =
         CompileCheckpoints::try_new(&graph_control, CompilePhase::Validate).unwrap();
     let mut errors = crate::validation::ValidationContext::new();
+    crate::validation::validate_edges_in(plan, &mut errors, &mut graph_work).unwrap();
+    let after_edges = graph_control.units.lock().unwrap().len();
     crate::validation::validate_fragment_graph_in(plan, &mut errors, &mut graph_work).unwrap();
     assert!(errors.is_empty());
     let graph_trace = graph_control.units.into_inner().unwrap();
     let last = graph_trace.len() - 1;
-    assert!(last > 1 && graph_trace[last] > 0);
+    assert!(last >= after_edges && graph_trace[last] > 0);
 
     let validate = |control: &Trace| {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)

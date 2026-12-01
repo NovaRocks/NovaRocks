@@ -104,7 +104,7 @@ impl ValuePortIndex {
         Ok(Self::Tree(occurrences))
     }
 
-    fn new_observed(
+    pub(super) fn new_observed(
         values: impl ExactSizeIterator<Item = ValueId>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, CompileControlError> {

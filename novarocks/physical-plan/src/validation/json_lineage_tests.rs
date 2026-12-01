@@ -424,3 +424,40 @@ fn json_lineage_keeps_late_cut_control_and_exact_type_on_replay() {
             .contains("JSON hash join key does not arrive from the exact canonical projection")
     );
 }
+
+#[test]
+fn edge_projection_and_receive_mapping_keep_the_original_late_control() {
+    let plan = plan(false);
+    assert!(plan.edges().values().all(|edge| {
+        edge.source.projection.len() == WIDTH && edge.destination.receive_mapping.len() == WIDTH
+    }));
+    let run = |control: &Control| {
+        let mut errors = ValidationContext::new();
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate).unwrap();
+        let result = validate_edges_in(&plan, &mut errors, &mut work);
+        assert!(errors.is_empty());
+        result
+    };
+    let original = Control::default();
+    run(&original).unwrap();
+    let expected = original.observed.into_inner().unwrap();
+    let last_mapping = expected.len() - 1;
+    assert!(expected[..last_mapping].contains(&256));
+    assert!(expected[last_mapping] > 0);
+    for cause in [
+        CompileControlError::Cancelled,
+        CompileControlError::DeadlineExceeded,
+        CompileControlError::ResourceExhausted,
+        CompileControlError::from_domain(LayoutResourceError::SourceModel),
+    ] {
+        let control = Control {
+            stop: Some((last_mapping, cause.clone())),
+            ..Control::default()
+        };
+        assert_eq!(run(&control), Err(cause));
+        assert_eq!(control.observed.into_inner().unwrap(), expected);
+    }
+    let replay = Control::default();
+    run(&replay).unwrap();
+    assert_eq!(replay.observed.into_inner().unwrap(), expected);
+}

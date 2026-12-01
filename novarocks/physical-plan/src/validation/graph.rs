@@ -915,26 +915,50 @@ pub(crate) fn validate_node_graph_in(
     )
 }
 
-pub(crate) fn validate_edge(
+pub(crate) fn validate_edges_in(
+    plan: &PhysicalPlan,
+    errors: &mut ValidationContext,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
+    if plan.edges().is_empty() {
+        return work.flush();
+    }
+    let mut root_ports = fragment_graph_scratch(plan.fragments().len(), work)?;
+    for id in plan.fragments().keys().copied() {
+        work.step()?;
+        root_ports.push((id, None));
+    }
+    for edge in plan.edges().values() {
+        work.step()?;
+        validate_edge_in(plan, edge, &mut root_ports, errors, work)?;
+        if errors.is_saturated() {
+            break;
+        }
+    }
+    work.flush()
+}
+
+fn validate_edge_in(
     plan: &PhysicalPlan,
     edge: &Edge,
-    root_port_indexes: &mut BTreeMap<FragmentId, ValuePortIndex>,
+    root_ports: &mut [(FragmentId, Option<ValuePortIndex>)],
     errors: &mut ValidationContext,
-) {
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
     let path = format!("edges[{}]", edge.id.get());
     let Some(source) = plan.fragments().get(&edge.source.fragment) else {
         errors.push(ValidationError::new(
             &path,
             "source fragment is not defined",
         ));
-        return;
+        return Ok(());
     };
     let Some(destination) = plan.fragments().get(&edge.destination.fragment) else {
         errors.push(ValidationError::new(
             &path,
             "destination fragment is not defined",
         ));
-        return;
+        return Ok(());
     };
     if let Some(mode) = edge.kind.cte_delivery_mode()
         && (edge.source.port != crate::FragmentOutputPort::Root
@@ -983,19 +1007,27 @@ pub(crate) fn validate_edge(
             ));
         }
     } else if let Some(root) = source.nodes().get(&source.root()) {
-        let root_values = root_port_indexes
-            .entry(source.id())
-            .or_insert_with(|| ValuePortIndex::new(root.data_output_columns()));
-        if edge
-            .source
-            .projection
-            .iter()
-            .any(|value| !root_values.contains(value))
-        {
-            errors.push(ValidationError::new(
-                &path,
-                "edge projects a value absent from the source fragment root output",
-            ));
+        let slot = root_ports
+            .binary_search_by_key(&source.id(), |(id, _)| *id)
+            .expect("each original fragment has a root-port slot");
+        let root_port = &mut root_ports[slot].1;
+        if root_port.is_none() && !edge.source.projection.is_empty() {
+            *root_port = Some(ValuePortIndex::new_observed(
+                root.data_output_columns().iter().copied(),
+                work,
+            )?);
+        }
+        if let Some(root_values) = root_port {
+            for value in &edge.source.projection {
+                work.step()?;
+                if !root_values.contains(value) {
+                    errors.push(ValidationError::new(
+                        &path,
+                        "edge projects a value absent from the source fragment root output",
+                    ));
+                    break;
+                }
+            }
         }
         if root.output_properties.row_multiplicity != edge.partitioning.source_multiplicity {
             errors.push(ValidationError::new(
@@ -1055,6 +1087,7 @@ pub(crate) fn validate_edge(
         .zip(edge.destination.receive_mapping.iter())
         .enumerate()
     {
+        work.step()?;
         if source.values().get(projected).is_some_and(|value| {
             matches!(
                 value.origin,
@@ -1187,6 +1220,7 @@ pub(crate) fn validate_edge(
             "destination node is not defined",
         )),
     }
+    Ok(())
 }
 
 pub(crate) fn validate_edge_partitioning(edge: &Edge, path: &str, errors: &mut ValidationContext) {
