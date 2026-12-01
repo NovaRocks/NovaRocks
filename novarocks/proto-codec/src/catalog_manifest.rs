@@ -96,6 +96,10 @@ impl CatalogManifestPageRequest {
         }
     }
 
+    pub const fn process_id(self) -> DomainBackendProcessId {
+        self.process_id
+    }
+
     pub const fn maximum_response_bytes(self) -> usize {
         self.maximum_response_bytes.get()
     }

@@ -337,6 +337,7 @@ impl Eq for LiveBackendTarget {}
 pub struct BackendTopologySnapshot {
     revision: u64,
     targets: Arc<[LiveBackendTarget]>,
+    catalog_management_mode: Option<CatalogManagementMode>,
 }
 
 impl BackendTopologySnapshot {
@@ -348,6 +349,7 @@ impl BackendTopologySnapshot {
     /// would look changed while nothing about where it runs had moved.
     pub fn places_the_same_work_as(&self, other: &Self) -> bool {
         self.revision == other.revision
+            && self.catalog_management_mode == other.catalog_management_mode
             && self.targets.len() == other.targets.len()
             && self
                 .targets
@@ -374,6 +376,7 @@ impl BackendTopologySnapshot {
         Ok(Self {
             revision,
             targets: targets.into(),
+            catalog_management_mode: None,
         })
     }
 
@@ -381,7 +384,30 @@ impl BackendTopologySnapshot {
         Self {
             revision,
             targets: Arc::from([]),
+            catalog_management_mode: None,
         }
+    }
+
+    /// Attach the Frontend role's frozen selection. Legacy topology
+    /// producers have no role-local placement requirement to report.
+    pub fn with_catalog_management_mode(
+        mut self,
+        mode: CatalogManagementMode,
+    ) -> Result<Self, BackendTopologyError> {
+        if self
+            .catalog_management_mode
+            .is_some_and(|current| current != mode)
+        {
+            return Err(BackendTopologyError::Unavailable {
+                message: "frontend catalog management mode is immutable".into(),
+            });
+        }
+        self.catalog_management_mode = Some(mode);
+        Ok(self)
+    }
+
+    pub const fn catalog_management_mode(&self) -> Option<CatalogManagementMode> {
+        self.catalog_management_mode
     }
 
     pub const fn revision(&self) -> u64 {
@@ -622,5 +648,35 @@ mod tests {
                 accepted,
             );
         }
+    }
+
+    #[test]
+    fn a_snapshot_cannot_change_its_own_frozen_catalog_management_mode() {
+        let absent = BackendTopologySnapshot::empty(3);
+        let stat = absent
+            .clone()
+            .with_catalog_management_mode(CatalogManagementMode::Static)
+            .unwrap();
+        assert_eq!(
+            stat.catalog_management_mode(),
+            Some(CatalogManagementMode::Static)
+        );
+        let dynamic = absent
+            .clone()
+            .with_catalog_management_mode(CatalogManagementMode::DevMemory)
+            .unwrap();
+        assert!(!absent.places_the_same_work_as(&stat));
+        assert!(!dynamic.places_the_same_work_as(&stat));
+        assert!(
+            stat.clone()
+                .with_catalog_management_mode(CatalogManagementMode::DevMemory)
+                .is_err()
+        );
+        assert_eq!(
+            stat.clone()
+                .with_catalog_management_mode(CatalogManagementMode::Static)
+                .unwrap(),
+            stat
+        );
     }
 }

@@ -2993,7 +2993,7 @@ async fn heartbeat_adapter_uses_the_frozen_control_socket_and_preserves_the_whol
     let runtime = FrontendDataRuntime::new(tokio::runtime::Handle::current());
     let control = loopback.control_endpoint.clone();
     let outcome = tokio::task::spawn_blocking(move || {
-        super::super::transport::heartbeat(&runtime, backend, control, Duration::from_secs(5))
+        super::super::transport::heartbeat(&runtime, backend, control, Duration::from_secs(5), None)
     })
     .await
     .unwrap();
