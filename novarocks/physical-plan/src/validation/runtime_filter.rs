@@ -29,18 +29,21 @@ use crate::{
     RuntimeFilterEndpoint, ValueId,
 };
 
+type RuntimeFilterScratchAdmission<'a> =
+    dyn FnMut(&ControlOwnedResourceFacts) -> Result<(), CompileControlError> + 'a;
+
 #[derive(Default)]
 pub(crate) struct RuntimeFilterScratch<'a> {
     caller: Option<(
         &'a mut ControlResourceCounter,
-        &'a mut dyn FnMut(&ControlOwnedResourceFacts) -> Result<(), CompileControlError>,
+        &'a mut RuntimeFilterScratchAdmission<'a>,
     )>,
 }
 
 impl<'a> RuntimeFilterScratch<'a> {
     pub(crate) fn borrowed(
         resources: &'a mut ControlResourceCounter,
-        admit: &'a mut dyn FnMut(&ControlOwnedResourceFacts) -> Result<(), CompileControlError>,
+        admit: &'a mut RuntimeFilterScratchAdmission<'a>,
     ) -> Self {
         Self {
             caller: Some((resources, admit)),
@@ -1802,8 +1805,7 @@ pub(crate) fn validate_local_runtime_filter_consumer_lineage(
         witnesses,
         producers,
         consumer,
-        origin,
-        origin_fragment,
+        (origin, origin_fragment),
         lineage,
         indexes,
         trace,
@@ -1825,12 +1827,12 @@ fn validate_runtime_filter_local_segments(
     witnesses: &RuntimeFilterWitnessIndex<'_>,
     producers: &[crate::RuntimeFilterProducer],
     consumer: &crate::RuntimeFilterConsumer,
-    origin: RuntimeFilterLineageOrigin,
-    origin_fragment: FragmentId,
+    origin: (RuntimeFilterLineageOrigin, FragmentId),
     lineage: &[crate::RuntimeFilterLineageStep],
     indexes: &mut RuntimeFilterLineageIndexes,
     trace: &mut SemanticTraceWorkBudget<'_, '_>,
 ) -> Result<Option<()>, CompileControlError> {
+    let (origin, origin_fragment) = origin;
     let lookup = |id| (id == fragment.id()).then_some(fragment);
     let mut local = if origin_fragment == fragment.id() {
         let Some(start) =
