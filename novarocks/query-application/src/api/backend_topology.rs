@@ -24,6 +24,7 @@ use std::time::Instant;
 
 use novarocks_execution_contract::{
     AdmissionEpochCapability, BackendProcessDescriptor, BackendReportedState, RuntimeEndpoint,
+    VerifiedCatalogManifest,
 };
 use novarocks_types::BackendProcessId;
 
@@ -230,6 +231,7 @@ pub struct LiveBackendTarget {
     backend_idx: usize,
     descriptor: BackendProcessDescriptor,
     admission_epoch_capability: AdmissionEpochCapability,
+    catalog_manifest: Option<Arc<VerifiedCatalogManifest>>,
 }
 
 impl LiveBackendTarget {
@@ -242,7 +244,36 @@ impl LiveBackendTarget {
             backend_idx,
             descriptor,
             admission_epoch_capability,
+            catalog_manifest: None,
         }
+    }
+
+    /// Publish only an entire manifest verified for the descriptor's exact
+    /// process and root. A topology reader never sees partial page state.
+    pub fn with_catalog_manifest(
+        mut self,
+        manifest: Arc<VerifiedCatalogManifest>,
+    ) -> Result<Self, BackendTopologyError> {
+        let commitment = self.descriptor.catalog_manifest().ok_or_else(|| {
+            BackendTopologyError::Unavailable {
+                message: "backend target does not advertise a catalog manifest".into(),
+            }
+        })?;
+        if manifest.process_id() != self.descriptor.process_id()
+            || manifest.root() != commitment.root()
+        {
+            return Err(BackendTopologyError::Unavailable {
+                message: "verified catalog manifest differs from the backend target".into(),
+            });
+        }
+        if self.catalog_manifest.is_none() {
+            self.catalog_manifest = Some(manifest);
+        }
+        Ok(self)
+    }
+
+    pub fn catalog_manifest(&self) -> Option<&VerifiedCatalogManifest> {
+        self.catalog_manifest.as_deref()
     }
 
     pub const fn backend_idx(&self) -> usize {
@@ -281,6 +312,7 @@ impl PartialEq for LiveBackendTarget {
         self.backend_idx == other.backend_idx
             && self.descriptor == other.descriptor
             && self.admission_epoch_capability == other.admission_epoch_capability
+            && self.catalog_manifest.is_some() == other.catalog_manifest.is_some()
     }
 }
 
@@ -315,7 +347,10 @@ impl BackendTopologySnapshot {
                 .targets
                 .iter()
                 .zip(other.targets.iter())
-                .all(|(left, right)| left.placement() == right.placement())
+                .all(|(left, right)| {
+                    left.placement() == right.placement()
+                        && left.catalog_manifest.is_some() == right.catalog_manifest.is_some()
+                })
     }
 
     pub fn try_new(
@@ -422,10 +457,14 @@ impl BackendProcessObservationPort for NoopBackendTopologyPort {
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::Arc;
 
     use super::{BackendTopologyError, BackendTopologySnapshot, LiveBackendTarget};
-    use novarocks_execution_contract::AdmissionEpochCapability;
-    use novarocks_execution_contract::{BackendProcessDescriptor, RuntimeEndpoint};
+    use novarocks_execution_contract::{
+        AdmissionEpochCapability, BackendProcessDescriptor, CatalogManagementMode, CatalogManifest,
+        CatalogManifestCommitment, CatalogManifestProgress, CatalogManifestReader,
+        CatalogManifestRoot, RuntimeEndpoint,
+    };
     use novarocks_types::BackendProcessId;
 
     fn admission_epoch() -> AdmissionEpochCapability {
@@ -484,5 +523,62 @@ mod tests {
             ),
             Err(BackendTopologyError::DuplicateBackendId { backend_idx: 2 })
         );
+    }
+
+    #[test]
+    fn a_verified_catalog_manifest_changes_placement_only_for_its_exact_target() {
+        let endpoint = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9030);
+        let uncommitted = descriptor(endpoint);
+        let process = uncommitted.process_id();
+        let manifest = CatalogManifest::try_from_handles([]).unwrap();
+        let root = manifest.root();
+        let CatalogManifestProgress::Verified(verified) = CatalogManifestReader::new(process, root)
+            .accept_page(manifest.page(process, 0, 0).unwrap())
+            .unwrap()
+        else {
+            panic!("the empty manifest must verify after its final page");
+        };
+        let verified = Arc::new(verified);
+        let commitment = CatalogManifestCommitment::new(CatalogManagementMode::Static, root);
+        assert!(
+            LiveBackendTarget::new(0, uncommitted.clone(), admission_epoch())
+                .with_catalog_manifest(verified.clone())
+                .is_err()
+        );
+        assert!(
+            LiveBackendTarget::new(
+                0,
+                descriptor(endpoint)
+                    .with_catalog_manifest(commitment)
+                    .unwrap(),
+                admission_epoch(),
+            )
+            .with_catalog_manifest(verified.clone())
+            .is_err()
+        );
+        let bad_root = CatalogManifestCommitment::new(
+            CatalogManagementMode::Static,
+            CatalogManifestRoot::from_bytes([0; 32]),
+        );
+        assert!(
+            LiveBackendTarget::new(
+                0,
+                uncommitted.clone().with_catalog_manifest(bad_root).unwrap(),
+                admission_epoch(),
+            )
+            .with_catalog_manifest(verified.clone())
+            .is_err()
+        );
+        let target = LiveBackendTarget::new(
+            0,
+            uncommitted.with_catalog_manifest(commitment).unwrap(),
+            admission_epoch(),
+        );
+        let projected = target.clone().with_catalog_manifest(verified).unwrap();
+        assert_eq!(projected.catalog_manifest().unwrap().root(), root);
+        assert!(target.catalog_manifest().is_none());
+        let pending = BackendTopologySnapshot::try_new(7, vec![target]).unwrap();
+        let ready = BackendTopologySnapshot::try_new(7, vec![projected]).unwrap();
+        assert!(!ready.places_the_same_work_as(&pending));
     }
 }
