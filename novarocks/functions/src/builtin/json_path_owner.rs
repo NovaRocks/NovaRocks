@@ -164,6 +164,8 @@ impl PureFunctionMetadataOwner for JsonPathOwner {
 }
 
 impl FunctionEffectOwner for JsonPathOwner {
+    crate::register_checked_effect_refinement!();
+
     type Error = FunctionBindingError;
 
     fn declaration(
