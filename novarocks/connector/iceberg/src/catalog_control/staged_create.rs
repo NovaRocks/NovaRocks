@@ -584,8 +584,8 @@ fn prepare_rest_staged_table(
                 )) as Arc<dyn ConnectorVendedS3CredentialLeaseRefresher>,
             )
             .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        collection
-            .offer_vended_s3_credential_lease(contribution)
+        runtime
+            .collect_vended_s3_credentials(collection, contribution)
             .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
         let table = table
             .materialize_for_request(
@@ -1312,8 +1312,8 @@ async fn prepare_rest_staged_table_async(
                 )) as Arc<dyn ConnectorVendedS3CredentialLeaseRefresher>,
             )
             .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        collection
-            .offer_vended_s3_credential_lease(contribution)
+        runtime
+            .collect_vended_s3_credentials(collection, contribution)
             .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
         let table = table
             .materialize_for_request(

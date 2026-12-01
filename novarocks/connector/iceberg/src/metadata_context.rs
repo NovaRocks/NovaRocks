@@ -29,7 +29,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorRequestContext,
     ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedS3CredentialLeaseRefresher,
-    CredentialRenewalPath, MaterializationContext,
+    CredentialRenewalPath, MaterializationContext, VendedS3CredentialLeaseContribution,
 };
 use novarocks_types::naming::normalize_identifier;
 
@@ -1195,8 +1195,7 @@ impl IcebergMetadataContext {
                 self.vended_attempt_contribution(seed, ident, frozen.metadata().uuid())?
             }
         };
-        collection
-            .offer_vended_s3_credential_lease(contribution)
+        self.collect_vended_s3_credentials(collection, contribution)
             .map_err(|error| {
                 (
                     error.kind(),
@@ -1342,8 +1341,7 @@ impl IcebergMetadataContext {
                 self.vended_attempt_contribution(seed, ident, frozen.metadata().uuid())?
             }
         };
-        collection
-            .offer_vended_s3_credential_lease(contribution)
+        self.collect_vended_s3_credentials(collection, contribution)
             .map_err(|error| {
                 (
                     error.kind(),
@@ -1743,7 +1741,7 @@ impl IcebergMetadataContext {
                     ident,
                     observed_table.metadata().uuid(),
                 )?;
-                collection.offer_vended_s3_credential_lease(contribution)?;
+                self.collect_vended_s3_credentials(collection, contribution)?;
             } else if request_context
                 .is_some_and(|context| context.vended_credential_lease_sink().is_some())
             {
@@ -1771,6 +1769,22 @@ impl IcebergMetadataContext {
                 .map_err(|message| ConnectorError::new(ConnectorErrorKind::Unavailable, message))?;
         }
         Ok(physical)
+    }
+
+    pub(crate) fn collect_vended_s3_credentials(
+        &self,
+        collection: &ConnectorVendedCredentialLeaseCollectionPort,
+        contribution: VendedS3CredentialLeaseContribution,
+    ) -> Result<(), ConnectorError> {
+        let contribution = match self
+            .resources
+            .planning_binding()
+            .deployment_vending_catalog()
+        {
+            Some(owner) => contribution.with_deployment_catalog(owner.clone()),
+            None => contribution,
+        };
+        collection.offer_vended_s3_credential_lease(contribution)
     }
 
     /// The routed acquisition path for one vended observation (L15), or the

@@ -772,6 +772,19 @@ impl IcebergReadBinding {
         })
     }
 
+    pub(crate) fn deployment_vending_catalog(
+        &self,
+    ) -> Option<&novarocks_spi::connector::CatalogHandle> {
+        let (Some(properties), Some(IcebergStorageAccess::VendedObjectStore { owner, .. })) =
+            (&self.deployment_catalog, &self.storage_access)
+        else {
+            return None;
+        };
+        (self.credential_purpose == CatalogCredentialPurpose::ObjectStoreMetadata
+            && properties.handle() == owner)
+            .then_some(owner)
+    }
+
     /// Whether object-store access is intentionally unavailable until this
     /// binding is rebound to an admitted request. Callers use this only to
     /// defer optional startup capability probes; actual I/O must still call

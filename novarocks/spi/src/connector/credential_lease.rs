@@ -238,6 +238,7 @@ impl VendedS3CredentialLeaseEntry {
 /// never a table attribute, cache value, SQL plan field, or native wire value.
 pub struct VendedS3CredentialLeaseContribution {
     entries: Vec<VendedS3CredentialLeaseEntry>,
+    deployment_catalog: Option<CatalogHandle>,
     /// What the provider observed about how this scope can be re-acquired.
     ///
     /// It is announced to consumers rather than kept private because a
@@ -268,9 +269,21 @@ impl VendedS3CredentialLeaseContribution {
         }
         Ok(Self {
             entries,
+            deployment_catalog: None,
             renewal_path,
             refresher: None,
         })
+    }
+
+    /// Mark a response authorized by the provider's installed role-local
+    /// vending configuration. The collector checks the exact request handle.
+    pub fn with_deployment_catalog(mut self, catalog: CatalogHandle) -> Self {
+        self.deployment_catalog = Some(catalog);
+        self
+    }
+
+    pub fn deployment_catalog(&self) -> Option<&CatalogHandle> {
+        self.deployment_catalog.as_ref()
     }
 
     /// Attach the provider-owned, FE-local source for a later refresh. The
