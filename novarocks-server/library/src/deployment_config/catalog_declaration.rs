@@ -93,6 +93,20 @@ pub fn prepare_iceberg_catalog_definition(
     name: ConnectorInstanceId,
     files: &CatalogFiles,
 ) -> Result<PreparedIcebergDeclaration> {
+    prepare_iceberg_catalog_file(
+        registry,
+        name,
+        files,
+        read_catalog_properties(files.properties())?,
+    )
+}
+
+pub(super) fn prepare_iceberg_catalog_file(
+    registry: &DeclarationRegistry,
+    name: ConnectorInstanceId,
+    files: &CatalogFiles,
+    properties: BTreeMap<String, properties::RawProperty>,
+) -> Result<PreparedIcebergDeclaration> {
     let (path, extension, proprietary) = match files {
         CatalogFiles::Trino {
             properties,
@@ -100,7 +114,7 @@ pub fn prepare_iceberg_catalog_definition(
         } => (properties.as_path(), extension.as_deref(), false),
         CatalogFiles::NovaRocks { properties } => (properties.as_path(), None, true),
     };
-    let mut declared = read_definition(registry, path, false, proprietary)?;
+    let mut declared = read_definition(registry, path, properties, false, proprietary)?;
     if declared
         .get(CONNECTOR_NAME)
         .map(|entry| entry.text.as_str())
@@ -109,7 +123,8 @@ pub fn prepare_iceberg_catalog_definition(
         bail!("{} requires literal connector.name=iceberg", path.display());
     }
     if let Some(extension) = extension {
-        for (key, property) in read_definition(registry, extension, true, false)? {
+        let properties = read_catalog_properties(extension)?;
+        for (key, property) in read_definition(registry, extension, properties, true, false)? {
             insert_property(&mut declared, key, property)?;
         }
     }
@@ -155,16 +170,22 @@ pub fn prepare_iceberg_catalog_definition(
     })
 }
 
+pub(super) fn read_catalog_properties(
+    path: &Path,
+) -> Result<BTreeMap<String, properties::RawProperty>> {
+    let bytes = fs::read(path).with_context(|| format!("read catalog file {}", path.display()))?;
+    properties::read(&bytes).map_err(|error| {
+        anyhow::anyhow!("{}:{} invalid Java Properties", path.display(), error.line)
+    })
+}
+
 fn read_definition(
     registry: &DeclarationRegistry,
     path: &Path,
+    raw: BTreeMap<String, properties::RawProperty>,
     extension: bool,
     proprietary: bool,
 ) -> Result<BTreeMap<String, DeclaredProperty>> {
-    let bytes = fs::read(path).with_context(|| format!("read catalog file {}", path.display()))?;
-    let raw = properties::read(&bytes).map_err(|error| {
-        anyhow::anyhow!("{}:{} invalid Java Properties", path.display(), error.line)
-    })?;
     let mut result = BTreeMap::new();
     for (spelling, property) in raw {
         let source = || format!("{}:{} property {spelling}", path.display(), property.line);

@@ -285,6 +285,39 @@ fn validate_properties(
             _ => {}
         }
     }
+    validate_filesystem_declaration(catalog_type, warehouse)
+}
+
+#[derive(Clone)]
+pub struct PausedPaimonDeployment {
+    warehouse: String,
+}
+
+impl PausedPaimonDeployment {
+    pub fn warehouse(&self) -> &str {
+        &self.warehouse
+    }
+}
+
+/// Keep the filesystem declaration for the paused catalog's projection.
+/// Validation never enters a storage or directory operation.
+pub fn prepare_paused_paimon_deployment(
+    catalog_type: Option<&str>,
+    warehouse: Option<&str>,
+) -> Result<PausedPaimonDeployment, ConnectorMaterializationError> {
+    validate_filesystem_declaration(
+        catalog_type,
+        warehouse.filter(|text| !text.trim().is_empty()),
+    )
+    .map(|warehouse| PausedPaimonDeployment {
+        warehouse: warehouse.to_owned(),
+    })
+}
+
+fn validate_filesystem_declaration<'a>(
+    catalog_type: Option<&str>,
+    warehouse: Option<&'a str>,
+) -> Result<&'a str, ConnectorMaterializationError> {
     if catalog_type != Some(PAIMON_FILESYSTEM_BINDING) {
         return Err(invalid_definition(
             "Paimon paimon.catalog.type must be filesystem",

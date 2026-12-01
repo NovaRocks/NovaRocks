@@ -121,7 +121,7 @@ pub enum CatalogFiles {
 }
 
 impl CatalogFiles {
-    fn properties(&self) -> &Path {
+    pub(super) fn properties(&self) -> &Path {
         match self {
             Self::Trino { properties, .. } | Self::NovaRocks { properties } => properties,
         }
