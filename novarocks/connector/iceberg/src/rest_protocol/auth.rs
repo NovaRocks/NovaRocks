@@ -21,7 +21,7 @@
 //! The frontend owner authenticates the one configuration handshake and all
 //! later requests of its generation. The backend owner authorizes only its
 //! routed credential requests and never establishes a catalog session. Token
-//! exchange is shared per attempt and successful tokens are never refreshed.
+//! acquisition and renewal share one attempt per local role and generation.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -30,14 +30,19 @@ use std::sync::Arc;
 
 use futures::FutureExt;
 use novarocks_fs::SecretValue;
+use novarocks_types::ClusterRole;
 use reqwest::Method;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 
+mod oauth2;
+
+use self::oauth2::RoleOAuth2;
 use super::attempt::{AttemptCell, AttemptFailure, BindingStepError};
 use super::binding::{is_authentication_header, is_protocol_header, protocol_headers};
 use super::evidence::{BindingFailure, DispatchStage};
 use super::http::{RequestContext, RestHttpClient, RestRequest};
 use crate::access_binding::IcebergRestAuthMaterial;
+use crate::catalog_config::IcebergOAuth2Deployment;
 
 const PROP_URI: &str = "uri";
 const PROP_OAUTH2_SERVER_URI: &str = "oauth2-server-uri";
@@ -50,15 +55,15 @@ const HEADER_PROPERTY_PREFIX: &str = "header.";
 /// definition never holds them (L5).
 const AUTHENTICATION_PROPERTIES: [&str; 3] = ["token", "credential", "rest.auth.type"];
 
-/// The persistent, non-secret REST catalog definition the owner derives every
-/// request from: the configured `uri`, its public `header.*` and the OAuth2
-/// token request. Server-sent configuration never changes these (L16).
+/// The local REST settings used to construct role requests. A prepared
+/// deployment may add private scope and token endpoint inputs. Server-sent
+/// configuration never changes these settings (L16).
 #[derive(Clone)]
 pub(crate) struct PersistentRestConfig {
     uri: String,
     headers: Vec<(HeaderName, HeaderValue)>,
     token_endpoint: String,
-    scope: String,
+    scope: SecretValue,
     audience: Option<String>,
     resource: Option<String>,
 }
@@ -137,10 +142,11 @@ impl PersistentRestConfig {
             uri,
             headers,
             token_endpoint,
-            scope: properties
-                .get(PROP_SCOPE)
-                .cloned()
-                .unwrap_or_else(|| DEFAULT_SCOPE.to_string()),
+            scope: SecretValue::new(
+                properties
+                    .get(PROP_SCOPE)
+                    .map_or(DEFAULT_SCOPE, String::as_str),
+            ),
             audience: properties.get(PROP_AUDIENCE).cloned(),
             resource: properties.get(PROP_RESOURCE).cloned(),
         })
@@ -160,7 +166,7 @@ impl PersistentRestConfig {
     pub(crate) fn token_property(&self, key: &str) -> Option<&str> {
         match key {
             PROP_OAUTH2_SERVER_URI => Some(&self.token_endpoint),
-            PROP_SCOPE => Some(&self.scope),
+            PROP_SCOPE => Some(self.scope.expose_secret()),
             PROP_AUDIENCE => self.audience.as_deref(),
             PROP_RESOURCE => self.resource.as_deref(),
             _ => None,
@@ -182,16 +188,12 @@ impl PersistentRestConfig {
     }
 }
 
-/// The OAuth2 `client_credentials` token response; only `access_token` is
-/// used. Deliberately no `Debug`.
+/// An OAuth2 token response. Deliberately no `Debug`.
 #[derive(serde::Deserialize)]
 struct TokenResponse {
     access_token: String,
-    #[allow(dead_code)]
     token_type: String,
-    #[allow(dead_code)]
     expires_in: Option<u64>,
-    #[allow(dead_code)]
     issued_token_type: Option<String>,
 }
 
@@ -208,7 +210,7 @@ async fn exchange_token(
         ("grant_type", "client_credentials"),
         ("client_id", client_id.as_str()),
         ("client_secret", client_secret.expose_secret()),
-        ("scope", persistent.scope.as_str()),
+        ("scope", persistent.scope.expose_secret()),
     ];
     if let Some(audience) = &persistent.audience {
         form.push(("audience", audience));
@@ -216,14 +218,29 @@ async fn exchange_token(
     if let Some(resource) = &persistent.resource {
         form.push(("resource", resource));
     }
-    let request = RestRequest::new(
-        Method::POST,
-        persistent.token_endpoint.clone(),
+    let response = request_token(
+        &http,
+        &persistent,
         persistent.token_request_headers(),
+        form,
+        &context,
     )
-    .with_form_body(form);
+    .await?;
+    bearer_value(response.access_token.as_str())
+        .ok_or_else(|| BindingFailure::TokenUnavailable.into())
+}
+
+async fn request_token(
+    http: &RestHttpClient,
+    persistent: &PersistentRestConfig,
+    headers: HeaderMap,
+    form: Vec<(&str, &str)>,
+    context: &RequestContext,
+) -> Result<TokenResponse, BindingStepError> {
+    let request = RestRequest::new(Method::POST, persistent.token_endpoint.clone(), headers)
+        .with_form_body(form);
     let (stage, body) = http
-        .send_once(Ok(request), &[200], &context)
+        .send_once(Ok(request), &[200], context)
         .await
         .map_err(|original| {
             BindingStepError::from_original(BindingFailure::TokenUnavailable, original)
@@ -234,10 +251,7 @@ async fn exchange_token(
                 .read_to_end()
                 .await
                 .map_err(|_| BindingFailure::TokenUnavailable)?;
-            let response: TokenResponse =
-                serde_json::from_slice(&bytes).map_err(|_| BindingFailure::TokenUnavailable)?;
-            bearer_value(response.access_token.as_str())
-                .ok_or_else(|| BindingFailure::TokenUnavailable.into())
+            serde_json::from_slice(&bytes).map_err(|_| BindingFailure::TokenUnavailable.into())
         }
         (DispatchStage::Status { code, .. }, None) if (400..500).contains(&code) => {
             Err(BindingFailure::TokenRejected.into())
@@ -257,6 +271,7 @@ enum Credential {
         client_id: String,
         client_secret: SecretValue,
     },
+    Deployment(RoleOAuth2),
 }
 
 /// The auth owner of one role.
@@ -264,8 +279,7 @@ pub(crate) struct RestAuthOwner {
     credential: Credential,
     persistent: Arc<PersistentRestConfig>,
     http: RestHttpClient,
-    /// The exchanged `Authorization` value: one exchange per attempt, kept
-    /// after the first success and never refreshed.
+    /// Successful acquisition cache for the legacy catalog owner.
     token: AttemptCell<HeaderValue, AttemptFailure>,
     /// Frontend only: state of the current establishment attempt.
     frontend: bool,
@@ -277,7 +291,7 @@ impl fmt::Debug for RestAuthOwner {
         let identity = match &self.credential {
             Credential::Anonymous => "none",
             Credential::Bearer(_) => "bearer",
-            Credential::ClientCredentials { .. } => "oauth2",
+            Credential::ClientCredentials { .. } | Credential::Deployment(_) => "oauth2",
         };
         let role = if self.frontend { "frontend" } else { "backend" };
         formatter
@@ -308,6 +322,37 @@ impl RestAuthOwner {
         owner.activity = activity;
         Ok(Arc::new(owner))
     }
+    pub(crate) fn for_deployment(
+        role: ClusterRole,
+        identity: Option<&IcebergOAuth2Deployment>,
+        mut persistent: PersistentRestConfig,
+        http: RestHttpClient,
+        activity: Option<Arc<crate::activity::GenerationActivity>>,
+    ) -> Result<Arc<Self>, String> {
+        let credential = match identity {
+            None => Credential::Anonymous,
+            Some(deployment) => {
+                if let Some(endpoint) = deployment.server_uri() {
+                    persistent.token_endpoint = endpoint.as_str().to_owned();
+                }
+                persistent.scope = deployment
+                    .identity()
+                    .scope()
+                    .cloned()
+                    .unwrap_or_else(|| SecretValue::new(DEFAULT_SCOPE));
+                Credential::Deployment(RoleOAuth2::new(role, deployment)?)
+            }
+        };
+        Ok(Arc::new(Self {
+            credential,
+            persistent: Arc::new(persistent),
+            http,
+            token: AttemptCell::default(),
+            frontend: role == ClusterRole::Fe,
+            activity,
+        }))
+    }
+
     pub(crate) fn activity(&self) -> Option<&Arc<crate::activity::GenerationActivity>> {
         self.activity.as_ref()
     }
@@ -376,6 +421,9 @@ impl RestAuthOwner {
         let (client_id, client_secret) = match &self.credential {
             Credential::Anonymous => return Ok(None),
             Credential::Bearer(value) => return Ok(Some(value.clone())),
+            Credential::Deployment(oauth2) => {
+                return oauth2.authorization(self, context).await.map(Some);
+            }
             Credential::ClientCredentials {
                 client_id,
                 client_secret,

@@ -135,6 +135,7 @@ enum AttemptState<T, E> {
     Running {
         id: AttemptId,
         attempt: WeakShared<AttemptFuture<T, E>>,
+        previous: Option<T>,
     },
     Ready(T),
 }
@@ -203,30 +204,52 @@ where
     where
         F: FnOnce(AttemptId) -> AttemptFuture<T, E>,
     {
+        self.get_or_attempt_while(|_| true, |id, _| start(id)).await
+    }
+
+    /// Same attempt custody, with an owner-supplied reuse predicate. The last
+    /// success remains available to a replacement attempt even after one
+    /// failure or when every participant cancels.
+    pub(crate) async fn get_or_attempt_while(
+        &self,
+        reuse: impl Fn(&T) -> bool,
+        start: impl FnOnce(AttemptId, Option<T>) -> AttemptFuture<T, E>,
+    ) -> Result<T, E> {
         let (id, attempt) = {
             let mut cell = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            match cell.join_running() {
+            match cell.join_running(reuse) {
                 Joined::Ready(value) => return Ok(value),
                 Joined::Running(id, attempt) => (id, attempt),
-                Joined::None => {
+                Joined::Start(previous) => {
                     let id = AttemptId(cell.next_id);
                     cell.next_id += 1;
-                    let attempt = start(id).shared();
+                    let attempt = start(id, previous.clone()).shared();
                     let weak = attempt
                         .downgrade()
                         .expect("a freshly created attempt has not completed");
-                    cell.state = AttemptState::Running { id, attempt: weak };
+                    cell.state = AttemptState::Running {
+                        id,
+                        attempt: weak,
+                        previous,
+                    };
                     (id, attempt)
                 }
             }
         };
         let result = attempt.await;
         let mut cell = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(cell.state, AttemptState::Running { id: running, .. } if running == id) {
+        if let AttemptState::Running {
+            id: running,
+            previous,
+            ..
+        } = &cell.state
+            && *running == id
+        {
             cell.state = match &result {
                 Ok(value) => AttemptState::Ready(value.clone()),
-                // Failure is never cached: the next caller starts a new attempt.
-                Err(_) => AttemptState::Idle,
+                Err(_) => previous
+                    .clone()
+                    .map_or(AttemptState::Idle, AttemptState::Ready),
             };
         }
         result
@@ -236,7 +259,7 @@ where
 enum Joined<T, E> {
     Ready(T),
     Running(AttemptId, Shared<AttemptFuture<T, E>>),
-    None,
+    Start(Option<T>),
 }
 
 impl<T, E> CellState<T, E>
@@ -244,27 +267,29 @@ where
     T: Clone + Send + Sync + 'static,
     E: Clone + Send + Sync + 'static,
 {
-    fn join_running(&mut self) -> Joined<T, E> {
-        let (id, attempt) = match &self.state {
-            AttemptState::Ready(value) => return Joined::Ready(value.clone()),
-            AttemptState::Idle => return Joined::None,
-            AttemptState::Running { id, attempt } => match attempt.upgrade() {
-                Some(attempt) => (*id, attempt),
-                // Every participant gave up; the attempt is gone.
-                None => return Joined::None,
+    fn join_running(&mut self, reuse: impl Fn(&T) -> bool) -> Joined<T, E> {
+        let (id, attempt, previous) = match &self.state {
+            AttemptState::Ready(value) if reuse(value) => return Joined::Ready(value.clone()),
+            AttemptState::Ready(value) => return Joined::Start(Some(value.clone())),
+            AttemptState::Idle => return Joined::Start(None),
+            AttemptState::Running {
+                id,
+                attempt,
+                previous,
+            } => match attempt.upgrade() {
+                Some(attempt) => (*id, attempt, previous),
+                None => return Joined::Start(previous.clone()),
             },
         };
         match attempt.peek() {
             None => Joined::Running(id, attempt),
-            // Completed, but its participants have not settled the state yet.
-            Some(Ok(value)) => {
+            Some(Ok(value)) if reuse(value) => {
                 let value = value.clone();
                 self.state = AttemptState::Ready(value.clone());
                 Joined::Ready(value)
             }
-            // A failure already ended that attempt: arriving now starts the
-            // next one rather than inheriting the failure.
-            Some(Err(_)) => Joined::None,
+            Some(Ok(value)) => Joined::Start(Some(value.clone())),
+            Some(Err(_)) => Joined::Start(previous.clone()),
         }
     }
 }
