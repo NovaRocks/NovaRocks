@@ -17,7 +17,9 @@
 
 use std::{sync::Arc, time::Duration};
 
-use arrow_array::{Array, ArrayRef, BinaryArray, Int64Array, StringArray};
+use arrow_array::{
+    Array, ArrayRef, BinaryArray, BinaryViewArray, Int64Array, StringArray, StringViewArray,
+};
 use novarocks_functions::{
     CallArgumentUses, CallEffectInput, DataFailureReason, EvaluatedArgument, FunctionArgument,
     FunctionBindingRequest, FunctionKind, KernelEvaluationControl, KernelFailure,
@@ -63,7 +65,16 @@ fn evaluate_text(name: &str, arrays: Vec<ArrayRef>) -> Vec<Option<String>> {
 }
 
 fn evaluate_call(name: &str, arrays: Vec<ArrayRef>) -> (ArrayRef, Box<[RowDataError]>) {
-    let rows = arrays[0].len();
+    let selection = Selection::all(arrays[0].len());
+    evaluate_selected(name, arrays, selection, &Control).unwrap()
+}
+
+fn evaluate_selected(
+    name: &str,
+    arrays: Vec<ArrayRef>,
+    selection: Selection<'_>,
+    control: &dyn KernelEvaluationControl,
+) -> Result<(ArrayRef, Box<[RowDataError]>), KernelFailure> {
     let arguments = arrays
         .iter()
         .map(|array| FunctionArgument::Value {
@@ -117,11 +128,9 @@ fn evaluate_call(name: &str, arrays: Vec<ArrayRef>) -> (ArrayRef, Box<[RowDataEr
         .iter()
         .map(EvaluatedArgument::Column)
         .collect::<Vec<_>>();
-    let output = instance
-        .evaluate(Selection::all(rows), &arguments, &Control)
-        .unwrap();
+    let output = instance.evaluate(selection, &arguments, control)?;
     let (_, values, errors) = output.into_parts();
-    (values, errors)
+    Ok((values, errors))
 }
 
 #[test]
@@ -254,4 +263,231 @@ fn base64_padding_applies_only_at_the_end_of_the_value() {
         ),
         [Some("YWJj".repeat(65) + "eg==")]
     );
+}
+
+#[test]
+fn base32_decoders_accept_guava_padding_and_validate_the_original_alphabet() {
+    let inputs = [
+        Some("ME"),
+        Some("MF"),
+        Some("ME======="),
+        Some("MZXQ"),
+        Some("MZXW6"),
+        Some("MZXW6YQ"),
+        Some("MZXW6YTB"),
+        Some(""),
+        Some("====="),
+        Some("me"),
+        Some("M=E"),
+        Some("M"),
+        Some("MFR"),
+        Some(" ME"),
+        None,
+    ];
+    let expected: [Option<&[u8]>; 15] = [
+        Some(b"a"),
+        Some(b"a"),
+        Some(b"a"),
+        Some(b"fo"),
+        Some(b"foo"),
+        Some(b"foob"),
+        Some(b"fooba"),
+        Some(b""),
+        Some(b""),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    ];
+    assert_byte_decoder(
+        "from_base32",
+        inputs.as_slice(),
+        &expected,
+        &[9, 10, 11, 12, 13],
+    );
+}
+
+#[test]
+fn base64url_decoders_accept_java_tails_and_keep_the_alphabet_across_chunks() {
+    let long_input = "-___".repeat(86) + "_w";
+    let long_output = [0xfb, 0xff, 0xff].repeat(86);
+    let long_output = [long_output.as_slice(), &[0xff]].concat();
+    let misplaced_padding = "-___".repeat(63) + "_w==_w";
+    let inputs = [
+        Some("-_8="),
+        Some("-_9"),
+        Some("_x=="),
+        Some(""),
+        Some(long_input.as_str()),
+        Some("_w="),
+        Some("_w==="),
+        Some("+/8="),
+        Some("_"),
+        Some("="),
+        Some(" "),
+        Some(misplaced_padding.as_str()),
+        None,
+    ];
+    let expected: [Option<&[u8]>; 13] = [
+        Some(&[0xfb, 0xff]),
+        Some(&[0xfb, 0xff]),
+        Some(&[0xff]),
+        Some(b""),
+        Some(&long_output),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    ];
+    assert_byte_decoder(
+        "from_base64url",
+        inputs.as_slice(),
+        &expected,
+        &[5, 6, 7, 8, 9, 10, 11],
+    );
+
+    let standard = "+///".repeat(86) + "/x==";
+    assert_byte_decoder(
+        "from_base64",
+        &[Some("/w"), Some("/x=="), Some(&standard), Some("-_8=")],
+        &[Some(&[0xff]), Some(&[0xff]), Some(&long_output), None],
+        &[3],
+    );
+}
+
+fn assert_byte_decoder(
+    operation: &str,
+    input: &[Option<&str>],
+    expected: &[Option<&[u8]>],
+    error_ordinals: &[usize],
+) {
+    let binary = input
+        .iter()
+        .map(|item| item.map(str::as_bytes))
+        .collect::<Vec<_>>();
+    let offset_inputs: [ArrayRef; 2] = [
+        Arc::new(StringArray::from(input.to_vec())),
+        Arc::new(BinaryArray::from(binary.clone())),
+    ];
+    let view_inputs: [ArrayRef; 2] = [
+        Arc::new(StringViewArray::from(input.to_vec())),
+        Arc::new(BinaryViewArray::from(binary)),
+    ];
+    let assert_errors = |errors: Box<[RowDataError]>| {
+        assert_eq!(
+            errors
+                .iter()
+                .map(RowDataError::selected_ordinal)
+                .collect::<Vec<_>>(),
+            error_ordinals,
+        );
+        assert!(errors.iter().all(|error| error.reason()
+            == DataFailureReason::Domain(
+                novarocks_function_contract::kernel_failure::INVALID_FUNCTION_ARGUMENT
+            )));
+    };
+    for input in offset_inputs {
+        let (values, errors) = evaluate_call(operation, vec![input]);
+        let output = values.as_any().downcast_ref::<BinaryArray>().unwrap();
+        assert_eq!(output.iter().collect::<Vec<_>>(), expected);
+        assert_errors(errors);
+    }
+    for input in view_inputs {
+        let (values, errors) = evaluate_call(operation, vec![input]);
+        let output = values.as_any().downcast_ref::<BinaryViewArray>().unwrap();
+        assert_eq!(output.iter().collect::<Vec<_>>(), expected);
+        assert_errors(errors);
+    }
+}
+
+#[test]
+fn byte_encoders_use_the_requested_alphabet_and_padded_tail() {
+    let base32_inputs: Vec<Option<&[u8]>> = vec![
+        Some(b""),
+        Some(b"f"),
+        Some(b"fo"),
+        Some(b"foo"),
+        Some(b"foob"),
+        Some(b"fooba"),
+        Some(b"foobar"),
+        None,
+    ];
+    let base32_expected = [
+        Some(""),
+        Some("MY======"),
+        Some("MZXQ===="),
+        Some("MZXW6==="),
+        Some("MZXW6YQ="),
+        Some("MZXW6YTB"),
+        Some("MZXW6YTBOI======"),
+        None,
+    ];
+
+    let long = [0xfb, 0xff, 0xff].repeat(86);
+    let long = [long.as_slice(), &[0xff]].concat();
+    let long_encoded = "-___".repeat(86) + "_w==";
+    let base64url_inputs: Vec<Option<&[u8]>> =
+        vec![Some(b""), Some(&[0xfb, 0xff]), Some(&long), None];
+    let base64url_expected = [Some(""), Some("-_8="), Some(long_encoded.as_str()), None];
+
+    for (operation, input, expected) in [
+        ("to_base32", base32_inputs, base32_expected.as_slice()),
+        (
+            "to_base64url",
+            base64url_inputs,
+            base64url_expected.as_slice(),
+        ),
+    ] {
+        let (values, errors) =
+            evaluate_call(operation, vec![Arc::new(BinaryArray::from(input.clone()))]);
+        assert!(errors.is_empty());
+        let output = values.as_any().downcast_ref::<StringArray>().unwrap();
+        assert_eq!(output.iter().collect::<Vec<_>>(), expected);
+
+        let (values, errors) =
+            evaluate_call(operation, vec![Arc::new(BinaryViewArray::from(input))]);
+        assert!(errors.is_empty());
+        let output = values.as_any().downcast_ref::<StringViewArray>().unwrap();
+        assert_eq!(output.iter().collect::<Vec<_>>(), expected);
+    }
+}
+
+#[test]
+fn base32_decode_observes_stop_while_scanning_trailing_padding() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct CancelDuringValue(AtomicUsize);
+    impl KernelEvaluationControl for CancelDuringValue {
+        fn checkpoint(&self, units: u32) -> Result<(), KernelFailure> {
+            assert!(units <= MAX_UNOBSERVED_KERNEL_WORK);
+            let units = units as usize;
+            let observed = self.0.fetch_add(units, Ordering::Relaxed) + units;
+            if observed >= MAX_UNOBSERVED_KERNEL_WORK as usize {
+                return Err(KernelFailure::Cancelled);
+            }
+            Ok(())
+        }
+
+        fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
+            panic!("Byte functions must not wait");
+        }
+    }
+
+    let input = "ME".to_owned() + &"=".repeat(MAX_UNOBSERVED_KERNEL_WORK as usize * 2);
+    let array = StringViewArray::from(vec![input.as_str()]);
+    let control = CancelDuringValue(AtomicUsize::new(0));
+    assert!(matches!(
+        evaluate_selected(
+            "from_base32",
+            vec![Arc::new(array)],
+            Selection::all(1),
+            &control
+        ),
+        Err(KernelFailure::Cancelled),
+    ));
 }

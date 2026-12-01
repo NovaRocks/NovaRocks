@@ -31,6 +31,7 @@ use novarocks_value_arrays::{
 use sha2::{Sha256, Sha512};
 
 use super::{
+    Base64Alphabet,
     crc32::crc32_zlib_observed,
     digest::{Observation, digest_bytes},
     encoding::{Format, visit_utf8},
@@ -52,8 +53,12 @@ pub(in crate::builtin) enum TrinoByteOp {
     ToBigEndian64,
     ToHex,
     FromHex,
+    ToBase32,
+    FromBase32,
     ToBase64,
     FromBase64,
+    ToBase64Url,
+    FromBase64Url,
     Md5,
     Sha256,
     Sha512,
@@ -68,8 +73,12 @@ impl TrinoByteOp {
             "to_big_endian_64" => Self::ToBigEndian64,
             "to_hex" => Self::ToHex,
             "from_hex" => Self::FromHex,
+            "to_base32" => Self::ToBase32,
+            "from_base32" => Self::FromBase32,
             "to_base64" => Self::ToBase64,
             "from_base64" => Self::FromBase64,
+            "to_base64url" => Self::ToBase64Url,
+            "from_base64url" => Self::FromBase64Url,
             "md5" => Self::Md5,
             "sha256" => Self::Sha256,
             "sha512" => Self::Sha512,
@@ -79,7 +88,14 @@ impl TrinoByteOp {
     }
 
     pub(super) fn may_raise(self) -> bool {
-        matches!(self, Self::FromUtf8 | Self::FromHex | Self::FromBase64)
+        matches!(
+            self,
+            Self::FromUtf8
+                | Self::FromHex
+                | Self::FromBase32
+                | Self::FromBase64
+                | Self::FromBase64Url
+        )
     }
 
     pub(super) fn accepts(self, arguments: &[&DataType]) -> bool {
@@ -93,9 +109,26 @@ impl TrinoByteOp {
                     DataType::Utf8 | DataType::Utf8View | DataType::Int64,
                 ],
             ) => true,
-            (Self::FromHex | Self::FromBase64, [DataType::Utf8 | DataType::Utf8View]) => true,
-            (Self::ToUtf8 | Self::ToBigEndian64, _) => false,
-            (_, [DataType::Binary | DataType::BinaryView]) => true,
+            (
+                Self::FromHex | Self::FromBase32 | Self::FromBase64 | Self::FromBase64Url,
+                [DataType::Utf8 | DataType::Utf8View],
+            ) => true,
+            (
+                Self::FromUtf8
+                | Self::ToHex
+                | Self::FromHex
+                | Self::ToBase32
+                | Self::FromBase32
+                | Self::ToBase64
+                | Self::FromBase64
+                | Self::ToBase64Url
+                | Self::FromBase64Url
+                | Self::Md5
+                | Self::Sha256
+                | Self::Sha512
+                | Self::Crc32,
+                [DataType::Binary | DataType::BinaryView],
+            ) => true,
             _ => false,
         }
     }
@@ -103,10 +136,18 @@ impl TrinoByteOp {
     pub(super) fn accepts_result(self, result: &DataType) -> bool {
         match self {
             Self::Crc32 => result == &DataType::Int64,
-            Self::FromUtf8 | Self::ToHex | Self::ToBase64 => {
+            Self::FromUtf8 | Self::ToHex | Self::ToBase32 | Self::ToBase64 | Self::ToBase64Url => {
                 matches!(result, DataType::Utf8 | DataType::Utf8View)
             }
-            _ => matches!(result, DataType::Binary | DataType::BinaryView),
+            Self::ToUtf8
+            | Self::ToBigEndian64
+            | Self::FromHex
+            | Self::FromBase32
+            | Self::FromBase64
+            | Self::FromBase64Url
+            | Self::Md5
+            | Self::Sha256
+            | Self::Sha512 => matches!(result, DataType::Binary | DataType::BinaryView),
         }
     }
 }
@@ -524,7 +565,13 @@ fn measure(
         (Op::Sha512, _) => 64,
         (Op::ToUtf8, ByteRow::Bytes(bytes, _)) if char_width.is_none() => bytes.len(),
         (Op::ToHex, ByteRow::Bytes(bytes, _)) => Format::Hex.output_len(bytes)?,
-        (Op::ToBase64, ByteRow::Bytes(bytes, _)) => Format::Base64.output_len(bytes)?,
+        (Op::ToBase32, ByteRow::Bytes(bytes, _)) => Format::Base32.output_len(bytes)?,
+        (Op::ToBase64, ByteRow::Bytes(bytes, _)) => {
+            Format::Base64(Base64Alphabet::Standard).output_len(bytes)?
+        }
+        (Op::ToBase64Url, ByteRow::Bytes(bytes, _)) => {
+            Format::Base64(Base64Alphabet::Url).output_len(bytes)?
+        }
         _ => {
             let mut length = 0;
             if let Err(message) = visit(operation, row, char_width, work, |chunk| {
@@ -606,19 +653,26 @@ fn visit(
             }
         }
         Op::ToHex => Format::Hex.write(bytes, work, emit)?,
-        Op::ToBase64 => Format::Base64.write(bytes, work, emit)?,
+        Op::ToBase32 => Format::Base32.write(bytes, work, emit)?,
+        Op::ToBase64 => Format::Base64(Base64Alphabet::Standard).write(bytes, work, emit)?,
+        Op::ToBase64Url => Format::Base64(Base64Alphabet::Url).write(bytes, work, emit)?,
         Op::FromHex => {
             if !super::hex(bytes, work, |byte| emit(&[byte]))? {
                 return Ok(Err("Invalid hexadecimal input"));
             }
         }
-        Op::FromBase64 => {
-            // Padding is optional, but Java requires a complete final quad
-            // if the input contains padding.
-            if (bytes.last() == Some(&b'=') && !bytes.len().is_multiple_of(4))
-                || !super::base64(bytes, &super::TRINO_BASE64, work, |byte| emit(&[byte]))?
-            {
-                return Ok(Err("Invalid Base64 input"));
+        Op::FromBase32 => {
+            if !super::base32(bytes, work, |byte| emit(&[byte]))? {
+                return Ok(Err("Invalid Base32 input"));
+            }
+        }
+        Op::FromBase64 | Op::FromBase64Url => {
+            let (alphabet, error) = match operation {
+                Op::FromBase64 => (Base64Alphabet::Standard, "Invalid Base64 input"),
+                _ => (Base64Alphabet::Url, "Invalid URL-safe Base64 input"),
+            };
+            if !super::base64(bytes, alphabet, work, |byte| emit(&[byte]))? {
+                return Ok(Err(error));
             }
         }
         Op::Md5 | Op::Sha256 | Op::Sha512 => {
