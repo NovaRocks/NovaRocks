@@ -168,6 +168,38 @@ impl Scenario for StaticFileDisposableCarrier {
             context.remaining("connect StaticFile client")?;
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?
         };
+        let catalog_admission = [
+            (
+                r#"CREATE CATALOG cfg3c_static_admission USING iceberg WITH ("iceberg.catalog.type" = 'hadoop', "warehouse" = 'file:///tmp/cfg3c-static-admission')"#,
+                13,
+                "NOT_SUPPORTED",
+            ),
+            ("DROP CATALOG lnp8_static", 13, "NOT_SUPPORTED"),
+            ("CREATE CATALOG system USING iceberg", 12, "ALREADY_EXISTS"),
+            (
+                r#"CREATE CATALOG cfg3c_static_admission USING iceberg WITH ("type" = 'paimon')"#,
+                124,
+                "INVALID_CATALOG_PROPERTY",
+            ),
+        ];
+        for (statement, code, name) in catalog_admission {
+            let failure = connection
+                .execute(statement)
+                .err()
+                .with_context(|| format!("static catalog admission accepted {statement}"))?;
+            let StatementFailure::Trino(error) = failure else {
+                return Err(failure.into());
+            };
+            ensure!(
+                error.error_code == code
+                    && error.error_name == name
+                    && error.error_type == "USER_ERROR",
+                "unexpected static catalog admission result for {statement}: {error:?}"
+            );
+        }
+        context.action(
+            "verified static catalog DDL, reserved names, and connector property admission",
+        );
         let namespace = format!("lnp8ns_{}", context.trino_port());
         connection
             .execute(format!("CREATE SCHEMA lnp8_static.{namespace}"))

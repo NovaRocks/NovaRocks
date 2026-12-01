@@ -199,7 +199,7 @@ impl novarocks_failure_contract::FailureProjection for CatalogApplicationError {
             CatalogApplicationErrorKind::Conflict => (C::Dependency, 903),
             CatalogApplicationErrorKind::Unavailable => (C::Dependency, 904),
             CatalogApplicationErrorKind::Internal => (C::Unexpected, 905),
-            CatalogApplicationErrorKind::UnsupportedSourceMode => (C::Data, 906),
+            CatalogApplicationErrorKind::UnsupportedSourceMode => (C::Unsupported, 906),
             CatalogApplicationErrorKind::DesiredStateEnumerationIncomplete => (C::Dependency, 907),
             CatalogApplicationErrorKind::Interrupted => (C::Invariant, 908),
             CatalogApplicationErrorKind::UnsupportedOperation => (C::Unsupported, 909),

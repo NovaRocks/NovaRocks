@@ -955,5 +955,9 @@ mod tests {
             error.kind(),
             CatalogApplicationErrorKind::UnsupportedSourceMode
         );
+        assert_eq!(
+            novarocks_failure_contract::FailureProjection::failure_fact(&error).class(),
+            novarocks_failure_contract::FailureClass::Unsupported
+        );
     }
 }
