@@ -26,6 +26,12 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
+mod dev_memory;
+
+pub use dev_memory::{
+    DevMemoryCatalogDefinition, DevMemoryCatalogDefinitionError,
+    canonical_dev_memory_catalog_properties,
+};
 pub use novarocks_connector_contract::{CATALOG_VERSION_BYTES, CatalogHandle, CatalogVersion};
 
 use super::{

@@ -21,6 +21,8 @@ use std::sync::{Arc, Mutex};
 
 use novarocks_spi::connector::{
     CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
+    DevMemoryCatalogDefinition, DevMemoryCatalogDefinitionError,
+    canonical_dev_memory_catalog_properties,
 };
 use novarocks_types::FrontendProcessId;
 use sha2::{Digest, Sha256};
@@ -37,7 +39,7 @@ const DEV_MEMORY_VERSION_DOMAIN: &[u8] = b"novarocks/frontend/catalog/dev-memory
 #[derive(Debug)]
 pub struct DevMemoryCatalogEntry {
     desired: CatalogDesiredStateEntry,
-    properties: CatalogProperties,
+    definition: DevMemoryCatalogDefinition,
 }
 
 impl DevMemoryCatalogEntry {
@@ -46,7 +48,11 @@ impl DevMemoryCatalogEntry {
     }
 
     pub const fn properties(&self) -> &CatalogProperties {
-        &self.properties
+        self.definition.properties()
+    }
+
+    pub const fn definition(&self) -> &DevMemoryCatalogDefinition {
+        &self.definition
     }
 }
 
@@ -79,26 +85,37 @@ impl DevMemoryCatalogSource {
         }
     }
 
-    /// Freeze the configuration after dynamic property admission and before
-    /// provider validation. No readers can observe a prepared candidate.
+    /// Admit and freeze the definition before any provider action.
+    /// No readers can observe a prepared candidate.
     pub fn prepare_create(
         &self,
         config: CatalogLogicalConfig,
     ) -> Result<PreparedDevMemoryCatalog, CatalogApplicationError> {
         validate_catalog_create_name(config.instance_id())?;
-        if !config.credential_bindings().is_empty()
-            || config
-                .durable_properties()
-                .iter()
-                .any(|(_, value)| value.contains("${"))
-        {
-            return Err(CatalogApplicationError::new(
-                CatalogApplicationErrorKind::InvalidRequest,
-                "development dynamic catalogs do not admit credential bindings or references",
+        if !config.credential_bindings().is_empty() {
+            return Err(definition_error(
+                DevMemoryCatalogDefinitionError::CredentialBindings,
             ));
         }
+        let canonical = canonical_dev_memory_catalog_properties(
+            config.provider_id(),
+            config
+                .durable_properties()
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        )
+        .map_err(definition_error)?;
+        let config = CatalogLogicalConfig::try_new(
+            config.instance_id,
+            config.provider_id,
+            config.display_name,
+            canonical,
+            Vec::new(),
+            config.config_format_version,
+        )?;
         let creation = CatalogSourceEntryIdentity::new(Uuid::now_v7());
         let version = version(self.frontend, creation, &config)?;
+        let handle = CatalogHandle::new(config.instance_id().clone(), version);
         let properties = config
             .durable_properties()
             .iter()
@@ -106,7 +123,7 @@ impl DevMemoryCatalogSource {
             .collect::<Result<Vec<_>, _>>()
             .and_then(|properties| {
                 CatalogProperties::new(
-                    CatalogHandle::new(config.instance_id().clone(), version),
+                    handle.clone(),
                     config.provider_id().clone(),
                     u32::from(config.config_format_version()),
                     properties,
@@ -114,11 +131,13 @@ impl DevMemoryCatalogSource {
                 )
             })
             .map_err(|error| projection_error(&config, error))?;
+        let definition =
+            DevMemoryCatalogDefinition::try_new(&handle, properties).map_err(definition_error)?;
         Ok(PreparedDevMemoryCatalog {
             frontend: self.frontend,
             entry: DevMemoryCatalogEntry {
                 desired: CatalogDesiredStateEntry::new(creation, config),
-                properties,
+                definition,
             },
         })
     }
@@ -135,7 +154,7 @@ impl DevMemoryCatalogSource {
         }
         let entry = Arc::new(prepared.entry);
         let mut entries = self.entries.lock().map_err(|_| poisoned())?;
-        match entries.entry(entry.properties.handle().catalog_name().clone()) {
+        match entries.entry(entry.properties().handle().catalog_name().clone()) {
             Entry::Vacant(slot) => {
                 slot.insert(Arc::clone(&entry));
                 Ok(entry)
@@ -166,7 +185,7 @@ impl DevMemoryCatalogSource {
     pub fn remove_exact(&self, expected: &CatalogHandle) -> Result<(), CatalogApplicationError> {
         let mut entries = self.entries.lock().map_err(|_| poisoned())?;
         if let Entry::Occupied(slot) = entries.entry(expected.catalog_name().clone())
-            && slot.get().properties.handle() == expected
+            && slot.get().properties().handle() == expected
         {
             slot.remove();
             return Ok(());
@@ -176,6 +195,13 @@ impl DevMemoryCatalogSource {
             "development dynamic catalog changed before drop",
         ))
     }
+}
+
+fn definition_error(error: DevMemoryCatalogDefinitionError) -> CatalogApplicationError {
+    CatalogApplicationError::new(
+        CatalogApplicationErrorKind::InvalidRequest,
+        error.to_string(),
+    )
 }
 
 fn version(
@@ -210,7 +236,13 @@ mod tests {
             ConnectorInstanceId::parse(name).unwrap(),
             ConnectorProviderId::parse("iceberg").unwrap(),
             name,
-            vec![("warehouse".into(), "file:///warehouse".into())],
+            vec![
+                ("iceberg.catalog.type".into(), "hadoop".into()),
+                (
+                    "iceberg.catalog.warehouse".into(),
+                    "file:///warehouse".into(),
+                ),
+            ],
             Vec::new(),
             1,
         )
@@ -355,5 +387,62 @@ mod tests {
             CatalogApplicationErrorKind::InvalidRequest,
         );
         assert!(source.snapshot().unwrap().is_empty());
+    }
+
+    #[test]
+    fn publishes_only_the_canonical_no_auth_definition() {
+        let source = DevMemoryCatalogSource::new(FrontendProcessId::new_v7());
+        let prepare = |mut properties: Vec<(String, String)>| {
+            properties.extend([
+                ("iceberg.catalog.type".into(), "REST".into()),
+                (
+                    "iceberg.rest-catalog.uri".into(),
+                    "http://private-rest:8181".into(),
+                ),
+                ("warehouse".into(), "file:///isolated-w6".into()),
+            ]);
+            source.prepare_create(
+                CatalogLogicalConfig::try_new(
+                    ConnectorInstanceId::parse("lake").unwrap(),
+                    ConnectorProviderId::parse("iceberg").unwrap(),
+                    "lake",
+                    properties,
+                    Vec::new(),
+                    1,
+                )
+                .unwrap(),
+            )
+        };
+        let error = prepare(vec![(
+            "iceberg.rest-catalog.security".into(),
+            "NONE".into(),
+        )])
+        .unwrap_err();
+        assert_eq!(error.kind(), CatalogApplicationErrorKind::InvalidRequest);
+        assert!(source.snapshot().unwrap().is_empty());
+
+        let entry = source.publish(prepare(Vec::new()).unwrap()).unwrap();
+        assert_eq!(
+            entry
+                .properties()
+                .execution_properties()
+                .iter()
+                .map(|property| (property.key(), property.value()))
+                .collect::<Vec<_>>(),
+            [
+                ("iceberg.catalog.type", "rest"),
+                ("iceberg.catalog.warehouse", "file:///isolated-w6"),
+                ("uri", "http://private-rest:8181"),
+            ]
+        );
+        assert_eq!(
+            DevMemoryCatalogDefinition::try_new(
+                entry.properties().handle(),
+                entry.properties().clone(),
+            )
+            .as_ref()
+            .unwrap(),
+            entry.definition(),
+        );
     }
 }

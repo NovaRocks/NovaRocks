@@ -84,9 +84,10 @@ pub use binding::{
 pub use cancellation::{ConnectorStopOwner, ConnectorStopView};
 pub use catalog::{
     CATALOG_VERSION_BYTES, CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion,
-    ConnectorControlRuntimeId, MAX_CATALOG_PROPERTIES, MAX_CATALOG_PROPERTY_KEY_BYTES,
-    MAX_CATALOG_PROPERTY_VALUE_BYTES, MAX_CATALOG_SET_BYTES, MAX_CATALOGS_PER_QUERY,
-    MAX_PRUNE_CATALOG_SET_BYTES, MAX_REACHABLE_CATALOGS_PER_PRUNE,
+    ConnectorControlRuntimeId, DevMemoryCatalogDefinition, DevMemoryCatalogDefinitionError,
+    MAX_CATALOG_PROPERTIES, MAX_CATALOG_PROPERTY_KEY_BYTES, MAX_CATALOG_PROPERTY_VALUE_BYTES,
+    MAX_CATALOG_SET_BYTES, MAX_CATALOGS_PER_QUERY, MAX_PRUNE_CATALOG_SET_BYTES,
+    MAX_REACHABLE_CATALOGS_PER_PRUNE, canonical_dev_memory_catalog_properties,
 };
 pub use catalog_runtime::{CatalogRuntime, CatalogRuntimeMaterializer};
 pub use cleanup_maintenance::{
