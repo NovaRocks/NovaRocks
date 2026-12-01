@@ -44,7 +44,8 @@ use crate::query_execution::{
 use novarocks_coordination_contract::{AttemptFailureClass, MonotonicClock};
 use novarocks_execution_contract::failure::FailureProjection;
 use novarocks_execution_contract::{
-    AdmissionEpochCapability, BackendProcessDescriptor, CatalogManagementMode, RuntimeEndpoint,
+    AdmissionEpochCapability, BackendProcessDescriptor, CatalogManagementMode, CatalogManifest,
+    CatalogManifestCommitment, CatalogManifestProgress, CatalogManifestReader, RuntimeEndpoint,
     failure::FailureEvidence,
 };
 use novarocks_query_application::{
@@ -70,17 +71,22 @@ use std::{
 /// Future eligibility moves to B without claiming that A exited or was replaced.
 struct OriginalPeers {
     descriptors: Vec<BackendProcessDescriptor>,
+    catalog_manifest: CatalogManifest,
     snapshot: Mutex<BackendTopologySnapshot>,
     changes: tokio::sync::watch::Sender<u64>,
     process_changes: tokio::sync::watch::Sender<u64>,
 }
 impl OriginalPeers {
-    fn new(descriptors: Vec<BackendProcessDescriptor>) -> Arc<Self> {
+    fn new(
+        descriptors: Vec<BackendProcessDescriptor>,
+        catalog_manifest: CatalogManifest,
+    ) -> Arc<Self> {
         let (changes, _) = tokio::sync::watch::channel(1);
         let (process_changes, _) = tokio::sync::watch::channel(0);
-        let snapshot = Self::snapshot_for(1, &descriptors[..1]);
+        let snapshot = Self::snapshot_for(1, &descriptors[..1], &catalog_manifest);
         Arc::new(Self {
             descriptors,
+            catalog_manifest,
             snapshot: Mutex::new(snapshot),
             changes,
             process_changes,
@@ -89,6 +95,7 @@ impl OriginalPeers {
     fn snapshot_for(
         revision: u64,
         descriptors: &[BackendProcessDescriptor],
+        catalog_manifest: &CatalogManifest,
     ) -> BackendTopologySnapshot {
         BackendTopologySnapshot::try_new(
             revision,
@@ -96,11 +103,22 @@ impl OriginalPeers {
                 .iter()
                 .enumerate()
                 .map(|(index, descriptor)| {
+                    let process = descriptor.process_id();
+                    let page = catalog_manifest.page(process, 0, 4096).unwrap();
+                    let CatalogManifestProgress::Verified(verified) =
+                        CatalogManifestReader::new(process, catalog_manifest.root())
+                            .accept_page(page)
+                            .unwrap()
+                    else {
+                        panic!("the empty role manifest fits in its first page");
+                    };
                     LiveBackendTarget::new(
                         index,
                         descriptor.clone(),
                         AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),
                     )
+                    .with_catalog_manifest(Arc::new(verified))
+                    .unwrap()
                 })
                 .collect(),
         )
@@ -109,7 +127,8 @@ impl OriginalPeers {
         .unwrap()
     }
     fn admit_only_successor(&self) {
-        *self.snapshot.lock().unwrap() = Self::snapshot_for(2, &self.descriptors[1..]);
+        *self.snapshot.lock().unwrap() =
+            Self::snapshot_for(2, &self.descriptors[1..], &self.catalog_manifest);
         self.changes.send_replace(2);
     }
 }
@@ -440,11 +459,18 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
     if successor_participations == 2 {
         peers.push(Loopback::start().await);
     }
+    let catalog_manifest = CatalogManifest::try_from_handles([]).unwrap();
+    let commitment =
+        CatalogManifestCommitment::new(CatalogManagementMode::Static, catalog_manifest.root());
     let descriptors = peers
         .iter()
-        .map(|peer| peer.bounded_root_descriptor(BackendProcessId::new_v7()))
+        .map(|peer| {
+            peer.bounded_root_descriptor(BackendProcessId::new_v7())
+                .with_catalog_manifest(commitment)
+                .unwrap()
+        })
         .collect::<Vec<_>>();
-    let topology = OriginalPeers::new(descriptors.clone());
+    let topology = OriginalPeers::new(descriptors.clone(), catalog_manifest);
     let config = LogicalExecutionSupervisorConfig::new(
         NonZeroUsize::MIN,
         NonZeroUsize::MIN,
