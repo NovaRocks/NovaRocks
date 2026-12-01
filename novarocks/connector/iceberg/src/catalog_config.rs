@@ -42,7 +42,9 @@ use crate::rest_protocol::binding::{is_authentication_header, is_protocol_header
 
 mod credential_origins;
 mod definition;
+mod deployment_settings;
 mod oauth2;
+mod rest_deployment;
 pub use credential_origins::{
     IcebergRestCredentialOrigins, InvalidIcebergRestCredentialOrigin,
     REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY,
@@ -51,7 +53,16 @@ pub use definition::{
     IcebergCatalogDefinitionValue, IcebergCatalogReference, IcebergCatalogTemplateSegment,
     IcebergSensitiveTemplateSegment, static_iceberg_catalog_version,
 };
+pub use deployment_settings::{
+    IcebergCatalogDeploymentSettings, IcebergCatalogDeploymentSettingsError,
+};
 pub use oauth2::{IcebergOAuth2Credential, IcebergOAuth2Identity, IcebergOAuth2IdentityError};
+pub use rest_deployment::{
+    IcebergOAuth2Deployment, IcebergOAuth2DeploymentInput, IcebergRestDeploymentAccess,
+    IcebergRestDeploymentAuthentication, IcebergRestDeploymentHeaders, IcebergRestDeploymentInput,
+    IcebergRestDeploymentPreflightError, PreparedIcebergRestDeployment,
+    prepare_role_rest_deployment_configuration,
+};
 
 /// The canonical scopes covered by the declaration for each consumer.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -121,17 +132,16 @@ impl IcebergCatalogReadConfig {
     fn parse(properties: &HashMap<String, String>) -> Result<(Self, &str), String> {
         let rows = properties
             .get(PARQUET_MAX_READ_BLOCK_ROW_COUNT)
-            .map(|text| text.trim().parse::<i32>())
-            .transpose()
-            .map_err(|_| format!("{PARQUET_MAX_READ_BLOCK_ROW_COUNT} requires a SQL INTEGER"))?
-            .unwrap_or(DEFAULT_PARQUET_MAX_READ_ROWS);
+            .map(|text| parse_catalog_parquet_read_rows(text))
+            .transpose()?
+            .unwrap_or(DEFAULT_PARQUET_MAX_READ_ROWS as u32);
         let size = properties
             .get(PARQUET_MAX_READ_BLOCK_SIZE)
             .map(String::as_str)
             .unwrap_or(DEFAULT_PARQUET_MAX_READ_SIZE);
         Ok((
             Self {
-                max_read_rows: validate_parquet_read_block_rows(rows)?,
+                max_read_rows: rows,
                 max_read_bytes: parse_parquet_read_block_size(size)?,
             },
             size,
@@ -143,6 +153,14 @@ impl IcebergCatalogReadConfig {
         let (config, size) = Self::parse(&properties)?;
         Ok((config.max_read_rows as i32, size.to_owned()))
     }
+}
+
+fn parse_catalog_parquet_read_rows(value: &str) -> Result<u32, String> {
+    let rows = value
+        .trim()
+        .parse::<i32>()
+        .map_err(|_| format!("{PARQUET_MAX_READ_BLOCK_ROW_COUNT} requires a SQL INTEGER"))?;
+    validate_parquet_read_block_rows(rows)
 }
 
 pub fn validate_parquet_read_block_rows(rows: i32) -> Result<u32, String> {
@@ -333,7 +351,7 @@ impl IcebergCatalogConfiguration {
 }
 
 impl IcebergCatalogConfiguration {
-    /// The validated persistent REST definition: its public `header.*`
+    /// The validated persistent REST definition: its local `header.*`
     /// entries and the declared server-supplied routing headers.
     ///
     /// Parsing already rejects an invalid definition; generation construction
@@ -354,11 +372,10 @@ impl IcebergCatalogConfiguration {
     }
 }
 
-/// The public, non-secret request facts a REST catalog definition states.
+/// Request facts from the catalog's persistent REST definition.
 ///
-/// Header values are public by construction (the definition crosses to every
-/// execution node), but they are still request data rather than diagnostics,
-/// so `Debug` prints names only.
+/// Deployment header values can come from private references. Their source is
+/// retained by the role-local access configuration. Debug prints names only.
 #[derive(Clone, Eq, PartialEq)]
 pub struct RestPersistentDefinition {
     /// `header.<name>` entries, lowercase names in ascending order.
@@ -881,9 +898,28 @@ fn parse_hadoop_configuration(
 }
 
 fn parse_rest_configuration(
+    properties: HashMap<String, String>,
+    injected_object_store_config: Option<&ObjectStoreConfig>,
+    endpoint_binding: Option<&ObjectStoreEndpointConfig>,
+) -> Result<IcebergCatalogConfiguration, String> {
+    normalize_rest_configuration(
+        properties,
+        injected_object_store_config,
+        endpoint_binding,
+        RestUriSource::ExistingProperties,
+    )
+}
+
+enum RestUriSource {
+    ExistingProperties,
+    RoleLocal(Option<String>),
+}
+
+fn normalize_rest_configuration(
     mut properties: HashMap<String, String>,
     injected_object_store_config: Option<&ObjectStoreConfig>,
     endpoint_binding: Option<&ObjectStoreEndpointConfig>,
+    uri_source: RestUriSource,
 ) -> Result<IcebergCatalogConfiguration, String> {
     let write = IcebergCatalogWriteConfig::parse(&properties)?;
     let (read, _) = IcebergCatalogReadConfig::parse(&properties)?;
@@ -897,13 +933,19 @@ fn parse_rest_configuration(
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str())),
     )?;
-    let uri = properties
-        .get("uri")
-        .or_else(|| properties.get("iceberg.catalog.uri"))
-        .cloned()
-        .ok_or_else(|| {
-            "REST iceberg catalog requires `uri` property pointing at the REST endpoint".to_string()
-        })?;
+    let uri = match uri_source {
+        RestUriSource::ExistingProperties => Some(
+            properties
+                .get("uri")
+                .or_else(|| properties.get("iceberg.catalog.uri"))
+                .cloned()
+                .ok_or_else(|| {
+                    "REST iceberg catalog requires `uri` property pointing at the REST endpoint"
+                        .to_string()
+                })?,
+        ),
+        RestUriSource::RoleLocal(uri) => uri,
+    };
     let warehouse_uri = properties
         .get("warehouse")
         .or_else(|| properties.get("iceberg.catalog.warehouse"))
@@ -916,7 +958,9 @@ fn parse_rest_configuration(
     };
     properties.insert("type".to_string(), "iceberg".to_string());
     properties.insert("iceberg.catalog.type".to_string(), "rest".to_string());
-    properties.insert("uri".to_string(), uri.clone());
+    if let Some(uri) = &uri {
+        properties.insert("uri".to_string(), uri.clone());
+    }
     if !warehouse_uri.is_empty() {
         properties.insert(
             "iceberg.catalog.warehouse".to_string(),
@@ -930,7 +974,7 @@ fn parse_rest_configuration(
         maintenance,
         kind: IcebergCatalogKind::Rest,
         warehouse_uri,
-        rest_uri: Some(uri),
+        rest_uri: uri,
         hms_uris: None,
         properties: sorted_properties(&properties),
         object_store_config,
