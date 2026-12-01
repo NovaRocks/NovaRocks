@@ -433,7 +433,7 @@ mod tests {
         }
         let observations = scope.observations();
         assert_eq!(observations.len(), 48);
-        for (index, events) in observations.chunks_exact(3).enumerate() {
+        for (index, events) in observations.as_chunks::<3>().0.iter().enumerate() {
             let grant_id = format!("statement-{index}");
             assert!(events.iter().all(|event| {
                 event.domain == "writer-observation" && event.grant_id == grant_id
