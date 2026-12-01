@@ -75,7 +75,6 @@ impl Fragment {
     ) -> Result<Self, FragmentStructureError> {
         let mut errors = ValidationContext::for_construction(limits);
         crate::builder::admit_structure_counts(
-            input.nodes.len(),
             input.values.len(),
             input
                 .nodes

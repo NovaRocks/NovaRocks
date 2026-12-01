@@ -72,7 +72,7 @@ fn borrowed_structure_actual_success_and_original_rejections_preserve_every_cont
         match case {
             1 => source.values.get_mut(&ValueId::new(0)).unwrap().id = ValueId::new(9),
             2 => source.nodes.get_mut(&NodeId::new(0)).unwrap().id = NodeId::new(9),
-            3 => limits.fragment_nodes = 1,
+            3 => limits.fragment_values = 1,
             _ => {}
         }
         let baseline = Control::default();

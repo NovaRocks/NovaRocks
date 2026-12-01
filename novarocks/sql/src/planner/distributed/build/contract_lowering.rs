@@ -13280,11 +13280,11 @@ fn require_decimal_precision(
 /// its own column names from the output layout and is unaffected.
 fn bounded_display_name(name: &str) -> Box<str> {
     const ELISION: &str = "...";
-    let budget = novarocks_physical_plan::MAX_ANNOTATION_VALUE_BYTES;
-    if name.len() <= budget {
+    const MAX_DISPLAY_NAME_BYTES: usize = 16 * 1024;
+    if name.len() <= MAX_DISPLAY_NAME_BYTES {
         return name.into();
     }
-    let mut kept = budget - ELISION.len();
+    let mut kept = MAX_DISPLAY_NAME_BYTES - ELISION.len();
     while kept > 0 && !name.is_char_boundary(kept) {
         kept -= 1;
     }

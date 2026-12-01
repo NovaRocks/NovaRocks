@@ -38,10 +38,6 @@ use crate::{
     UnpivotConstant, ValidationError, ValueType, WriterFinishSpec, WriterRelationSchema,
 };
 
-pub const MAX_ANNOTATIONS: usize = 4_096;
-pub const MAX_ANNOTATION_KEY_BYTES: usize = 256;
-pub const MAX_ANNOTATION_VALUE_BYTES: usize = 16 * 1024;
-pub const MAX_ANNOTATION_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_FRAGMENT_DYNAMIC_ITEMS: usize = 4 * 1024 * 1024;
 pub const MAX_FRAGMENT_DYNAMIC_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PLAN_DYNAMIC_ITEMS: usize = 16 * 1024 * 1024;

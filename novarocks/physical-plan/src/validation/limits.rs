@@ -49,8 +49,6 @@ pub struct PlanLimits {
     /// Total steps a plan-wide semantic trace may take before it gives up.
     pub plan_semantic_trace_work: usize,
 
-    /// Nodes in one fragment.
-    pub fragment_nodes: usize,
     /// Value definitions in one fragment.
     pub fragment_values: usize,
     /// Expression-arena nodes in one fragment.
@@ -78,7 +76,6 @@ impl PlanLimits {
         plan_runtime_filters: 65_536,
         plan_semantic_trace_work: 1 << 20,
 
-        fragment_nodes: 4_096,
         fragment_values: 65_536,
         fragment_expressions: 262_144,
         expression_semantic_depth: 256,

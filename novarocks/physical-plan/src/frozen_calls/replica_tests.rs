@@ -776,7 +776,7 @@ fn package_property_projection_requires_each_explicit_ceiling_and_original_sourc
         &ReplicaControl::default(),
     )
     .unwrap();
-    for variant in 0..5 {
+    for variant in 0..4 {
         let mut admission = base;
         match variant {
             0 => admission.source_retained_bytes = 0,
@@ -788,7 +788,6 @@ fn package_property_projection_requires_each_explicit_ceiling_and_original_sourc
             3 => {
                 admission.property_projection_limits.max_projection_work = facts.projection_work - 1
             }
-            4 => admission.plan_limits.fragment_nodes = 0,
             _ => unreachable!(),
         }
         let rejected =

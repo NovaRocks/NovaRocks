@@ -616,12 +616,6 @@ fn validate_fragment_structure_into_core<S: FragmentStructureScratch>(
     let prefix = format!("fragments[{}]", fragment.id().get());
     bounded_count(
         errors,
-        &format!("{prefix}.nodes"),
-        fragment.nodes().len(),
-        errors.limits().fragment_nodes,
-    );
-    bounded_count(
-        errors,
         &format!("{prefix}.values"),
         fragment.values().len(),
         errors.limits().fragment_values,

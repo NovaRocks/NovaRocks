@@ -308,10 +308,6 @@ fn occurrence_property_proof_bounds_source_before_index_and_rechecks_call_corres
     let calls = fixture.checked().unwrap();
     for limits in [
         PlanLimits {
-            fragment_nodes: 0,
-            ..PlanLimits::FROZEN
-        },
-        PlanLimits {
             fragment_values: 0,
             ..PlanLimits::FROZEN
         },
@@ -1353,7 +1349,7 @@ fn source_floor_real_unitless_nodes_finish_before_projection_envelope_refusal() 
             (CompilePhase::Validate, 0),
             (CompilePhase::Validate, 256),
             (CompilePhase::Validate, 256),
-            (CompilePhase::Validate, 137)
+            (CompilePhase::Validate, 136)
         ]
     );
     prefixes(run, false);
@@ -1376,14 +1372,19 @@ fn known_header_refusal_precedes_late_control_for_plain_and_borrowed_proof() {
             }
         }
     }
-    let fixture = floor_source(320, 0);
+    let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
     for source_missing in [false, true] {
+        let fixture = if source_missing {
+            floor_source(320, 0)
+        } else {
+            scalar_fixture(2, 991, &mut constants)
+        };
         let source = if source_missing { 0 } else { SOURCE_INVOICE };
         let limits = if source_missing {
             PlanLimits::FROZEN
         } else {
             PlanLimits {
-                fragment_nodes: 319,
+                fragment_values: 0,
                 ..PlanLimits::FROZEN
             }
         };

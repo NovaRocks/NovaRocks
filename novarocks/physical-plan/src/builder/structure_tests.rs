@@ -530,17 +530,12 @@ fn structure_stage_consumes_sealed_effects_without_legacy_intrinsic_authority() 
 #[test]
 fn structure_stage_honors_explicit_count_limits_without_defaulting_zero() {
     let exact = PlanLimits {
-        fragment_nodes: 1,
         fragment_values: 1,
         fragment_expressions: 1,
         ..PlanLimits::FROZEN
     };
     finish(function_builder(), 0, exact, &Control::default()).unwrap();
     for limits in [
-        PlanLimits {
-            fragment_nodes: 0,
-            ..exact
-        },
         PlanLimits {
             fragment_values: 0,
             ..exact
@@ -555,6 +550,123 @@ fn structure_stage_honors_explicit_count_limits_without_defaulting_zero() {
             Err(FragmentStructureError::Structure(_))
         ));
     }
+}
+
+#[test]
+fn wide_fragment_nodes_keep_original_graph_control_and_resource_admission() {
+    use novarocks_type_contract::CompileCheckpoints;
+    use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+    use std::collections::BTreeMap;
+
+    // Every node is consumed by the real root, including the sparse source.
+    let mut builder = empty_builder(u32::MAX);
+    let mut input = NodeId::new(u32::MAX);
+    for id in 0..4096 {
+        let node = NodeId::new(id);
+        builder.add_limit(node, input, Some(1), 0).unwrap();
+        input = node;
+    }
+    let limits = PlanLimits::FROZEN;
+    let fragment = finish(builder, input.get(), limits, &Control::default()).unwrap();
+    assert_eq!(fragment.nodes().len(), 4097);
+    let source = FragmentStructureInput {
+        id: fragment.id(),
+        root: fragment.root(),
+        values: fragment.values().clone(),
+        nodes: fragment.nodes().clone(),
+        sink: fragment.sink().clone(),
+        summaries: fragment.summaries().into(),
+        dop_domain: fragment.dop_domain(),
+        stage_placement: fragment.stage_placement().clone(),
+        input_completion: fragment.input_completion(),
+        runtime_filters: fragment.runtime_filters().into(),
+    };
+    let control = Control::default();
+    let received = Fragment::try_from_structure_observed(source.clone(), limits, &control).unwrap();
+    assert_eq!(received.nodes(), fragment.nodes());
+    let trace = control.trace.into_inner().unwrap();
+    let stop = trace.iter().position(|(_, units)| *units == 256).unwrap();
+    for cause in [
+        CompileControlError::Cancelled,
+        CompileControlError::DeadlineExceeded,
+        CompileControlError::from_domain(LayoutResourceError::SourceModel),
+    ] {
+        let control = Control {
+            refusal: Some((stop, cause.clone())),
+            ..Control::default()
+        };
+        assert!(matches!(
+            Fragment::try_from_structure_observed(source.clone(), limits, &control),
+            Err(FragmentStructureError::Control(actual)) if actual == cause
+        ));
+        assert_eq!(*control.trace.lock().unwrap(), trace[..=stop]);
+    }
+    let mut malformed = source;
+    malformed.nodes.get_mut(&input).unwrap().inputs = Box::from([input]);
+    let Err(FragmentStructureError::Structure(errors)) =
+        Fragment::try_from_structure_observed(malformed, limits, &Control::default())
+    else {
+        panic!("a same-width cycle must be a structural rejection");
+    };
+    assert!(errors.errors().iter().any(|error| {
+        error.category() == ValidationErrorCategory::StructuralInvariant
+            && error.message() == "node graph contains a cycle"
+    }));
+
+    let mut plan = PlanBuilder::new(PlanVersionId::try_new([7; 16]).unwrap());
+    plan.add_fragment(received).unwrap();
+    let plan = plan.finish_observed(&Control::default()).unwrap();
+    let control = Control::default();
+    let pruning = FrozenFragmentPruning::try_new(fragment.id(), Vec::new(), &control).unwrap();
+    let packages = extract_fragment_packages_input_derived(
+        &plan,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeMap::from([(fragment.id(), pruning)]),
+        limits,
+        &control,
+    )
+    .unwrap();
+    let frozen = packages[&fragment.id()].fragment();
+    assert_eq!(frozen.nodes(), fragment.nodes());
+
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    let mut request_bytes = 0;
+    let facts = crate::validation::validate_fragment_output_properties_with_admission_in(
+        frozen,
+        limits,
+        None,
+        &mut |facts| {
+            request_bytes = request_bytes.max(facts.allocation_request_bytes_upper_bound);
+            Ok(())
+        },
+        &mut work,
+    )
+    .unwrap();
+    work.finish().unwrap();
+    assert!(facts.request_bytes >= 4097);
+    assert!(request_bytes >= facts.request_bytes);
+
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    let result = crate::validation::validate_fragment_output_properties_with_admission_in(
+        frozen,
+        limits,
+        None,
+        &mut |actual| {
+            if actual.allocation_request_bytes_upper_bound >= request_bytes {
+                Err(CompileControlError::ResourceExhausted)
+            } else {
+                Ok(())
+            }
+        },
+        &mut work,
+    );
+    assert!(matches!(
+        result,
+        Err(FragmentPropertyError::Control(
+            CompileControlError::ResourceExhausted
+        ))
+    ));
 }
 
 #[test]

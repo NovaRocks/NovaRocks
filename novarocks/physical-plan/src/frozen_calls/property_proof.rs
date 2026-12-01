@@ -47,12 +47,12 @@ pub(super) fn projection_facts(
         .map_err(|_| FrozenCallError::TooManyItems)?
         .size();
     let comparisons = usize::BITS as usize - nodes.leading_zeros() as usize;
-    // Prelude: seven cardinality checks, the numerical model, source scan,
+    // Prelude: six cardinality checks, the numerical model, source scan,
     // five source additions, source validation, three envelope comparisons.
     // Index: N publications. Sole visit_calls: U invocation visits, N node
     // visits, at most C relational visits. Callback: two owner lookups, one
     // entry lookup, one criterion/publication, and a bounded binary search.
-    let projection_work = 7usize
+    let projection_work = 6usize
         .checked_add(1)
         .and_then(|n| n.checked_add(1))
         .and_then(|n| n.checked_add(5))
@@ -476,8 +476,7 @@ impl FrozenFragmentCalls {
             }
             // These bounded header laws require no source scan. Keep their
             // ordinary refusal ahead of later controller observations.
-            if fragment.nodes().len() > limits.fragment_nodes
-                || fragment.values().len() > limits.fragment_values
+            if fragment.values().len() > limits.fragment_values
                 || self.entries.len() > MAX_CONTROL_USE_REFERENCES
             {
                 return Err(FrozenCallError::TooManyItems);
@@ -491,7 +490,6 @@ impl FrozenFragmentCalls {
             // Bound source cardinalities before a source validator or the new
             // canonical node index allocates. Limits count definitions, not IDs.
             for (count, maximum) in [
-                (fragment.nodes().len(), limits.fragment_nodes),
                 (fragment.values().len(), limits.fragment_values),
                 (counts.definitions, limits.fragment_expressions),
                 (self.entries.len(), MAX_CONTROL_USE_REFERENCES),
