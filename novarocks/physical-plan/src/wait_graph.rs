@@ -32,7 +32,7 @@
 
 // Design: ADR-0209 (docs/adr/ADR-0209-receiver-authorized-exchange-units-and-shared-wait-graph.md)
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry};
 use std::fmt;
 
 use novarocks_failure_contract::BoundedDetail;
@@ -1014,7 +1014,7 @@ impl SccIndex {
         dependencies: &Dependencies,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, WaitGraphError> {
-        let mut vertices = reserve_component_buffer(dependencies.len(), work)?;
+        let mut vertices = reserve_wait_buffer(dependencies.len(), work)?;
         for &node in dependencies.keys() {
             work.step()?;
             vertices.push(SccVertex {
@@ -1043,7 +1043,7 @@ impl SccIndex {
                 .ok_or(CompileControlError::ResourceExhausted)?;
             vertex.predecessor_start = count;
         }
-        index.predecessors = reserve_component_buffer(count, work)?;
+        index.predecessors = reserve_wait_buffer(count, work)?;
         for _ in 0..count {
             work.step()?;
             index.predecessors.push(0);
@@ -1086,7 +1086,7 @@ fn components(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Components, WaitGraphError> {
     let mut index = SccIndex::new(dependencies, work)?;
-    let mut finish_order = reserve_component_buffer(index.vertices.len(), work)?;
+    let mut finish_order = reserve_wait_buffer(index.vertices.len(), work)?;
     let mut stack = Vec::new();
     for start in 0..index.vertices.len() {
         work.step()?;
@@ -1140,7 +1140,7 @@ fn components(
     Ok(components)
 }
 
-fn reserve_component_buffer<T>(
+fn reserve_wait_buffer<T>(
     count: usize,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Vec<T>, WaitGraphError> {
@@ -1190,42 +1190,88 @@ fn cycle_starting_with(
     next: WaitNode,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Option<CycleWitness>, WaitGraphError> {
-    let mut previous = BTreeMap::new();
-    let mut pending = VecDeque::from([next]);
-    let mut visited = BTreeSet::from([next]);
+    // A predecessor entry is also the original BFS discovery mark. The
+    // initial node points to itself and terminates path reconstruction.
+    let mut previous = BTreeMap::from([(next, next)]);
+    let mut pending = VecDeque::new();
+    push_witness_node(&mut pending, next, work)?;
     while let Some(node) = pending.pop_front() {
         work.step()?;
         if node == start {
-            let mut path = vec![start];
-            let mut current = start;
-            while current != next {
-                work.step()?;
-                current = previous[&current];
-                path.push(current);
-            }
-            path.reverse();
-            path.insert(0, start);
-            let mut edges = Vec::new();
-            for pair in path.windows(2) {
-                work.step()?;
-                edges.push(dependencies[&pair[0]][&pair[1]].clone());
-            }
-            return Ok(Some(CycleWitness {
-                nodes: path.into_boxed_slice(),
-                edges: edges.into_boxed_slice(),
-            }));
+            return witness_from_predecessors(dependencies, &previous, start, next, work).map(Some);
         }
         for destination in dependencies[&node].keys() {
             work.step()?;
             if scope.is_none_or(|members| members.contains(destination))
-                && visited.insert(*destination)
+                && let Entry::Vacant(predecessor) = previous.entry(*destination)
             {
-                previous.insert(*destination, node);
-                pending.push_back(*destination);
+                predecessor.insert(node);
+                push_witness_node(&mut pending, *destination, work)?;
             }
         }
     }
     Ok(None)
+}
+
+fn push_witness_node(
+    pending: &mut VecDeque<WaitNode>,
+    node: WaitNode,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), WaitGraphError> {
+    if pending.len() == pending.capacity() {
+        work.flush()?;
+        reserve_exit::<WaitGraphError>(pending.try_reserve(1), work)?;
+    }
+    pending.push_back(node);
+    Ok(())
+}
+
+fn witness_from_predecessors(
+    dependencies: &Dependencies,
+    previous: &BTreeMap<WaitNode, WaitNode>,
+    start: WaitNode,
+    next: WaitNode,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<CycleWitness, WaitGraphError> {
+    let mut length = 2_usize; // initial edge and repeated start vertex
+    let mut current = start;
+    while current != next {
+        work.step()?;
+        current = previous[&current];
+        length = length
+            .checked_add(1)
+            .ok_or(CompileControlError::ResourceExhausted)?;
+    }
+
+    let mut nodes = reserve_wait_buffer(length, work)?;
+    nodes.push(start);
+    current = start;
+    while current != next {
+        work.step()?;
+        current = previous[&current];
+        nodes.push(current);
+    }
+    nodes.push(start);
+    for first in 0..length / 2 {
+        work.step()?;
+        nodes.swap(first, length - first - 1);
+    }
+
+    let mut edges = reserve_wait_buffer(length - 1, work)?;
+    for pair in nodes.windows(2) {
+        work.step()?;
+        let mut reasons = BTreeSet::new();
+        for &reason in &dependencies[&pair[0]][&pair[1]] {
+            work.step()?;
+            reasons.insert(reason);
+        }
+        edges.push(reasons);
+    }
+    work.flush()?;
+    Ok(CycleWitness {
+        nodes: nodes.into_boxed_slice(),
+        edges: edges.into_boxed_slice(),
+    })
 }
 
 struct PlanView<'a> {

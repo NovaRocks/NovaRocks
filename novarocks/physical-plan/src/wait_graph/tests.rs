@@ -1013,6 +1013,85 @@ fn wait_components_keep_order_and_all_reasons_for_each_pair() {
 }
 
 #[test]
+fn cycle_witness_observes_original_reason_copy_tail() {
+    use novarocks_type_contract::{
+        CompilePhase, MAX_UNOBSERVED_COMPILE_WORK, PureCompileControl,
+        owned_resources::layout::LayoutResourceError,
+    };
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Trace {
+        units: Mutex<Vec<u32>>,
+        refuse: Option<(usize, CompileControlError)>,
+    }
+    impl PureCompileControl for Trace {
+        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+            assert_eq!(phase, CompilePhase::Validate);
+            let mut trace = self.units.lock().unwrap();
+            let ordinal = trace.len();
+            trace.push(units);
+            if let Some((stop, cause)) = &self.refuse
+                && ordinal == *stop
+            {
+                return Err(cause.clone());
+            }
+            Ok(())
+        }
+    }
+
+    let [start, next, last] = [0, 1, 2].map(|node| WaitNode::Completion(operator(0, node)));
+    let mut graph = WaitGraph::default();
+    graph.add_edge(start, next, WaitEdgeKind::DataWait);
+    graph.add_edge(next, last, WaitEdgeKind::DataWait);
+    let reason_count = 600;
+    for ordinal in 0..reason_count {
+        graph.add_edge(
+            last,
+            start,
+            WaitEdgeKind::ExchangeData(EdgeId::new(ordinal)),
+        );
+    }
+    let run = |control: &Trace| {
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate).unwrap();
+        let result = cycle_starting_with(&graph.dependencies, None, start, next, &mut work);
+        work.finish_result(result, WaitGraphError::Control)
+    };
+    let control = Trace::default();
+    let expected = run(&control).unwrap().unwrap();
+    assert_eq!(*expected.nodes, [start, next, last, start]);
+    assert_eq!(expected.edges[2], graph.dependencies[&last][&start]);
+    let trace = control.units.into_inner().unwrap();
+    let reason_copy_tail = trace.len() - 2;
+    // Three directed pairs and all their original reasons are visited after
+    // reserving the edge array. Its last pending work is observed on handoff.
+    assert_eq!(
+        trace[reason_copy_tail],
+        (5 + reason_count) % MAX_UNOBSERVED_COMPILE_WORK
+    );
+    assert_eq!(trace[reason_copy_tail + 1], 0);
+
+    for cause in [
+        CompileControlError::Cancelled,
+        CompileControlError::DeadlineExceeded,
+        CompileControlError::from_domain(LayoutResourceError::Arithmetic),
+    ] {
+        let control = Trace {
+            refuse: Some((reason_copy_tail, cause.clone())),
+            ..Trace::default()
+        };
+        assert_eq!(run(&control), Err(WaitGraphError::Control(cause)));
+        assert_eq!(
+            control.units.into_inner().unwrap(),
+            trace[..=reason_copy_tail]
+        );
+    }
+    let control = Trace::default();
+    assert_eq!(run(&control), Ok(Some(expected)));
+    assert_eq!(control.units.into_inner().unwrap(), trace);
+}
+
+#[test]
 fn frozen_wait_inspection_keeps_every_optional_rf_edge_until_planning_resolves_it() {
     let mut fixture = Fixture::default();
     fixture.values(0, 0);
