@@ -1050,12 +1050,13 @@ mod tests {
 
     #[test]
     fn bounded_membership_keeps_complete_frontend_bounds_after_be_and_exact_overflow() {
+        let feedback_budget = 192;
         let mut state = bounded_membership(
             &DataType::Int32,
             BoundedMembershipLimits {
                 artifact_budget: Some(512),
                 accepts_empty_artifact: true,
-                frontend_budget: Some(128),
+                frontend_budget: Some(feedback_budget),
             },
         );
         let a = stream(state.policy(), 31);
@@ -1073,7 +1074,7 @@ mod tests {
         assert!(completed.artifact.is_none());
         let oracle = RuntimeFilterFeedbackDomain::project(
             &ValueDomainDelta::new(MembershipValues::int32([-50, 0, 220]), true),
-            128,
+            feedback_budget,
         )
         .unwrap();
         let RuntimeFilterFeedbackDomain::Exact(_) = oracle else {
@@ -1081,7 +1082,7 @@ mod tests {
         };
         let oracle = RuntimeFilterFeedbackDomain::project(
             &ValueDomainDelta::new(MembershipValues::int32((-50..200).chain([220])), true),
-            128,
+            feedback_budget,
         )
         .unwrap();
         assert!(matches!(

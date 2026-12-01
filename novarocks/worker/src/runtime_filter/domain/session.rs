@@ -2456,7 +2456,7 @@ mod tests {
             }
         }
 
-        let budget = 80;
+        let budget = 192;
         let expected = RuntimeFilterFeedbackDomain::project(
             &ValueDomainDelta::new(MembershipValues::int64((0..32).chain([-100, 200])), false),
             budget,
