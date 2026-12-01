@@ -5,6 +5,7 @@ domain: [sql-compiler, pipeline-execution, runtime-filter]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by: [ADR-0286]
 date: 2026-11-24
 provenance:
   - "discussion: 2026-11-24 compiled CTE multicast, exact edge binding and shared waits"

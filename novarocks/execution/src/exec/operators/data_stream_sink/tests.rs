@@ -136,6 +136,8 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
         construction_factory: None,
         frozen_output: Some(frozen_test_output(typed_int64_chunk(0).chunk_schema())),
         multicast_branch: false,
+        retained_input: None,
+        retained_wire_schema: None,
         empty_projection: None,
         recipe: None,
         prepared: false,

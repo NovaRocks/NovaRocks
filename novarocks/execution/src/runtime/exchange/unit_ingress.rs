@@ -666,15 +666,24 @@ impl Receiver {
                     }
                     Err(error) => (None, Err(error)),
                 };
+                #[cfg(novarocks_dev_controls)]
+                let mut work_refusal = None;
                 let receipt = lease
                     .finish_publication(
                         || {
                             if let Some(prepared) = prepared? {
-                                owner
-                                    .delivery
-                                    .as_ref()
-                                    .expect("prepared Work")
-                                    .publish_delivery(prepared)?;
+                                let account = owner.delivery.as_ref().expect("prepared Work");
+                                let publication = account.publish_delivery(prepared);
+                                #[cfg(novarocks_dev_controls)]
+                                if let Err(WorkPublicationError::Capacity(
+                                    novarocks_memory::CapacityError::QueryLimit(refusal),
+                                )) = &publication
+                                    && refusal.requested == 0
+                                {
+                                    work_refusal =
+                                        Some((account.id(), refusal.limit, refusal.committed));
+                                }
+                                publication?;
                             }
                             Ok(())
                         },
@@ -711,6 +720,31 @@ impl Receiver {
                 if let Err(ExchangeFailure::Execution(error)) = &receipt {
                     // The slot and receiver are both unlocked before the
                     // original Task accepts its first failure or frees data.
+                    #[cfg(novarocks_dev_controls)]
+                    if let Some((account, limit, committed)) = work_refusal {
+                        let observer = self
+                            .mu
+                            .lock()
+                            .expect("exchange receiver lock")
+                            .test_observer
+                            .clone();
+                        let destination = stream.destination();
+                        let execution = destination.query_execution_id();
+                        emit_exchange_snapshot_marker(observer.as_deref(), || {
+                            format!(
+                                "event=unit_work_publish_refused execution_id={}:{}:{} destination_stage={} destination_task={} node_id={} sender_task_key={} sequence={} work_account={} work_limit={limit} work_committed={committed}",
+                                execution.query_id().high(),
+                                execution.query_id().low(),
+                                execution.attempt_id().get(),
+                                destination.stage_id().get(),
+                                destination.task_id().get(),
+                                stream.destination_node().get(),
+                                stream.source().task_key(),
+                                sequence.get(),
+                                account.get(),
+                            )
+                        });
+                    }
                     #[cfg(test)]
                     {
                         let pause = self

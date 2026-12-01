@@ -20,9 +20,9 @@
 use crate::{assert_rows::reserve_vec, lowering::FragmentCompileError};
 use novarocks_local_program::*;
 use novarocks_physical_plan::{
-    DeliveryRequirement, Distribution, EdgeId, EdgeKind, EdgePartitioning, ExchangePayloadContract,
-    FragmentOutputPort, FragmentPackage, FragmentSink, OutboundFragmentCut, RowMultiplicity,
-    ValueId,
+    CteDeliveryMode, CteRootOccurrences, DeliveryRequirement, Distribution, EdgeId, EdgeKind,
+    EdgePartitioning, ExchangePayloadContract, FragmentOutputPort, FragmentPackage, FragmentSink,
+    OutboundFragmentCut, ValueId,
 };
 use novarocks_type_contract::{
     BucketLayoutAlgorithm, CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand,
@@ -86,6 +86,7 @@ pub(crate) struct MulticastOutput<'a> {
     projections: Vec<Vec<usize>>,
     /// For each appended alias, the original root occurrence it reads.
     pub(crate) alias_sources: Vec<usize>,
+    retained_ordinals: Option<Vec<usize>>,
 }
 
 /// Physical validation has already proved that both distributions match the
@@ -97,27 +98,11 @@ pub(crate) fn admit_multicast_cut(
     payload: &ExchangePayloadContract,
     partitioning: &EdgePartitioning,
 ) -> Result<(), FragmentCompileError> {
-    let supported_partitioning = matches!(
-        partitioning.source,
-        Distribution::Singleton | Distribution::RoundRobin | Distribution::Broadcast
-    ) || matches!(
-        &partitioning.source,
-        Distribution::Hash { keys, scheme }
-            if !keys.is_empty()
-                && matches!(scheme.definition.algorithm,
-                    PartitionHashAlgorithm::NativeExchangeV1
-                        | PartitionHashAlgorithm::NativeExchangeV2
-                        | PartitionHashAlgorithm::NativeVariantV1
-                        | PartitionHashAlgorithm::NativeVariantGroupingV1
-                        | PartitionHashAlgorithm::NativeHierarchicalV1)
-    );
-    if kind != EdgeKind::CteMulticast
+    if kind.cte_delivery_mode().is_none()
         || delivery != DeliveryRequirement::DemandDriven
         || port != FragmentOutputPort::Root
         || !matches!(payload, ExchangePayloadContract::Relational)
-        || partitioning.source_multiplicity != RowMultiplicity::SingleCopy
-        || !partitioning.routing_only.is_empty()
-        || !supported_partitioning
+        || !partitioning.supports_cte_multicast()
     {
         return Err(FragmentCompileError::Invalid(
             "multicast cut requires a partitioned demand-driven relational root output",
@@ -177,7 +162,10 @@ pub(crate) fn plan_multicast_output<'a, H>(
         cuts: Vec::new(),
         projections: Vec::new(),
         alias_sources: Vec::new(),
+        retained_ordinals: None,
     };
+    let mut retained = BTreeSet::new();
+    let mut has_retained = false;
     reserve_vec(
         &mut result.cuts,
         edges.len(),
@@ -204,6 +192,8 @@ pub(crate) fn plan_multicast_output<'a, H>(
         if cut.projection.len() > MAX_STATIC_SINK_COLUMNS {
             return Err(CompileControlError::ResourceExhausted.into());
         }
+        let retains = cut.kind.cte_delivery_mode() == Some(CteDeliveryMode::Retained);
+        has_retained |= retains;
         let mut used = BTreeMap::<ValueId, usize>::new();
         let mut projection = Vec::new();
         reserve_vec(
@@ -224,6 +214,18 @@ pub(crate) fn plan_multicast_output<'a, H>(
                 )?;
             }
             let occurrence = used.entry(projected.value).or_default();
+            let source =
+                CteRootOccurrences::input_ordinal(ordinals, *occurrence, root_values.len()).ok_or(
+                    FragmentCompileError::Invalid("multicast output occurrence has no root input"),
+                )?;
+            if retains && !retained.contains(&source) {
+                before_tree_insert::<usize, (), H>(
+                    retained.len(),
+                    borrow_scope(&mut temporary),
+                    work,
+                )?;
+                retained.insert(source);
+            }
             if *occurrence == ordinals.len() {
                 let alias_ordinal = root_values
                     .len()
@@ -233,7 +235,7 @@ pub(crate) fn plan_multicast_output<'a, H>(
                     return Err(CompileControlError::ResourceExhausted.into());
                 }
                 before_vec_push(&result.alias_sources, borrow_scope(&mut temporary), work)?;
-                result.alias_sources.push(ordinals[0]);
+                result.alias_sources.push(source);
                 before_vec_push(ordinals, borrow_scope(&mut temporary), work)?;
                 ordinals.push(alias_ordinal);
             }
@@ -241,9 +243,49 @@ pub(crate) fn plan_multicast_output<'a, H>(
             *occurrence += 1;
             work.step()?;
         }
+        if retains {
+            for value in cut.partitioning.source.value_references().chain(
+                cut.partitioning
+                    .routing_only
+                    .iter()
+                    .map(|(source, _)| *source),
+            ) {
+                let source = ordinals_by_value
+                    .get(&value)
+                    .and_then(|positions| {
+                        CteRootOccurrences::input_ordinal(positions, 0, root_values.len())
+                    })
+                    .ok_or(FragmentCompileError::Invalid(
+                        "multicast partition reference is outside root",
+                    ))?;
+                if !retained.contains(&source) {
+                    before_tree_insert::<usize, (), H>(
+                        retained.len(),
+                        borrow_scope(&mut temporary),
+                        work,
+                    )?;
+                    retained.insert(source);
+                }
+                work.step()?;
+            }
+        }
         result.cuts.push(cut);
         result.projections.push(projection);
         work.step()?;
+    }
+    if has_retained {
+        let mut ordinals = Vec::new();
+        reserve_vec(
+            &mut ordinals,
+            retained.len(),
+            borrow_scope(&mut temporary),
+            work,
+        )?;
+        for ordinal in retained {
+            ordinals.push(ordinal);
+            work.step()?;
+        }
+        result.retained_ordinals = Some(ordinals);
     }
     Ok(result)
 }
@@ -511,6 +553,54 @@ fn lower_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
         )
         .into());
     }
+    let retained_ordinals = match &selection {
+        OutputSelection::Multicast(multicast) => multicast.retained_ordinals.as_deref(),
+        _ => None,
+    };
+    let mut retained_columns = Vec::new();
+    let retained_input = if let Some(ordinals) = retained_ordinals {
+        let mut slots = Vec::new();
+        crate::creation::reserve_vec(
+            &mut slots,
+            ordinals.len(),
+            crate::creation::borrow_scope(&mut temporary),
+            work,
+        )?;
+        crate::creation::reserve_vec(
+            &mut retained_columns,
+            ordinals.len(),
+            crate::creation::borrow_scope(&mut temporary),
+            work,
+        )?;
+        for &ordinal in ordinals {
+            slots.push(root_layout.slots()[ordinal]);
+            retained_columns.push(source_columns[ordinal].clone());
+            work.step()?;
+        }
+        let layout = if slots.is_empty() {
+            crate::typed_layout::TypedLayoutBuilder::new_with_creation(0, work, creation)?
+                .finish_with_creation(&slots, work, creation)?
+        } else if ordinals.len() == root_layout.slots().len() {
+            root_layout.clone()
+        } else {
+            root_layout.project_by_slots_typed_with_creator(
+                &slots,
+                creation.storage_lifetime(),
+                |layout| {
+                    creation
+                        .request_layout(layout)
+                        .map_err(LayoutCreationFailure::Creator)
+                },
+                work.control(),
+            )?
+        };
+        Some(StaticRetainedOutput::new(
+            retain_static_slice(ordinals, creation, work)?,
+            layout,
+        ))
+    } else {
+        None
+    };
     for (branch_index, cut) in cuts.iter().enumerate() {
         let branch_id =
             u32::try_from(branch_index).map_err(|_| CompileControlError::ResourceExhausted)?;
@@ -590,6 +680,18 @@ fn lower_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
                 .into());
             }
         };
+        let mode = cut.kind.cte_delivery_mode();
+        let retained = if mode == Some(CteDeliveryMode::Retained) {
+            Some(
+                retained_input
+                    .as_ref()
+                    .ok_or(FragmentCompileError::Invalid(
+                        "retained multicast branch has no retained input layout",
+                    ))?,
+            )
+        } else {
+            None
+        };
         if partition_type.requires_exprs() && keys.is_empty() {
             return Err(FragmentCompileError::Invalid("keyed stream has no keys").into());
         }
@@ -607,6 +709,18 @@ fn lower_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
         for value in keys.iter() {
             let ordinal = first_ordinal(root_values, *value, work)?
                 .ok_or(FragmentCompileError::Invalid("sink read is outside root"))?;
+            let ordinal = if let Some(retained) = retained {
+                retained
+                    .root_ordinals()
+                    .binary_search(&ordinal)
+                    .map_err(|_| {
+                        FragmentCompileError::Invalid(
+                            "multicast partition read missing from retained input",
+                        )
+                    })?
+            } else {
+                ordinal
+            };
             reads.push((ordinal, EvaluationDemand::Value));
             work.step()?;
         }
@@ -618,8 +732,12 @@ fn lower_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
                 expressions,
                 functions,
                 policy,
-                root_layout,
-                &source_columns,
+                retained.map_or(root_layout, StaticRetainedOutput::layout),
+                if retained.is_some() {
+                    &retained_columns
+                } else {
+                    &source_columns
+                },
                 &reads,
                 creation,
                 crate::creation::borrow_scope(&mut temporary),
@@ -706,6 +824,40 @@ fn lower_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
             },
         )
         .map_err(sink_error)?;
+        let branch = if let (Some(mode), OutputSelection::Multicast(multicast)) = (mode, &selection)
+        {
+            let edge = ExchangeEdgeId::from_physical_ordinal(cut.edge.get()).ok_or(
+                FragmentCompileError::Invalid("multicast edge exceeds routing range"),
+            )?;
+            let input = match mode {
+                CteDeliveryMode::Coupled => StaticMulticastInput::Coupled,
+                CteDeliveryMode::Retained => {
+                    let projection = &multicast.projections[branch_index];
+                    let mut sources = Vec::new();
+                    crate::creation::reserve_vec(
+                        &mut sources,
+                        projection.len(),
+                        crate::creation::borrow_scope(&mut temporary),
+                        work,
+                    )?;
+                    for &ordinal in projection {
+                        let source = if ordinal < root_values.len() {
+                            ordinal
+                        } else {
+                            multicast.alias_sources[ordinal - root_values.len()]
+                        };
+                        sources.push(root_layout.slots()[source]);
+                        work.step()?;
+                    }
+                    StaticMulticastInput::Retained {
+                        output_sources: retain_static_slice(&sources, creation, work)?,
+                    }
+                }
+            };
+            branch.with_multicast(edge, input)
+        } else {
+            branch
+        };
         if let Some((_, routes)) = router {
             let route = routes
                 .get(branch_index)
@@ -773,7 +925,7 @@ fn lower_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
         )
         .map_err(sink_error)?
     } else if matches!(selection, OutputSelection::Multicast(_)) {
-        StaticSinkProgram::try_multicast(branches, &units).map_err(sink_error)?
+        StaticSinkProgram::try_multicast(branches, retained_input, &units).map_err(sink_error)?
     } else {
         let branch = branches
             .pop()
@@ -781,6 +933,18 @@ fn lower_core<H, F: novarocks_type_contract::ValueSchemaCreationFactory<H>>(
         StaticSinkProgram::try_data_stream(branch, &units).map_err(sink_error)?
     };
     Ok(LoweredStreamSink { sink, requirements })
+}
+
+fn retain_static_slice<T: Copy, H>(
+    values: &[T],
+    creation: &mut novarocks_type_contract::ValueSchemaCreation<'_, H>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Arc<[T]>, crate::FragmentCreationError<H>> {
+    use novarocks_type_contract::owned_resources::layout::{LayoutResourceError, arc_layout};
+    let payload = std::alloc::Layout::array::<T>(values.len())
+        .map_err(|_| LayoutResourceError::Arithmetic)?;
+    crate::creation::request(arc_layout(payload)?, creation, work)?;
+    Ok(Arc::from(values))
 }
 
 fn projected_slots(

@@ -44,6 +44,68 @@ mod sink_contract;
 pub(crate) mod unit_fixture;
 mod unpivot_contract;
 
+#[test]
+fn cte_dependencies_keep_original_occurrences_and_first_partition_input() {
+    use novarocks_type_contract::{
+        CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+    };
+    struct Control;
+    impl PureCompileControl for Control {
+        fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
+            Ok(())
+        }
+    }
+    let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
+    let [x, omitted, key] = [ValueId::new(0), ValueId::new(1), ValueId::new(2)];
+    let root = CteRootOccurrences::build_observed(&[x, omitted, x, key], &mut work).unwrap();
+    let routing = EdgePartitioning {
+        source: Distribution::Hash {
+            keys: Box::from([key]),
+            scheme: hash_scheme(1),
+        },
+        source_multiplicity: RowMultiplicity::SingleCopy,
+        destination: Distribution::Singleton,
+        destination_multiplicity: RowMultiplicity::SingleCopy,
+        routing_only: Box::default(),
+    };
+    let ordinals = root
+        .dependency_ordinals_observed(&[x, x, x], &routing, &mut work)
+        .unwrap()
+        .unwrap();
+    assert_eq!(ordinals.into_iter().collect::<Vec<_>>(), [0, 2, 3]);
+    assert_eq!(
+        root.dependency_ordinals_observed(&[ValueId::new(3)], &routing, &mut work)
+            .unwrap(),
+        None
+    );
+    work.finish().unwrap();
+}
+
+#[test]
+fn cte_multicast_admits_both_variant_hash_contracts() {
+    use novarocks_type_contract::PartitionHashAlgorithm;
+
+    for algorithm in [
+        PartitionHashAlgorithm::NativeVariantV1,
+        PartitionHashAlgorithm::NativeVariantGroupingV1,
+    ] {
+        let mut scheme = hash_scheme(1);
+        scheme.definition.algorithm = algorithm;
+        let distribution = Distribution::Hash {
+            keys: Box::from([ValueId::new(1)]),
+            scheme,
+        };
+        let partitioning = EdgePartitioning {
+            source: distribution.clone(),
+            source_multiplicity: RowMultiplicity::SingleCopy,
+            destination: distribution,
+            destination_multiplicity: RowMultiplicity::SingleCopy,
+            routing_only: Box::default(),
+        };
+        assert!(partitioning.supports_cte_multicast(), "{algorithm:?}");
+    }
+}
+
 fn version() -> PlanVersionId {
     PlanVersionId::try_new([7; 16]).unwrap()
 }
@@ -1262,7 +1324,7 @@ fn cte_import_is_proven_by_the_exact_multicast_cut() {
             role: crate::OutputRole::Relational,
             delivery: crate::DeliveryRequirement::DemandDriven,
             id: edge,
-            kind: EdgeKind::CteMulticast,
+            kind: EdgeKind::CteMulticast(CteDeliveryMode::Coupled),
             source: EdgeSource {
                 port: crate::FragmentOutputPort::Root,
                 fragment: producer_id,

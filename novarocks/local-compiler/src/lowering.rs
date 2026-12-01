@@ -351,7 +351,7 @@ fn lower_with_creation<
                 ))
                 .into());
             }
-            if cut.kind == EdgeKind::CteMulticast {
+            if cut.kind.cte_delivery_mode().is_some() {
                 return Err(FragmentCompileError::Invalid(
                     "multicast cut requires a multicast sink",
                 )
@@ -403,7 +403,7 @@ fn lower_with_creation<
     let mut routing_receivers = BTreeSet::new();
     for cut in package.cuts().inbound.iter() {
         work.step()?;
-        if cut.kind == EdgeKind::CteMulticast {
+        if cut.kind.cte_delivery_mode().is_some() {
             admit_multicast_cut(
                 cut.kind,
                 cut.delivery,

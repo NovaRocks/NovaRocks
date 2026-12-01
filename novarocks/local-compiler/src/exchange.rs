@@ -21,7 +21,7 @@
 
 use crate::{assert_rows::reserve_vec, lowering::FragmentCompileError};
 use novarocks_local_program::{CompiledExchangeInput, ProgramNodeKind, StaticLayout};
-use novarocks_physical_plan::{Distribution, EdgeKind, FragmentPackage, NodeKind, PhysicalNode};
+use novarocks_physical_plan::{Distribution, FragmentPackage, NodeKind, PhysicalNode};
 use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use novarocks_types::SlotId;
 
@@ -82,7 +82,7 @@ fn lower_core_with_creation<H>(
         ))
         .into());
     }
-    if cut.kind == EdgeKind::CteMulticast {
+    if cut.kind.cte_delivery_mode().is_some() {
         crate::stream_sink::admit_multicast_cut(
             cut.kind,
             cut.delivery,

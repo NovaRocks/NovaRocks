@@ -1,5 +1,5 @@
 ---
-id: ADR-0286
+id: ADR-0287
 title: "Native Variant values, typed relations, and Trino presentation"
 domain: [sql-language, functions, join-execution, physical-plan, root-result, iceberg]
 status: active

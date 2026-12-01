@@ -898,6 +898,7 @@ mod tests {
             .expect("logical props should have been installed");
         let mut column = crate::optimizer::statistics::ColumnStatistic::unknown();
         column.average_row_size = row_width;
+        column.reported_width_source = None;
         column.confidence = confidence;
         props.column_statistics.insert(ColumnId(10_000), column);
     }
