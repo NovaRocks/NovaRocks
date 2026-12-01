@@ -1012,7 +1012,7 @@ mod tests {
                     .unwrap();
                 let delivery = RuntimeFilterWorkDelivery::new(work.clone());
                 let failure = delivery.prepare(|| {
-                    let candidate = state.prepare(stream, sequence, encoded)?;
+                    let candidate = state.prepare(stream, sequence, encoded, false)?;
                     assert_eq!(candidate.replay_growth.is_some(), first_stream);
                     let layout = Layout::from_size_align(allocation_bytes, 8).unwrap();
                     // SAFETY: layout is valid and the guard takes ownership of the allocation.
