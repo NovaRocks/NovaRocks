@@ -103,20 +103,28 @@ pub(crate) fn json_path_allocation_host(
     tracker: Arc<MemTracker>,
     binding: Option<&QueryMemoryBinding>,
 ) -> Result<Arc<dyn AggregateStateAllocator>, KernelFailure> {
-    opaque_state_allocation_host(tracker, binding)
+    opaque_state_allocation_host(tracker, binding, ())
 }
 
-fn opaque_state_allocation_host(
+fn opaque_state_allocation_host<C: Send + Sync + 'static>(
     tracker: Arc<MemTracker>,
     binding: Option<&QueryMemoryBinding>,
+    creation: C,
 ) -> Result<Arc<dyn AggregateStateAllocator>, KernelFailure> {
-    let mut host = TrackedStateAllocator::for_aggregate(tracker, binding)?;
-    if let Some(funded) = &host.funded {
-        host.opaque_work = Some(Mutex::new(
-            funded.domain.external_bound(0).map_err(funded_refusal)?,
-        ));
-    }
-    Ok(Arc::new(host))
+    let TrackedStateAllocator {
+        tracker, funded, ..
+    } = TrackedStateAllocator::for_aggregate(tracker, binding)?;
+    let opaque_work = funded
+        .as_ref()
+        .map(|host| host.domain.external_bound(0).map(Mutex::new))
+        .transpose()
+        .map_err(funded_refusal)?;
+    Ok(Arc::new(TrackedStateAllocator {
+        tracker,
+        opaque_work,
+        funded,
+        _creation: creation,
+    }))
 }
 
 /// Fund explicitly retained continuation state on the already governed Work.
@@ -129,7 +137,9 @@ pub(crate) fn continuation_work_allocation_host(
             "expression state requires an original Work budget",
         )));
     }
-    opaque_state_allocation_host(tracker, Some(binding))
+    // A result alias may keep this host after the driver and its cache exit.
+    // Release the bound and stop the lane before relinquishing its authority.
+    opaque_state_allocation_host(tracker, Some(binding), Arc::clone(binding.authority()))
 }
 
 /// Actual expression and aggregate backing share the same tracker adapter.

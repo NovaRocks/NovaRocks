@@ -147,6 +147,9 @@ fn runtime_continuation_allocator_reuses_one_work_author_and_refunds_after_last_
     assert!(!Arc::ptr_eq(&host, &sibling_host));
     assert!(account.work_committed_bytes().unwrap() > state_base);
     drop((sibling, sibling_host));
+    let authority = binding.authority();
+    let sweep = authority.maintenance_scan_bound().unwrap();
+    assert!(authority.maintain(sweep).complete);
     assert_eq!(account.work_committed_bytes(), Some(state_base));
 
     let charge = OpaqueRetainedCharge::try_new(Arc::clone(&host)).unwrap();
@@ -172,7 +175,34 @@ fn runtime_continuation_allocator_reuses_one_work_author_and_refunds_after_last_
     drop((control, alias, host, reused, charge));
     assert_eq!(account.work_committed_bytes(), Some(live));
     drop(retained);
+    assert_eq!(account.work_committed_bytes(), Some(state_base));
+    assert!(authority.maintain(sweep).complete);
     assert_eq!(account.work_committed_bytes(), Some(original_commitment));
+}
+
+#[test]
+fn runtime_continuation_allocator_retains_process_until_last_state_alias() {
+    use novarocks_functions::opaque_memory::OpaqueRetainedCharge;
+
+    let binding = continuation_work();
+    let process = Arc::downgrade(binding.authority());
+    let mut control = control(Some(&binding), Arc::default());
+    control.bind_mem_tracker(crate::runtime::mem_tracker::MemTracker::new_root(
+        "continuation process lifetime fixture",
+    ));
+    let original = control.allocator().unwrap();
+    let mut journal = RuntimeScalarMemoryJournal::default();
+    let host = RuntimeScalarMemoryScope::new(&control, &mut journal)
+        .continuation_allocator(Some(&original))
+        .unwrap()
+        .unwrap();
+    let charge = OpaqueRetainedCharge::try_new(host).unwrap();
+    let retained = charge.reserve_operation(1024).unwrap();
+
+    drop((charge, control, binding));
+    assert!(process.upgrade().is_some());
+    drop(retained);
+    assert!(process.upgrade().is_none());
 }
 
 #[test]

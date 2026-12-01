@@ -23,7 +23,7 @@ use arrow::array::{Array, Int64Array, ListArray};
 use novarocks_failure_contract::kernel_reason::INVALID_FUNCTION_ARGUMENT;
 use novarocks_functions::DataFailureReason;
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
-use novarocks_memory::{Account, ExternalRef};
+use novarocks_memory::{Account, ExternalRef, MemoryAuthority};
 use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 use novarocks_type_contract::ControlShape;
 use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
@@ -155,7 +155,7 @@ fn compile_project(catch_second_error: bool) -> (Arc<LocalProgram>, ProgramRootR
     (Arc::clone(program), error_site)
 }
 
-fn run(program: Arc<LocalProgram>) -> (ExecutionResult<Vec<Chunk>>, Account) {
+fn run(program: Arc<LocalProgram>) -> (ExecutionResult<Vec<Chunk>>, Account, Arc<MemoryAuthority>) {
     let runtime = test_execution_runtime();
     let authority = Arc::clone(runtime.memory_authority());
     authority.install_delivery_metadata_budget().unwrap();
@@ -164,7 +164,8 @@ fn run(program: Arc<LocalProgram>) -> (ExecutionResult<Vec<Chunk>>, Account) {
         .unwrap();
     let query_id = QueryId::new(36, 303);
     let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
-    let binding = QueryMemoryBinding::try_new(execution, authority, work.clone()).unwrap();
+    let binding =
+        QueryMemoryBinding::try_new(execution, Arc::clone(&authority), work.clone()).unwrap();
     let process = MemTracker::new_root("mixed Project process fixture");
     let tracker = MemTracker::new_observation_query("mixed Project query fixture", &process);
     let state = Arc::new(
@@ -194,14 +195,20 @@ fn run(program: Arc<LocalProgram>) -> (ExecutionResult<Vec<Chunk>>, Account) {
     .and_then(|prepared| prepared.start().join());
     runtime.shutdown_driver_execution().unwrap();
     runtime.shutdown_sink_io().unwrap();
-    (result.map(|()| output.take_chunks()), work)
+    (result.map(|()| output.take_chunks()), work, authority)
 }
 
-fn assert_work_retired(work: Account) {
+fn assert_work_retired(work: Account, authority: Arc<MemoryAuthority>) {
     assert!(work.work_peak_committed_bytes().unwrap() > 0);
-    work.retire_after_owner_exit().unwrap();
+    let receipt = work.retire_after_owner_exit().unwrap();
+    assert_eq!(receipt.transferred_payload, 0);
     assert!(work.is_retired());
     assert_eq!(work.work_committed_bytes(), Some(0));
+    assert!(
+        authority
+            .maintain(authority.maintenance_scan_bound().unwrap())
+            .complete
+    );
 }
 
 fn int_list(array: &ListArray, row: usize) -> Vec<Option<i64>> {
@@ -218,7 +225,7 @@ fn int_list(array: &ListArray, row: usize) -> Vec<Option<i64>> {
 #[test]
 fn c6_project_runs_two_deep_mixed_roots_on_one_batch() {
     let (program, _) = compile_project(true);
-    let (batches, work) = run(program);
+    let (batches, work, authority) = run(program);
     let batches = batches.unwrap();
     let [chunk] = batches.as_slice() else {
         panic!("the two Project roots must produce one real output batch");
@@ -264,10 +271,10 @@ fn c6_project_runs_two_deep_mixed_roots_on_one_batch() {
     }
 
     drop(batches);
-    assert_work_retired(work);
+    assert_work_retired(work, authority);
 
     let (program, site) = compile_project(false);
-    let (failure, work) = run(program);
+    let (failure, work, authority) = run(program);
     let failure = failure.expect_err("the required second root has one malformed regexp row");
     let ExecutionFailureCause::RequiredRow(error) = failure.cause() else {
         panic!("expected the original required row error, got {failure:?}");
@@ -284,5 +291,5 @@ fn c6_project_runs_two_deep_mixed_roots_on_one_batch() {
         "unterminated regexp character class"
     );
     drop(failure);
-    assert_work_retired(work);
+    assert_work_retired(work, authority);
 }
