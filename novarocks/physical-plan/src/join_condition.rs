@@ -173,18 +173,17 @@ pub(crate) fn json_join_key_source_observed<E>(
     Ok(source)
 }
 
+pub(crate) type ProjectedCall<'a> = (
+    &'a crate::BoundExprSet,
+    &'a crate::BoundFunction,
+    &'a [crate::ExprId],
+);
+
 pub(crate) fn projected_call_observed<'a, E>(
     fragment: &'a Fragment,
     value: ValueId,
     observe: &mut impl FnMut() -> Result<(), E>,
-) -> Result<
-    Option<(
-        &'a crate::BoundExprSet,
-        &'a crate::BoundFunction,
-        &'a [crate::ExprId],
-    )>,
-    E,
-> {
+) -> Result<Option<ProjectedCall<'a>>, E> {
     observe()?;
     let Some((value, node, root, expressions)) = (|| {
         let value = fragment.values().get(&value)?;
