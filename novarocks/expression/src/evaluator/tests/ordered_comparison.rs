@@ -155,8 +155,8 @@ fn ordered_json_equality_parses_and_compares_only_the_selected_non_null_left_row
         program.unit.control_flow().uses()[&root].control,
         ControlShape::OrderedNull
     );
-    let integer_one = [0x01, 0x4a, 1, 0, 0, 0];
-    let json_null = [0x01, 0x20];
+    let integer_one = [novarocks_functions::json_value::VERSION, 0x4a, 1, 0, 0, 0];
+    let json_null = [novarocks_functions::json_value::VERSION, 0x20];
     let malformed = [0xff];
     let input = ordered_batch(
         &program,

@@ -308,10 +308,10 @@ fn array_agg_distinct_json_preserves_actual_candidates_through_merge() {
         ValueLogicalType::Json,
     )
     .unwrap();
-    let one = [0x01, 0x4a, 1, 0, 0, 0];
-    let mut equal = [0x01, 0x50, 0, 0, 0, 0, 0, 0, 0, 0];
+    let one = [crate::json_value::VERSION, 0x4a, 1, 0, 0, 0];
+    let mut equal = [crate::json_value::VERSION, 0x50, 0, 0, 0, 0, 0, 0, 0, 0];
     equal[2..].copy_from_slice(&1.0_f64.to_le_bytes());
-    let json_null = [0x01, 0x20];
+    let json_null = [crate::json_value::VERSION, 0x20];
     let unreachable = [0xff];
     let left: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
         Some(one.as_slice()),

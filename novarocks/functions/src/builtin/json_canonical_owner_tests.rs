@@ -229,9 +229,14 @@ fn canonical_view_matches_binary_and_keeps_the_long_key_backing_charged() {
     let host = Arc::new(Host::default());
     let mut binary = instance(FUNCTION_NAME, host.clone());
     let mut view = instance(VIEW_FUNCTION_NAME, host.clone());
+    let long_json = [
+        [crate::json_value::VERSION, 0x44, 0x10].as_slice(),
+        b"abcdefghijklmnop",
+    ]
+    .concat();
     let source: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
         Some(b"unselected invalid".as_slice()),
-        Some(b"\x01\x44\x10abcdefghijklmnop".as_slice()),
+        Some(long_json.as_slice()),
         None,
     ]));
     let selection = Selection::try_sparse(3, &[1, 2]).unwrap();

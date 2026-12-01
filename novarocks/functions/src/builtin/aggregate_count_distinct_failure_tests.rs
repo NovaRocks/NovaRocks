@@ -300,10 +300,10 @@ fn count_distinct_json_uses_selected_keys_and_merges_exact_state() {
         ValueLogicalType::Json,
     )
     .unwrap();
-    let first = [0x01, 0x4a, 1, 0, 0, 0]; // JSON integer 1.
-    let mut equal = [0x01, 0x50, 0, 0, 0, 0, 0, 0, 0, 0]; // JSON double 1.0.
+    let first = [crate::json_value::VERSION, 0x4a, 1, 0, 0, 0]; // JSON integer 1.
+    let mut equal = [crate::json_value::VERSION, 0x50, 0, 0, 0, 0, 0, 0, 0, 0]; // JSON double 1.0.
     equal[2..].copy_from_slice(&1.0_f64.to_le_bytes());
-    let json_null = [0x01, 0x20];
+    let json_null = [crate::json_value::VERSION, 0x20];
     let unreachable = [0xff];
     let left: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
         Some(first.as_slice()),

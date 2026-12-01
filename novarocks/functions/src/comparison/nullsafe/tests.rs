@@ -510,9 +510,9 @@ fn recursive_json_identity_and_equality_preserve_sql_null_and_original_capacity_
         ))
     };
     let malformed = [0xff];
-    let json_null = [0x01, 0x20];
-    let integer_one = [0x01, 0x4a, 1, 0, 0, 0];
-    let mut double_one = [0x01, 0x50, 0, 0, 0, 0, 0, 0, 0, 0];
+    let json_null = [crate::json_value::VERSION, 0x20];
+    let integer_one = [crate::json_value::VERSION, 0x4a, 1, 0, 0, 0];
+    let mut double_one = [crate::json_value::VERSION, 0x50, 0, 0, 0, 0, 0, 0, 0, 0];
     double_one[2..].copy_from_slice(&1.0_f64.to_le_bytes());
     let left = list(&[
         Some(&malformed),
