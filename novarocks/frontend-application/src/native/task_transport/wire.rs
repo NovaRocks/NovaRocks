@@ -18,6 +18,7 @@
 //! Pure frontend Native wire projections. No scheduling, metrics or logging.
 
 use super::*;
+use novarocks_proto_models::catalog::CatalogSet;
 
 /// The five typed messages one establish carries.
 ///
